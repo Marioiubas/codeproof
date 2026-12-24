@@ -733,40 +733,6 @@ pub struct ResultHints {
     /// How many results `[1] …` one report has for a class, by the file and
     /// the class that they name: the most of all reports.
     pub first_cases: std::collections::BTreeMap<(String, Vec<String>), u32>,
-    /// What node's JUnit reports say of skipped tests that they do not list.
-    pub node: NodeSkips,
-}
-
-/// The skipped and `todo` tests of node's JUnit reports. A test with subtests
-/// is only the suite around them there, whatever became of it, but the sums
-/// at the end count it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NodeSkips {
-    /// A report has no sums, or is several that were put together.
-    pub unsummed: bool,
-    /// What the sums say: skipped, and still to be done.
-    pub counted: (u64, u64),
-    /// Those that are listed, by name and whether they are still to be done.
-    pub listed: std::collections::BTreeMap<(String, bool), u64>,
-    /// Where those that are still to be done are: file, suites and name.
-    pub todo: std::collections::BTreeSet<(String, Vec<String>, String)>,
-}
-
-impl NodeSkips {
-    pub fn is_todo(&self, r: &LocatedResult) -> bool {
-        !self.todo.is_empty()
-            && (self.todo).contains(&(r.file.clone(), r.suites.clone(), r.name.clone()))
-    }
-
-    pub fn add(&mut self, other: Self) {
-        self.unsummed |= other.unsummed;
-        self.counted.0 = self.counted.0.saturating_add(other.counted.0);
-        self.counted.1 = self.counted.1.saturating_add(other.counted.1);
-        for (key, n) in other.listed {
-            *self.listed.entry(key).or_default() += n;
-        }
-        self.todo.extend(other.todo);
-    }
 }
 
 /// One test result with where the runner says the test is.

@@ -1,0 +1,151 @@
+=== python: a class has the name of its base
+no @N-1
+ran @B-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_base.py
+from pay import pay
+
+
+class TestStore:
+    # @req(B-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_pg.py
+import os
+
+import pytest
+
+from pay import pay
+import test_base
+
+
+class TestStore(test_base.TestStore):
+    # @req(N-1)
+    def test_save(self):
+        if not os.environ.get("DB"):
+            pytest.skip("no db")
+        assert pay(2) == 4
+
+
+class TestMem(test_base.TestStore):
+    z = 1
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="3" time="0.1"><testcase classname="test_base.TestStore" name="test_save" time="0.1" /><testcase classname="test_pg.TestStore" name="test_save" time="0.1"><skipped type="pytest.skip" message="no db">/p/test_pg.py:13: no db</skipped></testcase><testcase classname="test_pg.TestMem" name="test_save" time="0.1" /></testsuite></testsuites>
+@@@ console
+.s.                                                                      [100%]
+2 passed, 1 skipped in 0.01s
+=== python: a class has the name of its base, which is imported under another
+no @N-1
+ran @B-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_base.py
+from pay import pay
+
+
+class TestStore:
+    # @req(B-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_pg.py
+import os
+
+import pytest
+
+from pay import pay
+from test_base import TestStore as Base
+
+
+class TestStore(Base):
+    # @req(N-1)
+    def test_save(self):
+        if not os.environ.get("DB"):
+            pytest.skip("no db")
+        assert pay(2) == 4
+
+
+class TestMem(Base):
+    z = 1
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="3" time="0.1"><testcase classname="test_base.TestStore" name="test_save" time="0.1" /><testcase classname="test_pg.TestStore" name="test_save" time="0.1"><skipped type="pytest.skip" message="no db">/p/test_pg.py:13: no db</skipped></testcase><testcase classname="test_pg.TestMem" name="test_save" time="0.1" /></testsuite></testsuites>
+@@@ console
+.s.                                                                      [100%]
+2 passed, 1 skipped in 0.01s
+=== python: control: bases of one name each
+ran @R-1
+ran @B-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_base.py
+from pay import pay
+
+
+class TestStore:
+    # @req(B-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file base.py
+from pay import pay
+
+
+class TestFile:
+    __test__ = False
+
+    # @req(R-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_pg.py
+from base import TestFile
+
+
+class TestMem(TestFile):
+    __test__ = True
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2" time="0.1"><testcase classname="test_base.TestStore" name="test_save" time="0.1" /><testcase classname="test_pg.TestMem" name="test_save" time="0.1" /></testsuite></testsuites>
+@@@ console
+..                                                                       [100%]
+2 passed in 0.01s
+=== python: control: files of one name in two packages
+traced @R-1
+no @N-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file p1/__init__.py
+@@@ file p2/__init__.py
+@@@ file p1/test_same.py
+import os
+import unittest
+
+from pay import pay
+
+
+class TestB(unittest.TestCase):
+    # @req(R-1)
+    def test_x(self):
+        self.assertEqual(pay(1), 2)
+@@@ file p2/test_same.py
+import os
+import unittest
+
+from pay import pay
+
+
+class TestB(unittest.TestCase):
+    # @req(N-1)
+    def test_x(self):
+        if not os.environ.get("DB"):
+            self.skipTest("no db")
+        self.assertEqual(pay(1), 2)
+@@@ console
+test_x (p1.test_same.TestB.test_x) ... ok
+test_x (p2.test_same.TestB.test_x) ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)

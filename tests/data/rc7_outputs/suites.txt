@@ -62,7 +62,7 @@ export const twice = (a) => 2 * a;
 	<!-- duration_ms 0 -->
 </testsuites>
 === js: control: a test with subtests
-ran @I-1
+no @I-1
 @@@ file int/refund.test.js
 import { test, describe, it } from "node:test";
 import assert from "node:assert/strict";

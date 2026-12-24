@@ -1,0 +1,519 @@
+=== js: a suite is skipped by a function (node24, file)
+no @N-1
+no @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+const suiteIf = (c) => (c ? describe : describe.skip);
+suiteIf(process.env.DB)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="ping" time="0.1" classname="refund" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="credits" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="pg" time="0.1" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 5 -->
+	<!-- suites 1 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a suite is skipped by a function (node22, file)
+no @N-1
+no @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+const suiteIf = (c) => (c ? describe : describe.skip);
+suiteIf(process.env.DB)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="ping" time="0.1" classname="test"/>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="test"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test"/>
+	<testcase name="pg" time="0.1" classname="test">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 5 -->
+	<!-- suites 1 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a suite is skipped by a function (node24, tap)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+const suiteIf = (c) => (c ? describe : describe.skip);
+suiteIf(process.env.DB)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: refund
+    # Subtest: ping
+    ok 1 - ping
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - refund # SKIP no db
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: one
+    ok 1 - one
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: charge
+ok 3 - charge
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: pg
+ok 4 - pg # SKIP
+  ---
+  duration_ms: 0.1
+  type: 'suite'
+  ...
+1..4
+# tests 5
+# suites 1
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0.1
+=== js: a suite is skipped in place (node24, file)
+no @N-1
+no @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+(process.env.DB ? describe : describe.skip)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="ping" time="0.1" classname="refund" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="credits" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="pg" time="0.1" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 5 -->
+	<!-- suites 1 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a suite is skipped in place (node22, file)
+no @N-1
+no @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+(process.env.DB ? describe : describe.skip)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="ping" time="0.1" classname="test"/>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="test"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test"/>
+	<testcase name="pg" time="0.1" classname="test">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 5 -->
+	<!-- suites 1 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a suite is skipped in place (node24, tap)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("refund", async (t) => {
+  await t.test("ping", () => {});
+  if (!process.env.DB) return t.skip("no db");
+  assert.equal(pay(1), 2);
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+(process.env.DB ? describe : describe.skip)("pg", () => {
+  it("x", () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: refund
+    # Subtest: ping
+    ok 1 - ping
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - refund # SKIP no db
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: one
+    ok 1 - one
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: charge
+ok 3 - charge
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: pg
+ok 4 - pg # SKIP
+  ---
+  duration_ms: 0.1
+  type: 'suite'
+  ...
+1..4
+# tests 5
+# suites 1
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0.1
+=== js: control: a test with subtests (node24, tap)
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: credits
+    # Subtest: one
+    ok 1 - one
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: charge
+ok 2 - charge
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..2
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: control: a test with subtests (node22, tap)
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: credits
+    # Subtest: one
+    ok 1 - one
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: charge
+ok 2 - charge
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..2
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: control: a test with subtests (node24, spec)
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ credits
+  ✔ one (0.1ms)
+✔ credits (0.1ms)
+✔ charge (0.1ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: control: a test with subtests (node24, ju)
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="credits" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test" file="/p/a.test.mjs"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a test with subtests (node22, ju)
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("one", () => assert.equal(pay(1), 2));
+});
+// @req(R-2)
+test("charge", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="test"/>
+	</testsuite>
+	<testcase name="charge" time="0.1" classname="test"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>

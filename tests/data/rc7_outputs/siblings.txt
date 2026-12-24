@@ -182,9 +182,9 @@ test("orders", async (t) => {
 	<!-- duration_ms 0.1 -->
 </testsuites>
 === js: titles with signs, where some never ran (node24, file)
-ran @R-1
-ran @R-2
-ran @R-3
+no @R-1
+no @R-2
+no @R-3
 no @N-1
 no @N-2
 no @N-3
@@ -236,9 +236,9 @@ test("orders", async (t) => {
 	<!-- duration_ms 0.1 -->
 </testsuites>
 === js: titles with signs, where some never ran (node22, file)
-ran @R-1
-ran @R-2
-ran @R-3
+no @R-1
+no @R-2
+no @R-3
 no @N-1
 no @N-2
 no @N-3
@@ -484,7 +484,7 @@ test("orders", async (t) => {
 === js: in a subtest that skipped itself (node24, file)
 no @N-1
 no @N-2
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -527,7 +527,7 @@ test("orders", async (t) => {
 === js: in a subtest that skipped itself (node22, file)
 no @N-1
 no @N-2
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";

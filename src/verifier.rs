@@ -344,10 +344,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     };
     crate::deadline::check()?;
 
-    // Of a run with results, only what node lists beside them is read.
     let skips = test_run
         .as_ref()
-        .filter(|t| t.observed_tests.is_none() || t.skips.listed.is_some())
+        .filter(|t| t.observed_tests.is_none())
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let requirements = evaluate_requirements(
@@ -360,7 +359,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &contract_results,
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
-        &mut Beside {
+        &Beside {
             can_skip: skips
                 .map(|s| {
                     crate::observed_match::CanSkip::read(
@@ -376,7 +375,6 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             focuses,
             skips,
             root: &root,
-            node_alone: false,
         },
         config.thresholds.min_evidence_level,
         config.project.test_command.as_deref(),
@@ -956,19 +954,6 @@ struct Beside<'a> {
     skips: Option<&'a crate::model::RunSkips>,
     can_skip: crate::observed_match::CanSkip,
     root: &'a Path,
-    /// The results name no test in JavaScript, and node lists some on the
-    /// console: `node --test && pytest -v`.
-    node_alone: bool,
-}
-
-impl Beside<'_> {
-    /// Whether node lists `test` on the console, and the results say nothing
-    /// of it. One that node does not list either was not seen to run.
-    fn is_unlisted(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
-        self.node_alone
-            && crate::observed_match::is_script_file(&test.file)
-            && self.can_skip.is_listed(test, spec)
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -982,7 +967,7 @@ fn evaluate_requirements(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
-    beside: &mut Beside<'_>,
+    beside: &Beside<'_>,
     min_level: Option<EvidenceLevel>,
     command: Option<&str>,
 ) -> Vec<RequirementResult> {
@@ -996,16 +981,6 @@ fn evaluate_requirements(
         )
     });
     let observed = observed.zip(matches.as_ref());
-    beside.node_alone = beside.skips.is_some_and(|s| s.listed.is_some())
-        && observed.is_some_and(|(_, m)| {
-            let scripts = tests
-                .iter()
-                .filter(|t| crate::observed_match::is_script_file(&t.file));
-            scripts
-                .into_iter()
-                .all(|t| m.of(t) == Observation::NotObserved)
-        });
-    let beside = &*beside;
     specs
         .iter()
         .map(|spec| {
@@ -1225,10 +1200,6 @@ fn evaluate_single_requirement(
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
                 for t in &active_tests {
-                    if beside.is_unlisted(t, spec) {
-                        unlisted.push(t);
-                        continue;
-                    }
                     let (said, why) = matches.for_requirement(t, spec);
                     match said {
                         Observation::Passed => {}

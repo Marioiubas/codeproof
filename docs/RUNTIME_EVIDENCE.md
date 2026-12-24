@@ -33,9 +33,13 @@ A requirement is refused on proof only: the results say that its test or subtest
 
 A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty or has a line break or a tab is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
 
-A test whose subtests were all skipped counts if it asserts something outside them. So it does if one of its subtests that passed does, and the source shows that: the subtest and those around it have written names, it is the one at that place which ran, and the assertion is in its own body and not in that of a subtest in it. A subtest with a computed name shows nothing.
+A test whose subtests were all skipped, those in its subtests too, counts only if its own body asserts something outside them. An assertion in the body of a subtest that has subtests of its own is not enough: that it is there does not show that it ran. Put an assertion in the test itself, or let one of the innermost subtests run. Where the output names no tests and the exit code is the evidence, as with node's `spec` reporter, such an assertion keeps the test at `traced`.
 
-Node's JUnit has a test with subtests only as the suite around them, and does not say there that it was skipped by `t.skip()` after a subtest, or is marked `todo`. The sums at the end of the report count it. Where they count more skipped or `todo` tests than the report lists, and where a file has no sums or holds several reports, a test or subtest that is known only by its subtests is inconclusive. Use `--test-reporter=tap`, which names it.
+Node's JUnit has a test with subtests only as the suite around them, and does not say there that it was skipped by `t.skip()` after a subtest, or is marked `todo`. So a JUnit file of Node is no evidence for a test with subtests, or for a tag on one of them: the requirement is inconclusive, or not tested when a subtest that the tag is about was skipped. Use `--test-reporter=tap`, which names the test. Tests without subtests are not affected.
+
+When a command runs Node beside another runner that names its tests (`node --test && pytest -v`), the output of Node's `spec` reporter, and JUnit XML that it prints, is no evidence for Node's tests: they are not tested. Use `--test-reporter=tap`, which is read beside the other output, or let each runner write a results file of its own (`node --test --test-reporter=junit --test-reporter-destination=node.xml && pytest --junitxml=py.xml`, with both in `[project] results`).
+
+The pass of a class that inherits a test counts for that test. When two classes of one name in different files have it, as `class TestStore(test_base.TestStore)` and its base do, and the result does not name the file of either, it counts for neither. Give the classes different names.
 
 A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
 
@@ -62,12 +66,13 @@ What is not seen, so that a test or subtest which did not run can still be credi
 
 Valid tests that are not credited, or not matched:
 
-- in a JUnit file of Node, every test that is known only by its subtests, when one test of the run was skipped by `t.skip()` after a subtest or is a `todo` with subtests;
+- in a JUnit file of Node, every test with subtests;
+- node's tests beside another runner that names its own, unless Node writes TAP or a results file;
+- a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
+- a test that only the heir of its class ran, when a class of the same name in another file has it too and the result does not name the file;
 - a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
 - a Minitest test in a module that the test class includes;
-- in a JUnit file from Node 22, which names no files, a test whose subtests a helper makes with names that the test does not write; Node 24 names the file;
-- in a JUnit file from Node, `it("x")` in `describe("x")`, when that test has subtests;
 - with `pytest -v -s`, a test that prints text without a line end;
 - when a computed title of another file has values that are not written (`Object.keys`, say), a test whose name fits it in the way above.
 

@@ -263,7 +263,7 @@ export const cases = [{ name: "small amount", n: 1 }];
 	<!-- duration_ms 0 -->
 </testsuites>
 === js: control: the test ran
-ran @I-1
+no @I-1
 @@@ file package.json
 {"type":"module"}
 @@@ file pay.js
@@ -308,7 +308,7 @@ test("refund", async (t) => {
 	<!-- duration_ms 0 -->
 </testsuites>
 === js: control: the test ran in its describe
-ran @I-1
+no @I-1
 @@@ file package.json
 {"type":"module"}
 @@@ file pay.js
@@ -342,7 +342,7 @@ test("refund", async (t) => {
 	<!-- duration_ms 0 -->
 </testsuites>
 === js: control: names from a list in the test
-ran @I-1
+no @I-1
 @@@ file package.json
 {"type":"module"}
 @@@ file pay.js
@@ -376,7 +376,7 @@ test("refund", async (t) => {
 </testsuites>
 === js: node escapes a quote in a title twice
 ran @Q-1
-ran @Q-2
+no @Q-2
 no @Q-3
 @@@ file package.json
 {"type":"module"}

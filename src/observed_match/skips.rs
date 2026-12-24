@@ -201,7 +201,8 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     }
     let class = test.scope.last().map_or("", String::as_str);
     let last = class.rsplit("::").next().unwrap_or(class);
-    let same_module = note.module.is_empty() || is_module(&test.file, &note.module);
+    let same_module =
+        note.module.is_empty() || is_module(&test.file, &note.module) && !is_apart(test, note);
     // `setUpClass (m.TestA)`, `setUpModule (m)`.
     match note.name.as_str() {
         "setUpClass" => return same_module && note.class == last,
@@ -216,6 +217,14 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     }
     let name = numbered(&note.name);
     same_module && note.class == last && (note.name == test.name || name == Some(&test.name))
+}
+
+/// Whether the note is on a module of the test file's name in another
+/// package: `p2.test_same` for `p1/test_same.py`.
+fn is_apart(test: &TestCase, note: &SkipNote) -> bool {
+    let path = test.file.strip_suffix(".py").unwrap_or(&test.file);
+    let mut both = path.rsplit('/').zip(note.module.rsplit('.'));
+    both.next().is_some_and(|(a, b)| a == b) && both.any(|(a, b)| a != b)
 }
 
 /// Whether `file` is the module `module`, by its whole name.
@@ -247,12 +256,7 @@ pub(crate) struct CanSkip {
 
 /// What results that only tell of skips say of each test.
 struct Listed {
-    /// Only what node wrote itself can tell that a test ran.
-    by_node: bool,
     matches: Matches,
-    /// The same for a JUnit report of node, where a result is only of a test
-    /// in just the suites that the report gives.
-    exact: Option<Matches>,
     complete: bool,
     /// The names that were skipped, and with what is around them.
     skipped: HashSet<String>,
@@ -263,7 +267,6 @@ struct Listed {
 
 impl Listed {
     fn new(
-        by_node: bool,
         obs: &ObservedTests,
         root: &Path,
         command: Option<&str>,
@@ -300,17 +303,10 @@ impl Listed {
             }
         }
         let obs = &obs;
-        let exact = (by_node && obs.formats != ["tap"]).then(|| {
-            let obs = ObservedTests {
-                formats: vec!["tap".to_string()],
-                ..obs.clone()
-            };
-            super::match_listed(Some(root), command, &obs, tests, focuses, false)
-        });
+        let whole = obs.complete;
+        let read_for = super::ReadFor::Skips { whole };
         Self {
-            by_node,
-            exact,
-            matches: super::match_listed(Some(root), command, obs, tests, focuses, obs.complete),
+            matches: super::match_listed(Some(root), command, obs, tests, focuses, read_for),
             complete: obs.complete,
             skipped,
             gone,
@@ -323,20 +319,6 @@ impl Listed {
     /// be what it was asked to write.
     fn covers(&self, test: &TestCase) -> bool {
         super::is_script(Language::from_path(Path::new(&test.file)))
-    }
-
-    /// Whether node lists what `spec` asks of `test`, as passed or skipped.
-    fn names(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
-        self.by_node
-            && self.covers(test)
-            && matches!(
-                self.exact
-                    .as_ref()
-                    .unwrap_or(&self.matches)
-                    .for_requirement(test, spec)
-                    .0,
-                Observation::Passed | Observation::Ignored
-            )
     }
 
     /// Refuses only what was skipped: that a test is not among the results
@@ -392,12 +374,6 @@ enum Once {
 }
 
 impl CanSkip {
-    /// Whether node's listing on the console names what `spec` asks of
-    /// `test`, as passed or skipped.
-    pub fn is_listed(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
-        self.listed.iter().any(|l| l.names(test, spec))
-    }
-
     /// Reads what the notes of a run can be about, and for a run that only
     /// counts its skips the Python and Ruby files of the project.
     pub fn read(
@@ -409,12 +385,10 @@ impl CanSkip {
         focuses: &[Focus],
     ) -> Self {
         let mut out = Self {
-            listed: [(true, &skips.listed), (false, &skips.printed)]
+            listed: [&skips.listed, &skips.printed]
                 .into_iter()
-                .filter_map(|(by_node, obs)| {
-                    let obs = obs.as_ref()?;
-                    Some(Listed::new(by_node, obs, root, command, tests, focuses))
-                })
+                .flatten()
+                .map(|obs| Listed::new(obs, root, command, tests, focuses))
                 .collect(),
             ..Self::default()
         };

@@ -561,7 +561,9 @@ pub(super) fn asserts_itself(texts: &Texts<'_>, t: &TestCase, lang: Option<Langu
 /// Whether one of the subtests of `t` at these paths, which passed, asserts
 /// something outside its own subtests. Only where the whole path is written:
 /// each call that the path can be of has to assert, so one with a computed
-/// title that can have subtests speaks against all it can be.
+/// title that can have subtests speaks against all it can be. That an
+/// assertion is there does not show that it ran: this is no evidence, and
+/// only keeps a run whose exit code is the evidence from being refused.
 pub(super) fn subtest_asserts_itself(
     texts: &Texts<'_>,
     t: &TestCase,

@@ -1,6 +1,6 @@
 === js: a table in a group, all skipped (node24, tap)
 no @N-1
-ran @R-1
+no @R-1
 ran @R-2
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
@@ -123,7 +123,7 @@ ok 3 - rows
 # duration_ms 0.1
 === js: a table in a group, all skipped (node22, tap)
 no @N-1
-ran @R-1
+no @R-1
 ran @R-2
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
@@ -246,8 +246,8 @@ ok 3 - rows
 # duration_ms 0.1
 === js: a table in a group, all skipped (node24, file)
 no @N-1
-ran @R-1
-ran @R-2
+no @R-1
+no @R-2
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -318,8 +318,8 @@ test("rows", async (t) => {
 </testsuites>
 === js: a table in a group, all skipped (node22, file)
 no @N-1
-ran @R-1
-ran @R-2
+no @R-1
+no @R-2
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -390,7 +390,7 @@ test("rows", async (t) => {
 </testsuites>
 === ts: a table in a group, all skipped (node24, tap)
 no @N-1
-ran @R-1
+no @R-1
 ran @R-2
 @@@ file package.json
 {"type":"module"}
@@ -517,7 +517,7 @@ no @N-2
 no @N-3
 no @N-4
 no @N-5
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -730,7 +730,7 @@ no @N-2
 no @N-3
 no @N-4
 no @N-5
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -858,7 +858,7 @@ no @N-2
 no @N-3
 no @N-4
 no @N-5
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -983,7 +983,7 @@ test("a group in a group", async (t) => {
 === go: a table in a group, all skipped
 no @N-1
 no @N-2
-ran @R-1
+no @R-1
 @@@ file go.mod
 module x
 

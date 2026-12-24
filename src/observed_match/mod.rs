@@ -45,13 +45,8 @@ struct Seen<'a> {
     times: usize,
     /// The test that it is surely of.
     of: Option<usize>,
-    /// It failed or not, and is still to be done.
-    todo: bool,
     /// Known only by its subtests: it is not listed itself.
     as_suite: bool,
-    /// Known only by its subtests, in a report that does not tell whether it
-    /// was skipped itself.
-    unsure: bool,
 }
 
 /// What each test of the source did, by its place in the list given.
@@ -59,8 +54,7 @@ pub struct Matches {
     by_test: Vec<Observation>,
     /// Why a result does not count for a test, where that is known.
     why: BTreeMap<usize, String>,
-    /// Tests of which only the subtests are listed, and of which it is not
-    /// known whether they were skipped themselves.
+    /// Tests of which a results file lists only the subtests.
     unsure: BTreeSet<usize>,
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
@@ -160,7 +154,7 @@ const SUBTESTS_UNKNOWN: &str = "subtests were skipped, and the output does not s
 const OTHER_SUITE: &str = "its result names another suite";
 const OTHER_CLASS: &str =
     "its result names another class, and nothing shows that it has the test from this one";
-const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, and does not tell whether it was skipped or is marked `todo` itself: a test that is, is not listed. Use node's `tap` reporter";
+const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` without the name of the test, and does not have them for each parameterised test of the class. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`)";
 
@@ -183,33 +177,36 @@ pub(crate) fn match_results_about(
     tests: &[TestCase],
     focuses: &[Focus],
 ) -> Matches {
-    match_listed(root, command, obs, tests, focuses, true)
+    match_listed(root, command, obs, tests, focuses, ReadFor::Results)
 }
 
-/// [`match_results_about`] for results of which `whole` says that a subtest
-/// which is not among them did not run.
+/// What results are read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFor {
+    /// To see which tests passed.
+    Results,
+    /// To refuse what was skipped, in a run whose exit code is the evidence.
+    /// `whole`: a subtest that is not among them did not run.
+    Skips { whole: bool },
+}
+
+/// [`match_results_about`], with what the results are read for.
 fn match_listed(
     root: Option<&Path>,
     command: Option<&str>,
     obs: &ObservedTests,
     tests: &[TestCase],
     focuses: &[Focus],
-    whole: bool,
+    read_for: ReadFor,
 ) -> Matches {
+    let for_skips = read_for != ReadFor::Results;
     let langs: Vec<Option<Language>> = tests
         .iter()
         .map(|t| Language::from_path(Path::new(&t.file)))
         .collect();
     let mut seen = all_results(obs);
     let project = Project::new(root, tests);
-    let tells_suites = tells_of_suites(&project, obs);
-    seen.extend(tests_of_subtests(
-        &project,
-        obs,
-        tests,
-        &langs,
-        tells_suites,
-    ));
+    seen.extend(tests_of_subtests(&project, obs, tests, &langs));
     let tree = Tree::new(project, command, obs, &seen, tests, &langs);
     /// From so many tests of one name on, they are looked up by their class.
     const MANY: usize = 16;
@@ -309,7 +306,8 @@ fn match_listed(
         }
         match fit[..] {
             [] => {}
-            _ if seen[r].unsure => {
+            // No evidence that it passed, but no reason to refuse it.
+            _ if seen[r].as_suite && !for_skips => {
                 for t in fit {
                     own[t].weak.push(r);
                     own[t].against = Some(ONLY_AS_SUITE);
@@ -336,11 +334,13 @@ fn match_listed(
     let mut by_test = Vec::with_capacity(tests.len());
     for (i, o) in own.iter().enumerate() {
         let itself = || {
-            places::asserts_itself(&tree.texts, &tests[i], langs[i]) || {
-                // A subtest that passed has some of its own that were skipped.
-                let ran = subtests::with_subtests(&o.sure, &seen, &paths);
-                places::subtest_asserts_itself(&tree.texts, &tests[i], langs[i], &ran)
-            }
+            places::asserts_itself(&tree.texts, &tests[i], langs[i])
+                || for_skips && {
+                    // A subtest that passed has some of its own that were
+                    // skipped: no evidence, but no reason to refuse it.
+                    let ran = subtests::with_subtests(&o.sure, &seen, &paths);
+                    places::subtest_asserts_itself(&tree.texts, &tests[i], langs[i], &ran)
+                }
         };
         let (said, because) = o.says(&seen, &hollow, &itself);
         by_test.push(said);
@@ -387,8 +387,7 @@ fn match_listed(
             hollow: &hollow,
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
-            whole,
-            tells_suites,
+            whole: read_for != ReadFor::Skips { whole: false },
         };
         subtests::judge(focuses, &results, &own, &langs)
     };
@@ -438,9 +437,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
                 outcome,
                 times,
                 of: None,
-                todo: false,
                 as_suite: false,
-                unsure: false,
             }
         }));
     }
@@ -457,39 +454,14 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
         },
         times: r.times.max(1) as usize,
         of: None,
-        todo: obs.hints.node.is_todo(r),
         as_suite: false,
-        unsure: false,
     }));
     out
 }
 
-/// Whether each skipped test, and each that is still to be done, is in the
-/// list of node's JUnit reports. They leave out one with subtests that ran,
-/// but count it. A `describe` that was skipped is listed and not counted.
-fn tells_of_suites(project: &Project<'_>, obs: &ObservedTests) -> bool {
-    let node = &obs.hints.node;
-    if node.unsummed {
-        return false;
-    }
-    let listed = |todo: bool| -> u64 {
-        node.listed
-            .iter()
-            .filter(|((_, t), _)| *t == todo)
-            .filter(|((name, _), _)| {
-                project
-                    .titles()
-                    .is_none_or(|t| !t.describes(&squeeze(name)))
-            })
-            .map(|(_, n)| n)
-            .sum()
-    };
-    node.counted == (listed(false), listed(true))
-}
-
 /// node's JUnit report has a test with subtests only as the suite around
 /// them. It passed, or the run would have failed, unless it was skipped in
-/// the end or is still to be done (`told`: it was not). A `describe` looks the
+/// the end or is still to be done, which that does not say. A `describe` looks the
 /// same, and so does a subtest with subtests of its own: the suite is the
 /// test's when those around it are exactly the ones that the test is
 /// declared in, no result has its name, no suite of the project can have it,
@@ -500,7 +472,6 @@ fn tests_of_subtests<'a>(
     obs: &'a ObservedTests,
     tests: &[TestCase],
     langs: &[Option<Language>],
-    told: bool,
 ) -> Vec<Seen<'a>> {
     /// The tests of a name in the same suites, and their subtests.
     #[derive(Default)]
@@ -567,9 +538,8 @@ fn tests_of_subtests<'a>(
         }
     };
     // By file and path.
-    /// Whether all in it can be the test's, the test, and whether something
-    /// in it ran, or is still to be done.
-    type Suite<'a> = (bool, Option<Seen<'a>>, bool, bool);
+    /// Whether all in it can be the test's, and the test.
+    type Suite<'a> = (bool, Option<Seen<'a>>);
     let mut out: BTreeMap<(&str, &[String]), Suite<'a>> = BTreeMap::new();
     for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
@@ -591,34 +561,18 @@ fn tests_of_subtests<'a>(
                     outcome: Outcome::Passed,
                     times: 1,
                     of: only,
-                    todo: false,
                     as_suite: true,
-                    unsure: !told,
                 };
-                (only.is_some(), Some(seen), false, false)
+                (only.is_some(), Some(seen))
             });
-            let (any, seen, ran, todo) = of;
-            *ran |= r.outcome != "ignored";
-            *todo |= obs.hints.node.is_todo(r);
+            let (any, seen) = of;
             let child = || squeeze(r.suites.get(i + 1).unwrap_or(&r.name));
             if !*any && !made.subtests.has(&child()) {
                 *seen = None;
             }
         }
     }
-    out.into_values()
-        .filter_map(|(_, seen, ran, todo)| {
-            let mut seen = seen?;
-            // What is in one that is still to be done is, too.
-            seen.unsure |= todo && !ran;
-            Some(seen)
-        })
-        .collect()
-}
-
-/// Whether a file is in JavaScript or TypeScript.
-pub(crate) fn is_script_file(file: &str) -> bool {
-    is_script(Language::from_path(Path::new(file)))
+    out.into_values().filter_map(|(_, seen)| seen).collect()
 }
 
 fn is_script(l: Option<Language>) -> bool {
@@ -959,9 +913,7 @@ fn unnamed_invocations(
                 outcome: Outcome::Passed,
                 times: 1,
                 of: None,
-                todo: false,
                 as_suite: false,
-                unsure: false,
             };
             let first = obs
                 .hints
@@ -1214,24 +1166,38 @@ fn best(
     // A class that is known to have the test is nearer than any file: the
     // one beside it may have a test of its own with the name.
     let related: Vec<(Relation, usize)> = elsewhere
-        .into_iter()
-        .map(|i| (tree.relation(r, &tests[i]), i))
+        .iter()
+        .map(|&i| (tree.relation(r, &tests[i]), i))
         .filter(|(how, _)| *how != Relation::None)
         .collect();
     let Some(nearest) = related.iter().map(|(how, _)| *how).min() else {
         return Fit::default();
     };
-    let tests: BTreeSet<usize> = related
+    let heir = matches!(nearest, Relation::Heir(_));
+    let nearest: BTreeSet<usize> = related
         .iter()
         .filter(|(how, _)| *how == nearest)
         .map(|(_, i)| *i)
         .collect();
+    // Two classes of one name in different files have it, and the result does
+    // not say which: what `TestStore(test_base.TestStore)` is, a name alone
+    // does not tell.
+    let namesake = |i: usize| {
+        let t = &tests[i];
+        file_fit(r.file, &t.file, rooted, tree) == 0
+            && elsewhere.iter().any(|&o| {
+                let o = &tests[o];
+                o.file != t.file && o.scope.last() == t.scope.last()
+            })
+    };
+    let weak =
+        (heir && nearest.len() == 1 && nearest.iter().any(|&i| namesake(i))).then_some(OTHER_CLASS);
     // A class that no file declares is made when the tests run, as
     // `parameterized_class` does: it has the test of the only one that fits.
     Fit {
-        tests,
-        weak: None,
-        heir: matches!(nearest, Relation::Heir(_)),
+        tests: nearest,
+        weak,
+        heir,
     }
 }
 
