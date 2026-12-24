@@ -14,6 +14,7 @@ mod skips;
 mod subtests;
 mod titles;
 
+pub(crate) use go_build::is_for_one_platform;
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
 use crate::analyzer::subtests::Focus;

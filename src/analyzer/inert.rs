@@ -9,7 +9,8 @@
 //!
 //! - after an unconditional `return` (Ruby `next`), or an unconditional
 //!   call that ends the test as skipped or passed, in the same block;
-//! - under a condition written as the literal `false`, or in a loop over an
+//! - under a condition that never holds as written (`false`, `1 != 1`,
+//!   `a != a`, a constant of the file that is `false`), or in a loop over an
 //!   empty literal;
 //! - in a `try` whose handler catches assertion failures and drops them:
 //!   it does not rethrow, fail, assert or skip, does nothing with the error
@@ -27,14 +28,14 @@
 //!
 //! Anything undecided keeps its credit: a handler that stores the error,
 //! passes it on or returns a value to a caller, a closure passed somewhere, a
-//! condition that is not a literal, a statement the build may leave out.
+//! condition that can hold, a statement the build may leave out.
 
 use super::decl::{encloses, outermost};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
-use crate::walk::preorder_with;
-use std::collections::{HashMap, HashSet};
+use crate::walk::{Visit, preorder, preorder_with};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
 pub(super) type Span = (usize, usize);
@@ -153,13 +154,235 @@ pub(super) fn callee<'t>(n: Node<'t>) -> Option<Node<'t>> {
     }
 }
 
-/// `Some(true)` or `Some(false)` for a condition that is that literal.
-fn literal_condition(n: Node<'_>, source: &str) -> Option<bool> {
-    match short(n, source).trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace()) {
-        "false" | "False" => Some(false),
-        "true" | "True" => Some(true),
-        _ => None,
+/// What a condition always says, whatever the code under test does: `false`,
+/// `1 != 1`, `a != a`, `strict && got != want` with `const strict = false`.
+/// `None` for one that can say either.
+fn literal_condition(
+    n: Node<'_>,
+    source: &str,
+    family: Family,
+    constants: &BTreeMap<String, bool>,
+) -> Option<bool> {
+    let text = short(n, source);
+    if text.is_empty() {
+        return None;
     }
+    let mut said = String::new();
+    if !constants.is_empty() && words(text).any(|w| constants.contains_key(w)) {
+        // The names are put in as what they hold; a member of the same name
+        // (`cfg.strict`) is something else, and so is one in a string.
+        if text.contains(['"', '\'', '`']) {
+            return None;
+        }
+        let mut rest = text;
+        while let Some(w) = words(rest).next() {
+            let at = rest.find(w).unwrap_or(0);
+            let member = rest[..at].ends_with(['.', ':']);
+            said.push_str(&rest[..at]);
+            match constants.get(w).filter(|_| !member) {
+                Some(true) => said.push_str("true"),
+                Some(false) => said.push_str("false"),
+                None => said.push_str(w),
+            }
+            rest = &rest[at + w.len()..];
+        }
+        said.push_str(rest);
+    }
+    let text = if said.is_empty() { text } else { &said };
+    let holds = crate::dataflow::assertion::truth(family, text)?;
+    match compared_with_itself(text) {
+        Some(name) if !is_no_float(name, n, source) => None,
+        _ => Some(holds),
+    }
+}
+
+/// What `text` compares with itself. `if got != got { t.Fatal("NaN") }`: of a
+/// float it can be true, and what `<-c != <-c` reads need not be the same
+/// twice. What a literal is, is known.
+fn compared_with_itself(text: &str) -> Option<&str> {
+    text.match_indices("!=").find_map(|(at, op)| {
+        let ends = |c: char| matches!(c, '&' | '|' | ';' | '{' | '}');
+        let trim = |t: &'_ str| -> usize { t.len() - t.trim_start_matches(['(', ' ', '!']).len() };
+        let left = text[..at].rsplit(ends).next().unwrap_or("");
+        let left = left[trim(left)..].trim_end();
+        let right = text[at + op.len()..].trim_start_matches('=').trim_start();
+        let right = right.split(ends).next().unwrap_or("");
+        let right = right.trim_end_matches([')', ' ']);
+        let same = left == right || left.trim_end_matches(')') == right;
+        let first = right.chars().next()?;
+        let literal = first.is_ascii_digit()
+            || matches!(first, '"' | '\'' | '`' | '-')
+            || matches!(right, "true" | "false" | "nil" | "null" | "undefined");
+        (same && !literal).then_some(right)
+    })
+}
+
+/// Whether the variable `name` is shown to hold something other than a
+/// float, by its declaration in the function around `n`. Asked of the few
+/// conditions that compare one with itself.
+fn is_no_float(name: &str, n: Node<'_>, source: &str) -> bool {
+    const LONGEST: usize = 20_000;
+    const OTHERS: &[&str] = &[
+        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+        "byte", "rune", "string", "bool", "error", "long", "short", "char", "boolean", "String",
+        "Int", "Long", "Boolean", "Short", "Byte", "Char", "i8", "i16", "i32", "i64", "i128",
+        "isize", "u8", "u16", "u32", "u64", "u128", "usize", "str",
+    ];
+    if matches!(name, "err" | "error") {
+        return true;
+    }
+    let mut func = n;
+    while !is_function(func.kind()) {
+        match func.parent() {
+            Some(p) => func = p,
+            None => return false,
+        }
+    }
+    if func.end_byte() - func.start_byte() > LONGEST {
+        return false;
+    }
+    let (mut others, mut all) = (0, 0);
+    preorder(func, |d, _| {
+        let is_it = |d: Node<'_>| node_text(d, source).trim() == name;
+        let binds = ["name", "left", "pattern"]
+            .iter()
+            .filter_map(|f| d.child_by_field_name(f))
+            .any(is_it);
+        let other = d.kind().starts_with("binary")
+            || d.kind().starts_with("comparison")
+            || is_function(d.kind());
+        if binds && !other {
+            all += 1;
+            // Java and C# have the type on the declaration around it.
+            let of = d
+                .child_by_field_name("type")
+                .or_else(|| d.parent().and_then(|p| p.child_by_field_name("type")))
+                .map(|t| short(t, source).trim_start_matches([':', ' ']));
+            others += usize::from(of.is_some_and(|t| OTHERS.contains(&t)));
+        }
+        Visit::Descend
+    });
+    all > 0 && all == others
+}
+
+/// The file's constants that hold `true` or `false`, by name: those whose
+/// name nothing else in the file is given, or written where another is meant.
+pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
+    // Most files have none.
+    if !["const", "final"].iter().any(|w| source.contains(w)) {
+        return BTreeMap::new();
+    }
+    let mut found: BTreeMap<&str, Option<bool>> = BTreeMap::new();
+    // The block each is declared in: outside it the name is another's.
+    let mut scopes: BTreeMap<&str, Span> = BTreeMap::new();
+    crate::walk::preorder_with(root, span(root), |n, &block| {
+        if let Some((name, value)) = super::idle::binding(n, source) {
+            scopes.insert(name, block);
+            let holds = match short(value, source) {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            };
+            let declared = || {
+                // The line may be the whole file: its end says enough.
+                let mut from = n.start_byte().saturating_sub(100);
+                while !source.is_char_boundary(from) {
+                    from += 1;
+                }
+                let line = source.get(from..n.start_byte()).unwrap_or("");
+                let line = line.rsplit(['\n', ';', '{']).next().unwrap_or("");
+                let head = source.get(n.start_byte()..value.start_byte()).unwrap_or("");
+                words(line)
+                    .chain(words(head))
+                    .any(|w| matches!(w, "const" | "final"))
+            };
+            let constant = matches!(n.kind(), "const_spec" | "const_item");
+            let holds = holds.filter(|_| constant || declared());
+            found.entry(name).and_modify(|h| *h = None).or_insert(holds);
+        }
+        let opens = is_block(n.kind()) || n.kind().ends_with("_body");
+        Some(if opens { span(n) } else { block })
+    });
+    found.retain(|_, holds| holds.is_some());
+    if found.is_empty() {
+        return BTreeMap::new();
+    }
+    // A parameter, or one of several names bound at once, may share it.
+    let mut binds = (0, 0);
+    preorder(root, |n, _| {
+        let kind = n.kind();
+        let part = |of: &str| n.child_by_field_name(of);
+        if n.child_count() == 0 {
+            let at = n.start_byte();
+            let text = node_text(n, source);
+            if let Some(h) = found.get_mut(text)
+                && ((at >= binds.0 && at < binds.1)
+                    || scopes.get(text).is_some_and(|s| at < s.0 || at >= s.1))
+            {
+                *h = None;
+            }
+        } else if let Some(l) = match kind {
+            // `for (const strict of [true, false])`, `strict => …`.
+            "for_in_statement" | "foreach_statement" => part("left"),
+            "enhanced_for_statement" => part("name"),
+            "arrow_function" | "catch_clause" => part("parameter"),
+            "lambda_expression" => part("parameters"),
+            "for_statement" => n
+                .named_child(0)
+                .filter(|c| c.kind() == "variable_declaration"),
+            _ if kind.starts_with("import") => Some(n),
+            _ => None,
+        } {
+            binds = (l.start_byte(), l.end_byte().max(binds.1));
+        } else if kind.contains("parameter") || kind.contains("pattern") {
+            binds = (n.start_byte(), n.end_byte().max(binds.1));
+        } else if (kind.starts_with("assignment")
+            || matches!(kind, "short_var_declaration" | "range_clause"))
+            && let Some(l) = n.child_by_field_name("left")
+        {
+            binds = (l.start_byte(), l.end_byte().max(binds.1));
+        }
+        Visit::Descend
+    });
+    found
+        .into_iter()
+        .filter_map(|(name, holds)| Some((name.to_string(), holds?)))
+        .collect()
+}
+
+/// Whether a counting loop never starts: `for i := 0; i < 0; i++`.
+fn never_starts(n: Node<'_>, source: &str) -> bool {
+    let part = |of: Node<'_>, name: &str| of.child_by_field_name(name).map(|p| short(p, source));
+    let head = named(n)
+        .into_iter()
+        .find(|c| c.kind() == "for_clause")
+        .unwrap_or(n);
+    let Some(start) = part(head, "initializer").or_else(|| part(head, "init")) else {
+        return false;
+    };
+    let Some(condition) = part(head, "condition") else {
+        return false;
+    };
+    let number = |t: &str| t.trim().trim_end_matches(';').trim().parse::<i64>().ok();
+    let Some((name, from)) = start.split_once('=') else {
+        return false;
+    };
+    let (Some(name), Some(from)) = (words(name).last(), number(from)) else {
+        return false;
+    };
+    let condition = condition.trim_end_matches(';');
+    ["<=", ">=", "<", ">"]
+        .iter()
+        .find_map(|op| condition.split_once(op).map(|(l, r)| (l.trim(), *op, r)))
+        .is_some_and(|(l, op, to)| {
+            l == name
+                && number(to).is_some_and(|to| match op {
+                    "<=" => from > to,
+                    ">=" => from < to,
+                    "<" => from >= to,
+                    _ => from <= to,
+                })
+        })
 }
 
 const IFS: &[&str] = &[
@@ -599,6 +822,11 @@ struct Reader<'s, 'h> {
 }
 
 impl<'s> Reader<'s, '_> {
+    /// What a condition in the body always says.
+    fn holds(&self, condition: Node<'_>) -> Option<bool> {
+        literal_condition(condition, self.source, self.family, &self.helpers.constants)
+    }
+
     /// A statement after which nothing in its block runs, and which does
     /// not itself fail the test.
     fn ends_block(&self, stmt: Node<'_>) -> bool {
@@ -615,7 +843,7 @@ impl<'s> Reader<'s, '_> {
                 k if IFS.contains(&k) => {
                     let holds = n
                         .child_by_field_name("condition")
-                        .and_then(|c| literal_condition(c, self.source));
+                        .and_then(|c| self.holds(c));
                     match (holds, branches(n).0) {
                         (Some(true), Some(then)) => n = then,
                         _ => return false,
@@ -1173,6 +1401,10 @@ struct Found<'t> {
     /// Go: the branch of an `if` about an error, inside the check that there
     /// is one, and that check.
     go_errors: Vec<(Span, OnFailure<'t>)>,
+    /// Go: the functions that recover from a panic and say nothing of it.
+    recovers: Vec<usize>,
+    /// Go: the calls of `panic`, by the function they are in.
+    panics: Vec<(usize, Span)>,
 }
 
 impl OnFailure<'_> {
@@ -1646,7 +1878,7 @@ impl<'s> Inert<'s> {
                     || kind == "loop_expression"
                     || (looped
                         && n.child_by_field_name("condition")
-                            .is_some_and(|c| literal_condition(c, source) == Some(true))),
+                            .is_some_and(|c| r.holds(c) == Some(true))),
                 bare: kind == "expression_statement",
                 inline: at.inline.within(n, source, family),
             })
@@ -1724,9 +1956,18 @@ impl<'s> Inert<'s> {
             declared,
             leaves,
             discards,
+            recovers,
+            panics,
             ..
         } = f;
+        let recovers: HashSet<usize> = recovers.into_iter().collect();
         inert.extend(dropped);
+        inert.extend(
+            panics
+                .iter()
+                .filter(|(func, _)| recovers.contains(func))
+                .map(|(_, s)| *s),
+        );
         let threaded = |p: usize, whole: Span| {
             idle.never_runs(p)
                 || idle.only_threaded(p)
@@ -1906,10 +2147,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
         }
     }
     if IFS.contains(&kind) && n.is_named() {
-        match n
-            .child_by_field_name("condition")
-            .and_then(|c| literal_condition(c, source))
-        {
+        match n.child_by_field_name("condition").and_then(|c| r.holds(c)) {
             Some(false) => f.inert.extend(branches(n).0.map(span)),
             Some(true) => f.inert.extend(branches(n).1.into_iter().map(span)),
             None => {}
@@ -1918,7 +2156,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     // C#: what `#if false` holds is not compiled.
     if kind == "preproc_if"
         && let Some(c) = n.child_by_field_name("condition")
-        && literal_condition(c, source) == Some(false)
+        && literal_condition(c, source, r.family, &BTreeMap::new()) == Some(false)
     {
         let other = n.child_by_field_name("alternative").map(|a| a.id());
         let dead = named(n);
@@ -1938,9 +2176,48 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if let (Some(c), Some(b)) = (
                 n.child_by_field_name("condition"),
                 n.child_by_field_name("body"),
-            ) && literal_condition(c, source) == Some(false)
+            ) && r.holds(c) == Some(false)
             {
                 f.inert.push(span(b));
+            }
+        }
+        "for_statement" => {
+            // Go's `for false { … }` names its condition by nothing.
+            let bare = (r.family == Family::Go)
+                .then(|| named(n).first().copied())
+                .flatten()
+                .filter(|c| !matches!(c.kind(), "for_clause" | "range_clause" | "block"));
+            let never = bare.is_some_and(|c| r.holds(c) == Some(false)) || never_starts(n, source);
+            if never && let Some(b) = n.child_by_field_name("body") {
+                f.inert.push(span(b));
+            }
+        }
+        // Go's `switch { case false: … }`.
+        "expression_switch_statement" if n.child_by_field_name("value").is_none() => {
+            for case in named(n) {
+                let Some(asked) = case.child_by_field_name("value") else {
+                    continue;
+                };
+                let conditions = match asked.kind() {
+                    "expression_list" => named(asked),
+                    _ => vec![asked],
+                };
+                if conditions.iter().all(|c| r.holds(*c) == Some(false)) {
+                    let runs = named(case).into_iter().filter(|k| k.id() != asked.id());
+                    f.inert.extend(runs.map(span));
+                }
+            }
+        }
+        // Go's `defer func() { recover() }()`: a panic goes no further.
+        "defer_statement" => {
+            let text = node_text(n, source);
+            let hands_on = [
+                "panic(", "Error", "Fatal", "Fail", "assert.", "require.", "os.Exit",
+            ]
+            .iter()
+            .any(|w| text.contains(w));
+            if text.contains("recover()") && !hands_on {
+                f.recovers.push(at.func);
             }
         }
         "try_statement"
@@ -1993,6 +2270,9 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             }
         }
         "call_expression" => {
+            if r.family == Family::Go && callee(n).is_some_and(|c| short(c, source) == "panic") {
+                f.panics.push((at.func, span(n)));
+            }
             // Without a `;` it is the block's value, which someone may use.
             if at.statement && r.family == Family::Rust && is_catch_unwind(n, source) && at.bare {
                 f.inert.push(span(n));

@@ -176,6 +176,10 @@ pub struct FileHelpers {
     /// and only loops over. Per file, like `foreign`.
     #[serde(default)]
     pub empty_tables: BTreeSet<String>,
+    /// The constants of this file that hold `true` or `false`. Per file, like
+    /// `foreign`.
+    #[serde(default)]
+    pub constants: BTreeMap<String, bool>,
     /// Go: what any file of the package assigns to, which may fill a table
     /// that another one declares.
     pub go_assigned: BTreeSet<String>,
@@ -232,6 +236,14 @@ pub struct FileHelpers {
     /// call to one from a call to a library's of the same name.
     #[serde(default)]
     pub owners: super::owners::Owners,
+    /// Go: what a function that is given a test makes, by its name: the
+    /// type, after [`CHECKED`](crate::analyzer::decl::CHECKED) when it is a
+    /// mock that checks itself as the test ends.
+    #[serde(default)]
+    pub go_makes: BTreeMap<String, String>,
+    /// Hooks and helpers that skip the test they run for.
+    #[serde(default)]
+    pub parked: crate::analyzer::parked::Parked,
 }
 
 /// In [`FileHelpers::fails_by`]: the function's own code can fail the test.
@@ -343,6 +355,7 @@ fn loads_module(value: &str) -> bool {
 /// file imports, for [`FileHelpers::reaches`].
 pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) {
     h.empty_tables = crate::analyzer::idle::empty_tables(root, source);
+    h.constants = crate::analyzer::inert::constants(root, source);
     let text = |n: Node<'_>| node_text(n, source).trim();
     // `module.exports = { … }`: its object.
     let mut exported = None;
@@ -627,6 +640,12 @@ impl FileHelpers {
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
         self.owners.extend(&other.owners);
+        self.parked.extend(&other.parked);
+        for (name, ty) in &other.go_makes {
+            self.go_makes
+                .entry(name.clone())
+                .or_insert_with(|| ty.clone());
+        }
         for (name, ways) in &other.fails_by {
             self.fails_by
                 .entry(name.clone())
@@ -843,6 +862,8 @@ impl FileHelpers {
             && self.checkers.is_empty()
             && self.fails_by.is_empty()
             && self.owners.is_empty()
+            && self.parked.is_empty()
+            && self.go_makes.is_empty()
             && self.go_methods.is_empty()
             && self.returns_receiver.is_empty()
             && self.moves_receiver.is_empty()
@@ -856,10 +877,10 @@ impl FileHelpers {
             && !self.production_indexed
     }
 
-    /// Go: the names `go test` reports the method `method` of the suite
-    /// `suite` under: `TestStore/TestGet`. One for no test at all when none
-    /// is known to run it.
-    pub fn go_suite_test_names(&self, suite: &str, method: &str) -> Vec<String> {
+    /// Go: the names of the tests that run the suite `suite`, `most` of them:
+    /// `go test` reports its methods below these (`TestStore/TestGet`). One
+    /// that is no test when none is known to run it.
+    pub fn go_suite_runners(&self, suite: &str, most: usize) -> Vec<String> {
         let mut tests: BTreeSet<&String> = BTreeSet::new();
         let (mut types, mut seen) = (vec![suite.to_string()], BTreeSet::new());
         while let Some(t) = types.pop() {
@@ -872,9 +893,9 @@ impl FileHelpers {
             tests.extend(self.go_suite_entries.get("*").into_iter().flatten());
         }
         if tests.is_empty() {
-            return vec![format!("({suite})/{method}")];
+            return vec![format!("({suite})")];
         }
-        tests.iter().map(|t| format!("{t}/{method}")).collect()
+        tests.into_iter().take(most).cloned().collect()
     }
 
     /// Go: the methods the package's test files declare on testify suite
@@ -1144,7 +1165,8 @@ pub fn is_python_stdlib(top: &str) -> bool {
 /// test receiver (`t.Errorf`, `b.Fatal`, `s.T().FailNow`), testify, Gomega,
 /// or `panic`. `err.Error()` is a string conversion, not a failure, so the
 /// receiver of the failure methods must look like a `*testing.T`.
-fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>) -> bool {
+/// `tests` are the names of values that embed a `*testing.T`.
+fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>, tests: &[String]) -> bool {
     if callee.contains("assert.") || callee.contains("require.") || callee == "panic" {
         return true;
     }
@@ -1153,6 +1175,7 @@ fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>) -> bool 
             method.trim(),
             "Error" | "Errorf" | "Fatal" | "Fatalf" | "Fail" | "FailNow"
         ) && (receiver.ends_with("T()")
+            || tests.iter().any(|t| t == receiver)
             || matches!(
                 receiver
                     .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -1168,6 +1191,54 @@ fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>) -> bool 
 /// `tt.wantErr(t, err)`: see [`FileHelpers::go_checks`].
 pub(crate) fn is_go_check_value(callee: &str, checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.contains(callee.rsplit('.').next().unwrap_or(callee).trim())
+}
+
+/// The type a Go function makes for the test it is given: `Store` of
+/// `func NewStore(t *testing.T) *Store`.
+fn go_makes(func: Node<'_>, source: &str) -> Option<String> {
+    if crate::analyzer::decl::go_testing_names(func.child_by_field_name("parameters")?, source)
+        .is_empty()
+    {
+        // Mockery's takes an interface that has `Cleanup`.
+        let given = node_text(func.child_by_field_name("parameters")?, source);
+        if !given.contains("TestingT") && !given.contains("Cleanup(") {
+            return None;
+        }
+    }
+    let ty = node_text(func.child_by_field_name("result")?, source).trim();
+    let ty = ty.trim_start_matches('*');
+    let ty = ty.split('[').next().unwrap_or(ty);
+    let ty = ty.rsplit('.').next().unwrap_or(ty);
+    (!ty.is_empty() && ty.len() <= 200 && ty.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then(|| ty.to_string())
+}
+
+/// The receiver and the parameters of a Go function whose type embeds a
+/// `*testing.T`.
+fn go_carried(func: Node<'_>, source: &str, carriers: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    if carriers.is_empty() {
+        return out;
+    }
+    for list in ["receiver", "parameters"] {
+        let Some(list) = func.child_by_field_name(list) else {
+            continue;
+        };
+        let mut w = list.walk();
+        for p in list.named_children(&mut w) {
+            let carries = p.child_by_field_name("type").is_some_and(|t| {
+                carriers.contains(node_text(t, source).trim().trim_start_matches('*'))
+            });
+            if carries {
+                let mut w = p.walk();
+                out.extend(
+                    p.children_by_field_name("name", &mut w)
+                        .map(|n| node_text(n, source).trim().to_string()),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// The variables of the package that a file may fill: what it assigns to,
@@ -1275,7 +1346,10 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     crate::analyzer::decl::note_go_suites_run(&mut h, root, source);
-    let none = FileHelpers::default();
+    let none = FileHelpers {
+        constants: crate::analyzer::inert::constants(root, source),
+        ..FileHelpers::default()
+    };
     let mut w = root.walk();
     let bodies = root
         .named_children(&mut w)
@@ -1286,6 +1360,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Go, &none);
     h.go_assigned = go_filled(root, source);
     h.go_checks = go_check_values(root, source);
+    let carriers = crate::analyzer::decl::go_carriers(&h);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if matches!(n.kind(), "function_declaration" | "method_declaration")
@@ -1311,6 +1386,25 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body") {
+                    let tests = go_carried(n, source, &carriers);
+                    // A constructor's mocks are checked for what the test
+                    // expects of them, which may be nothing.
+                    let makes = go_makes(n, source);
+                    if let Some(ty) = &makes {
+                        let checked = node_text(body, source).contains("AssertExpectations(");
+                        let mark = if checked {
+                            crate::analyzer::decl::CHECKED
+                        } else {
+                            ""
+                        };
+                        h.go_makes.insert(name.clone(), format!("{mark}{ty}"));
+                    }
+                    let checks_mock = |callee: &str| {
+                        makes.is_none()
+                            && callee.rsplit_once('.').is_some_and(|(_, m)| {
+                                crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m)
+                            })
+                    };
                     if asserts_beyond_tautology(
                         body,
                         source,
@@ -1318,7 +1412,9 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         &|c| {
                             c.kind() == "call_expression"
                                 && c.child_by_field_name("function").is_some_and(|f| {
-                                    go_call_fails(node_text(f, source).trim(), source, &h.go_checks)
+                                    let callee = node_text(f, source).trim();
+                                    checks_mock(callee)
+                                        || go_call_fails(callee, source, &h.go_checks, &tests)
                                 })
                                 && reach.counts(c)
                         },
@@ -1362,6 +1458,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     note_receivers(&mut h, root, source);
+    h.parked = crate::analyzer::parked::read(crate::language::Language::Go, root, source);
     h
 }
 
@@ -1667,7 +1764,10 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             .collect(),
         ..FileHelpers::default()
     };
-    let none = FileHelpers::default();
+    let none = FileHelpers {
+        constants: crate::analyzer::inert::constants(root, source),
+        ..FileHelpers::default()
+    };
     let (mut own, mut bodies) = (BTreeSet::new(), Vec::new());
     crate::walk::preorder(root, |n, _| {
         if n.kind() == "function_item" {
@@ -1696,7 +1796,10 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     } else {
                         plain.insert(name.clone());
                     }
-                    let is_test = attrs.iter().any(|a| a.contains("test"));
+                    // `#[cfg(test)]` is on a helper as well.
+                    let is_test = attrs
+                        .iter()
+                        .any(|a| a.contains("test") && !a.starts_with("#[cfg("));
                     if !is_test {
                         match n.child_by_field_name("return_type") {
                             None => {
@@ -1908,6 +2011,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let none = FileHelpers {
         checkers: h.checkers.clone(),
         lost: h.lost.clone(),
+        constants: crate::analyzer::inert::constants(root, source),
         ..FileHelpers::default()
     };
     // Non-`void` methods and what each `return` gives back, to find the
@@ -2282,7 +2386,7 @@ pub fn python_is_test_function<'t>(
         let is_fixture = p
             .children(&mut w)
             .filter(|c| c.kind() == "decorator")
-            .any(|d| node_text(d, source).contains("fixture"));
+            .any(|d| makes_fixture(node_text(d, source)));
         if is_fixture {
             return false;
         }
@@ -2740,7 +2844,7 @@ fn python_given_function<'t>(
     decorated
         .named_children(&mut w)
         .filter(|d| d.kind() == "decorator")
-        .any(|d| node_text(d, source).contains("fixture"))
+        .any(|d| makes_fixture(node_text(d, source)))
         .then_some(())?;
     let mut w = body.walk();
     let statements: Vec<Node<'_>> = body.named_children(&mut w).collect();
@@ -2843,6 +2947,13 @@ pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> 
         }
     }
     out
+}
+
+/// Whether a decorator makes a fixture of its function: `@pytest.fixture`,
+/// `@my_fixture(…)`. `@pytest.mark.usefixtures("db")` is a test's.
+pub(super) fn makes_fixture(decorator: &str) -> bool {
+    let name = decorator.split('(').next().unwrap_or(decorator);
+    name.contains("fixture") && !name.contains("usefixtures")
 }
 
 /// What the lines `from a.b import c as d` of a Python file import: the last
@@ -3108,6 +3219,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // once, and what it calls added to the outer one's.
     let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b)| b.id()).collect();
     let settings = FileHelpers {
+        constants: crate::analyzer::inert::constants(root, source),
         skip_returns: h.skip_returns,
         counts_assertions: h.counts_assertions,
         lost: h.lost.clone(),
@@ -3298,8 +3410,8 @@ pub fn file_helpers(
     source: &str,
 ) -> FileHelpers {
     use crate::language::Language;
-    match language {
-        Language::Go => go_file_helpers(root, source),
+    let mut h = match language {
+        Language::Go => return go_file_helpers(root, source),
         Language::Rust => rust_file_helpers(root, source),
         Language::Java => java_file_helpers(root, source),
         Language::Kotlin => crate::analyzer::kotlin::file_helpers(root, source),
@@ -3309,7 +3421,9 @@ pub fn file_helpers(
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_file_helpers(root, source)
         }
-    }
+    };
+    h.parked = crate::analyzer::parked::read(language, root, source);
+    h
 }
 
 /// True for a Python decorator (or marker expression) that always skips a

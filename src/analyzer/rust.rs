@@ -130,8 +130,9 @@ fn walk<'t>(
             if !tests.is_empty() {
                 for t in tests {
                     // A quickcheck property's `bool` result is its oracle.
-                    let assertions =
-                        super::decl::rust_token_assertions(t.body, source) + usize::from(t.returns);
+                    let (checks, always) = super::decl::rust_token_assertions(t.body, source);
+                    let assertions = checks + usize::from(t.returns);
+                    always_holds(&always, source, file, &t.name, out);
                     if t.ignored {
                         out.findings.push(make_finding(
                             FindingKind::SkippedTest,
@@ -648,11 +649,14 @@ fn assertions_at(
         if !is_assert && !library_assert && !only_quotes(last) && !h.macros_dropping.contains(last)
         {
             let mut w = node.walk();
-            count += node
+            for given in node
                 .named_children(&mut w)
                 .filter(|c| c.kind() == "token_tree")
-                .map(|given| super::decl::rust_token_assertions(given, source))
-                .sum::<usize>();
+            {
+                let (checks, always) = super::decl::rust_token_assertions(given, source);
+                count += checks;
+                always_holds(&always, source, file, fn_name, out);
+            }
         }
         let assert2 = matches!(last, "check" | "let_assert")
             && h.rust_libs.contains("assert2")
@@ -661,20 +665,13 @@ fn assertions_at(
         if ensures {
             count += 1;
         }
-        if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
+        let property = last.starts_with("prop_assert");
+        if !is_assert && !property && (h.asserting_macros.contains(macro_name) || library_assert) {
             count += 1;
         }
-        if is_assert {
+        if is_assert || property {
             if is_tautological_rust_assert(node, source) {
-                out.findings.push(make_finding(
-                    FindingKind::TautologicalAssertion,
-                    Severity::High,
-                    file,
-                    node,
-                    fn_name,
-                    format!("Tautological assertion in test `{fn_name}` always passes"),
-                    source,
-                ));
+                always_holds(&[node], source, file, fn_name, out);
             } else {
                 count += 1;
             }
@@ -689,6 +686,21 @@ fn assertions_at(
         count += 1;
     }
     count
+}
+
+/// Reports the assertions `always` of a test, which hold whatever it does.
+fn always_holds(always: &[Node<'_>], source: &str, file: &str, test: &str, out: &mut FileAnalysis) {
+    for node in always {
+        out.findings.push(make_finding(
+            FindingKind::TautologicalAssertion,
+            Severity::High,
+            file,
+            *node,
+            test,
+            format!("Tautological assertion in test `{test}` always passes"),
+            source,
+        ));
+    }
 }
 
 fn is_tautological_rust_assert(node: Node<'_>, source: &str) -> bool {

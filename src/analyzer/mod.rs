@@ -14,6 +14,7 @@ pub(crate) mod inert;
 pub mod java;
 pub mod js_ts;
 pub mod kotlin;
+pub(crate) mod parked;
 pub mod python;
 pub mod ruby;
 pub mod rust;
@@ -1471,11 +1472,15 @@ pub fn effective_jobs(jobs: usize) -> usize {
 }
 
 /// How many analysis workers fit an address-space limit (`ulimit -v`):
-/// their stacks may take at most a quarter of it, leaving the rest to the
-/// parsers. Unlimited when no limit is set.
+/// their stacks, and what the allocator reserves for each thread, may take at
+/// most half of it, leaving the rest to the program and the parsers. A
+/// thread that starts with nothing left aborts the process. Unlimited when no
+/// limit is set.
 fn workers_within_address_space() -> usize {
     #[cfg(unix)]
     {
+        /// What glibc maps for a thread's own arena, before it trims it.
+        const ARENA: u128 = 128 << 20;
         let mut lim = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1483,8 +1488,8 @@ fn workers_within_address_space() -> usize {
         // SAFETY: getrlimit only writes the struct it is given.
         let ok = unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut lim) } == 0;
         if ok && lim.rlim_cur != libc::RLIM_INFINITY {
-            let budget = (lim.rlim_cur as u128) / 4;
-            return ((budget / ANALYSIS_STACK as u128) as usize).max(1);
+            let budget = (lim.rlim_cur as u128) / 2;
+            return ((budget / (ANALYSIS_STACK as u128 + ARENA)) as usize).max(1);
         }
     }
     usize::MAX
@@ -1981,6 +1986,10 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The hooks and base classes that skip the tests of other files.
+    parked: parked::Repository,
+    /// Go constructors of mocks that check themselves.
+    go_checked: std::collections::BTreeMap<String, String>,
     symbols: crate::index::SymbolIndex,
     index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
@@ -2025,6 +2034,8 @@ impl PackageIndex {
         let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         // Python classes, repository-wide, to find overridden base methods.
         let mut py_classes = Vec::new();
+        let mut parked = parked::Repository::default();
+        let mut go_checked: BTreeMap<String, String> = BTreeMap::new();
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
         // Parsing and extraction run on the workers; the merge below runs in
@@ -2183,6 +2194,18 @@ impl PackageIndex {
                 }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
+                // Go's are its package's.
+                if f.language != Language::Go {
+                    parked.add(f.language, &f.rel_path, std::mem::take(&mut h.parked));
+                } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
+                    h.parked.undecided();
+                }
+                go_checked.extend(
+                    h.go_makes
+                        .iter()
+                        .filter(|(_, ty)| ty.starts_with(decl::CHECKED))
+                        .map(|(name, ty)| (name.clone(), ty.clone())),
+                );
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
                 }
@@ -2217,6 +2240,7 @@ impl PackageIndex {
         let py_overridden = helpers::python_overridden(&py_classes);
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
+        parked.settle();
         Self {
             scopes,
             typed_void,
@@ -2227,6 +2251,8 @@ impl PackageIndex {
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
+            parked,
+            go_checked,
             symbols,
             index_timing,
             packs: Default::default(),
@@ -2334,6 +2360,20 @@ impl PackageIndex {
                     })
                     .map(|(_, _, local)| local.to_string()),
             );
+        }
+        if file.language != Language::Go {
+            out.parked = self
+                .parked
+                .seen_by(file.language, &file.rel_path, &file.source);
+        } else if !self.go_checked.is_empty() {
+            let idents = identifier_tokens(&file.source);
+            for (name, ty) in &self.go_checked {
+                if idents.contains(name.as_str()) {
+                    out.go_makes
+                        .entry(name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
+            }
         }
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
@@ -2591,6 +2631,10 @@ fn analyze_source_with_helpers(
         }
     };
     collected::mark(language, root, source, rel_path, collection, &mut analysis);
+    if is_test_file || !analysis.tests.is_empty() {
+        let package = package.map(|p| &p.parked);
+        parked::mark(language, root, source, rel_path, package, &mut analysis);
+    }
 
     let comments = CommentSpans::new(root, source);
     if !is_test_file {
@@ -2598,7 +2642,7 @@ fn analyze_source_with_helpers(
     }
     detect_weak_oracles(source, rel_path, &mut analysis);
 
-    apply_inline_suppressions(source, &comments, &mut analysis);
+    apply_inline_suppressions(root, source, &comments, &mut analysis);
 
     Ok(analysis)
 }
@@ -2647,56 +2691,318 @@ impl CommentSpans {
     }
 }
 
-/// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
-/// in a comment on the finding line or the line immediately preceding it.
-fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &mut FileAnalysis) {
-    let lines: Vec<&str> = source.lines().collect();
-    // What follows `codeproof:ignore` on each line, read once per line
-    // however many findings it has (all of them, in a file written on one
-    // line).
-    let mut markers: Vec<Option<Option<String>>> = vec![None; lines.len()];
-    let mut suppressed = |idx: Option<usize>, kind: FindingKind| -> bool {
-        let Some(i) = idx.filter(|&i| i < lines.len()) else {
-            return false;
-        };
-        markers[i]
-            .get_or_insert_with(|| suppression_marker(lines[i], |c| comments.holds(i, c)))
-            .as_deref()
-            .is_some_and(|rest| marker_suppresses(rest, kind))
-    };
-    let mut kept = Vec::with_capacity(analysis.findings.len());
+/// The lines from the first attribute or decorator of a declaration to its
+/// name, from 0, and the name.
+struct Head {
+    rows: (usize, usize),
+    name: String,
+}
 
-    for finding in analysis.findings.drain(..) {
-        let line_idx = finding.line.saturating_sub(1);
-        if suppressed(Some(line_idx), finding.kind)
-            || suppressed(line_idx.checked_sub(1), finding.kind)
+/// The declarations of a file that begin on a line above their name.
+fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    // Rust has the attributes of an item before it.
+    let mut attributes: Option<usize> = None;
+    crate::walk::preorder(root, |n, _| {
+        let row = n.start_position().row;
+        match n.kind() {
+            "attribute_item" => {
+                attributes.get_or_insert(row);
+                return crate::walk::Visit::Skip;
+            }
+            kind if kind.contains("comment") => return crate::walk::Visit::Skip,
+            _ if !n.is_named() => return crate::walk::Visit::Descend,
+            _ => {}
+        }
+        let from = attributes.take().unwrap_or(row);
+        let of = n.child_by_field_name("definition").unwrap_or(n);
+        let kind = of.kind();
+        let declares = kind.ends_with("_declaration")
+            || kind.ends_with("_definition")
+            || kind == "function_item";
+        if declares
+            && let Some(name) = of.child_by_field_name("name")
+            && name.start_position().row > from
+            && out.last().is_none_or(|h| h.rows.1 < from)
         {
-            analysis.suppressed_findings += 1;
-        } else {
-            kept.push(finding);
+            out.push(Head {
+                rows: (from, name.start_position().row),
+                name: node_text(name, source).trim().to_string(),
+            });
+        }
+        crate::walk::Visit::Descend
+    });
+    out
+}
+
+/// The suppression markers of a file, and what each covers.
+struct Markers<'s> {
+    lines: Vec<&'s str>,
+    /// Read once per line however many findings it has (all of them, in a
+    /// file written on one line).
+    read: Vec<Option<Option<Marker>>>,
+    heads: Vec<Head>,
+    /// The lines of each head that have a marker.
+    of_head: Vec<Option<Vec<usize>>>,
+}
+
+impl<'s> Markers<'s> {
+    fn new(root: Node<'_>, source: &'s str) -> Self {
+        let lines: Vec<&str> = source.lines().collect();
+        let heads = heads(root, source);
+        Self {
+            read: vec![None; lines.len()],
+            of_head: vec![None; heads.len()],
+            lines,
+            heads,
         }
     }
 
-    analysis.findings = kept;
+    fn at(&mut self, i: usize, comments: &CommentSpans) -> Option<&Marker> {
+        let line = self.lines.get(i)?;
+        self.read[i]
+            .get_or_insert_with(|| suppression_marker(line, |c| comments.holds(i, c)))
+            .as_ref()
+    }
+
+    /// The head that `finding` is on, if it is about what is declared there.
+    fn head_of(&self, finding: &Finding) -> Option<usize> {
+        let row = finding.line.saturating_sub(1);
+        let i = self.heads.partition_point(|h| h.rows.0 <= row);
+        let i = i.checked_sub(1)?;
+        let head = &self.heads[i];
+        (row <= head.rows.1 && finding.symbol.ends_with(&head.name)).then_some(i)
+    }
+
+    fn covers(&mut self, finding: &Finding, comments: &CommentSpans) -> bool {
+        let row = finding.line.saturating_sub(1);
+        let kind = finding.kind;
+        let mut on = |i: Option<usize>, above: bool| {
+            i.and_then(|i| self.at(i, comments))
+                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, kind))
+        };
+        if on(Some(row), false) || on(row.checked_sub(1), true) {
+            return true;
+        }
+        let Some(h) = self.head_of(finding) else {
+            return false;
+        };
+        let (from, to) = self.heads[h].rows;
+        if self.of_head[h].is_none() {
+            let with: Vec<usize> = (from..=to)
+                .filter(|&i| self.at(i, comments).is_some())
+                .collect();
+            self.of_head[h] = Some(with);
+        }
+        let with = self.of_head[h].clone().unwrap_or_default();
+        let mut on = |i: Option<usize>, above: bool| {
+            i.and_then(|i| self.at(i, comments))
+                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, kind))
+        };
+        on(from.checked_sub(1), true) || with.into_iter().any(|i| on(Some(i), false))
+    }
 }
 
-/// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
-/// one. `codeproof:ignored` and `codeproof:ignore-file` are other words.
-fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
+/// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
+/// in a comment on the finding's line, or in one that has the line above it
+/// to itself. Behind code a marker is about that code: it says nothing of
+/// the line below. One behind an attribute or a decorator of a test, or above
+/// the first of them, is about the test.
+fn apply_inline_suppressions(
+    root: Node<'_>,
+    source: &str,
+    comments: &CommentSpans,
+    analysis: &mut FileAnalysis,
+) {
+    if analysis.findings.is_empty() || !mentions_marker(source) {
+        return;
+    }
+    let mut markers = Markers::new(root, source);
+    let before = analysis.findings.len();
+    analysis.findings.retain(|f| !markers.covers(f, comments));
+    analysis.suppressed_findings += before - analysis.findings.len();
+}
+
+const MARK: &str = "codeproof:ignore";
+
+fn mentions_marker(source: &str) -> bool {
+    let (text, mark) = (source.as_bytes(), MARK.as_bytes());
+    text.windows(mark.len())
+        .any(|w| w[0].eq_ignore_ascii_case(&mark[0]) && w.eq_ignore_ascii_case(mark))
+}
+
+/// A suppression that is written near a finding and does not cover it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IdleMarker {
+    pub file: String,
+    pub line: usize,
+    /// The line of the finding that is still reported.
+    pub finding: usize,
+    pub reason: &'static str,
+}
+
+/// The `codeproof:ignore` comments that stand near one of `findings`, which
+/// were all reported all the same: whoever wrote one takes it to be in
+/// effect. `root` is what the files of the findings are named from.
+pub fn idle_markers(root: &std::path::Path, findings: &[Finding]) -> Vec<IdleMarker> {
+    /// How far above a finding a marker is still taken to be meant for it.
+    const NEAR: usize = 3;
+    let mut by_file: std::collections::BTreeMap<&str, Vec<&Finding>> = Default::default();
+    for f in findings {
+        by_file.entry(&f.file).or_default().push(f);
+    }
+    let mut out = Vec::new();
+    for (file, findings) in by_file {
+        let path = std::path::Path::new(file);
+        let Some(language) = Language::from_path(path) else {
+            continue;
+        };
+        let Ok(source) = std::fs::read_to_string(root.join(path)) else {
+            continue;
+        };
+        if !mentions_marker(&source) {
+            continue;
+        }
+        let Ok(tree) = parse_guarded(language, &source) else {
+            continue;
+        };
+        let comments = CommentSpans::new(tree.root_node(), &source);
+        let mut markers = Markers::new(tree.root_node(), &source);
+        let mut seen = std::collections::BTreeSet::new();
+        for f in findings {
+            let row = f.line.saturating_sub(1);
+            let from = markers
+                .head_of(f)
+                .map_or(row, |h| markers.heads[h].rows.0)
+                .saturating_sub(NEAR);
+            for i in from..=row {
+                let Some(line) = markers.lines.get(i) else {
+                    break;
+                };
+                let lower = line.to_ascii_lowercase();
+                let Some(at) = lower.find(MARK).filter(|&at| comments.holds(i, at)) else {
+                    continue;
+                };
+                let reason = match markers.at(i, &comments) {
+                    None if lower[at + MARK.len()..]
+                        .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_')) =>
+                    {
+                        continue;
+                    }
+                    None => {
+                        "the comment only mentions it: a comment has to begin with it, or to end with it after the reason"
+                    }
+                    Some(m) if marker_suppresses(&m.rest, f.kind) => match m.alone {
+                        true => "it is not on the line directly above",
+                        false => "it stands behind other code, and is about that line alone",
+                    },
+                    Some(m) if names_a_rule(&m.rest) => continue,
+                    Some(_) => "it names no rule there is",
+                };
+                if seen.insert(i) {
+                    out.push(IdleMarker {
+                        file: file.to_string(),
+                        line: i + 1,
+                        finding: f.line,
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`idle_markers`] in words.
+pub fn idle_markers_notes(markers: &[IdleMarker]) -> Vec<String> {
+    markers
+        .iter()
+        .map(|m| {
+            format!(
+                "{}:{}: this codeproof:ignore does not cover the finding on line {}: {}",
+                crate::term::sanitize(&m.file),
+                m.line,
+                m.finding,
+                m.reason
+            )
+        })
+        .collect()
+}
+
+/// Whether what follows a marker names a rule, though not the one asked for.
+fn names_a_rule(rest: &str) -> bool {
+    FindingKind::all()
+        .iter()
+        .any(|k| marker_suppresses(rest, *k))
+}
+
+/// A `codeproof:ignore` on a line.
+#[derive(Clone)]
+struct Marker {
+    /// What follows it, in lower case.
+    rest: String,
+    /// The line holds nothing but comments.
+    alone: bool,
+}
+
+/// The `codeproof:ignore` on `line`, if a comment begins with one, or ends
+/// with one after its reason (`// flaky, #12 - codeproof:ignore[skipped_test]`):
+/// a comment that only mentions the marker (`never write codeproof:ignore
+/// here`) is prose. `codeproof:ignored` and `codeproof:ignore-file` are other
+/// words.
+fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<Marker> {
     let lower = line.to_ascii_lowercase();
-    let pos = lower
-        .match_indices("codeproof:ignore")
-        .map(|(at, _)| at)
-        .find(|at| {
-            in_comment(*at)
-                && !lower[at + "codeproof:ignore".len()..]
-                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        })?;
-    Some(
-        lower[pos + "codeproof:ignore".len()..]
-            .trim_start()
-            .to_string(),
-    )
+    let pos = lower.match_indices(MARK).map(|(at, _)| at).find(|&at| {
+        let before = lower[..at].trim_end();
+        let after = &lower[at + MARK.len()..];
+        // `//`, `///`, `/*`, `/**`, `#`, or the `*` a block comment's line
+        // begins with.
+        let begins = before.is_empty()
+            || before.trim_start() == "*"
+            || ["//", "/*", "#", "/**", "//!", "/*!"]
+                .iter()
+                .any(|sign| before.ends_with(sign));
+        (begins || ends_comment(before, after))
+            && in_comment(at)
+            && !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    })?;
+    // JSX has its comments in braces: `{/* codeproof:ignore */}`.
+    let inner = line
+        .trim()
+        .strip_prefix('{')
+        .and_then(|l| l.strip_suffix('}'));
+    let jsx = inner.is_some_and(|l| l.trim().starts_with("/*") && l.trim().ends_with("*/"));
+    let alone = line
+        .char_indices()
+        .all(|(at, c)| c.is_whitespace() || (jsx && matches!(c, '{' | '}')) || in_comment(at));
+    Some(Marker {
+        rest: lower[pos + MARK.len()..].trim_start().to_string(),
+        alone,
+    })
+}
+
+/// Whether a marker closes a comment that began with something else: with
+/// its rules in brackets behind any reason, without them behind one that is
+/// set apart from it. `after` is what follows the marker.
+fn ends_comment(before: &str, after: &str) -> bool {
+    const PROSE: &[&str] = &[
+        "a", "add", "an", "by", "like", "never", "no", "not", "of", "or", "see", "syntax", "the",
+        "to", "use", "using", "via", "with", "write",
+    ];
+    let (listed, rest) = match after.strip_prefix('[').and_then(|l| l.split_once(']')) {
+        Some((_, rest)) => (true, rest),
+        None => (false, after),
+    };
+    let rest = rest.trim();
+    let ends = rest.is_empty() || matches!(rest, "*/" | "*/}" | "*/ }") || rest.starts_with("-- ");
+    let word = before
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .next()
+        .unwrap_or("");
+    let apart = before.ends_with([
+        '-', ',', ':', '.', ';', ')', '!', '?', '\u{2013}', '\u{2014}',
+    ]);
+    ends && (apart || (listed && !PROSE.contains(&word)))
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
@@ -2918,13 +3224,12 @@ pub fn clip_chars(s: &str, max: usize) -> String {
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
 pub fn extract_requirement_ids(text: &str) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for id in tags::tags_in(text).into_iter().flat_map(|(_, _, ids)| ids) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+    let mut seen = std::collections::HashSet::new();
+    tags::tags_in(text)
+        .into_iter()
+        .flat_map(|(_, _, ids)| ids)
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -2951,6 +3256,17 @@ pub(crate) fn make_finding(
     message: impl Into<String>,
     source: &str,
 ) -> Finding {
+    // Both name the test, which may be named by as long a string as its file
+    // holds, once for each of its findings.
+    const MAX_SYMBOL: usize = 500;
+    const MAX_MESSAGE: usize = 2000;
+    let clipped = |s: String, max: usize| {
+        if s.len() > max {
+            clip_chars(&s, max)
+        } else {
+            s
+        }
+    };
     let pos = node.start_position();
     Finding {
         kind,
@@ -2959,8 +3275,8 @@ pub(crate) fn make_finding(
         file: file.to_string(),
         line: pos.row + 1,
         column: pos.column + 1,
-        symbol: symbol.into(),
-        message: message.into(),
+        symbol: clipped(symbol.into(), MAX_SYMBOL),
+        message: clipped(message.into(), MAX_MESSAGE),
         snippet: first_line_snippet(node, source),
     }
 }

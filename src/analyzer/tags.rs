@@ -13,7 +13,9 @@ use super::{ScannedFile, node_text};
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// A tag in a comment that no test of its file is about.
@@ -58,6 +60,23 @@ pub(super) struct Tags<'s> {
     /// What each row of a comment stands in; one read of the file, as every
     /// tag asks for it.
     blocks: Vec<Block>,
+    /// What [`Tags::above`] last read, and of which row: all the tests and
+    /// suites of a file on one line ask about the same.
+    last: RefCell<(usize, Rc<[String]>)>,
+}
+
+/// How many requirements all the tests that begin on one row are given by
+/// the comments about that row, and how many each of them may have however
+/// many they are. Each test has a list of its own, so without a bound `n`
+/// requirements above `n` tests on one line took memory and time by the
+/// square (1.0.0-rc.6: 330 KB took 2.3 GB). What is left out is reported as
+/// a tag without a test.
+const SHARED_ON_ROW: usize = 20_000;
+const AT_LEAST: usize = 200;
+
+/// How many requirements each of `tests` tests on one row is given.
+fn share(tests: usize) -> usize {
+    (SHARED_ON_ROW / tests.max(1)).max(AT_LEAST)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -81,7 +100,10 @@ const SIGNATURE: usize = 200;
 
 const COMMENTED_OUT: &str = "it is in commented-out code";
 const NOT_HERE: &str = "its sentence says the requirement is not covered here";
+const NOT_CLOSED: &str = "its `@req(` is not closed";
 const TRAILING: &str = "it follows the end of something else";
+const CROWDED: &str =
+    "more requirements are named there than the tests on one line, or in one suite, are given";
 const TOUCHES_NOTHING: &str =
     "its comment touches no test: a blank line or a commented-out test comes between";
 
@@ -129,6 +151,8 @@ impl<'s> Tags<'s> {
         let mut tags = Vec::new();
         // Where the last comment that began its row ended.
         let mut last = (usize::MAX, 0);
+        // `@req(AA-1,`, to be closed on a row below.
+        let mut open: Option<(usize, Tag)> = None;
         for c in comments {
             let (start, mut end) = (c.start_position(), c.end_position());
             if end.column == 0 && end.row > start.row {
@@ -161,6 +185,36 @@ impl<'s> Tags<'s> {
                     said.entry(row).or_insert(content);
                 }
                 let out = commented_out_from(content, hash);
+                if let Some((next, tag)) = open.take() {
+                    let tag = if next == row && alone {
+                        match go_on(tag, content) {
+                            Ok(whole) => whole,
+                            Err(tag) => {
+                                open = Some((row + 1, tag));
+                                None
+                            }
+                        }
+                    } else {
+                        given_up(tag)
+                    };
+                    tags.extend(tag);
+                }
+                if let Some(at) = never_closed(content) {
+                    let (before, _) = around(content, at, 0);
+                    let before = continued(&said, row, before);
+                    let void = if at >= out {
+                        Some(COMMENTED_OUT)
+                    } else {
+                        disclaims(&before, "").then_some(NOT_HERE)
+                    };
+                    let tag = Tag {
+                        row,
+                        ids: ids_of(&content[at + "@req(".len()..]),
+                        trailing: !alone,
+                        void,
+                    };
+                    open = Some((row + 1, tag));
+                }
                 for (at, len, ids) in tags_in(content) {
                     let (before, after) = around(content, at, len);
                     let before = continued(&said, row, before);
@@ -183,6 +237,7 @@ impl<'s> Tags<'s> {
                 last = (end.row, end.column);
             }
         }
+        tags.extend(open.and_then(|(_, tag)| given_up(tag)));
         // `proptest! { #[test] fn … }`: bare tokens to the grammar.
         if language == Language::Rust {
             for (i, line) in lines.iter().enumerate() {
@@ -200,6 +255,7 @@ impl<'s> Tags<'s> {
             said,
             tags,
             blocks: Vec::new(),
+            last: RefCell::default(),
         };
         if !all.tags.is_empty() {
             all.blocks = all.read_blocks();
@@ -279,11 +335,20 @@ impl<'s> Tags<'s> {
 
     /// The requirements named in the comment block that touches the
     /// declaration beginning on `row` (from 0), and behind its first line.
-    pub(super) fn above(&self, row: usize) -> Vec<String> {
-        let mut out = Vec::new();
+    pub(super) fn above(&self, row: usize) -> Rc<[String]> {
         if self.tags.is_empty() {
-            return out;
+            return Rc::default();
         }
+        let mut last = self.last.borrow_mut();
+        // An empty list may be the one it starts with.
+        if last.0 != row || last.1.is_empty() {
+            *last = (row, self.read_above(row).into());
+        }
+        last.1.clone()
+    }
+
+    fn read_above(&self, row: usize) -> Vec<String> {
+        let mut out = Vec::new();
         // Read upwards: what stands nearest is about this declaration.
         let mut block = Vec::new();
         let mut at = row;
@@ -380,9 +445,14 @@ impl<'s> Tags<'s> {
         }
         let mut order: Vec<usize> = (0..tests.len()).collect();
         order.sort_by_key(|&i| tests[i].line);
+        let mut on_row: BTreeMap<usize, usize> = BTreeMap::new();
+        for t in tests.iter() {
+            *on_row.entry(t.line).or_default() += 1;
+        }
         for t in tests.iter_mut() {
             let ids = self.above(t.line.saturating_sub(1));
-            super::scope::tag(t, ids);
+            let given = share(on_row[&t.line]);
+            super::scope::tag(t, ids.iter().take(given).cloned());
         }
         let mut inside: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         let mut open: Vec<usize> = Vec::new();
@@ -394,13 +464,17 @@ impl<'s> Tags<'s> {
                 next += 1;
             }
             open.retain(|&i| tests[i].end_line >= line);
-            for &i in &open {
+            // One that has its share of the row is asked no more.
+            open.retain(|&i| {
                 let (start, end) = (tests[i].line - 1, tests[i].end_line - 1);
                 if self.binds_inside(tag, start, end) {
                     let ids = inside.entry(i).or_default();
-                    ids.extend(tag.ids.iter().cloned());
+                    let given = share(on_row[&tests[i].line]).saturating_sub(ids.len());
+                    ids.extend(tag.ids.iter().take(given).cloned());
+                    return given > tag.ids.len();
                 }
-            }
+                true
+            });
         }
         for (i, ids) in inside {
             super::scope::tag(&mut tests[i], ids);
@@ -413,7 +487,7 @@ impl<'s> Tags<'s> {
     pub(super) fn statements_inside(&self, tests: &[TestCase]) -> Vec<(usize, usize, Vec<String>)> {
         let mut order: Vec<usize> = (0..tests.len()).collect();
         order.sort_by_key(|&i| tests[i].line);
-        let mut above: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        let mut above: BTreeMap<usize, Rc<[String]>> = BTreeMap::new();
         let mut out = Vec::new();
         let mut open: Vec<usize> = Vec::new();
         let mut next = 0;
@@ -444,6 +518,24 @@ impl<'s> Tags<'s> {
         out
     }
 
+    /// Whether the comment on `row` names more than any test must be given.
+    fn crowded(&self, row: usize) -> bool {
+        let (from, to) = match self.row(row) {
+            Row::Comment => (self.blocks[row].from, self.blocks[row].next.max(row + 1)),
+            _ => (row, row + 1),
+        };
+        let first = self.tags.partition_point(|t| t.row < from);
+        self.tags[first..]
+            .iter()
+            .take_while(|t| t.row < to)
+            .map(|t| t.ids.len())
+            .scan(0, |sum, n| {
+                *sum += n;
+                Some(*sum)
+            })
+            .any(|named| named > AT_LEAST)
+    }
+
     /// The tags whose requirement no test of the file is about. In a
     /// production file only what stands in `test_rows` can be meant for one.
     fn unbound(
@@ -465,6 +557,7 @@ impl<'s> Tags<'s> {
                     id: id.clone(),
                     why: match t.void {
                         Some(why) => why,
+                        None if self.crowded(t.row) => CROWDED,
                         None if t.trailing => TRAILING,
                         None => TOUCHES_NOTHING,
                     },
@@ -560,9 +653,31 @@ pub(super) fn ids_under(node: Node<'_>, source: &str) -> Vec<String> {
 /// The requirements a comment or a docstring names, line by line.
 pub(super) fn ids_in_prose(text: &str, hash: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut open: Option<Tag> = None;
     for (i, piece) in text.lines().enumerate() {
         let content = without_marker(piece, i == 0);
         let end = commented_out_from(content, hash);
+        if let Some(tag) = open.take() {
+            match go_on(tag, content) {
+                Ok(whole) => out.extend(
+                    whole
+                        .filter(|t| t.void.is_none())
+                        .into_iter()
+                        .flat_map(|t| t.ids),
+                ),
+                Err(tag) => open = Some(tag),
+            }
+        }
+        if let Some(at) = never_closed(content).filter(|at| *at < end)
+            && !disclaims(around(content, at, 0).0, "")
+        {
+            open = Some(Tag {
+                row: i,
+                ids: ids_of(&content[at + "@req(".len()..]),
+                trailing: false,
+                void: None,
+            });
+        }
         for (at, len, ids) in tags_in(content) {
             let (before, after) = around(content, at, len);
             if at < end && !disclaims(before, after) {
@@ -630,6 +745,67 @@ fn tag_begins(text: &str) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case(w))
     };
     is("@req(") || is("req:")
+}
+
+/// The requirements between the parentheses of a tag.
+fn ids_of(list: &str) -> Vec<String> {
+    list.split(|c: char| c == ',' || c.is_whitespace())
+        .map(|t| t.trim_matches(['"', '\'']))
+        .filter(|t| is_req_id(t))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where a tag begins that its row does not close: `@req(AA-1,`.
+fn never_closed(content: &str) -> Option<usize> {
+    let from = content.rfind(')').map_or(0, |i| i + 1);
+    let rest = content.as_bytes().get(from..)?;
+    rest.windows(5)
+        .position(|w| w.eq_ignore_ascii_case(b"@req("))
+        .map(|i| from + i)
+}
+
+/// Whether a word is written as requirements are, and not as in a sentence.
+fn reads_as_id(word: &str) -> bool {
+    is_req_id(word)
+        && (word.contains(|c: char| c.is_ascii_digit() || "-_./#:+".contains(c))
+            || !word.contains(char::is_lowercase))
+}
+
+/// A tag that goes on in `content`, the row below: whole when it is closed
+/// there, `Err` when it goes on again. What is no list of requirements ends
+/// it.
+fn go_on(mut tag: Tag, content: &str) -> Result<Option<Tag>, Tag> {
+    let (list, after) = match content.split_once(')') {
+        Some((list, after)) => (list, Some(after)),
+        None => (content, None),
+    };
+    let more = ids_of(list);
+    let words = list
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .count();
+    if words != more.len() || !more.iter().all(|id| reads_as_id(id)) {
+        return Ok(given_up(tag));
+    }
+    tag.ids.extend(more);
+    match after {
+        Some(after) => {
+            if tag.void.is_none() && disclaims("", around(after, 0, 0).1) {
+                tag.void = Some(NOT_HERE);
+            }
+            Ok((!tag.ids.is_empty()).then_some(tag))
+        }
+        None => Err(tag),
+    }
+}
+
+/// A tag that is never closed names nothing, and says so: unless all it is
+/// is a sentence about tags.
+fn given_up(mut tag: Tag) -> Option<Tag> {
+    tag.ids.retain(|id| reads_as_id(id));
+    tag.void = Some(tag.void.unwrap_or(NOT_CLOSED));
+    (!tag.ids.is_empty()).then_some(tag)
 }
 
 /// The words around the tag at `at`. A sentence is shorter than this.
@@ -744,7 +920,8 @@ fn declares_test(line: &str) -> bool {
         .or(code.strip_prefix("Task "))
         .or(code.strip_prefix("ValueTask "))
     {
-        return called(rest) && rest.contains('(') && opens;
+        // `void Refunds() => Assert.Equal(…);`
+        return called(rest) && rest.contains('(') && (opens || rest.contains(") =>"));
     }
     if let Some(rest) = code.strip_prefix("class ").or(code.strip_prefix("mod ")) {
         return called(rest)
@@ -1504,12 +1681,7 @@ pub(super) fn tags_in(text: &str) -> Vec<(usize, usize, Vec<String>)> {
                 i = from;
                 continue;
             };
-            let ids: Vec<String> = text[from..from + len]
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .map(|t| t.trim_matches(['"', '\'']))
-                .filter(|t| is_req_id(t))
-                .map(str::to_string)
-                .collect();
+            let ids = ids_of(&text[from..from + len]);
             if !ids.is_empty() {
                 out.push((i, from + len + 1 - i, ids));
             }

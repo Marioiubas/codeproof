@@ -695,7 +695,7 @@ fn run_baseline_tests(
         placed || !(o.passed.is_empty() && o.failed.is_empty())
     };
     if let Some(o) = &imported.observed {
-        if names_one(o) {
+        if names_one(o) || imported.says_some_passed {
             summary.zero_tests_detected = false;
         } else if o.complete
             && summary.passed

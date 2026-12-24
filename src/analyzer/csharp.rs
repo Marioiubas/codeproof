@@ -377,6 +377,45 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     ) {
         return Link::Done(true);
     }
+    // Moq: `Verify(x => x.Save(), Times.AtLeast(0))` holds of any number.
+    if name == "Verify"
+        && c.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?))
+            .is_some_and(|last| super::inert::short(last, source).ends_with("Times.AtLeast(0)"))
+    {
+        return Link::Done(false);
+    }
+    // Playwright: `Expect(page).Not.ToHaveURLAsync(…)`.
+    if is_playwright_check(name) {
+        let on = recv.map(|r| match r.child_by_field_name("name") {
+            Some(n) if node_text(n, source) == "Not" => {
+                r.child_by_field_name("expression").unwrap_or(r)
+            }
+            _ => r,
+        });
+        return Link::Done(on.is_some_and(|r| {
+            r.kind() == "invocation_expression"
+                && r.child_by_field_name("function").is_some_and(|f| {
+                    super::inert::tail(f, source).rsplit('.').next() == Some("Expect")
+                })
+        }));
+    }
+    // Roslyn's `new VerifyCS.Test { … }.RunAsync()`.
+    if name == "RunAsync"
+        && recv.is_some_and(|r| {
+            r.kind() == "object_creation_expression"
+                && r.child_by_field_name("type").is_some_and(|t| {
+                    let ty = super::inert::short(t, source);
+                    ty.split('<').next().is_some_and(is_roslyn_test)
+                })
+        })
+    {
+        return Link::Done(true);
+    }
+    // Snapshooter: `Snapshot.Match(x)`.
+    if class_last == "Snapshot" && name.starts_with("Match") {
+        return Link::Done(true);
+    }
     if name == "Should"
         || (name.starts_with("Should") && recv.is_some())
         || matches!(
@@ -397,6 +436,14 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
                 | "EnsureSuccessStatusCode"
                 // bUnit: throws unless the markup is the expected one.
                 | "MarkupMatches"
+                // Snapshooter: `x.MatchSnapshot()`.
+                | "MatchSnapshot"
+                // Moq.ILogger.
+                | "VerifyLog"
+                // Roslyn's analyzer tests.
+                | "VerifyAnalyzerAsync"
+                | "VerifyCodeFixAsync"
+                | "VerifyRefactoringAsync"
         )
         // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
         || name.starts_with("MustHaveHappened")
@@ -415,6 +462,59 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     {
         Some(next) => Link::Next(next),
         None => Link::Done(false),
+    }
+}
+
+/// The checks of Playwright's `Expect(…)`, which fail the test. Another
+/// library's `Expect(x).ToSettleAsync()` is not one.
+fn is_playwright_check(name: &str) -> bool {
+    let Some(check) = name.strip_suffix("Async") else {
+        return false;
+    };
+    matches!(
+        check,
+        "ToBeAttached"
+            | "ToBeChecked"
+            | "ToBeDisabled"
+            | "ToBeEditable"
+            | "ToBeEmpty"
+            | "ToBeEnabled"
+            | "ToBeFocused"
+            | "ToBeHidden"
+            | "ToBeInViewport"
+            | "ToBeOK"
+            | "ToBeVisible"
+            | "ToContainClass"
+            | "ToContainText"
+            | "ToHaveAccessibleDescription"
+            | "ToHaveAccessibleErrorMessage"
+            | "ToHaveAccessibleName"
+            | "ToHaveAttribute"
+            | "ToHaveClass"
+            | "ToHaveCount"
+            | "ToHaveCSS"
+            | "ToHaveId"
+            | "ToHaveJSProperty"
+            | "ToHaveRole"
+            | "ToHaveText"
+            | "ToHaveTitle"
+            | "ToHaveURL"
+            | "ToHaveValue"
+            | "ToHaveValues"
+            | "ToMatchAriaSnapshot"
+    )
+}
+
+/// Whether a type is one of Roslyn's test classes by its name:
+/// `CSharpAnalyzerTest`, or the `Test` of a verifier (`VerifyCS.Test`). A
+/// `LoadTest` runs something else.
+fn is_roslyn_test(ty: &str) -> bool {
+    let (on, last) = ty.trim().rsplit_once('.').unwrap_or(("", ty.trim()));
+    let kinds = ["Analyzer", "CodeFix", "CodeRefactoring", "SourceGenerator"];
+    match last.strip_suffix("Test") {
+        Some("") => on.contains("Verif"),
+        Some(kind) => kinds.iter().any(|k| kind.ends_with(k)),
+        None => false,
     }
 }
 
@@ -585,6 +685,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .collect();
     let settings = FileHelpers {
         records_failures: h.records_failures,
+        constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
     let reach = super::inert::Reach::new(

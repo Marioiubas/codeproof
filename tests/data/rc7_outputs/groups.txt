@@ -97,6 +97,45 @@ import unittest
 from store import twice
 
 def setUpModule():
+    if not os.environ.get("PGURL"):
+        raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: a module whose set-up skips, always
+failed @P-1
+failed @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+def setUpModule():
     raise unittest.SkipTest("no pg")
 
 

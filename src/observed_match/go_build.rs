@@ -65,6 +65,16 @@ const MACHINES: &[&str] = &[
     "wasm",
 ];
 
+/// Whether a Go file is built for one system or machine alone, by its name:
+/// `x_windows_test.go`, `x_linux_arm64.go`.
+pub fn is_for_one_platform(file: &str) -> bool {
+    let name = parts(file).pop().unwrap_or_default();
+    let stem = name.strip_suffix(".go").unwrap_or(name);
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    let last = stem.split('_').skip(1).last();
+    last.is_some_and(|w| SYSTEMS.contains(&w) || MACHINES.contains(&w))
+}
+
 /// Every toolchain that is still in use has `go1.21` and the tags before it.
 const OLDEST: u32 = 21;
 
