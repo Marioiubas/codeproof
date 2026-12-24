@@ -156,6 +156,12 @@ impl Named {
         }
     }
 
+    fn is_within(&self, all: &Named) -> bool {
+        self.plain.is_subset(&all.plain)
+            && (self.ways.iter())
+                .all(|(n, way)| all.plain.contains(n) || all.ways.get(n) == Some(way))
+    }
+
     /// Leaves only what is in `skip` by its last name.
     fn retain(&mut self, skip: &BTreeSet<String>) {
         let kept = |n: &str| {
@@ -210,6 +216,15 @@ pub struct Parked {
     /// `p` and see none of its functions by their bare names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Box<Parked>>,
+}
+
+impl crate::dataflow::shared::Part for Parked {
+    fn within(&self, all: &Self) -> bool {
+        self.is_within(all)
+    }
+    fn add(&mut self, other: &Self) {
+        self.extend(other);
+    }
 }
 
 /// One of the classes a test's class is made of. No class: it is not known.
@@ -404,6 +419,13 @@ impl<'a> World<'a> {
             // A function of no class has none above it.
             To::Super(name) if depth < line.len() => self.method(line, depth + 1, name, true),
             To::Super(_) => Found::Undecided,
+            // `s.Base.need()`, where `Base` may be a field with that name.
+            To::Of(path, _)
+                if self.language == Language::Go
+                    && !line.iter().skip(1).any(|(n, _)| n == path) =>
+            {
+                Found::Undecided
+            }
             To::Of(path, name) => {
                 let Some(class) = self.class(path) else {
                     return Found::Undecided;
@@ -665,6 +687,25 @@ impl Parked {
         if let Some(other) = &mut self.external {
             other.undecided();
         }
+    }
+
+    fn is_within(&self, all: &Self) -> bool {
+        let class = |(name, own): (&String, &Option<Class>)| match (own, all.classes.get(name)) {
+            (_, Some(None)) => true,
+            (Some(own), Some(Some(all))) => {
+                own.methods.is_within(&all.methods)
+                    && own.declared.is_subset(&all.declared)
+                    && own.bases.iter().all(|b| all.bases.contains(b))
+            }
+            _ => false,
+        };
+        self.classes.iter().all(class)
+            && self.functions.is_within(&all.functions)
+            && self.always.is_subset(&all.always)
+            && match (&self.external, &all.external) {
+                (Some(own), Some(all)) => own.is_within(all),
+                (own, _) => own.is_none(),
+            }
     }
 
     /// Adds what another file of the same Go package declares. A type's
@@ -1382,6 +1423,9 @@ struct Own {
     group: usize,
     way: Way,
     given: Given,
+    /// Python: where one of its subtests skips, when all that it does is in
+    /// subtests that do.
+    parts: Option<usize>,
 }
 
 /// All that is read of a file.
@@ -1642,18 +1686,26 @@ pub fn mark(
             });
             called = hook.is_some();
         }
-        let Some(hook) = hook else { continue };
+        // By itself, in every subtest it has.
+        let parts = own_test.and_then(|o| o.parts);
+        let why = match (&hook, parts) {
+            (Some(hook), _) => {
+                let at = hook
+                    .line
+                    .map(|l| format!(" (line {l})"))
+                    .unwrap_or_default();
+                let what = if called {
+                    "it calls or asks for"
+                } else {
+                    "its set-up,"
+                };
+                format!("{what} `{}`{at}, always skips", hook.name)
+            }
+            (None, Some(line)) => format!("all its subtests always skip (line {line})"),
+            (None, None) => continue,
+        };
         t.skipped = true;
         parked.insert((t.line, t.name.clone()));
-        let at = hook
-            .line
-            .map(|l| format!(" (line {l})"))
-            .unwrap_or_default();
-        let what = if called {
-            "it calls or asks for"
-        } else {
-            "its set-up,"
-        };
         let (line, name) = (t.line, &t.name);
         let mut finding = super::make_finding(
             FindingKind::SkippedTest,
@@ -1661,10 +1713,7 @@ pub fn mark(
             file,
             root,
             name,
-            format!(
-                "Test `{name}` never runs: {what} `{}`{at}, always skips",
-                hook.name
-            ),
+            format!("Test `{name}` never runs: {why}"),
             source,
         );
         finding.line = line;

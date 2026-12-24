@@ -4,20 +4,8 @@ use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder, preorder_with};
 use tree_sitter::Node;
 
-pub fn analyze(
-    root: Node<'_>,
-    source: &str,
-    file: &str,
-    is_test_file: bool,
-    package: Option<&FileHelpers>,
-    out: &mut FileAnalysis,
-) {
-    let h = &crate::dataflow::helpers::java_file_helpers(root, source).with_package(package);
-    analyze_with(root, source, file, is_test_file, h, out);
-}
-
-/// The syntax rules over `root` with the file's helpers already built.
-pub(crate) fn analyze_with(
+/// The syntax rules over `root`, with `h`, the helpers the file sees.
+pub(crate) fn analyze(
     root: Node<'_>,
     source: &str,
     file: &str,

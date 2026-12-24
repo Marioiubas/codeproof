@@ -5,16 +5,16 @@ use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
-pub fn analyze(
+/// The syntax rules over `root`, with `h`, the helpers the file sees.
+pub(crate) fn analyze(
     root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
-    package: Option<&FileHelpers>,
+    mut h: FileHelpers,
     out: &mut FileAnalysis,
 ) {
     use crate::dataflow::helpers as hp;
-    let mut h = hp::python_file_helpers(root, source).with_package(package);
     h.imported_asserting
         .extend(hp::python_testing_imports(root, source));
     // Overrides within this file (the package index has the rest).

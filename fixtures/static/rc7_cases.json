@@ -5593,5 +5593,2695 @@
    "findings": [],
    "tests": 1
   }
+ },
+ "a_go_suite_of_a_suite": {
+  "lax": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "lax-base-in-another-file": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-by-pointer": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ *BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, &OrderSuite{&BaseSuite{}}) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-two-steps": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype MidSuite struct{ BaseSuite }\n\ntype OrderSuite struct{ MidSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-generic": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite[T any] struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite[int] }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-external": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype SharedSuite struct{ suite.Suite }\n\n",
+    "b_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\tp \"x\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ p.SharedSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-of-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-of-the-base-in-another-file": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-overridden-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() {}\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "hook-through-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.BaseSuite.SetupTest() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-of-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-through-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.BaseSuite.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-under-a-condition-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { if testing.Short() { s.T().Skip(\"x\") } }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "check-of-the-base-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) check(a, b int) { s.Equal(b, a) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "check-of-the-base-emptied": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) check(a, b int) {}\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "test-of-the-base-lax": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { var _ = 1 }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestShared"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-replaced": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestShared"
+   ],
+   "tests": 3
+  },
+  "never-run": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 1
+  },
+  "nothing-to-run": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestOrders"
+   ],
+   "tests": 1
+  },
+  "a-suite-of-elsewhere-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ base.Suite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "test-of-the-base-under-a-hook": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestShared"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-under-no-hook-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() {}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "test-of-the-base-under-one-of-two-hooks-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n\nfunc TestBase(t *testing.T) { suite.Run(t, new(BaseSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 3
+  },
+  "helper-of-a-suite-of-another-file-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\nfunc (s *BaseSuite) check(a, b int) { s.Equal(b, a) }\n\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "run-of-a-generic-suite-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite[T any] struct{ suite.Suite }\n\nfunc (s *OrderSuite[T]) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite[int])) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  }
+ },
+ "jsdom_by_configuration": {
+  "script --config": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node --config-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command --config": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node --config-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script -c": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest -c jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node -c-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest -c jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command -c": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest -c config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node -c-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest -c config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script --config=": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config=jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node --config=-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config=jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command --config=": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config=config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node --config=-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config=config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command, not found-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config ../jest.js\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command, in json": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config '{\\\"testEnvironment\\\":\\\"jsdom\\\"}'\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script of a script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"jest\", \"e2e\": \"mocha e2e\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script of a script, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"jest -c n.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "n.js": "module.exports = { testEnvironment: \"node\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script of a script, mocha-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"mocha\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "family of scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"run-p check:*\", \"check:unit\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:ci\": \"jest --ci --config=jest.config.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts, one of them node": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:api\": \"jest --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts, either-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:api\": \"jest --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"make test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command names the script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"mocha\", \"unit\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"yarn unit\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command names Jest": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"mocha\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command names mocha-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx mocha\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project of the file": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/api/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "project of others-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/ui/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "both projects-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project whose files are not understood-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"**/?(*.)test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project that does not inherit-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\", projects: [{ testMatch: [\"**/*.test.js\"] }] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project by file": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\"<rootDir>/jest.ui.js\"] };\n",
+    "jest.ui.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "project by file, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\"<rootDir>/jest.ui.js\"] };\n",
+    "jest.ui.js": "module.exports = { testEnvironment: \"node\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "constant": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const env = \"jsdom\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "constant, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const env = \"node\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "set twice-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "let env = \"jsdom\";\nif (process.env.CI) env = \"node\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "assigned": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const c = {};\nc.testEnvironment = \"jsdom\";\nmodule.exports = c;\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "assigned, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const c = {};\nc.testEnvironment = \"node\";\nmodule.exports = c;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "environment of its own-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"./jsdom-that-fails.js\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset craco": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset craco, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset rewired": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-app-rewired test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset rewired, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-app-rewired test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-scripts test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset scripts, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-scripts test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset vue": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"vue-cli-service test:unit\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset vue, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"vue-cli-service test:unit --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "craco that is configured-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "craco.config.js": "module.exports = { jest: { configure: { testEnvironment: \"node\" } } };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "vue preset": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { preset: \"@vue/cli-plugin-unit-jest\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "angular devkit": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"ng test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "angular.json": "{\"projects\":{\"a\":{\"architect\":{\"test\":{\"builder\":\"@angular-devkit/build-angular:jest\"}}}}}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "angular karma-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"ng test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "angular.json": "{\"projects\":{\"a\":{\"architect\":{\"test\":{\"builder\":\"@angular-devkit/build-angular:karma\"}}}}}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "left behind, vitest-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {\"unit\": \"vitest run\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm run unit\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "left behind, by its dependencies-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"make check\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "vitest beside it": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"bench\": \"vitest bench\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  }
+ },
+ "what_may_be_another_function": {
+  "property": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    @property\n    def check(self):\n        return strict\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "property-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "getattribute": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def __getattribute__(self, name):\n        return strict\n\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "getattribute-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def __getattr__(self, name):\n        return strict\n\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "new": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\nclass Page:\n    def __new__(cls):\n        return Loud()\n\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "new-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\nclass Page:\n    def __init__(self):\n        self.other = Loud()\n\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "init_subclass of a base": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Base:\n    def __init_subclass__(cls):\n        setattr(cls, NAME, staticmethod(strict))\n\n\nclass Page(Base):\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "init_subclass of a base-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Base:\n    def other(self):\n        pass\n\n\nclass Page(Base):\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "metaclass of a base": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Meta(type):\n    def __new__(m, n, b, d):\n        return super().__new__(m, n, b, loud(d))\n\n\nclass Base(metaclass=Meta):\n    pass\n\n\nclass Page(Base):\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "metaclass of a base-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nimport abc\n\n\nclass Base(metaclass=abc.ABCMeta):\n    pass\n\n\nclass Page(Base):\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "setattr by a variable": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\nfor name in NAMES:\n    setattr(Page, name, staticmethod(strict))\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "setattr by a variable-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\nfor name in NAMES:\n    setattr(Other, name, staticmethod(strict))\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "dict of the class": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\ndef arm(name):\n    vars(Page)[name] = strict\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "dict of the class-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\ndef arm(name):\n    DATA[name] = strict\n\n\ndef test_total():\n    Page().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "globals": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\nglobals()[\"check\"] = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "globals-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\nglobals()[\"other\"] = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "globals by a variable": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\ndef arm(name):\n    globals()[name] = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "globals by a variable-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\ndef arm(name):\n    names()[name] = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "global": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\ndef setup_module():\n    global check\n    check = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "global-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef check(a, b):\n    pass\n\n\ndef setup_module():\n    check = strict\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "global variable": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\npage = Page()\n\n\ndef setup_module():\n    global page\n    page = Loud()\n\n\ndef test_total():\n    page.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "global variable-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\nclass Page:\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\npage = Page()\n\n\ndef setup_module():\n    page = Loud()\n\n\ndef test_total():\n    page.check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "nonlocal": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef test_total():\n    def check(a, b):\n        pass\n\n    def arm():\n        nonlocal check\n        check = strict\n\n    arm()\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "nonlocal-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef test_total():\n    def check(a, b):\n        pass\n\n    def arm():\n        check = strict\n\n    arm()\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "all of a module": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef check(a, b):\n    pass\n\n\nfrom tests.loud import *\n\n\ndef test_total():\n    check(total(1, 2), 3)\n",
+    "tests/loud.py": "def check(a, b):\n    assert a == b\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "all of a module-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef check(a, b):\n    pass\n\n\nfrom tests.loud import *\n\n\ndef test_total():\n    check(total(1, 2), 3)\n",
+    "tests/loud.py": "def other(a, b):\n    assert a == b\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "called what was given": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nclass Page:\n    def __init__(self, same):\n        self.same = same\n\n    def check(self, a, b):\n        self.same(a, b)\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef test_total():\n    Page(strict).check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "called what was given-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nclass Page:\n    def __init__(self, same):\n        self.same = same\n\n    def check(self, a, b):\n        self.click(a, b)\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef test_total():\n    Page(strict).check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "called from a table": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nALL = {}\n\n\ndef check(a, b):\n    ALL[\"x\"](a, b)\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "called from a table-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nALL = {}\n\n\ndef check(a, b):\n    ALL[\"x\"].click(a, b)\n\n\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, its name": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return strict\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, its name-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, yields a name": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    yield strict\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, yields a name-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    yield same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, an attribute": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return helpers.check\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, an attribute-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, what it is asked for": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture(params=[strict])\ndef check(request):\n    return request.param\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, what it is asked for-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    return lambda a, b: None\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, what something makes": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return make()\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, what something makes-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    yield same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "fixture, another name": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n\n\n@pytest.fixture(name=\"check\")\ndef other():\n    return strict\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "fixture, another name-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n\n\n@pytest.fixture(name=\"other\")\ndef another():\n    return strict\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "table, of a module": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\npytestmark = pytest.mark.parametrize(\"check\", [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "table, of a module-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\npytestmark = pytest.mark.parametrize(\"other\", [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "table, of a class": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.mark.parametrize(\"check, x\", [(strict, 1)])\nclass TestPrices:\n    def test_total(self, check):\n        check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "table, of a class-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\n@pytest.mark.parametrize(\"other, x\", [(strict, 1)])\nclass TestPrices:\n    def test_total(self, check):\n        check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "table, generated": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef pytest_generate_tests(metafunc):\n    metafunc.parametrize(\"check\", [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "table, generated-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef pytest_generate_tests(metafunc):\n    metafunc.parametrize(\"other\", [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "table, generated by a variable": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef pytest_generate_tests(metafunc):\n    metafunc.parametrize(NAMES, [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "table, generated by a variable-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nimport pytest\n\n\ndef strict(a, b):\n    assert a == b\n\n\ndef pytest_generate_tests(metafunc):\n    metafunc.addoption(NAMES, [strict])\n\n\ndef test_total(check):\n    check(total(1, 2), 3)\n",
+    "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef check():\n    def same(a, b):\n        pass\n\n    return same\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "says a type, is given another": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nfrom tests.pages import Page\n\n\ndef test_total(page: Page):\n    page.check(total(1, 2), 3)\n",
+    "tests/pages.py": "class Page:\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\n",
+    "tests/conftest.py": "import pytest\n\n\nfrom tests.pages import Loud\n\n\n@pytest.fixture\ndef page():\n    return Loud()\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "says a type, is given another-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nfrom tests.pages import Page\n\n\ndef test_total(page: Page):\n    page.check(total(1, 2), 3)\n",
+    "tests/pages.py": "class Page:\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\n",
+    "tests/conftest.py": "import pytest\n\n\nfrom tests.pages import Page\n\n\n@pytest.fixture\ndef page():\n    return Page()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "protocol": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nfrom tests.pages import Page\n\n\ndef test_total(page: Page):\n    page.check(total(1, 2), 3)\n",
+    "tests/pages.py": "from typing import Protocol\n\n\nclass Page(Protocol):\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\n",
+    "tests/conftest.py": "import pytest\n\n\nfrom tests.pages import Loud, Page\n\n\n@pytest.fixture\ndef page() -> Page:\n    return Loud()\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "protocol-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n",
+    "tests/__init__.py": "",
+    "tests/test_sums.py": "def check(a, b):\n    assert a == b\n\n\ndef test_sum():\n    check(int(\"2\"), 2)\n",
+    "tests/test_prices.py": "from src.prices import total\n\n\nfrom tests.pages import Page\n\n\ndef test_total(page: Page):\n    page.check(total(1, 2), 3)\n",
+    "tests/pages.py": "class Page:\n    def check(self, a, b):\n        pass\n\n\nclass Loud:\n    def check(self, a, b):\n        assert a == b\n\n\n",
+    "tests/conftest.py": "import pytest\n\n\nfrom tests.pages import Page\n\n\n@pytest.fixture\ndef page() -> Page:\n    return Page()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 2
+  },
+  "ts, a type that another looks like": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nclass Loud implements Page {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nlet page: Page;\nbeforeEach(() => {\n  page = new Loud();\n});\n\ntest(\"total\", () => {\n  page.check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a type that another looks like-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nclass Loud implements Page {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nlet page: Page;\nbeforeEach(() => {\n  page = new Page();\n});\n\ntest(\"total\", () => {\n  page.check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, returned as a type": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nclass Loud implements Page {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nconst make = (): Page => new Loud();\n\ntest(\"total\", () => {\n  make().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, returned as a type-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nclass Loud implements Page {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nconst make = (): Page => new Page();\n\ntest(\"total\", () => {\n  make().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, returned as a type, an object": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nfunction make(): Page {\n  return { check: strict };\n}\n\ntest(\"total\", () => {\n  make().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, returned as a type, an object-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nfunction make(): Page {\n  return new Page();\n}\n\ntest(\"total\", () => {\n  make().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, given another value": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  check = strict;\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, given another value-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  other = strict;\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a function given another value": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nfunction check(a: number, b: number) {}\nbeforeAll(() => {\n  check = strict;\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a function given another value-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nfunction check(a: number, b: number) {}\nbeforeAll(() => {\n  other = strict;\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, given by a pattern": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  ({ check } = { check: strict });\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, given by a pattern-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  ({ other } = { other: strict });\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, given by a list": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  [check] = [strict];\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, given by a list-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nlet check = (a: number, b: number) => {};\nbeforeAll(() => {\n  [other] = [strict];\n});\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a getter": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  get check() {\n    return strict;\n  }\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a getter-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a constructor that returns": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Loud {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nclass Page {\n  constructor() {\n    return new Loud() as any;\n  }\n  check(a: number, b: number) {}\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a constructor that returns-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Loud {\n  check(a: number, b: number) {\n    strict(a, b);\n  }\n}\n\nclass Page {\n  constructor() {\n    new Loud();\n  }\n  check(a: number, b: number) {}\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a function under a name that is worked out": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nfor (const k of KEYS) {\n  Page.prototype[k] = strict;\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a function under a name that is worked out-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nfor (const k of KEYS) {\n  Other.prototype[k] = strict;\n}\n\ntest(\"total\", () => {\n  new Page().check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a field that is called": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  constructor(private same: any) {}\n  check(a: number, b: number) {\n    this.same(a, b);\n  }\n}\n\ntest(\"total\", () => {\n  new Page(strict).check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a field that is called-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  constructor(private same: any) {}\n  check(a: number, b: number) {\n    this.same.click(a, b);\n  }\n}\n\ntest(\"total\", () => {\n  new Page(strict).check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, a private field that is called": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  #same;\n  constructor(same: any) {\n    this.#same = same;\n  }\n  check(a: number, b: number) {\n    this.#same(a, b);\n  }\n}\n\ntest(\"total\", () => {\n  new Page(strict).check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a private field that is called-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  #same;\n  constructor(same: any) {\n    this.#same = same;\n  }\n  check(a: number, b: number) {\n    this.#same.click(a, b);\n  }\n}\n\ntest(\"total\", () => {\n  new Page(strict).check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "ts, exported and given another value": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nimport { check } from \"./checks\";\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n",
+    "tests/checks.ts": "const strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nexport let check = (a: number, b: number) => {};\nexport function arm() {\n  check = strict;\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, exported and given another value-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nimport { check } from \"./checks\";\n\ntest(\"total\", () => {\n  check(total(1, 2), 3);\n});\n",
+    "tests/checks.ts": "const strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nexport let check = (a: number, b: number) => {};\nexport function arm() {\n  other = strict;\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total",
+    "ignored_production_return:check"
+   ],
+   "tests": 2
+  },
+  "ts, a type with the name of an object": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nconst Page2 = 1;\nconst Checks = {\n  check(a: number, b: number) {},\n};\ntype Checks = { check(a: number, b: number): void };\nconst run = (it: Checks) => it;\nconst page: Checks = run({ check: strict });\n\ntest(\"total\", () => {\n  page.check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ts, a type with the name of an object-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\"}, \"scripts\": {\"test\": \"jest\"}}\n",
+    "src/prices.ts": "export const total = (a: number, b: number) => a + b;\n",
+    "tests/sums.test.ts": "const check = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\ntest(\"sum\", () => {\n  check(Number(\"2\"), 2);\n});\n",
+    "tests/prices.test.ts": "import { total } from \"../src/prices\";\n\nconst strict = (a: number, b: number) => {\n  expect(a).toBe(b);\n};\n\nclass Page {\n  check(a: number, b: number) {}\n}\n\nconst Page2 = 1;\nconst Checks = {\n  check(a: number, b: number) {},\n};\ntype Checks = { check(a: number, b: number): void };\n\ntest(\"total\", () => {\n  Checks.check(total(1, 2), 3);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "java, extended by Kotlin": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/kotlin/shop/Loud.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\n\nclass Loud : Page() {\n    override fun check(a: Int, b: Int) {\n        assertEquals(b, a)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java, extended by Kotlin-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/kotlin/shop/Loud.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\n\nclass Loud : Other() {\n    override fun check(a: Int, b: Int) {\n        assertEquals(b, a)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "java, a part of Kotlin that is not read": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/kotlin/shop/Loud.kt": "package shop\n\nclass Loud : Page() { override fun check(a: Int, b: Int) { strict(a, b) } }\nobject Make { fun page() = Loud() }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java, a part of Kotlin that is not read-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/kotlin/shop/Loud.kt": "package shop\n\nclass Loud : Other() { override fun check(a: Int, b: Int) { strict(a, b) } }\nobject Make { fun page() = Loud() }\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "java, next to Groovy": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/groovy/shop/Loud.groovy": "package shop\n\nclass Loud extends Page {\n    void check(int a, int b) {\n        assert a == b\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java, next to Groovy-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = Make.page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n",
+    "src/test/resources/shop/Loud.groovy": "package shop\n\nclass Loud extends Page {\n    void check(int a, int b) {\n        assert a == b\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "java, a mock with an answer": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = mock(Page.class, answer);\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java, a mock with an answer-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Test\n    void total() {\n        Page page = new Page();\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "java, a field that something else sets": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Mock\n    Page page;\n\n    @Test\n    void total() {\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java, a field that something else sets-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>\n",
+    "src/main/java/shop/Prices.java": "package shop;\n\npublic class Prices {\n    public static int total(int a, int b) {\n        return a + b;\n    }\n}\n",
+    "src/test/java/shop/SumTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass SumTest {\n    void check(int a, int b) {\n        assertEquals(b, a);\n    }\n\n    @Test\n    void sum() {\n        check(Prices.total(2, 2), 4);\n    }\n}\n",
+    "src/test/java/shop/Page.java": "package shop;\n\npublic class Page {\n    public void check(int a, int b) {}\n}\n",
+    "src/test/java/shop/PricesTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PricesTest {\n    @Deprecated\n    Page page;\n\n    @Test\n    void total() {\n        page.check(Prices.total(1, 2), 3);\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "kotlin, an extension of another type": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nprivate fun String.check(b: Int) {\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        total(1, 2).check(3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun Int.check(b: Int) {\n    assertEquals(b, this)\n}\n\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kotlin, an extension of another type-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nprivate fun String.check(b: Int) {\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        total(1, 2).check(3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun Int.same(b: Int) {\n    assertEquals(b, this)\n}\n\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "kotlin, extensions of two types": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass Sum(val x: Int)\nclass Tax(val x: Int)\n\nfun Sum.check(b: Int) {\n    assertEquals(b, x)\n}\n\nfun Tax.check(b: Int) {\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        Sum(total(1, 2)).check(3)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kotlin, extensions of two types-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass Sum(val x: Int)\nclass Tax(val x: Int)\n\nfun Sum.check(b: Int) {\n    assertEquals(b, x)\n}\n\nfun Tax.check(b: Int) {\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        Tax(total(1, 2)).check(3)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "kotlin, a property that is a function": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass PricesTest {\n    private val check: (Int, Int) -> Unit = { a, b -> assertEquals(b, a) }\n\n    @Test\n    fun total() {\n        check(total(1, 2), 3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun check(a: Int, b: Int) {}\n",
+    "src/test/kotlin/shop/Sums.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nclass SumTest {\n    private fun check(a: Int, b: Int) = assertEquals(b, a)\n\n    @kotlin.test.Test\n    fun sum() {\n        check(total(2, 2), 4)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "kotlin, a property that is a function-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass PricesTest {\n    private val other: (Int, Int) -> Unit = { a, b -> assertEquals(b, a) }\n\n    @Test\n    fun total() {\n        check(total(1, 2), 3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun check(a: Int, b: Int) {}\n",
+    "src/test/kotlin/shop/Sums.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nclass SumTest {\n    private fun check(a: Int, b: Int) = assertEquals(b, a)\n\n    @kotlin.test.Test\n    fun sum() {\n        check(total(2, 2), 4)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "kotlin, a property that can be called": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass Same {\n    operator fun invoke(a: Int, b: Int) = assertEquals(b, a)\n}\n\nclass PricesTest {\n    private val check = Same()\n\n    @Test\n    fun total() {\n        check(total(1, 2), 3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun check(a: Int, b: Int) {}\n",
+    "src/test/kotlin/shop/Sums.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nclass SumTest {\n    private fun check(a: Int, b: Int) = assertEquals(b, a)\n\n    @kotlin.test.Test\n    fun sum() {\n        check(total(2, 2), 4)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "kotlin, a property that can be called-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass Same {\n    operator fun invoke(a: Int, b: Int) = assertEquals(b, a)\n}\n\nclass PricesTest {\n    private val other = Same()\n\n    @Test\n    fun total() {\n        check(total(1, 2), 3)\n    }\n}\n",
+    "src/test/kotlin/shop/Checks.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nfun check(a: Int, b: Int) {}\n",
+    "src/test/kotlin/shop/Sums.kt": "package shop\n\nimport kotlin.test.assertEquals\n\nclass SumTest {\n    private fun check(a: Int, b: Int) = assertEquals(b, a)\n\n    @kotlin.test.Test\n    fun sum() {\n        check(total(2, 2), 4)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "kotlin, another name of a type": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\ntypealias Page = Loud\n\nclass Loud {\n    fun check(a: Int, b: Int) = assertEquals(b, a)\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        Page().check(total(1, 2), 3)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kotlin, another name of a type-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/shop/Prices.kt": "package shop\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/shop/PricesTest.kt": "package shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\ntypealias Page = Calm\n\nclass Calm {\n    fun check(a: Int, b: Int) {}\n}\n\nclass PricesTest {\n    @Test\n    fun total() {\n        Page().check(total(1, 2), 3)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "csharp, extensions of two types": {
+   "files": {
+    "shop.csproj": "<Project/>\n",
+    "src/Prices.cs": "namespace Shop;\n\npublic static class Prices\n{\n    public static int Total(int a, int b) => a + b;\n}\n",
+    "tests/PricesTests.cs": "using Shop;\nusing Xunit;\n\npublic class PricesTests\n{\n    [Fact]\n    public void Total()\n    {\n        Prices.Total(1, 2).Check(3);\n    }\n}\n",
+    "tests/Texts.cs": "public static class Texts\n{\n    public static void Check(this string a, int b)\n    {\n    }\n}\n",
+    "tests/Numbers.cs": "using Xunit;\n\npublic static class Numbers\n{\n    public static void Check(this int a, int b)\n    {\n        Assert.Equal(b, a);\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "csharp, extensions of two types-CONTROL": {
+   "files": {
+    "shop.csproj": "<Project/>\n",
+    "src/Prices.cs": "namespace Shop;\n\npublic static class Prices\n{\n    public static int Total(int a, int b) => a + b;\n}\n",
+    "tests/PricesTests.cs": "using Shop;\nusing Xunit;\n\npublic class PricesTests\n{\n    [Fact]\n    public void Total()\n    {\n        Prices.Total(1, 2).Check(3);\n    }\n}\n",
+    "tests/Texts.cs": "public static class Texts\n{\n    public static void Check(this string a, int b)\n    {\n    }\n}\n",
+    "tests/Numbers.cs": "using Xunit;\n\npublic static class Numbers\n{\n    public static void Same(this int a, int b)\n    {\n        Assert.Equal(b, a);\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:Total"
+   ],
+   "tests": 1
+  },
+  "ruby, prepended from outside": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nPage.prepend(Loud)\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby, prepended from outside-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nOther.prepend(Loud)\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "ruby, sent": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nPage.send(:prepend, Loud)\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby, sent-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nPage.send(:freeze)\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "ruby, opened again": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nPage.class_eval do\n  def check(a, b)\n    raise unless a == b\n  end\nend\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby, opened again-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\nOther.class_eval do\n  def check(a, b)\n    raise unless a == b\n  end\nend\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "ruby, one object": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.extend(Loud)\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby, one object-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  def check(a, b)\n  end\nend\n\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    other.extend(Loud)\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "ruby, what includes it": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  include Shared\n\n  def check(a, b)\n  end\nend\n\nmodule Shared\n  extend ActiveSupport::Concern\n\n  included do\n    prepend Loud\n  end\nend\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby, what includes it-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/prices.rb": "module Prices\n  def self.total(a, b)\n    a + b\n  end\nend\n",
+    "spec/support/loud.rb": "module Loud\n  include RSpec::Matchers\n\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/page.rb": "class Page\n  include Shared\n\n  def check(a, b)\n  end\nend\n\nmodule Shared\n  def other\n  end\nend\n",
+    "spec/prices_spec.rb": "require_relative \"../lib/prices\"\n\nRSpec.describe Prices do\n  it \"total\" do\n    page = Page.new\n    page.check(Prices.total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "rust, another name of a type": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "mod loud;\n\nuse loud::Loud;\n\ntype Page = Loud;\n\n#[test]\nfn total() {\n    Page.check(shop::total(1, 2), 3);\n}\n",
+    "tests/loud/mod.rs": "pub struct Loud;\n\nimpl Loud {\n    pub fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n\npub struct Page;\n\nimpl Page {\n    pub fn check(&self, _a: i32, _b: i32) {}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rust, a field that is called": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "struct Page {\n    same: fn(i32, i32),\n}\n\nimpl Page {\n    fn check(&self, a: i32, b: i32) {\n        (self.same)(a, b);\n    }\n}\n\nmod other {\n    fn check(a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n\n    #[test]\n    fn sum() {\n        check(\"2\".parse().unwrap(), 2);\n    }\n}\n\nfn strict(a: i32, b: i32) {\n    assert_eq!(a, b);\n}\n\n#[test]\nfn total() {\n    Page { same: strict }.check(shop::total(1, 2), 3);\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "rust, a field that is called-CONTROL": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "struct Page {\n    same: fn(i32, i32),\n}\n\nimpl Page {\n    fn check(&self, a: i32, b: i32) {\n        drop((self.same, a, b));\n    }\n}\n\nmod other {\n    fn check(a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n\n    #[test]\n    fn sum() {\n        check(\"2\".parse().unwrap(), 2);\n    }\n}\n\nfn strict(a: i32, b: i32) {\n    assert_eq!(a, b);\n}\n\n#[test]\nfn total() {\n    Page { same: strict }.check(shop::total(1, 2), 3);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "rust, a result": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "fn check(a: i32, b: i32) -> Result<(), String> {\n    if a == b { Ok(()) } else { Err(\"no\".into()) }\n}\n\n#[test]\nfn total() {\n    check(shop::total(1, 2), 3).unwrap();\n}\n",
+    "tests/sums.rs": "struct Sums;\n\nimpl Sums {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n\n#[test]\nfn sum() {\n    Sums.check(shop::total(2, 2), 4);\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "rust, a result-CONTROL": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "fn check(a: i32, b: i32) -> i32 {\n    if a == b { 1 } else { 2 }\n}\n\n#[test]\nfn total() {\n    check(shop::total(1, 2), 3).to_string();\n}\n",
+    "tests/sums.rs": "struct Sums;\n\nimpl Sums {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n\n#[test]\nfn sum() {\n    Sums.check(shop::total(2, 2), 4);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total",
+    "ignored_production_return:check(shop::total(1, 2), 3).to_string"
+   ],
+   "tests": 2
+  }
+ },
+ "what_only_asks_for_arguments": {
+  "options": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(**options):\n    assert options, \"give me something\"\n    return Order(**options)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not none of them": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(n, *more):\n    assert not more\n    return Order(n)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "how many": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts: int, **options):\n    assert len(parts) < 3 and (parts or options)\n    return Order(*parts, **options)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "through another": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef against(where, *queries):\n    assert queries, \"no queries sent!\"\n    return [q for q in queries if where]\n\n\ndef make(n):\n    against(\"oracle\", \"a\")\n    return Order(n)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "what is in them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts == (2,)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "each of them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert all(parts)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "one of them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts[0]\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "another parameter-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(part, **options):\n    assert part, options\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "and something else-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts\n    assert Order(2).total() == 4\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(1)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "given another value-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    parts = load(*parts)\n    assert parts\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(1)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "filled-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(**found):\n    found.update({n: n for n in load(1)})\n    assert found\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "named for it-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef assert_any(*found):\n    assert found\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import assert_any\n\n\ndef test_total():\n    assert_any(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "an_optional_that_is_never_empty": {
+  "of": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.of(3).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:Optional.of(3).orElseThrow"
+   ],
+   "tests": 1
+  },
+  "of a literal or nothing": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.ofNullable(3).orElseThrow(() -> new AssertionError(\"none\"));\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:Optional.ofNullable(3).orElseThrow"
+   ],
+   "tests": 1
+  },
+  "of what was found-CONTROL": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.ofNullable(new Orders().find(3).orElse(null)).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "found-CONTROL": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    new Orders().find(3).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "subtests_that_all_skip": {
+  "one": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test():\n        pytest.skip(\"later\")\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "in a loop": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    for a in (1, 2):\n        with subtests.test(a=a):\n            pytest.skip(\"later\")\n            assert total(a, 2) == a + 2\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "one of two-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test(\"a\"):\n        pytest.skip(\"later\")\n    with subtests.test(\"b\"):\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "checked after it-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test(\"a\"):\n        pytest.skip(\"later\")\n    assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "under a condition-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    for a in (1, 2):\n        with subtests.test(a=a):\n            if a == 2:\n                pytest.skip(\"later\")\n            assert total(a, 2) == a + 2\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "something else that is entered-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with pytest.raises(pytest.skip.Exception):\n        pytest.skip(\"later\")\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "unittest": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def test_total(self):\n        want = 3\n        for a in (1, 2):\n            with self.subTest(a=a):\n                self.skipTest(\"later\")\n                self.assertEqual(total(a, 2), want)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def test_total(self):\n        with self.subTest():\n            self.park()\n            self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "by a helper, then checked-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def test_total(self):\n        with self.subTest():\n            self.park()\n        self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a helper with a subtest-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def part(self):\n        with self.subTest():\n            self.skipTest(\"later\")\n\n    def test_total(self):\n        self.part()\n        self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "filled_by_what_it_is_given_to": {
+  "dictionary": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {}\n    load(\"a\", cache)\n    assert cache\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by name, in another": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {}\n    share(\"a\", into={\"x\": cache})\n    assert cache\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in a function": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    seen = []\n\n    def go():\n        collect(\"a\", [seen])\n\n    go()\n    assert seen\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "only looked at-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {\"a\": 1}\n    print(len(cache))\n    assert cache\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "given to nothing-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {\"a\": 1}\n    other = {}\n    load(\"a\", other)\n    assert cache\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load",
+    "ignored_production_return:load"
+   ],
+   "tests": 1
+  },
+  "a number-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    size = 3\n    load(size, {})\n    assert size == 3\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  }
  }
 }

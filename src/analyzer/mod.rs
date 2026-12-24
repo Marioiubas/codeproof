@@ -12,6 +12,7 @@ mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
+mod jest;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
@@ -1940,15 +1941,15 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
     let root = tree.root_node();
     let h = crate::dataflow::helpers::FileHelpers::default();
     match language {
-        Language::Rust => rust::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Rust => rust::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze_with(root, source, rel_path, is_test_file, h, &mut out)
         }
         Language::Python => {
             python::analyze_with(root, source, rel_path, is_test_file, &h, &mut out)
         }
-        Language::Go => go::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
-        Language::Java => java::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Go => go::analyze(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Java => java::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::Kotlin => {
             let h = kotlin::file_helpers(root, source);
             kotlin::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
@@ -2143,6 +2144,7 @@ impl PackageIndex {
         let mut support: BTreeSet<String> = BTreeSet::new();
         // Stored once the calls are judged too, below.
         let mut unstored = None;
+        let mixed = has_other_jvm(files);
         let (mut symbols, reused) = {
             let mut parts: Vec<crate::index::cache::KeyPart<'_>> = Vec::new();
             let mut keyed = cache.is_some();
@@ -2173,7 +2175,8 @@ impl PackageIndex {
                 .collect();
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
-                .then(|| crate::index::cache::index_key(&parts));
+                .then(|| crate::index::cache::index_key(&parts))
+                .map(|k| if mixed { format!("{k}-mixed") } else { k });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
@@ -2265,7 +2268,7 @@ impl PackageIndex {
                 h.coroutines.clear();
                 // Go's are its package's.
                 if f.language != Language::Go {
-                    parked.add(f.language, &f.rel_path, std::mem::take(&mut h.parked));
+                    parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
                 } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
                     h.parked.undecided();
                 }
@@ -2312,7 +2315,7 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, &scopes, &symbols, &support);
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &support);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2447,7 +2450,7 @@ impl PackageIndex {
             );
         }
         if file.language != Language::Go {
-            out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
+            *out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
         } else if !self.go_checked.is_empty() {
             let idents = idents();
             for (name, ty) in &self.go_checked {
@@ -2531,9 +2534,32 @@ fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTre
         .collect()
 }
 
+/// Whether some of a project's tests or code are in a language of the JVM that
+/// is not read: its classes can extend those of Java and Kotlin.
+fn has_other_jvm(files: &[ScannedFile]) -> bool {
+    const OTHERS: [&str; 3] = ["groovy", "scala", "clojure"];
+    let mut seen: std::collections::BTreeSet<&Path> = Default::default();
+    files
+        .iter()
+        .filter(|f| matches!(f.language, Language::Java | Language::Kotlin))
+        .any(|f| {
+            // `src/test` of `src/test/java/com/acme/PriceTest.java`
+            let sources = f.abs_path.ancestors().find(|a| {
+                let name = a.file_name().and_then(|n| n.to_str());
+                name.is_some_and(|n| matches!(n, "java" | "kotlin") || OTHERS.contains(&n))
+            });
+            let Some((own, of)) = sources.and_then(|s| Some((s, s.parent()?))) else {
+                return false;
+            };
+            OTHERS.iter().any(|o| own.ends_with(o))
+                || seen.insert(of) && OTHERS.iter().any(|o| of.join(o).is_dir())
+        })
+}
+
 /// What each call of each file does, by the function it names.
 fn judge_calls(
     calls: &[Calls<'_>],
+    mixed: bool,
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
@@ -2558,7 +2584,7 @@ fn judge_calls(
             callee,
         )
     };
-    crate::dataflow::nearest::verdicts(&files, &by_name)
+    crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
         .into_iter()
         .zip(calls)
         .filter(|(v, _)| !v.is_empty())
@@ -2679,14 +2705,17 @@ fn analyze_source_with_helpers(
     };
 
     let root = tree.root_node();
+    use crate::dataflow::helpers;
+    // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
-            rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_rust_dataflow_with_package(
+            let h = &helpers::rust_file_helpers(root, source).with_package(package);
+            rust::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_rust_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }
@@ -2707,25 +2736,34 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Python => {
-            python::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = helpers::python_file_helpers(root, source).with_package(package);
+            python::analyze(
+                root,
+                source,
+                rel_path,
+                is_test_file,
+                h.clone(),
+                &mut analysis,
+            );
             if is_test_file {
-                crate::dataflow::analyze_python_dataflow_with_package(
+                crate::dataflow::analyze_python_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
         }
         Language::Go => {
-            go::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = &helpers::go_file_helpers(root, source).with_package(package);
+            go::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
             if is_test_file || rel_path.ends_with("_test.go") {
-                crate::dataflow::analyze_go_dataflow_with_package(
+                crate::dataflow::analyze_go_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
@@ -2740,12 +2778,13 @@ fn analyze_source_with_helpers(
             ruby::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
         }
         Language::Java => {
-            java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_java_dataflow_with_package(
+            let h = &helpers::java_file_helpers(root, source).with_package(package);
+            java::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_java_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }
@@ -2796,7 +2835,7 @@ fn analyze_source_with_helpers(
         &mut analysis,
     );
     if is_test_file || !analysis.tests.is_empty() {
-        let package = package.map(|p| &p.parked);
+        let package = package.map(|p| &*p.parked);
         parked::mark(language, root, source, rel_path, package, &mut analysis);
     }
 

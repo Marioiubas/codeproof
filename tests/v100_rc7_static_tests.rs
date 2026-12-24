@@ -496,3 +496,138 @@ fn what_makes_a_definition_uncertain_is_found_in_linear_time() {
         repo.write("test/a.test.js", &text);
     });
 }
+
+// A function without an assertion counted against a test although another one
+// may be what runs: a type said in Python or TypeScript binds nobody, a class of
+// Java may be extended in Kotlin, a fixture gives what it likes, and a name, an
+// object or a class can be given something else while the tests run.
+// @req(CP-75)
+#[test]
+fn what_may_be_another_function_is_judged_by_its_name() {
+    cases("what_may_be_another_function", 119);
+}
+
+// What a file gives another value, and what calls something it was given, is
+// noted once for each.
+// @req(CP-75)
+#[test]
+fn what_is_given_and_reassigned_is_found_in_linear_time() {
+    scales("python, given and reassigned", 400, |repo, n| {
+        let mut text = String::from("import pytest\n\n\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "class C{i}:\n    def h(self, a, b):\n        self.f{i}(a, b)\n        T[{i}](a)\n\n\n\
+                 def g{i}(a, b, k):\n    global c{i}\n    c{i} = C{i}()\n    setattr(C{i}, k, a)\n    b(a)\n\n\n\
+                 @pytest.mark.parametrize('p{i}', [1])\ndef test_{i}(p{i}):\n    C{i}().h(f({i}), 1)\n    g{i}(1, 2, 3)\n\n\n"
+            );
+        }
+        repo.write("tests/test_a.py", &text);
+    });
+    scales("typescript, given and reassigned", 400, |repo, n| {
+        let mut text = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "class C{i} {{ constructor(private f: any) {{}} h(a, b) {{ this.f(a, b); }} }}\n\
+                 let c{i}: C{i};\nlet g{i} = () => {{}};\n\
+                 beforeEach(() => {{ c{i} = new C{i}(x); [g{i}] = [x]; C{i}.prototype[k] = x; }});\n\
+                 test('t{i}', () => {{ c{i}.h(f({i}), 1); g{i}(); }});"
+            );
+        }
+        repo.write("test/a.test.ts", &text);
+    });
+}
+
+// A factory that asks for arguments (`assert queries`, of `*queries`) made every
+// test that calls it one that checks something.
+// @req(CP-75)
+#[test]
+fn asking_for_arguments_is_no_check() {
+    cases("what_only_asks_for_arguments", 12);
+}
+
+// `Optional.of(3).orElseThrow(AssertionError::new)` cannot fail.
+// @req(CP-75)
+#[test]
+fn an_optional_that_is_never_empty_checks_nothing() {
+    cases("an_optional_that_is_never_empty", 4);
+}
+
+// A test whose only subtests skip passes, and was taken for one that checks.
+// @req(CP-75)
+#[test]
+fn a_test_of_which_every_subtest_skips_is_skipped() {
+    cases("subtests_that_all_skip", 10);
+}
+
+// `cache = {}; load("a", cache); assert cache` was said to check a constant.
+// @req(CP-75)
+#[test]
+fn what_is_handed_over_may_come_back_filled() {
+    cases("filled_by_what_it_is_given_to", 6);
+}
+
+// What a test hands over, its subtests and the parameters that gather
+// arguments are read once for each function.
+// @req(CP-75)
+#[test]
+fn subtests_and_gathered_arguments_are_read_in_linear_time() {
+    scales("python, subtests", 400, |repo, n| {
+        let mut text = String::from("import pytest\n\n\n");
+        for i in 0..n - 1 {
+            let _ = write!(
+                text,
+                "def m{i}(*a{i}, **k{i}):\n    assert a{i}\n    return f(a{i}, k{i})\n\n\n\
+                 def test_{i}(subtests):\n    x{i} = {{}}\n    with subtests.test():\n        pytest.skip('x')\n        m{i}(x{i})\n\n\n"
+            );
+        }
+        text.push_str("def test_long(subtests):\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "    y{i} = []\n    with subtests.test():\n        g(y{i}, [y{i}])\n        pytest.skip('x')\n"
+            );
+        }
+        repo.write("tests/test_a.py", &text);
+    });
+}
+
+// A Go suite was one only if it embedded testify's own: the tests of
+// `type OrderSuite struct{ BaseSuite }` were not read at all, nor was the
+// set-up it has from there. What it inherits counts under the suites that
+// run it, as `go test -v` reports it.
+// @req(CP-75)
+#[test]
+fn a_go_suite_that_embeds_a_suite_has_tests_of_its_own() {
+    cases("a_go_suite_of_a_suite", 27);
+}
+
+// What a package says of its suites is held once, not once for each file.
+// @req(CP-75)
+#[test]
+fn many_go_suites_of_one_base_are_linear() {
+    // Two tests for each suite, the one they share and a plain one.
+    scales("go, suites", 500, |repo, n| {
+        let head = "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\n";
+        let mut text = format!(
+            "{head}type Base struct{{ suite.Suite }}\n\nfunc (s *Base) TestShared() {{ s.Equal(3, f(3)) }}\n\nfunc TestPlain(t *testing.T) {{ if f(1) != 1 {{ t.Fatal() }} }}\n\n"
+        );
+        for i in 0..(n - 2) / 2 {
+            let _ = writeln!(
+                text,
+                "type S{i} struct{{ Base }}\n\nfunc (s *S{i}) TestV{i}() {{ s.Equal({i}, f({i})) }}\n\nfunc TestS{i}(t *testing.T) {{ suite.Run(t, new(S{i})) }}\n"
+            );
+        }
+        repo.write("a_test.go", &text);
+    });
+}
+
+// Jest's environment was known only from a `jest.config` of the directory
+// with one plain key: not from a file the command or a script names, not for
+// one project of several, and not by the presets that bring jsdom.
+// @req(CP-75)
+#[test]
+fn the_configuration_that_jest_is_given_says_whether_it_is_jsdom() {
+    cases("jsdom_by_configuration", 52);
+}

@@ -4,21 +4,22 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_java_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::java_file_helpers(root, source).with_package(None);
+    analyze_java_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_java_dataflow`] with the helpers of the file's package (see
+/// [`analyze_java_dataflow`] with the helpers the file sees, its
+/// own and those of its package (see
 /// [`helpers::package_scope`]): assertion helpers from sibling test
 /// classes, and the repository's `void` methods, whose calls discard
 /// nothing.
-pub fn analyze_java_dataflow_with_package(
+pub fn analyze_java_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    resolved: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let resolved = helpers::java_file_helpers(root, source).with_package(package);
     let mut asserting = resolved.clone();
     collect_java_assertion_helpers(root, source, &mut asserting.asserting);
     let void_methods: BTreeSet<String> = resolved
@@ -58,6 +59,28 @@ pub(super) fn collect_java_assertion_helpers(
         }
         Visit::Descend
     });
+}
+
+/// `Optional.of(x)`, and `Optional.ofNullable` of a literal: there is always
+/// something in it.
+fn is_never_empty(optional: Node<'_>, source: &str) -> bool {
+    let text = |field: &str| {
+        optional
+            .child_by_field_name(field)
+            .map_or("", |n| node_text(n, source).trim())
+    };
+    let given = optional.child_by_field_name("arguments");
+    let given = given.and_then(|a| a.named_child(0));
+    matches!(
+        text("object").rsplit('.').next(),
+        Some("Optional" | "OptionalInt" | "OptionalLong" | "OptionalDouble")
+    ) && match text("name") {
+        "of" => true,
+        "ofNullable" => {
+            given.is_some_and(|g| g.kind().ends_with("_literal") && g.kind() != "null_literal")
+        }
+        _ => false,
+    }
 }
 
 /// True for a call that is an assertion: a JUnit/TestNG/Hamcrest assert, a
@@ -109,6 +132,9 @@ pub(super) fn is_java_assertion_call(
             // `orElseThrow(() -> new AssertionError("none"))` fails for one
             // that is empty.
             if name == "orElseThrow"
+                && !c
+                    .child_by_field_name("object")
+                    .is_some_and(|o| is_never_empty(o, source))
                 && c.child_by_field_name("arguments").is_some_and(|a| {
                     let given = node_text(a, source);
                     let given = given.trim_start_matches(['(', ')', ' ', '-', '>', '\n']);

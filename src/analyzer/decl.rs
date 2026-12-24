@@ -1149,7 +1149,7 @@ pub struct GoTestNames {
     /// Variables that hold a mock checked when the test ends.
     mocks: Vec<String>,
     /// Testify suites with no test, and the variables that hold one.
-    untested: std::rc::Rc<std::collections::BTreeSet<String>>,
+    untested: crate::dataflow::shared::Held<std::collections::BTreeSet<String>>,
     untested_locals: Vec<String>,
     /// `tt.Fatal` of a struct that holds the test and has its own `Fatal`.
     own_failures: Vec<String>,
@@ -1178,6 +1178,102 @@ const SUITE_NON_ASSERTIONS: &[&str] = &[
     "AfterTest",
     "HandleStats",
 ];
+
+/// What testify's assertions are called, but for an `f` at the end: every
+/// suite has them (`s.Equal(3, n)`).
+const TESTIFY: &[&str] = &[
+    "Condition",
+    "Contains",
+    "DirExists",
+    "ElementsMatch",
+    "Empty",
+    "Equal",
+    "EqualError",
+    "EqualExportedValues",
+    "EqualValues",
+    "Error",
+    "ErrorAs",
+    "ErrorContains",
+    "ErrorIs",
+    "Eventually",
+    "EventuallyWithT",
+    "Exactly",
+    "Fail",
+    "FailNow",
+    "False",
+    "FileExists",
+    "Greater",
+    "GreaterOrEqual",
+    "HTTPBodyContains",
+    "HTTPBodyNotContains",
+    "HTTPError",
+    "HTTPRedirect",
+    "HTTPStatusCode",
+    "HTTPSuccess",
+    "Implements",
+    "InDelta",
+    "InDeltaMapValues",
+    "InDeltaSlice",
+    "InEpsilon",
+    "InEpsilonSlice",
+    "IsDecreasing",
+    "IsIncreasing",
+    "IsNonDecreasing",
+    "IsNonIncreasing",
+    "IsNotType",
+    "IsType",
+    "JSONEq",
+    "Len",
+    "Less",
+    "LessOrEqual",
+    "Negative",
+    "Never",
+    "Nil",
+    "NoDirExists",
+    "NoError",
+    "NoFileExists",
+    "NotContains",
+    "NotElementsMatch",
+    "NotEmpty",
+    "NotEqual",
+    "NotEqualValues",
+    "NotErrorAs",
+    "NotErrorIs",
+    "NotImplements",
+    "NotNil",
+    "NotPanics",
+    "NotRegexp",
+    "NotSame",
+    "NotSubset",
+    "NotZero",
+    "Panics",
+    "PanicsWithError",
+    "PanicsWithValue",
+    "Positive",
+    "Regexp",
+    "Same",
+    "Subset",
+    "True",
+    "WithinDuration",
+    "WithinRange",
+    "YAMLEq",
+    "Zero",
+];
+
+/// Whether `callee`, in a method of a suite, is an assertion of the suite's:
+/// `s.Equal`, `s.Require().Equal`.
+pub fn go_suite_asserts(callee: &str, receiver: &str) -> bool {
+    let rest = callee.strip_prefix(receiver);
+    let Some(rest) = rest.and_then(|r| r.trim_start().strip_prefix('.')) else {
+        return false;
+    };
+    let rest = rest.trim();
+    let given = ["Require().", "Assert()."].iter();
+    let method = given.clone().find_map(|p| rest.strip_prefix(p));
+    let method = method.unwrap_or(rest).trim();
+    let known = |m: &str| TESTIFY.contains(&m);
+    known(method) || method.strip_suffix('f').is_some_and(known)
+}
 
 /// The local name a Go file gives testify's `suite` package, if it
 /// imports it (`suite`, or the alias).
@@ -1256,10 +1352,21 @@ pub fn go_suite_types(root: Node<'_>, source: &str) -> std::collections::BTreeSe
     out
 }
 
-/// Records the types a Go test file gives testify's `suite.Run`, those it
-/// embeds in another struct, whose methods that one's run then includes, and
-/// those it builds, which a helper may run. `*` for an argument of
-/// `suite.Run` whose type its text does not say.
+/// The name of an embedded type, in its own package without that one's:
+/// `BaseSuite` of `*BaseSuite`, of `BaseSuite[T]`, and of `p.BaseSuite` in
+/// `package p_test`.
+pub fn go_embedded_name<'t>(compact: &'t str, package: &str) -> &'t str {
+    let t = compact.trim_start_matches('*');
+    let t = t.split('[').next().unwrap_or(t);
+    match (t.split_once('.'), package.strip_suffix("_test")) {
+        (Some((of, name)), Some(p)) if of == p => name,
+        _ => t,
+    }
+}
+
+/// Records the types a Go test file gives testify's `suite.Run`, by which
+/// type each is embedded, and those it builds, which a helper may run. `*`
+/// for an argument of `suite.Run` whose type its text does not say.
 pub(crate) fn note_go_suites_run(
     h: &mut crate::dataflow::helpers::FileHelpers,
     root: Node<'_>,
@@ -1302,6 +1409,7 @@ fn note_go_suites(
         })
         .collect();
     let taken = |name: &str| addressed.contains(name);
+    let package = go_package(root, source);
     // The end of what is only built to be checked.
     let mut unused = None;
     // The type or the test a node is in.
@@ -1317,14 +1425,30 @@ fn note_go_suites(
             }
             "field_declaration" if n.child_by_field_name("name").is_none() => {
                 if let Some(t) = n.child_by_field_name("type") {
-                    let t = compact(t).trim_start_matches('*').to_string();
-                    if let Some(outer) = within {
-                        h.go_embedded_in
-                            .entry(t.clone())
-                            .or_default()
-                            .insert(outer.clone());
+                    let t = compact(t);
+                    let t = go_embedded_name(&t, package);
+                    // Whatever the file calls testify's package.
+                    let t = match run
+                        .is_some_and(|r| r.trim_end_matches(".Run") == t.trim_end_matches(".Suite"))
+                    {
+                        true => "suite.Suite",
+                        false => t,
+                    };
+                    match within {
+                        Some(outer) => {
+                            let all = h.go_embedded_in.entry(t.to_string()).or_default();
+                            all.insert(outer.clone());
+                        }
+                        // Of a struct without a name: whether that is run is
+                        // not read.
+                        None => {
+                            h.go_suites_run.insert(t.to_string());
+                        }
                     }
-                    h.go_suites_run.insert(t);
+                    // `base.Suite`, by a name the file gives the package.
+                    if let Some((_, name)) = t.rsplit_once('.') {
+                        h.go_suites_run.insert(name.to_string());
+                    }
                 }
             }
             // `_ = &CartSuite{}` runs nothing, nor does
@@ -1369,7 +1493,10 @@ fn note_go_suites(
             _ => {}
         }
         // An external test package builds `a.S`.
-        let built = built.map(|t| t.rsplit('.').next().unwrap_or(&t).to_string());
+        let built = built.map(|t| {
+            let plain = t.split('[').next().unwrap_or(&t);
+            plain.rsplit('.').next().unwrap_or(plain).to_string()
+        });
         if let Some(t) = built.filter(|t| {
             t == "*" || (!t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_'))
         }) {
@@ -1410,7 +1537,7 @@ pub fn go_suite_test_receiver(
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
-    if !suites.contains(ty.trim_start_matches('*')) {
+    if !suites.contains(go_embedded_name(&ty, "")) {
         return None;
     }
     let recv = node_text(decl.child_by_field_name("name")?, source)
@@ -1444,15 +1571,32 @@ fn chained_assert_method(compact: &str) -> Option<&str> {
 /// Whether a Go file is of `package p_test`, which imports `p` as any other
 /// package does though its files stand beside those of `p`.
 pub fn go_is_external(root: Node<'_>, source: &str) -> bool {
+    go_package(root, source).ends_with("_test")
+}
+
+/// The name in a Go file's package clause.
+fn go_package<'s>(root: Node<'_>, source: &'s str) -> &'s str {
     let mut w = root.walk();
     let clause = root
         .named_children(&mut w)
         .find(|c| c.kind() == "package_clause");
-    clause.is_some_and(|c| {
+    let name = clause.and_then(|c| {
         let mut w = c.walk();
         c.named_children(&mut w)
-            .any(|id| id.kind() == "package_identifier" && node_text(id, source).ends_with("_test"))
-    })
+            .find(|id| id.kind() == "package_identifier")
+    });
+    name.map_or("", |id| node_text(id, source))
+}
+
+/// How the tests of a testify suite are run.
+#[derive(Clone, Default)]
+pub struct SuiteRun {
+    /// Some `suite.Run` of the package may run them.
+    pub runs: bool,
+    /// What skips each of them, as whatever suite they run.
+    pub parks: Option<super::parked::Hook>,
+    /// The tests they run below.
+    pub names: Vec<String>,
 }
 
 /// What [`GoTestNames`] needs from the whole file and package, read once
@@ -1466,8 +1610,9 @@ pub struct GoFileNames {
     parking: std::cell::OnceCell<std::collections::BTreeSet<String>>,
     own_failures: std::cell::OnceCell<OwnFailures>,
     own_mock_checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<&'static str>>>,
-    untested: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
-    runners: std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>>,
+    runners: std::cell::RefCell<std::collections::BTreeMap<String, SuiteRun>>,
+    /// The test methods that several types have.
+    repeated: std::cell::OnceCell<std::collections::BTreeSet<String>>,
 }
 
 /// The struct types that embed a `*testing.T`, or a type that does: calling
@@ -1574,45 +1719,54 @@ impl GoFileNames {
             parking: std::cell::OnceCell::new(),
             own_mock_checks: std::cell::OnceCell::new(),
             own_failures: std::cell::OnceCell::new(),
-            untested: std::cell::OnceCell::new(),
             runners: Default::default(),
+            repeated: std::cell::OnceCell::new(),
         }
     }
 
-    /// The names `go test` reports the method `method` of `suite` under, as
-    /// many as are kept. Which tests run the suite is asked once, not for
-    /// each of its methods.
-    pub fn suite_test_names(
+    /// How the package runs the test `method` of `suite`. A suite that embeds
+    /// this one runs it too, but for a method it has itself: so this is asked
+    /// once for a suite, and by itself for a name that several types have.
+    pub fn suite_test_run(
         &self,
         suite: &str,
         method: &str,
         h: &crate::dataflow::helpers::FileHelpers,
-    ) -> Vec<String> {
-        let mut known = self.runners.borrow_mut();
-        let runners = known
-            .entry(suite.to_string())
-            .or_insert_with(|| h.go_suite_runners(suite, super::scope::MAX_AROUND + 1));
-        super::scope::within_bounds(runners.iter().map(|t| format!("{t}/{method}")).collect())
-    }
-
-    /// The suites without a test of their own: `suite.Run` passes having run
-    /// nothing. One that embeds more than testify's suite may have others'.
-    fn untested(
-        &self,
-        h: &crate::dataflow::helpers::FileHelpers,
-    ) -> std::rc::Rc<std::collections::BTreeSet<String>> {
+    ) -> SuiteRun {
+        let repeated = self.repeated.get_or_init(|| {
+            let mut seen = std::collections::BTreeSet::new();
+            let methods = h.go_methods.iter().filter_map(|tm| tm.split_once('.'));
+            let tests = methods.map(|(_, m)| m).filter(|m| m.starts_with("Test"));
+            tests
+                .filter(|m| !seen.insert(*m))
+                .map(str::to_string)
+                .collect()
+        });
         let read = || {
-            let plain = format!("{}.Suite", self.suite_pkg.as_deref().unwrap_or("suite"));
-            let mut out: std::collections::BTreeSet<String> =
-                h.go_suites.difference(&h.go_tested).cloned().collect();
-            for (_, outer) in h.go_embedded_in.iter().filter(|(t, _)| **t != plain) {
-                for ty in outer {
-                    out.remove(ty);
-                }
+            let most = super::scope::MAX_AROUND + 1;
+            let by = h.go_suite_runs(suite, method);
+            let parks = |t: &str| self.parked(h)?.class_parks(t);
+            SuiteRun {
+                runs: by.as_ref().is_none_or(|by| !by.is_empty()),
+                // Those that embed it have set-up of their own.
+                parks: match by.as_deref() {
+                    None | Some([]) => parks(suite),
+                    Some([first, rest @ ..]) => {
+                        parks(first).filter(|_| rest.iter().all(|t| parks(t).is_some()))
+                    }
+                },
+                names: h.go_suite_runners(suite, method, most),
             }
-            std::rc::Rc::new(out)
         };
-        self.untested.get_or_init(read).clone()
+        let mut run = if repeated.contains(method) {
+            read()
+        } else {
+            let mut known = self.runners.borrow_mut();
+            known.entry(suite.to_string()).or_insert_with(read).clone()
+        };
+        let names = run.names.iter().map(|t| format!("{t}/{method}")).collect();
+        run.names = super::scope::within_bounds(names);
+        run
     }
 
     /// The helpers that skip whatever test they are given.
@@ -1665,7 +1819,7 @@ impl GoFileNames {
                 std::rc::Rc::new(own.collect())
             })
             .clone();
-        names.untested = self.untested(h);
+        names.untested = h.go_untested.clone();
         let carriers = self.carriers.get_or_init(|| go_carriers(h));
         let own_failures = self
             .own_failures
