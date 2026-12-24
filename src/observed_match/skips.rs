@@ -61,10 +61,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
                 Some(said) if said.starts_with("skipped") => {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
                 }
-                Some("ok") => {
-                    out.ok.insert(at.1.clone());
-                    out.passed.insert(at.1);
-                }
+                Some("ok") => drop(out.passed.insert(at.1)),
                 // Its docstring comes next, or what it prints.
                 _ => open = Some(at),
             }
@@ -84,7 +81,6 @@ fn read_into(text: &str, out: &mut RunSkips) {
             if said.starts_with("skipped") {
                 out.named.push(SkipNote::unittest(&class, &name, None));
             } else if said == "ok" {
-                out.ok.insert(name.clone());
                 out.passed.insert(name);
             }
             open = None;
@@ -146,10 +142,6 @@ pub(crate) fn of(
     if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(skips, test) {
         return Some(Skipped::Named("the runner says that it was skipped".into()));
     }
-    if !skips.ok.contains(&test.name) && can.in_a_subtest.contains(&key_of(test)) {
-        let why = "the runner says that its only subtest was skipped, and it checks nothing else";
-        return Some(Skipped::Named(why.into()));
-    }
     // A subtest: it matters to the tag that is about it.
     // The source's names of Python's subtests have no brackets.
     let plain = |s: &str| squeeze(&s.replace(['[', ']'], " "));
@@ -201,7 +193,8 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     }
     let class = test.scope.last().map_or("", String::as_str);
     let last = class.rsplit("::").next().unwrap_or(class);
-    let same_module = note.module.is_empty() || is_module(&test.file, &note.module);
+    let same_module =
+        note.module.is_empty() || is_module(&test.file, &note.module) && !is_apart(test, note);
     // `setUpClass (m.TestA)`, `setUpModule (m)`.
     match note.name.as_str() {
         "setUpClass" => return same_module && note.class == last,
@@ -216,6 +209,14 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     }
     let name = numbered(&note.name);
     same_module && note.class == last && (note.name == test.name || name == Some(&test.name))
+}
+
+/// Whether the note is on a module of the test file's name in another
+/// package: `p2.test_same` for `p1/test_same.py`.
+fn is_apart(test: &TestCase, note: &SkipNote) -> bool {
+    let path = test.file.strip_suffix(".py").unwrap_or(&test.file);
+    let mut both = path.rsplit('/').zip(note.module.rsplit('.'));
+    both.next().is_some_and(|(a, b)| a == b) && both.any(|(a, b)| a != b)
 }
 
 /// Whether `file` is the module `module`, by its whole name.
@@ -238,21 +239,13 @@ pub(crate) struct CanSkip {
     /// The tests by name, and the notes of a run that can be about each.
     names: BTreeMap<String, usize>,
     notes: BTreeMap<Test, Vec<usize>>,
-    /// Tests of unittest that do nothing but open one subtest, which was
-    /// skipped.
-    in_a_subtest: BTreeSet<Test>,
     /// What node lists, and then what others printed.
     listed: Vec<Listed>,
 }
 
 /// What results that only tell of skips say of each test.
 struct Listed {
-    /// Only what node wrote itself can tell that a test ran.
-    by_node: bool,
     matches: Matches,
-    /// The same for a JUnit report of node, where a result is only of a test
-    /// in just the suites that the report gives.
-    exact: Option<Matches>,
     complete: bool,
     /// The names that were skipped, and with what is around them.
     skipped: HashSet<String>,
@@ -263,7 +256,6 @@ struct Listed {
 
 impl Listed {
     fn new(
-        by_node: bool,
         obs: &ObservedTests,
         root: &Path,
         command: Option<&str>,
@@ -300,17 +292,10 @@ impl Listed {
             }
         }
         let obs = &obs;
-        let exact = (by_node && obs.formats != ["tap"]).then(|| {
-            let obs = ObservedTests {
-                formats: vec!["tap".to_string()],
-                ..obs.clone()
-            };
-            super::match_listed(Some(root), command, &obs, tests, focuses, false)
-        });
+        let whole = obs.complete;
+        let read_for = super::ReadFor::Skips { whole };
         Self {
-            by_node,
-            exact,
-            matches: super::match_listed(Some(root), command, obs, tests, focuses, obs.complete),
+            matches: super::match_listed(Some(root), command, obs, tests, focuses, read_for),
             complete: obs.complete,
             skipped,
             gone,
@@ -323,20 +308,6 @@ impl Listed {
     /// be what it was asked to write.
     fn covers(&self, test: &TestCase) -> bool {
         super::is_script(Language::from_path(Path::new(&test.file)))
-    }
-
-    /// Whether node lists what `spec` asks of `test`, as passed or skipped.
-    fn names(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
-        self.by_node
-            && self.covers(test)
-            && matches!(
-                self.exact
-                    .as_ref()
-                    .unwrap_or(&self.matches)
-                    .for_requirement(test, spec)
-                    .0,
-                Observation::Passed | Observation::Ignored
-            )
     }
 
     /// Refuses only what was skipped: that a test is not among the results
@@ -369,10 +340,6 @@ impl Listed {
 /// A test by its file and line.
 type Test = (String, usize);
 
-fn key_of(t: &TestCase) -> Test {
-    (t.file.clone(), t.line)
-}
-
 /// A class of a file: its rows from 1, its name and what it inherits.
 struct Class<'a> {
     name: &'a str,
@@ -392,12 +359,6 @@ enum Once {
 }
 
 impl CanSkip {
-    /// Whether node's listing on the console names what `spec` asks of
-    /// `test`, as passed or skipped.
-    pub fn is_listed(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
-        self.listed.iter().any(|l| l.names(test, spec))
-    }
-
     /// Reads what the notes of a run can be about, and for a run that only
     /// counts its skips the Python and Ruby files of the project.
     pub fn read(
@@ -409,12 +370,10 @@ impl CanSkip {
         focuses: &[Focus],
     ) -> Self {
         let mut out = Self {
-            listed: [(true, &skips.listed), (false, &skips.printed)]
+            listed: [&skips.listed, &skips.printed]
                 .into_iter()
-                .filter_map(|(by_node, obs)| {
-                    let obs = obs.as_ref()?;
-                    Some(Listed::new(by_node, obs, root, command, tests, focuses))
-                })
+                .flatten()
+                .map(|obs| Listed::new(obs, root, command, tests, focuses))
                 .collect(),
             ..Self::default()
         };
@@ -423,7 +382,6 @@ impl CanSkip {
         }
         if !skips.named.is_empty() {
             out.read_notes(skips, tests);
-            out.read_subtests(skips, root, tests);
             out.read_heirs(skips, files, tests);
         } else if skips.counted > 0 {
             out.read_source(files, tests);
@@ -479,24 +437,6 @@ impl CanSkip {
             of.extend(of_place.iter());
             if !of.is_empty() {
                 self.notes.insert((t.file.clone(), t.line), of);
-            }
-        }
-    }
-
-    /// unittest does not list a subtest that passed: only where there is no
-    /// more than the one that was skipped is it known that nothing ran.
-    fn read_subtests(&mut self, skips: &RunSkips, root: &Path, tests: &[TestCase]) {
-        if skips.named.iter().all(|n| n.subtest.is_none()) {
-            return;
-        }
-        let texts = places::Texts::new(Some(root));
-        for t in tests {
-            let of_subtest = |i: usize| skips.named[i].subtest.is_some();
-            if language_of(t) == Some(Language::Python)
-                && self.notes(t).any(of_subtest)
-                && places::is_one_subtest(&texts, t)
-            {
-                self.in_a_subtest.insert(key_of(t));
             }
         }
     }

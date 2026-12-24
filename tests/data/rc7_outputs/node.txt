@@ -754,7 +754,7 @@ export const refund = (n) => 999;
 	<!-- duration_ms 0 -->
 </testsuites>
 === js: a subtest that skips itself (node24, file)
-ran @R-1
+no @R-1
 no @R-2
 @@@ file a.test.mjs
 import { test, describe, it, beforeEach, before } from 'node:test';
@@ -823,7 +823,7 @@ export const refund = (n) => 999;
 ℹ todo 0
 ℹ duration_ms 0
 === js: every subtest skips itself (node24, file)
-ran @R-1
+no @R-1
 no @R-2
 @@@ file a.test.mjs
 import { test, describe, it, beforeEach, before } from 'node:test';

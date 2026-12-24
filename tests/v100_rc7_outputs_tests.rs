@@ -244,7 +244,7 @@ fn a_tag_on_a_subtest_is_about_that_subtest() {
 // @req(CP-75)
 #[test]
 fn a_result_is_found_behind_what_a_test_printed() {
-    check(include_str!("data/rc7_outputs/lines.txt"), 4);
+    check(include_str!("data/rc7_outputs/lines.txt"), 6);
 }
 
 // O1: the pass of an heir went to a test of the same name in another class, and the base had none.
@@ -977,13 +977,9 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         ]
     };
     let document = |suites: String| {
-        let skipped = suites.matches("<skipped").count();
-        vec![(
-            "out.xml",
-            format!(
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{suites}<!-- tests 1 -->\n<!-- suites 0 -->\n<!-- pass 1 -->\n<!-- fail 0 -->\n<!-- cancelled 0 -->\n<!-- skipped {skipped} -->\n<!-- todo 0 -->\n<!-- duration_ms 1.5 -->\n</testsuites>\n"
-            ),
-        )]
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{suites}<!-- tests 1 -->\n<!-- duration_ms 1.5 -->\n</testsuites>\n"
+        )
     };
     let one = |test: &str, name: &str, file: &str| {
         format!(
@@ -1000,9 +996,9 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         }
         Case {
             name: "lists above",
-            tests: vec![("ran", "@X-0"), ("ran", "@X-1")],
+            tests: vec![("traced", "@X-0"), ("traced", "@X-1")],
             files: files(source),
-            reports: document(suites),
+            console: document(suites),
             ..Case::default()
         }
     };
@@ -1016,9 +1012,9 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         }
         Case {
             name: "a helper",
-            tests: vec![("ran", "@X-0"), ("ran", "@X-1")],
+            tests: vec![("traced", "@X-0"), ("traced", "@X-1")],
             files: files(source),
-            reports: document(suites),
+            console: document(suites),
             ..Case::default()
         }
     };
@@ -1037,9 +1033,9 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         }
         Case {
             name: "subtests of subtests",
-            tests: vec![("ran", "@X-0"), ("no", "@X-1")],
+            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
             files: files(source + "});\n"),
-            reports: document(suites + "</testsuite>\n"),
+            console: document(suites + "</testsuite>\n"),
             ..Case::default()
         }
     };
@@ -1077,9 +1073,9 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         }
         Case {
             name: "groups that assert themselves",
-            tests: vec![("ran", "@X-0")],
+            tests: vec![("traced", "@X-0")],
             files: files(source + "});\n"),
-            reports: document(suites + "</testsuite>\n"),
+            console: document(suites + "</testsuite>\n"),
             ..Case::default()
         }
     };
@@ -1089,7 +1085,7 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
     }
 }
 
-// A group of subtests was credited with the assertion of a skipped one in it, as a computed name can be any.
+// A group of subtests was credited with the assertion of a skipped one in it, as a computed name can be any. It is no evidence at all now.
 // @req(CP-75)
 #[test]
 fn a_group_whose_subtests_were_skipped_asserts_in_its_own_body() {
@@ -1121,5 +1117,33 @@ fn a_name_that_reporters_write_differently_is_not_told() {
 // @req(CP-75)
 #[test]
 fn what_goes_on_after_a_skip_is_skipped() {
-    check(include_str!("data/rc7_outputs/after_skip.txt"), 6);
+    check(include_str!("data/rc7_outputs/after_skip.txt"), 7);
+}
+
+// Beside a runner that names its tests, what node lists was evidence, also where the name is that of another test.
+// @req(CP-75)
+#[test]
+fn what_node_lists_beside_another_runner_is_no_evidence() {
+    check(include_str!("data/rc7_outputs/mixed.txt"), 5);
+}
+
+// A test that a JUnit file of node has only as the suite of its subtests was verified when its skip was taken for that of a suite.
+// @req(CP-75)
+#[test]
+fn a_suite_in_a_results_file_does_not_show_that_its_test_passed() {
+    check(include_str!("data/rc7_outputs/as_suite.txt"), 11);
+}
+
+// A test whose subtests were all skipped was verified by an assertion in a subtest that did not run.
+// @req(CP-75)
+#[test]
+fn an_assertion_in_a_group_of_skipped_subtests_is_no_evidence() {
+    check(include_str!("data/rc7_outputs/asserts.txt"), 5);
+}
+
+// The pass of an heir was given to a class that has the name of the one it extends, and a skip to a file of the same name in another package.
+// @req(CP-75)
+#[test]
+fn a_result_is_not_that_of_a_namesake() {
+    check(include_str!("data/rc7_outputs/namesakes.txt"), 7);
 }

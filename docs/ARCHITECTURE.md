@@ -66,7 +66,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    does not give, is not held against it. `observed_match::titles` and
    `observed_match::rows` read which titles a file can give its tests.
    `observed_match::node_spec` reads what node's `spec` reporter prints, for
-   its skips only: its passes leave a requirement at `traced`.
+   its skips only: its passes leave a requirement at `traced`. Beside a
+   runner that names its tests, it is not read, and node's tests are not
+   credited. Nor is a test that a JUnit file of node has only as the suite of
+   its subtests, or one whose innermost subtests were all skipped and that
+   asserts nothing in its own body: node's TAP output, or a results file for
+   each runner, is the way to credit the first two.
    A `codeproof:ignore` that suppressed nothing and was probably meant for a
    finding that is reported (in the head or body of its test, or just above) is
    named in the same way, and listed in `idle_suppressions`.

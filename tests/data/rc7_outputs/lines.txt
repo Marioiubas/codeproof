@@ -155,3 +155,85 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== js: a group begins behind what a test printed (node24, spec)
+traced @R-1
+no @N-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  process.stdout.write("..");
+  // @req(R-1)
+  await t.test("charge", () => assert.equal(pay(1), 2));
+  // @req(N-1)
+  await t.test("refund", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  await t.test("credits", async (t) => {
+    // @req(R-2)
+    await t.test("one", async (t) => {
+      await t.test("a", () => assert.equal(pay(1), 2));
+    });
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+..▶ orders
+  ✔ charge (0.1ms)
+  ﹣ refund (0.1ms) # SKIP
+  ▶ credits
+    ▶ one
+      ✔ a (0.1ms)
+    ✔ one (0.1ms)
+  ✔ credits (0.1ms)
+✔ orders (0.1ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: a group begins behind what a test printed (node22, spec)
+traced @R-1
+no @N-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  process.stdout.write("..");
+  // @req(R-1)
+  await t.test("charge", () => assert.equal(pay(1), 2));
+  // @req(N-1)
+  await t.test("refund", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  await t.test("credits", async (t) => {
+    // @req(R-2)
+    await t.test("one", async (t) => {
+      await t.test("a", () => assert.equal(pay(1), 2));
+    });
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+..▶ orders
+  ✔ charge (0.1ms)
+  ﹣ refund (0.1ms) # SKIP
+  ▶ credits
+    ▶ one
+      ✔ a (0.1ms)
+    ✔ one (0.1ms)
+  ✔ credits (0.1ms)
+✔ orders (0.1ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1

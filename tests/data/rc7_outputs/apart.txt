@@ -670,7 +670,7 @@ test("orders", async (t) => {
 </testsuites>
 === js: node and pytest in one command (node --test, node24)
 no @N-1
-traced @R-1
+no @R-1
 ran @P-1
 no @P-2
 @@@ file package.json
@@ -728,7 +728,7 @@ test_p.py::test_remote SKIPPED (no db)                                   [100%]
 ========================= 1 passed, 1 skipped in 0.01s =========================
 === js: node and pytest in one command (node --test --test-reporter=spec, node22)
 no @N-1
-traced @R-1
+no @R-1
 ran @P-1
 no @P-2
 @@@ file package.json
@@ -786,7 +786,7 @@ test_p.py::test_remote SKIPPED (no db)                                   [100%]
 ========================= 1 passed, 1 skipped in 0.01s =========================
 === js: node and pytest in one command (node --test --test-reporter=junit, node24)
 no @N-1
-traced @R-1
+no @R-1
 ran @P-1
 no @P-2
 @@@ file package.json
@@ -849,7 +849,7 @@ test_p.py::test_remote SKIPPED (no db)                                   [100%]
 ========================= 1 passed, 1 skipped in 0.01s =========================
 === js: pytest first
 no @N-1
-traced @R-1
+no @R-1
 ran @P-1
 no @P-2
 @@@ file package.json
@@ -907,7 +907,7 @@ test_p.py::test_remote SKIPPED (no db)                                   [100%]
 ℹ duration_ms 0.1
 === js: node on the console and the results file of pytest
 no @N-1
-traced @R-1
+no @R-1
 ran @P-1
 no @P-2
 @@@ file package.json

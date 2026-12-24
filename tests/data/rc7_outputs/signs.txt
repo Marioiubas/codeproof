@@ -297,7 +297,7 @@ ok 1 - orders
 # todo 0
 # duration_ms 0.1
 === js: a title of signs that did not run, where all others are written (node24, file)
-ran @R-1
+no @R-1
 no @N-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
@@ -329,7 +329,7 @@ test("orders", async (t) => {
 	<!-- duration_ms 0.1 -->
 </testsuites>
 === js: a title of signs that did not run, where all others are written (node22, file)
-ran @R-1
+no @R-1
 no @N-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
@@ -363,7 +363,7 @@ test("orders", async (t) => {
 === js: names that are not told, of a test that is only a suite (node24, file)
 no @N-1
 no @N-2
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -398,7 +398,7 @@ test("orders", async (t) => {
 === js: names that are not told, of a test that is only a suite (node22, file)
 no @N-1
 no @N-2
-ran @R-1
+no @R-1
 @@@ file a.test.mjs
 import { test, it, describe } from "node:test";
 import assert from "node:assert/strict";

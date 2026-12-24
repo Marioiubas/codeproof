@@ -1,5 +1,5 @@
 === js: a test that node was not given, beside pytest
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -48,7 +48,7 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: a test that node was not given, beside pytest (node22, JUnit)
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -102,7 +102,7 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: a test that node was not given, beside pytest (node24, JUnit)
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -156,7 +156,7 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: a test that a name pattern leaves out, beside pytest
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -205,7 +205,7 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: a test that node was not given, beside go
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -260,7 +260,7 @@ func TestPay(t *testing.T) {
 PASS
 ok  	x	(cached)
 === js: a test that node was not given, beside cargo
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -325,7 +325,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running unittests src/lib.rs (/tmp/claude-0/s/360719680444/scratchpad/o5/recd/t/debug/build/p/15de188cd037f3b9/out/p-15de188cd037f3b9)
    Doc-tests p
 === js: a test of vitest that nothing ran, beside pytest
-traced @R-1
+no @R-1
 no @N-1
 no @N-2
 ran @P-1
@@ -464,7 +464,7 @@ func TestPay(t *testing.T) {
 PASS
 ok  	x	(cached)
 === js: a subtest of the name is no proof (node22, JUnit)
-traced @R-1
+no @R-1
 no @N-2
 ran @P-1
 @@@ file package.json
@@ -518,7 +518,7 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: a subtest of the name is no proof (node24, spec)
-traced @R-1
+no @R-1
 no @N-2
 ran @P-1
 @@@ file package.json
@@ -569,9 +569,9 @@ test_pay.py::test_pay PASSED                                             [100%]
 
 ============================== 1 passed in 0.01s ===============================
 === js: control: node ran both files
-traced @R-1
+no @R-1
 no @N-1
-traced @N-2
+no @N-2
 ran @P-1
 @@@ file package.json
 {"type":"module"}
