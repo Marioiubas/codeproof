@@ -2293,6 +2293,9 @@ impl PackageIndex {
     /// What `file` can see from the rest of the repository, if anything.
     pub fn for_file(&self, file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
         use crate::dataflow::helpers::package_scope;
+        // Read once, if at all.
+        let tokens = std::cell::OnceCell::new();
+        let idents = || tokens.get_or_init(|| identifier_tokens(&file.source));
         let mut out = package_scope(file.language, &file.rel_path)
             .and_then(|(scope, _)| self.scopes.get(&scope))
             .cloned()
@@ -2305,7 +2308,7 @@ impl PackageIndex {
         let cases = (file.language == Language::Python && !self.py_plain_cases.is_empty())
             .then_some(&self.py_plain_cases);
         if void.is_some() || value.is_some() || overridden.is_some() || cases.is_some() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             if let Some(cases) = cases {
                 out.plain_cases.extend(
                     cases
@@ -2314,7 +2317,7 @@ impl PackageIndex {
                         .cloned(),
                 );
             }
-            for ident in &idents {
+            for ident in idents {
                 if void.is_some_and(|v| v.contains(*ident)) {
                     out.no_return.insert((*ident).to_string());
                 }
@@ -2332,7 +2335,7 @@ impl PackageIndex {
             }
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             out.collection = collected::Collection {
                 bare: self
                     .py_bare
@@ -2366,11 +2369,9 @@ impl PackageIndex {
             );
         }
         if file.language != Language::Go {
-            out.parked = self
-                .parked
-                .seen_by(file.language, &file.rel_path, &file.source);
+            out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
         } else if !self.go_checked.is_empty() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             for (name, ty) in &self.go_checked {
                 if idents.contains(name.as_str()) {
                     out.go_makes

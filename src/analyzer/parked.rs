@@ -1100,14 +1100,19 @@ impl Repository {
     }
 
     /// What the tests of the file at `rel_path` may run of other files.
-    /// `names` are the words in it.
-    pub fn seen_by(&self, language: Language, rel_path: &str, source: &str) -> Parked {
+    /// `words` gives the words in it.
+    pub fn seen_by<'w>(
+        &self,
+        language: Language,
+        rel_path: &str,
+        words: impl FnOnce() -> &'w BTreeSet<&'w str>,
+    ) -> Parked {
         let mut out = self.seen.get(rel_path).cloned().unwrap_or_default();
         if language != Language::Python || (self.conftests.is_empty() && self.inherited.is_empty())
         {
             return out;
         }
-        let words = super::identifier_tokens(source);
+        let words = words();
         let inherited = words.iter().filter(|w| self.inherited.contains(**w));
         out.inherited = inherited.map(|w| w.to_string()).collect();
         // The nearest `conftest.py` has the last word on a fixture.
@@ -1470,6 +1475,7 @@ pub fn mark(
     let own = read.shared();
     // A file read on its own knows only its own classes.
     let alone;
+    let words = std::cell::OnceCell::new();
     let rest = match package {
         Some(p) => p,
         None => {
@@ -1478,7 +1484,9 @@ pub fn mark(
             parked.prune(language);
             one.add(language, file, parked);
             one.settle();
-            alone = one.seen_by(language, file, source);
+            alone = one.seen_by(language, file, || {
+                words.get_or_init(|| super::identifier_tokens(source))
+            });
             &alone
         }
     };
