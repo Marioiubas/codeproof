@@ -637,6 +637,7 @@ fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
     for _ in 0..3 {
         few = few.min(took(300, &case));
         many = many.min(took(2400, &case));
+        eprintln!("{}: {few:.2} s for 300, {many:.2} s for 2400", case(1).name);
         if many < 16.0 * few.max(0.25) {
             return;
         }
