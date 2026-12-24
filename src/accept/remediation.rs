@@ -67,13 +67,21 @@ fn judged(d: &Decision) -> Vec<String> {
 }
 
 /// `Err` with why a fresh decision that compared with commit `is` may not
-/// have seen all of the change that commits `judged` hold over `was`.
+/// have seen all of the change that commits `judged` hold over `was`. When
+/// none of them is in the clone, `parents` are looked at, those of the merge
+/// that was judged.
 ///
 /// Whatever the base was called: a branch such as `origin/main` goes on, and
 /// so does the id that CI passes for it, while `fix~1` and `origin/fix` go on
 /// with the change itself (1.0.0-rc.7 review). A base that comes after the
 /// old one, and has nothing of the change, hides nothing of it.
-fn base_went_on(repo: &Path, was: &str, is: &str, judged: &[String]) -> Result<(), String> {
+fn base_went_on(
+    repo: &Path,
+    was: &str,
+    is: &str,
+    judged: &[String],
+    parents: &[String],
+) -> Result<(), String> {
     let git = |args: &[&str]| crate::git::hardened_git(repo).args(args).output();
     let has = |id: &str| crate::git::resolve_commit(repo, id).is_ok();
     let ancestor = |a: &str, b: &str| match git(&["merge-base", "--is-ancestor", a, b]) {
@@ -95,12 +103,26 @@ fn base_went_on(repo: &Path, was: &str, is: &str, judged: &[String]) -> Result<(
     if judged.is_empty() {
         return Err("the original decision does not record which commit it judged".into());
     }
-    for commit in judged {
-        // The history of the new base is here, so a commit that is not here,
-        // as after a rebase, is not in it.
-        if !has(commit) {
-            continue;
+    let mut known: Vec<&String> = judged.iter().filter(|c| has(c)).collect();
+    // In a pull request GitHub checks out a merge that it made for that run
+    // and that no later clone has: what it merged stands for it. All of it
+    // but what the old base has, which is no part of the change
+    // (1.0.0-rc.7 review).
+    if known.is_empty() && parents.iter().all(|p| has(p)) {
+        for parent in parents {
+            if !ancestor(parent, was)? {
+                known.push(parent);
+            }
         }
+    }
+    if known.is_empty() {
+        return Err(format!(
+            "{} has no commit of the change that the original decision judged ({}), as after a rebase, so whether the new base has some of it cannot be seen",
+            repo.display(),
+            judged.join(", ")
+        ));
+    }
+    for commit in known {
         if ancestor(commit, is)? {
             return Err(format!(
                 "the new base contains {commit}, which the original decision judged"
@@ -157,7 +179,13 @@ fn same_base(o: &Decision, f: &Decision, repo: Option<&Path>) -> Result<Option<S
     let different = format!("the decisions compared the change with different bases, {both}");
     if let (Some(was), Some(is)) = (&was_at, &is_at) {
         let went_on = match repo {
-            Some(repo) => base_went_on(repo, was, is, &judged(o)),
+            Some(repo) => base_went_on(
+                repo,
+                was,
+                is,
+                &judged(o),
+                &o.protection.changed_paths_parents,
+            ),
             None => Err("no repository was given to compare them in".into()),
         };
         return match went_on {

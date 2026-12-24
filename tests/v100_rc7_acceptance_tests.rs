@@ -1110,6 +1110,28 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
         let per_success =
             check(&r, "model.cost").map(|c| !c["measurements"]["usd_per_success"].is_null());
         assert_eq!(per_success.unwrap_or_default(), whole, "{case}: {r}");
+        // An export has the figures, and says of how many they are.
+        let args = ["export", "intelos", "--from", "o.json", "--output"];
+        let (code, out) = d.run(&[&args[..], &["env.json"]].concat());
+        assert_eq!(code, 0, "{case}: {out}");
+        let e = std::fs::read_to_string(d.path("env.json")).unwrap();
+        let e: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(
+            e["detail"]["cost"].is_object(),
+            want.is_some(),
+            "{case}: {e}"
+        );
+        let limits = e["detail"]["limitations"].to_string();
+        for what in ["latency", "cost"] {
+            let gone = want.map_or(0.0, |w| w.2);
+            let said = format!("{gone} of 4 item(s) had no {what}: ");
+            assert_eq!(limits.contains(&said), gone > 0.0, "{case}: {limits}");
+            assert_eq!(
+                limits.contains(&format!("had no {what}")),
+                gone > 0.0,
+                "{case}: {limits}"
+            );
+        }
         std::fs::remove_file(d.path("o.json")).unwrap();
         let Some((_, n, missing)) = want else {
             continue;
@@ -1810,9 +1832,13 @@ fn an_export_right_after_verify_is_a_pass() {
 
 /// The decision of a strict-enough gate over one report, written to `to`.
 fn decide(d: &Dir, base: &str, evidence_key: &str, to: &str, more: &[&str]) -> i32 {
+    decide_in(d, "repo", base, evidence_key, to, more)
+}
+
+fn decide_in(d: &Dir, repo: &str, base: &str, evidence_key: &str, to: &str, more: &[&str]) -> i32 {
     let gate_key = private("gate");
     let mut args = vec![
-        "gate", "--policy", "p.toml", "--report", "e.json", "--repo", "repo",
+        "gate", "--policy", "p.toml", "--report", "e.json", "--repo", repo,
     ];
     args.extend(["--diff", base, "--evidence-key", evidence_key]);
     args.extend(["--sign-key", &gate_key, "--decision-out", to]);
@@ -1941,8 +1967,11 @@ fn a_proposer_is_known_only_by_a_public_key() {
         out
     };
     d.write("crlf.pem", own.replace('\n', "\r\n"))
-        .write("text.pem", format!("the key of p\n{own}bye\n"))
+        .write("note.pem", format!("\n# the key of p\n{own}\n  # ssh-ed25519 is no key here\n"))
+        .write("bom.pem", format!("\u{feff}{own}"))
+        .write("glued.pem", format!("{}{}", boss.trim_end(), own.trim_end()))
         .write("two.pem", format!("{boss}{own}"))
+        .write("ders.pem", [&der[..], &der[..]].concat())
         .write("der.pem", der)
         .write("empty.pem", "")
         .write("junk.pem", "not a key\n")
@@ -1952,18 +1981,52 @@ fn a_proposer_is_known_only_by_a_public_key() {
         .write("four.pem", format!("{boss}{}", own.replace("-----BEGIN", "----BEGIN")))
         .write("broken.pem", format!("{own}-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"))
         .write("ssh.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA p@example\n");
+    // One key that is read, and the proposer's own in a way that is not.
+    let body = own.lines().nth(1).unwrap();
+    let unread = [
+        ("ssh2.pem", "ssh-ed25519 AAAA agent\n".to_string()),
+        (
+            "lower.pem",
+            own.replace("BEGIN PUBLIC KEY", "begin public key"),
+        ),
+        ("begn.pem", own.replace("BEGIN", "BEGN")),
+        (
+            "bare.pem",
+            own.replace("-----BEGIN PUBLIC KEY-----", "BEGIN PUBLIC KEY"),
+        ),
+        ("em.pem", own.replace("-----BEGIN", "\u{2014}BEGIN")),
+        (
+            "headless.pem",
+            own.replace("-----BEGIN PUBLIC KEY-----\n", ""),
+        ),
+        ("base64.pem", format!("{body}\n")),
+        ("text.pem", "bye\n".to_string()),
+    ];
+    for (name, more) in &unread {
+        d.write(name, format!("{boss}{more}"));
+        // Whatever comes first.
+        d.write(&format!("first-{name}"), format!("{more}{boss}"));
+    }
+    d.write(
+        "inside.pem",
+        boss.replace("\n-----END", &format!("\n-{body}\n-----END")),
+    )
+    .write("beside.pem", format!("{} {body}\n", boss.trim_end()));
     let (public_key, private_key) = (public("proposer"), private("proposer"));
     approve("proposer");
     let known = [
         public_key.as_str(),
         "crlf.pem",
-        "text.pem",
+        "note.pem",
+        "bom.pem",
+        "glued.pem",
         "two.pem",
         "der.pem",
         "half.pem",
     ];
     for key in known {
         let (code, r, out) = remedied(&d, &[key]);
+        assert!(!r.is_null(), "{key}: {out}");
         assert_eq!(
             (code, verdict(&r, "remediation.independent").as_str()),
             (1, "fail"),
@@ -1984,15 +2047,25 @@ fn a_proposer_is_known_only_by_a_public_key() {
         "chain.pem",
         "typo.pem",
         "four.pem",
+        "ders.pem",
+        "inside.pem",
+        "beside.pem",
     ];
-    for key in unknown {
+    let first: Vec<String> = unread.iter().map(|u| format!("first-{}", u.0)).collect();
+    let unknown = unknown.into_iter().chain(unread.iter().map(|u| u.0));
+    for key in unknown.chain(first.iter().map(String::as_str)) {
         let (code, r, out) = remedied(&d, &[key]);
         assert_eq!((code, r), (2, Value::Null), "{key}: {out}");
         assert!(out.contains(key), "{key}: {out}");
+        // It could be a secret.
+        assert!(!out.contains(body), "{key}: {out}");
     }
     assert_eq!(remedied(&d, &[]).0, 3);
     approve("boss");
-    for key in known.iter().filter(|k| **k != "two.pem") {
+    for key in known
+        .iter()
+        .filter(|k| !["two.pem", "glued.pem"].contains(*k))
+    {
         let (code, _, out) = remedied(&d, &[key]);
         assert_eq!(code, 0, "{key}: {out}");
     }
@@ -2195,7 +2268,7 @@ fn a_base_that_went_on_hides_nothing_of_the_change() {
             pass,
         ),
         (
-            "a clone", false, "<base>", "<trunk>", "rebase", "whole", pass,
+            "a clone", false, "<base>", "<trunk>", "rebase", "whole", open,
         ),
         (
             "a shallow clone",
@@ -2327,6 +2400,185 @@ fn a_base_that_went_on_hides_nothing_of_the_change() {
             "{case}, {base}: {advice}"
         );
     }
+}
+
+/// In a pull request GitHub checks out a merge that it made for that run. No
+/// later clone has it, so that whether the new base holds a part of the
+/// change was never looked up: a base with the unapproved half of the change
+/// in it was taken for one that went on.
+// @req(CP-75)
+#[test]
+fn a_merge_that_no_clone_has_is_judged_by_its_parents() {
+    let d = blocked();
+    let raw = std::fs::read(d.path("p.toml")).unwrap();
+    let digest = format!("sha256:{}", codeproof::accept::evidence::sha256_hex(&raw));
+    let pin = ["--policy-digest", digest.as_str()];
+    let proposer = public("proposer");
+    let from = format!("file://{}", d.path("repo").display());
+    let base = d.git(&["rev-parse", "base"]);
+    let read = |file: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(d.path(file)).unwrap()).unwrap()
+    };
+    // One CI run in a clone of its own: `head` merged into `onto`, or by
+    // itself, judged against `onto`.
+    let ci = |clone: &str, merge: bool, head: &str, onto: &str, good: bool, to: &str| {
+        d.git_in(".", &["clone", "-q", "--no-checkout", &from, clone]);
+        if merge {
+            d.git_in(clone, &["checkout", "-q", "--detach", onto]);
+            d.git_in(clone, &["merge", "-q", "--no-ff", "--no-edit", head]);
+        } else {
+            d.git_in(clone, &["checkout", "-q", "--detach", head]);
+        }
+        evidence(&d, good, "ci");
+        let code = decide_in(&d, clone, onto, &public("ci"), to, &pin);
+        let parents = &read(to)["protection"]["changed_paths_parents"];
+        let want = if merge {
+            json!([onto, head])
+        } else {
+            Value::Null
+        };
+        assert_eq!(*parents, want, "{clone}");
+        code
+    };
+    let (pass, open) = ("pass", "inconclusive");
+    // (case; whether CI judges a merge; whether the change has a protected
+    // file in it; what happens to the pull request; whether the original
+    // decision records the parents; the verdict)
+    for (n, (case, merge, hidden, then, parents, want)) in [
+        ("a further push", true, false, "push", true, pass),
+        ("main went on", true, false, "main", true, pass),
+        (
+            "another change was squashed",
+            true,
+            false,
+            "squash",
+            true,
+            pass,
+        ),
+        ("main was merged in", true, false, "update", true, pass),
+        (
+            "a part of it as the base",
+            true,
+            true,
+            "retarget",
+            true,
+            open,
+        ),
+        ("rebased", true, false, "rebase", true, open),
+        ("the head, main went on", false, false, "main", true, pass),
+        (
+            "the head, a part of it",
+            false,
+            true,
+            "retarget",
+            true,
+            open,
+        ),
+        ("the head, not recorded", false, false, "main", false, pass),
+        ("not recorded", true, false, "main", false, open),
+        (
+            "not recorded, a part of it",
+            true,
+            true,
+            "retarget",
+            false,
+            open,
+        ),
+        ("not recorded, one base", true, false, "push", false, pass),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.git(&["checkout", "-q", "--detach", "base"]);
+        for branch in ["trunk", "part", "fix"] {
+            d.git(&["branch", "-f", branch, "base"]);
+        }
+        d.git(&["checkout", "-q", "fix"]);
+        if hidden {
+            d.write("repo/golden/g.txt", format!("{case}\n"));
+            d.commit();
+            d.git(&["branch", "-f", "part", "fix"]);
+        }
+        d.write("repo/a.txt", format!("{case}\n"));
+        let head = d.commit();
+        let code = ci(
+            &format!("first-{n}"),
+            merge,
+            &head,
+            &base,
+            false,
+            "original.json",
+        );
+        assert_eq!(code, 1, "{case}");
+        if !parents {
+            let mut o = read("original.json");
+            let protection = o["protection"].as_object_mut().unwrap();
+            assert_eq!(protection.remove("changed_paths_parents").is_some(), merge);
+            let mut o: codeproof::accept::gate::Decision = serde_json::from_value(o).unwrap();
+            o.sign(&d.path(&private("gate"))).unwrap();
+            d.write("original.json", serde_json::to_string(&o).unwrap());
+        }
+        match then {
+            "main" | "update" | "rebase" => {
+                d.git(&["checkout", "-q", "trunk"]);
+                d.write("repo/more.txt", format!("{case}\n"));
+                d.commit();
+                d.git(&["checkout", "-q", "fix"]);
+            }
+            "squash" => {
+                d.git(&["checkout", "-q", "-B", "other", "base"]);
+                d.write("repo/other.txt", format!("{case}\n"));
+                d.commit();
+                d.git(&["checkout", "-q", "trunk"]);
+                d.git(&["merge", "-q", "--squash", "other"]);
+                d.commit();
+                d.git(&["checkout", "-q", "fix"]);
+            }
+            _ => {}
+        }
+        match then {
+            "update" => drop(d.git(&["merge", "-q", "--no-edit", "trunk"])),
+            "rebase" => drop(d.git(&["rebase", "-q", "trunk"])),
+            _ => {}
+        }
+        d.write("repo/a.txt", format!("{case}, fixed\n"));
+        let fixed = d.commit();
+        let onto = d.git(&["rev-parse", if hidden { "part" } else { "trunk" }]);
+        let clone = format!("fresh-{n}");
+        let code = ci(&clone, merge, &fixed, &onto, true, "fresh.json");
+        assert_eq!(code, 0, "{case}");
+        // A clone has the head that was judged, and never the merge.
+        let judged = read("original.json")["protection"]["changed_paths_head"].clone();
+        let known = |id: &str| codeproof::git::resolve_commit(&d.path(&clone), id).is_ok();
+        assert_eq!(known(judged.as_str().unwrap()), !merge, "{case}");
+        assert_eq!(known(&head), then != "rebase", "{case}");
+        let id = "remediation.protection_as_strict";
+        let (code, r, out) = remedied_in(&d, &clone, &[&proposer]);
+        assert_eq!(verdict(&r, id), want, "{case}: {out}");
+        assert_eq!(code, if want == pass { 0 } else { 3 }, "{case}: {out}");
+        if want == pass {
+            continue;
+        }
+        // The advice settles it: what is hidden is seen, the rest passes.
+        let advice = check(&r, id).unwrap()["reasons"].to_string();
+        let again = format!("run the gate with --diff {base}");
+        assert!(advice.contains(&again), "{case}: {advice}");
+        let code = decide_in(&d, &clone, &base, &public("ci"), "fresh.json", &pin);
+        assert_eq!(code, i32::from(hidden), "{case}");
+        let (code, _, out) = remedied_in(&d, &clone, &[&proposer]);
+        assert_eq!(code, i32::from(hidden), "{case}: {out}");
+    }
+    // A shallow clone has the merge without its parents, and knows of them.
+    d.git(&["checkout", "-q", "-B", "merged", "base"]);
+    d.git(&["merge", "-q", "--no-ff", "--no-edit", "fix"]);
+    let merge = d.git(&["rev-parse", "HEAD"]);
+    let args = ["clone", "-q", "--depth", "1", "--branch", "merged", &from];
+    d.git_in(".", &[&args[..], &["shallow"]].concat());
+    let of = |commit: &str| {
+        let repo = d.path("shallow");
+        codeproof::accept::gate::merge_parents(&repo, commit).unwrap()
+    };
+    assert_eq!(of(&merge), [base, d.git(&["rev-parse", "fix"])]);
 }
 
 /// The gate wrote down, and printed, the key that a report names, whether or
@@ -2636,10 +2888,16 @@ fn a_directory_about_several_things_is_not_wrong() {
             &["a"],
         ),
         (
-            "a copy, and either could be it",
+            "one directory under two names",
             vec![(s, "q", 1)],
             vec![(s, "q", 1)],
-            &["a", "b"],
+            &[],
+        ),
+        (
+            "the same with two reports",
+            vec![(s, "q", 1), (s, "q", 2)],
+            vec![(s, "q", 1), (s, "q", 2)],
+            &[],
         ),
         (
             "a copy after its own",
@@ -2722,6 +2980,24 @@ fn a_directory_about_several_things_is_not_wrong() {
         let json: Value = serde_json::from_str(&json).unwrap();
         let open = json["summary"]["inconclusive"].as_u64().unwrap_or(0);
         assert_eq!(open as usize, doubted.len(), "{case}: {json}");
+    }
+    // Two copies say nothing of each other, but a third directory may.
+    let d = Dir::new();
+    d.write("repos.txt", "a in-a\nb in-b\nc in-c\n");
+    let q = |day: u32| {
+        let time = json!(format!("2026-12-{day:02}T00:00:00Z"));
+        with(&passing(s, "q", None), json!({"generated_at": time})).to_string()
+    };
+    for dir in ["in-a", "in-b", "in-c"] {
+        d.write(&format!("{dir}/2.json"), q(2));
+    }
+    for (more, want) in [(false, [false; 3]), (true, [true, true, false])] {
+        if more {
+            d.write("in-c/1.json", q(1));
+        }
+        let (_, text) = d.run(&["fleet", "report", "--repos", "repos.txt"]);
+        let said = |r: &str| text.contains(&format!("- {r}: the latest seems to be a report of"));
+        assert_eq!(["a", "b", "c"].map(said), want, "{text}");
     }
 }
 
