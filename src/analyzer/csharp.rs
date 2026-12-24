@@ -378,7 +378,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         return Link::Done(true);
     }
     // Moq: `Verify(x => x.Save(), Times.AtLeast(0))` holds of any number.
-    if name == "Verify"
+    if matches!(name, "Verify" | "VerifyLog")
         && c.child_by_field_name("arguments")
             .and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?))
             .is_some_and(|last| super::inert::short(last, source).ends_with("Times.AtLeast(0)"))
@@ -413,10 +413,19 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         return Link::Done(true);
     }
     // Snapshooter: `Snapshot.Match(x)`.
-    if class_last == "Snapshot" && name.starts_with("Match") {
-        return Link::Done(true);
+    if class_last == "Snapshot" && name == "Match" {
+        let given = c.child_by_field_name("arguments");
+        let given = given.and_then(|a| a.named_child(0)?.named_child(0));
+        return Link::Done(!given.is_some_and(|g| g.kind().ends_with("_literal")));
     }
+    // Moq.ILogger: `log.VerifyLog(l => l.LogInformation("paid"))`.
+    let on_logger = |c: Node<'_>| {
+        c.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0)?.named_child(0))
+            .is_some_and(|g| g.kind() == "lambda_expression")
+    };
     if name == "Should"
+        || (name == "VerifyLog" && on_logger(c))
         || (name.starts_with("Should") && recv.is_some())
         || matches!(
             name,
@@ -438,8 +447,6 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
                 | "MarkupMatches"
                 // Snapshooter: `x.MatchSnapshot()`.
                 | "MatchSnapshot"
-                // Moq.ILogger.
-                | "VerifyLog"
                 // Roslyn's analyzer tests.
                 | "VerifyAnalyzerAsync"
                 | "VerifyCodeFixAsync"
@@ -535,8 +542,30 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
 
 /// Whether `n` calls a method of the project that checks nothing.
 pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
-    (!h.hollow.is_empty() || h.verdict(n).is_some())
-        && written_callee(n, source).is_some_and(|c| h.hollow_at(&c, n) || h.starts_own_chain(&c))
+    let Some(c) = written_callee(n, source) else {
+        return false;
+    };
+    is_own(&c, h)
+        || (!h.hollow.is_empty() || h.verdict(n).is_some())
+            && (h.hollow_at(&c, n) || h.starts_own_chain(&c))
+}
+
+/// Whether a check that is known by its library's name alone is a method of
+/// the project, which nothing shows to assert.
+fn is_own(callee: &str, h: &FileHelpers) -> bool {
+    let name = callee.rsplit('.').next().unwrap_or(callee);
+    match name {
+        "Match" => callee == "Snapshot.Match" && h.production.contains("Snapshot"),
+        "MatchSnapshot"
+        | "VerifyLog"
+        | "VerifyAnalyzerAsync"
+        | "VerifyCodeFixAsync"
+        | "VerifyRefactoringAsync" => {
+            (h.no_return.contains(name) || h.returns_value.contains(name))
+                && !h.asserting.contains(name)
+        }
+        _ => false,
+    }
 }
 
 fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {

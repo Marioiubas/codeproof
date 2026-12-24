@@ -897,15 +897,21 @@ impl<'s> Reader<'s, '_> {
             _ => text,
         };
         let name = text.split(['(', ' ', '\n']).next().unwrap_or(text);
+        let rest = text[name.len()..].trim_start();
+        // `skip = True` is a variable.
+        let called = rest.starts_with('(');
         match self.family {
-            Family::Go => name
-                .rsplit_once('.')
-                .is_some_and(|(_, m)| matches!(m, "Skip" | "Skipf" | "SkipNow")),
+            Family::Go => {
+                called
+                    && name
+                        .rsplit_once('.')
+                        .is_some_and(|(_, m)| matches!(m, "Skip" | "Skipf" | "SkipNow"))
+            }
             Family::Python => {
-                matches!(name, "pytest.skip" | "self.skipTest" | "skip")
+                (called && matches!(name, "pytest.skip" | "self.skipTest" | "skip"))
                     || (name == "raise" && text.contains("SkipTest"))
             }
-            Family::Ruby => name == "skip",
+            Family::Ruby => name == "skip" && !rest.starts_with('='),
             _ => false,
         }
     }

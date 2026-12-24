@@ -1095,6 +1095,9 @@ pub struct FileBindings {
     /// Kotlin, C#, Ruby: names the file uses that resolve to a declaration
     /// of the repository's production code (not test code), unambiguously.
     pub production: BTreeSet<String>,
+    /// Python: the names bound by an import to something of test code.
+    #[serde(default)]
+    pub of_tests: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
@@ -1736,6 +1739,13 @@ impl SymbolIndex {
                 }
             }
             for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                let of_tests = ids.iter().filter_map(|id| ms.get(id)).filter(|m| m.test);
+                for m in of_tests.filter(|_| fam == "python") {
+                    match kind {
+                        ImportKind::Star => b.of_tests.extend(m.defs.keys().cloned()),
+                        _ => _ = b.of_tests.insert(local.clone()),
+                    }
+                }
                 // A name bound twice in the file (two imports, an import and
                 // a definition, a parameter or a local) is credited to
                 // neither binding.
@@ -1974,13 +1984,46 @@ const TEST_FRAMEWORKS: &[&str] = &[
 /// True for test code: a test file, a file under a test-support directory,
 /// or a file importing a test framework. Only its definitions can assert.
 pub(crate) fn is_test_support(input: &IndexInput<'_>) -> bool {
-    if Language::is_test_file(Path::new(input.rel_path)) {
+    is_test_path(input.rel_path, true) || imports_framework(input, "")
+}
+
+/// Whether a file imports a test framework, but for one called `other`.
+fn imports_framework(input: &IndexInput<'_>, other: &str) -> bool {
+    input.symbols.imports.iter().any(|i| {
+        TEST_FRAMEWORKS.iter().filter(|t| **t != other).any(|t| {
+            i.spec == *t
+                || i.spec.starts_with(&format!("{t}/"))
+                || i.spec.starts_with(&format!("{t}."))
+                || (t.ends_with('.') && i.spec.starts_with(t))
+        })
+    })
+}
+
+/// Whether what a file's classes and functions do says what a test's call
+/// checks: by where it is. A file that only imports a test framework may be a
+/// plugin of it, or code with an assertion library, and a package called
+/// `testing` may be what is under test. In JavaScript a runner is imported by
+/// tests and by their page objects (`e2e/pages/login.ts`) alone.
+pub(crate) fn is_judged_as_test_code(input: &IndexInput<'_>) -> bool {
+    is_test_path(input.rel_path, false)
+        || matches!(
+            input.language,
+            Language::JavaScript | Language::TypeScript | Language::Tsx
+        ) && imports_framework(input, "chai")
+}
+
+/// Whether a file is a test, or in a directory for what tests share, one
+/// called `testing` included or not.
+fn is_test_path(rel_path: &str, testing: bool) -> bool {
+    if Language::is_test_file(Path::new(rel_path)) {
         return true;
     }
-    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-    if dirs.split('/').any(|seg| {
+    let dirs = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let dirs = dirs.split('/').filter(|seg| testing || *seg != "testing");
+    let mut dirs = dirs.map(str::to_ascii_lowercase);
+    dirs.any(|seg| {
         matches!(
-            seg.to_ascii_lowercase().as_str(),
+            seg.as_str(),
             "test"
                 | "tests"
                 | "testing"
@@ -1998,16 +2041,6 @@ pub(crate) fn is_test_support(input: &IndexInput<'_>) -> bool {
                 // Gradle's `src/testFixtures/…`.
                 | "testfixtures"
         )
-    }) {
-        return true;
-    }
-    input.symbols.imports.iter().any(|i| {
-        TEST_FRAMEWORKS.iter().any(|t| {
-            i.spec == *t
-                || i.spec.starts_with(&format!("{t}/"))
-                || i.spec.starts_with(&format!("{t}."))
-                || (t.ends_with('.') && i.spec.starts_with(t))
-        })
     })
 }
 

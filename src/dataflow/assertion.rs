@@ -327,7 +327,7 @@ fn ruby_call(text: &str) -> Option<(&str, &str)> {
 /// `be_truthy`).
 fn parse_ruby(text: &str) -> Option<Check> {
     if let Some((callee, args, rest)) = split_call(text)
-        && callee == "expect"
+        && matches!(callee, "expect" | "wait_for")
     {
         let subject = args.trim().to_string();
         let rest = rest.trim().strip_prefix('.')?;

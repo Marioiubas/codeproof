@@ -19,7 +19,7 @@ pub(crate) struct Guards<'t, 's> {
     functions: RefCell<HashMap<usize, Option<HashSet<&'s str>>>>,
     left: RefCell<HashMap<usize, (usize, Option<bool>)>>,
     /// The conditions that compare two values.
-    compared: RefCell<HashMap<(usize, bool), bool>>,
+    compared: RefCell<HashMap<usize, bool>>,
     judged: RefCell<HashMap<usize, bool>>,
     climbed: RefCell<HashMap<usize, bool>>,
 }
@@ -177,25 +177,28 @@ impl<'t, 's> Guards<'t, 's> {
         answer
     }
 
+    /// JavaScript: whether a `throw` is in a function that is called an
+    /// assertion. It is also how a fake refuses to be overdrawn, and a set-up
+    /// an old version of Node.
+    pub fn in_check(&self, throw: Node<'t>) -> bool {
+        let mut above = self.links.ancestors(throw).take(DEPTH);
+        above
+            .find(|p| is_function(p.kind()))
+            .is_some_and(|f| self.is_named_check(f))
+    }
+
     /// JavaScript: whether what decides about a `throw` compares two values.
-    /// A plain `Error` is also how a function refuses an argument it cannot
-    /// work with: `if (!db) throw new Error("no database")`, and `if (mode
-    /// !== "fast")`, but in one that is called a check.
     pub fn compares(&self, throw: Node<'t>) -> bool {
         let mut child = throw;
         let mut decides: Option<Node<'t>> = None;
         for p in self.links.ancestors(throw).take(DEPTH) {
             if is_function(p.kind()) {
                 let Some(c) = decides else { return false };
-                if self.is_lost(p) {
-                    return false;
-                }
-                let key = (c.id(), self.is_named_check(p));
-                if let Some(known) = self.compared.borrow().get(&key) {
+                if let Some(known) = self.compared.borrow().get(&c.id()) {
                     return *known;
                 }
-                let answer = self.is_comparison(c, key.1);
-                self.compared.borrow_mut().insert(key, answer);
+                let answer = self.is_comparison(c);
+                self.compared.borrow_mut().insert(c.id(), answer);
                 return answer;
             }
             if decides.is_none() {
@@ -220,58 +223,21 @@ impl<'t, 's> Guards<'t, 's> {
         false
     }
 
-    /// Whether what a function throws may reach nobody: it is run by a timer,
-    /// or by a promise that is not awaited there. One that is returned is
-    /// for the caller to await, which is not looked at.
-    fn is_lost(&self, function: Node<'t>) -> bool {
-        let given = self
-            .links
-            .parent(function)
-            .filter(|a| a.kind() == "arguments");
-        let Some(call) = given.and_then(|a| self.links.parent(a)) else {
-            return false;
-        };
-        let callee = call
-            .child_by_field_name("function")
-            .or_else(|| call.child_by_field_name("constructor"))
-            .map_or("", |f| self.text(f));
-        match callee.rsplit('.').next().unwrap_or(callee) {
-            "setTimeout"
-            | "setImmediate"
-            | "setInterval"
-            | "queueMicrotask"
-            | "nextTick"
-            | "requestAnimationFrame" => true,
-            "then" | "catch" | "finally" | "Promise" => {
-                // To the end of the chain.
-                let mut above = self.links.ancestors(call).take(DEPTH);
-                above
-                    .find(|p| !matches!(p.kind(), "member_expression" | "call_expression"))
-                    .is_none_or(|p| p.kind() != "await_expression")
-            }
-            _ => false,
-        }
-    }
-
-    /// `assertPaid(status)`, `const isPaid = (status) => …`
+    /// `function assertPaid(status)`, `const same = (a, b) => …`: not a
+    /// method, which a fake has as well.
     fn is_named_check(&self, function: Node<'t>) -> bool {
-        let name = function.child_by_field_name("name").or_else(|| {
-            let p = self.links.parent(function)?;
-            p.child_by_field_name("name")
-                .or_else(|| p.child_by_field_name("key"))
-                .or_else(|| p.child_by_field_name("left"))
-        });
-        let name = name.map_or("", |n| self.text(n));
-        let name = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
-        [
-            "assert", "check", "ensure", "equal", "expect", "is", "must", "same", "should",
-            "verify",
-        ]
-        .iter()
-        .any(|w| name.starts_with(w))
+        let named = match function.kind() {
+            "function_declaration" => Some(function),
+            _ => (self.links.parent(function)).filter(|p| p.kind() == "variable_declarator"),
+        };
+        let name = named.and_then(|n| n.child_by_field_name("name"));
+        let name = name.map_or("", |n| self.text(n)).to_ascii_lowercase();
+        ["assert", "equal", "expect", "same", "should"]
+            .iter()
+            .any(|w| name.starts_with(w))
     }
 
-    fn is_comparison(&self, condition: Node<'t>, is_check: bool) -> bool {
+    fn is_comparison(&self, condition: Node<'t>) -> bool {
         let literal = |n: Node<'_>| {
             matches!(
                 n.kind(),
@@ -297,14 +263,7 @@ impl<'t, 's> Guards<'t, 's> {
                         // `a !== a`
                         (Some(l), Some(r)) if self.text(l) == self.text(r) => false,
                         (Some(l), Some(r)) if (equality || order) && !idle(l) && !idle(r) => {
-                            let property =
-                                |o: Node<'_>| is_check || (equality && o.kind() != "identifier");
-                            match (literal(l), literal(r)) {
-                                (true, true) => false,
-                                (true, false) => property(r),
-                                (false, true) => property(l),
-                                (false, false) => true,
-                            }
+                            !(literal(l) && literal(r))
                         }
                         _ => false,
                     }

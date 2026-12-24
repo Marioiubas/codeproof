@@ -134,7 +134,10 @@ pub(super) fn analyze_go_test_body<'a>(
         }
     }
 
+    // A test that is not judged gets no other finding instead.
+    let undecided = state.names.undecided && state.assertions.is_empty();
     if !state.ignored_calls.is_empty()
+        && !undecided
         && !has_non_pure_assertion
         && !super::counted_more_than_seen(out, fn_name, body, source, state.assertions.len())
     {
@@ -353,7 +356,7 @@ pub(super) fn record_go_helper_assertion<'a>(
     source: &'a str,
     state: &mut GoTestState<'a>,
 ) -> bool {
-    let Some(func) = call.child_by_field_name("function") else {
+    let Some(func) = helpers::go_callee(call, source) else {
         return false;
     };
     let callee = node_text(func, source).trim();
@@ -364,7 +367,7 @@ pub(super) fn record_go_helper_assertion<'a>(
         .map(|a| node_text(a, source));
     if !state.helpers.asserts_at(callee, call)
         && !state.names.is_suite_run(callee, first_arg)
-        && !state.names.is_mock_check(callee, first_arg)
+        && !state.names.is_mock_check(callee, call, source)
         && !crate::analyzer::go::is_library_check(callee, source)
     {
         return false;
