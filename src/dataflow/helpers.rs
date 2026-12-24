@@ -84,15 +84,26 @@ pub struct FileHelpers {
     /// Go: struct types embedding testify's `suite.Suite`, whose `Test*`
     /// methods are tests.
     #[serde(default)]
-    pub go_suites: BTreeSet<String>,
+    pub go_suites: super::shared::Held<BTreeSet<String>>,
     /// Go: every method as `Type.Method`, so a suite's own methods
     /// (`s.Load()`) are not taken for testify assertions.
     #[serde(default)]
     pub go_methods: BTreeSet<String>,
+    /// Go: the methods that assert if their type is a suite (`s.Equal(3, n)`),
+    /// as `Type.method`.
+    pub go_suite_checks: BTreeSet<String>,
     /// Go types with a `Test…` method. A file that runs a suite of another
     /// file names none of its tests, so this is not looked up by name.
     #[serde(default)]
-    pub go_tested: BTreeSet<String>,
+    pub go_tested: super::shared::Held<BTreeSet<String>>,
+    /// Go: the suites without a test, once the package is read: `suite.Run`
+    /// passes having run nothing. One has those of what it embeds too, and
+    /// for a type of another package these are not known.
+    #[serde(skip)]
+    pub go_untested: super::shared::Held<BTreeSet<String>>,
+    /// Go: the file adds nothing to what its package says of suites.
+    #[serde(skip)]
+    pub go_settled: bool,
     /// Test helpers that hand back their own receiver (a fluent
     /// `with_x(mut self) -> Self { ..; self }`, `return this`): the value
     /// of a call is the receiver's (CP009). A name also in
@@ -158,14 +169,14 @@ pub struct FileHelpers {
     /// some helper to run; `*` when it is given something whose type is not
     /// read here.
     #[serde(default)]
-    pub go_suites_run: BTreeSet<String>,
+    pub go_suites_run: super::shared::Held<BTreeSet<String>>,
     /// For each suite type, the tests that build it (`*`: those that run one
     /// of unknown type), under whose names its methods are reported.
     #[serde(default)]
-    pub go_suite_entries: BTreeMap<String, BTreeSet<String>>,
+    pub go_suite_entries: super::shared::Held<BTreeMap<String, BTreeSet<String>>>,
     /// Go types by the type they embed.
     #[serde(default)]
-    pub go_embedded_in: BTreeMap<String, BTreeSet<String>>,
+    pub go_embedded_in: super::shared::Held<BTreeMap<String, BTreeSet<String>>>,
     /// The package's other files were read too.
     #[serde(default)]
     pub in_package: bool,
@@ -255,7 +266,7 @@ pub struct FileHelpers {
     pub go_makes: BTreeMap<String, String>,
     /// Hooks and helpers that skip the test they run for.
     #[serde(default)]
-    pub parked: crate::analyzer::parked::Parked,
+    pub parked: super::shared::Held<crate::analyzer::parked::Parked>,
     /// What this file defines and calls, by scope. Per file, and only until
     /// `calls_to` is worked out from it.
     #[serde(default)]
@@ -656,21 +667,15 @@ impl FileHelpers {
         self.imported_asserting
             .extend(other.imported_asserting.iter().cloned());
         self.shadowed.extend(other.shadowed.iter().cloned());
-        self.go_suites.extend(other.go_suites.iter().cloned());
-        self.go_suites_run
-            .extend(other.go_suites_run.iter().cloned());
+        self.go_suites.join(&other.go_suites);
+        self.go_suites_run.join(&other.go_suites_run);
+        self.go_suite_entries.join(&other.go_suite_entries);
+        self.go_embedded_in.join(&other.go_embedded_in);
+        self.go_untested.join(&other.go_untested);
         self.go_assigned.extend(other.go_assigned.iter().cloned());
         self.go_checks.extend(other.go_checks.iter().cloned());
         self.macros_dropping
             .extend(other.macros_dropping.iter().cloned());
-        for (own, theirs) in [
-            (&mut self.go_suite_entries, &other.go_suite_entries),
-            (&mut self.go_embedded_in, &other.go_embedded_in),
-        ] {
-            for (k, v) in theirs {
-                own.entry(k.clone()).or_default().extend(v.iter().cloned());
-            }
-        }
         self.handed_modules
             .extend(other.handed_modules.iter().cloned());
         let own = |c: &String| {
@@ -680,7 +685,9 @@ impl FileHelpers {
         let theirs: Vec<String> = other.checkers.iter().filter(|c| !own(c)).cloned().collect();
         self.checkers.extend(theirs);
         self.go_methods.extend(other.go_methods.iter().cloned());
-        self.go_tested.extend(other.go_tested.iter().cloned());
+        self.go_suite_checks
+            .extend(other.go_suite_checks.iter().cloned());
+        self.go_tested.join(&other.go_tested);
         self.returns_receiver
             .extend(other.returns_receiver.iter().cloned());
         self.moves_receiver
@@ -694,7 +701,7 @@ impl FileHelpers {
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
         self.owners.extend(&other.owners);
-        self.parked.extend(&other.parked);
+        self.parked.join(&other.parked);
         for (name, ty) in &other.go_makes {
             self.go_makes
                 .entry(name.clone())
@@ -746,6 +753,7 @@ impl FileHelpers {
             self.throws.extend(newly);
         }
         self.owners.settle();
+        self.close_go_suites();
         self.drop_hollow();
         // From what asserts to what calls it, and on.
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -887,6 +895,9 @@ impl FileHelpers {
         if let Some(p) = package {
             self.extend(p);
             self.in_package = true;
+            self.go_settled = self.go_suites.is(&p.go_suites)
+                && self.go_tested.is(&p.go_tested)
+                && self.go_embedded_in.is(&p.go_embedded_in);
         }
         self.resolve();
         for (function, span) in std::mem::take(&mut self.unsettled) {
@@ -1001,6 +1012,7 @@ impl FileHelpers {
             && self.parked.is_empty()
             && self.go_makes.is_empty()
             && self.go_methods.is_empty()
+            && self.go_suite_checks.is_empty()
             && self.returns_receiver.is_empty()
             && self.moves_receiver.is_empty()
             && self.throws.is_empty()
@@ -1014,18 +1026,87 @@ impl FileHelpers {
             && !self.production_indexed
     }
 
-    /// Go: the names of the tests that run the suite `suite`, `most` of them:
-    /// `go test` reports its methods below these (`TestStore/TestGet`). One
-    /// that is no test when none is known to run it.
-    pub fn go_suite_runners(&self, suite: &str, most: usize) -> Vec<String> {
-        let mut tests: BTreeSet<&String> = BTreeSet::new();
-        let (mut types, mut seen) = (vec![suite.to_string()], BTreeSet::new());
-        while let Some(t) = types.pop() {
-            tests.extend(self.go_suite_entries.get(&t).into_iter().flatten());
-            types.extend(self.go_embedded_in.get(&t).into_iter().flatten().cloned());
-            types.retain(|t| !seen.contains(t));
-            seen.extend(types.iter().cloned());
+    /// Go: a struct that embeds a suite of its package is one, however many
+    /// steps that takes (`type OrderSuite struct{ BaseSuite }`), and what
+    /// asserts as a suite does counts for these.
+    fn close_go_suites(&mut self) {
+        if self.go_suites.is_empty() || self.go_settled {
+            return;
         }
+        let known = self.go_suites.iter().map(String::as_str).collect();
+        let suites = self.embedding(known);
+        let foreign = |t: &&String| t.contains('.') && *t != "suite.Suite";
+        let tested = self.go_tested.iter().map(String::as_str);
+        let foreign = self.go_embedded_in.keys().filter(foreign);
+        let tested = self.embedding(tested.chain(foreign.map(String::as_str)).collect());
+        let own = |t: &BTreeSet<&str>| t.iter().map(|t| t.to_string()).collect::<BTreeSet<_>>();
+        let untested = own(&(&suites - &tested));
+        let checks = self.go_suite_checks.iter();
+        let checks = checks.filter_map(|tm| tm.split_once('.'));
+        let asserting: Vec<String> = checks
+            .filter(|(ty, _)| suites.contains(ty))
+            .map(|(_, m)| m.to_string())
+            .collect();
+        if suites.len() > self.go_suites.len() {
+            let suites = own(&suites);
+            *self.go_suites = suites;
+        }
+        *self.go_untested = untested;
+        self.asserting.extend(asserting);
+    }
+
+    /// Go: `types` and all that embed one of them.
+    fn embedding<'a>(&'a self, mut types: BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+        let mut next: Vec<&str> = types.iter().copied().collect();
+        while let Some(t) = next.pop() {
+            let outer = self.go_embedded_in.get(t).into_iter().flatten();
+            next.extend(outer.map(String::as_str).filter(|t| types.insert(t)));
+        }
+        types
+    }
+
+    /// Go: `suite` and the types that have its test `method` from it: those
+    /// that embed it, but for what has one of that name itself. The first for
+    /// which `enough` holds ends it.
+    fn go_heirs(&self, suite: &str, method: &str, mut enough: impl FnMut(&str) -> bool) -> bool {
+        let mut types = vec![suite];
+        let mut seen: BTreeSet<&str> = types.iter().copied().collect();
+        while let Some(t) = types.pop() {
+            if enough(t) {
+                return true;
+            }
+            for outer in self.go_embedded_in.get(t).into_iter().flatten() {
+                if seen.insert(outer) && !self.go_methods.contains(&format!("{outer}.{method}")) {
+                    types.push(outer);
+                }
+            }
+        }
+        false
+    }
+
+    /// Go: the suites that the package runs with the test `method` of
+    /// `suite`: that one, and those that have it from there. `None` where a
+    /// `suite.Run` does not say which it is given.
+    pub fn go_suite_runs(&self, suite: &str, method: &str) -> Option<Vec<String>> {
+        let mut run = Vec::new();
+        self.go_heirs(suite, method, |t| {
+            if self.go_suites_run.contains(t) {
+                run.push(t.to_string());
+            }
+            false
+        });
+        (!self.go_suites_run.contains("*")).then_some(run)
+    }
+
+    /// Go: the names of the tests that run the test `method` of `suite`,
+    /// `most` of them: `go test` reports it below these (`TestStore/TestGet`).
+    /// One that is no test when none is known to run it.
+    pub fn go_suite_runners(&self, suite: &str, method: &str, most: usize) -> Vec<String> {
+        let mut tests: BTreeSet<&String> = BTreeSet::new();
+        self.go_heirs(suite, method, |t| {
+            tests.extend(self.go_suite_entries.get(t).into_iter().flatten());
+            tests.len() >= most
+        });
         if tests.is_empty() {
             tests.extend(self.go_suite_entries.get("*").into_iter().flatten());
         }
@@ -1373,6 +1454,15 @@ fn go_makes(func: Node<'_>, source: &str) -> Option<String> {
         .then(|| ty.to_string())
 }
 
+/// The name and the type of a Go method's receiver.
+fn go_receiver<'s>(func: Node<'_>, source: &'s str) -> Option<(&'s str, &'s str)> {
+    let receiver = func.child_by_field_name("receiver")?.named_child(0)?;
+    let name = node_text(receiver.child_by_field_name("name")?, source).trim();
+    let ty = node_text(receiver.child_by_field_name("type")?, source).trim();
+    let ty = crate::analyzer::decl::go_embedded_name(ty, "").trim();
+    Some((name, ty))
+}
+
 /// The receiver and the parameters of a Go function whose type embeds a
 /// `*testing.T`.
 fn go_carried(func: Node<'_>, source: &str, carriers: &BTreeSet<String>) -> Vec<String> {
@@ -1501,10 +1591,8 @@ fn go_check_values(root: Node<'_>, source: &str) -> BTreeSet<String> {
 
 /// Collects Go helpers from a parsed `_test.go` file.
 pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers {
-        go_suites: crate::analyzer::decl::go_suite_types(root, source),
-        ..FileHelpers::default()
-    };
+    let mut h = FileHelpers::default();
+    *h.go_suites = crate::analyzer::decl::go_suite_types(root, source);
     crate::analyzer::decl::note_go_suites_run(&mut h, root, source);
     let none = FileHelpers {
         constants: crate::analyzer::inert::constants(root, source),
@@ -1537,7 +1625,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect();
-                let ty = ty.trim_start_matches('*');
+                let ty = crate::analyzer::decl::go_embedded_name(&ty, "");
                 h.go_methods.insert(format!("{ty}.{name}"));
                 if name.starts_with("Test") {
                     h.go_tested.insert(ty.to_string());
@@ -1551,6 +1639,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
                 if let Some(body) = n.child_by_field_name("body") {
                     let tests = go_carried(n, source, &carriers);
+                    let suite = go_receiver(n, source);
                     // A constructor's mocks are checked for what the test
                     // expects of them, which may be nothing.
                     let makes = go_makes(n, source);
@@ -1589,6 +1678,25 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         judged.insert(body.start_byte(), Judged::plain(true, BTreeSet::new()));
                         h.asserting.insert(name);
                     } else {
+                        // `s.Equal(3, n)`: an assertion if this is a suite,
+                        // which the rest of the package says.
+                        let by_suite = suite.filter(|(s, _)| {
+                            let mut found = false;
+                            crate::walk::preorder(body, |c, _| {
+                                found |= c.kind() == "call_expression"
+                                    && c.child_by_field_name("function").is_some_and(|f| {
+                                        let callee = node_text(f, source).trim();
+                                        crate::analyzer::decl::go_suite_asserts(callee, s)
+                                    })
+                                    && checks_something(c, source, super::assertion::Family::Go)
+                                    && reach.counts(c);
+                                match found {
+                                    true => crate::walk::Visit::Skip,
+                                    false => crate::walk::Visit::Descend,
+                                }
+                            });
+                            found
+                        });
                         // What it calls, by function name, so a helper that
                         // calls an asserting helper asserts too.
                         let mut callees = BTreeSet::new();
@@ -1613,7 +1721,15 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             let mut w = c.walk();
                             inner.extend(c.children(&mut w));
                         }
-                        judged.insert(body.start_byte(), Judged::plain(false, sites.clone()));
+                        match by_suite {
+                            Some((_, ty)) => {
+                                h.go_suite_checks.insert(format!("{ty}.{name}"));
+                            }
+                            None => {
+                                let plain = Judged::plain(false, sites.clone());
+                                judged.insert(body.start_byte(), plain);
+                            }
+                        }
                         h.record_call_sites(&name, sites);
                         h.record_calls(&name, callees);
                     }
@@ -1624,7 +1740,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     note_receivers(&mut h, root, source);
-    h.parked = crate::analyzer::parked::read(crate::language::Language::Go, root, source);
+    *h.parked = crate::analyzer::parked::read(crate::language::Language::Go, root, source);
     h.defs = Defs::read(super::assertion::Family::Go, root, source, judged);
     h
 }
@@ -3926,7 +4042,7 @@ pub fn file_helpers(
             js_file_helpers(root, source)
         }
     };
-    h.parked = crate::analyzer::parked::read(language, root, source);
+    *h.parked = crate::analyzer::parked::read(language, root, source);
     h
 }
 

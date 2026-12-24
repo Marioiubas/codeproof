@@ -2265,7 +2265,7 @@ impl PackageIndex {
                 h.coroutines.clear();
                 // Go's are its package's.
                 if f.language != Language::Go {
-                    parked.add(f.language, &f.rel_path, std::mem::take(&mut h.parked));
+                    parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
                 } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
                     h.parked.undecided();
                 }
@@ -2447,7 +2447,7 @@ impl PackageIndex {
             );
         }
         if file.language != Language::Go {
-            out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
+            *out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
         } else if !self.go_checked.is_empty() {
             let idents = idents();
             for (name, ty) in &self.go_checked {
@@ -2796,7 +2796,7 @@ fn analyze_source_with_helpers(
         &mut analysis,
     );
     if is_test_file || !analysis.tests.is_empty() {
-        let package = package.map(|p| &p.parked);
+        let package = package.map(|p| &*p.parked);
         parked::mark(language, root, source, rel_path, package, &mut analysis);
     }
 

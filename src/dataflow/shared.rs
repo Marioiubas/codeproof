@@ -7,6 +7,83 @@
 
 use super::helpers::{BY_ITSELF, FileHelpers};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// A part of what a file knows that is the same for every file of its
+/// package: one copy for all of them, and another only for one that has more.
+#[derive(Debug, Clone, Default)]
+pub struct Held<T>(Arc<T>);
+
+/// What [`Held`] can hold.
+pub trait Part: Clone {
+    /// Whether adding this to `all` would change nothing.
+    fn within(&self, all: &Self) -> bool;
+    fn add(&mut self, other: &Self);
+}
+
+impl<T> Held<T> {
+    /// Whether both are one copy.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T: Part> Held<T> {
+    /// Adds what `other` has.
+    pub fn join(&mut self, other: &Self) {
+        if self.within(other) {
+            self.0 = other.0.clone();
+        } else if !other.within(self) {
+            self.add(other);
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Held<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for Held<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(s)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Held<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(|t| Self(Arc::new(t)))
+    }
+}
+
+impl Part for BTreeSet<String> {
+    fn within(&self, all: &Self) -> bool {
+        self.len() <= all.len() && self.iter().all(|n| all.contains(n))
+    }
+    fn add(&mut self, other: &Self) {
+        self.extend(other.iter().cloned());
+    }
+}
+
+impl Part for BTreeMap<String, BTreeSet<String>> {
+    fn within(&self, all: &Self) -> bool {
+        self.len() <= all.len()
+            && (self.iter()).all(|(k, v)| all.get(k).is_some_and(|all| v.within(all)))
+    }
+    fn add(&mut self, other: &Self) {
+        for (k, v) in other {
+            self.entry(k.clone()).or_default().extend(v.iter().cloned());
+        }
+    }
+}
 
 /// The parts of [`FileHelpers`] that are sets of names and grow with the
 /// package.
@@ -25,6 +102,7 @@ macro_rules! by_name {
             f(&mut $h.methods),
             f(&mut $h.checkers),
             f(&mut $h.go_methods),
+            f(&mut $h.go_suite_checks),
             f(&mut $h.go_assigned),
             f(&mut $h.go_checks),
             f(&mut $h.macros_dropping),

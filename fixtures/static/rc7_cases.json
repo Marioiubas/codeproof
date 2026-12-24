@@ -5593,5 +5593,288 @@
    "findings": [],
    "tests": 1
   }
+ },
+ "a_go_suite_of_a_suite": {
+  "lax": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "lax-base-in-another-file": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-by-pointer": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ *BaseSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, &OrderSuite{&BaseSuite{}}) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-two-steps": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype MidSuite struct{ BaseSuite }\n\ntype OrderSuite struct{ MidSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-generic": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite[T any] struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite[int] }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "lax-external": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype SharedSuite struct{ suite.Suite }\n\n",
+    "b_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\tp \"x\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ p.SharedSuite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-of-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-of-the-base-in-another-file": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "hook-overridden-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() {}\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "hook-through-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.BaseSuite.SetupTest() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-of-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-through-the-base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { s.T().Skip(\"x\") }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.BaseSuite.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "helper-under-a-condition-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) park() { if testing.Short() { s.T().Skip(\"x\") } }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.park() }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "check-of-the-base-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) check(a, b int) { s.Equal(b, a) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "check-of-the-base-emptied": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) check(a, b int) {}\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "test-of-the-base-lax": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { var _ = 1 }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestShared"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-replaced": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestShared"
+   ],
+   "tests": 3
+  },
+  "never-run": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.Equal(3, Total(1, 2)) }\n\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 1
+  },
+  "nothing-to-run": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestOrders"
+   ],
+   "tests": 1
+  },
+  "a-suite-of-elsewhere-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ base.Suite }\n\nfunc (s *OrderSuite) TestV() { var _ = 1 }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "test-of-the-base-under-a-hook": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestShared"
+   ],
+   "tests": 2
+  },
+  "test-of-the-base-under-no-hook-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() {}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "test-of-the-base-under-one-of-two-hooks-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype BaseSuite struct{ suite.Suite }\n\nfunc (s *BaseSuite) TestShared() { s.Equal(3, Total(1, 2)) }\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) SetupTest() { s.T().Skip(\"x\") }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\n\nfunc TestBase(t *testing.T) { suite.Run(t, new(BaseSuite)) }\n"
+   },
+   "findings": [],
+   "tests": 3
+  },
+  "helper-of-a-suite-of-another-file-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite struct{ BaseSuite }\n\nfunc (s *OrderSuite) TestV() { s.check(Total(1, 2), 3) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite)) }\nfunc (s *BaseSuite) check(a, b int) { s.Equal(b, a) }\n\n",
+    "b_test.go": "package p\n\nimport \"github.com/stretchr/testify/suite\"\n\ntype BaseSuite struct{ suite.Suite }\n\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "run-of-a-generic-suite-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype OrderSuite[T any] struct{ suite.Suite }\n\nfunc (s *OrderSuite[T]) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(OrderSuite[int])) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  }
  }
 }

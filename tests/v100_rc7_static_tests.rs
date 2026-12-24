@@ -496,3 +496,32 @@ fn what_makes_a_definition_uncertain_is_found_in_linear_time() {
         repo.write("test/a.test.js", &text);
     });
 }
+
+// A Go suite was one only if it embedded testify's own: the tests of
+// `type OrderSuite struct{ BaseSuite }` were not read at all, nor was the
+// set-up it has from there. What it inherits counts under the suites that
+// run it, as `go test -v` reports it.
+// @req(CP-75)
+#[test]
+fn a_go_suite_that_embeds_a_suite_has_tests_of_its_own() {
+    cases("a_go_suite_of_a_suite", 27);
+}
+
+// What a package says of its suites is held once, not once for each file.
+// @req(CP-75)
+#[test]
+fn many_go_suites_of_one_base_are_linear() {
+    scales("go, suites", 250, |repo, n| {
+        let head = "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\n";
+        let mut text = format!(
+            "{head}type Base struct{{ suite.Suite }}\n\nfunc (s *Base) TestShared() {{ s.Equal(3, f(3)) }}\n\n"
+        );
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "type S{i} struct{{ Base }}\n\nfunc (s *S{i}) TestV{i}() {{ s.Equal({i}, f({i})) }}\n\nfunc TestS{i}(t *testing.T) {{ suite.Run(t, new(S{i})) }}\n"
+            );
+        }
+        repo.write("a_test.go", &text);
+    });
+}

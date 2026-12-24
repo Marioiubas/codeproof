@@ -963,7 +963,13 @@ impl<'s> Reader<'s> {
                 .split_once('.')
                 .filter(|(r, _)| handles.iter().any(|h| h.strip_suffix(".T()") == Some(*r)));
             return match own {
-                Some((_, m)) => word(m).then(|| To::Own(m.to_string())),
+                // `s.BaseSuite.park()`: of the type it embeds.
+                Some((_, m)) => match m.split_once('.') {
+                    Some((base, m)) => {
+                        (word(base) && word(m)).then(|| To::Of(base.to_string(), m.to_string()))
+                    }
+                    None => word(m).then(|| To::Own(m.to_string())),
+                },
                 None => (passes && free(c)).then(|| To::Function(format!(":{c}"))),
             };
         }

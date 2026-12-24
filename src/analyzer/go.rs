@@ -84,7 +84,11 @@ fn walk(
                     .as_ref()
                     .and_then(|_| node.child_by_field_name("receiver")?.named_child(0))
                     .and_then(|r| r.child_by_field_name("type"))
-                    .map(|t| node_text(t, source).trim().trim_start_matches('*').trim());
+                    .map(|t| node_text(t, source).trim().trim_start_matches('*').trim())
+                    .map(|t| t.split('[').next().unwrap_or(t).trim());
+                let run = suite_type
+                    .map(|t| go_names.suite_test_run(t, &fn_name, h))
+                    .unwrap_or_default();
 
                 if let Some(body) = node.child_by_field_name("body") {
                     let mut receivers = go_test_handles(node, source);
@@ -103,8 +107,7 @@ fn walk(
                     });
                     // `func (s *PaySuite) SetupTest() { s.T().Skip() }`.
                     if why.is_none()
-                        && let Some(hook) =
-                            suite_type.and_then(|t| go_names.parked(h)?.class_parks(t))
+                        && let Some(hook) = &run.parks
                     {
                         let at = hook
                             .line
@@ -129,12 +132,8 @@ fn walk(
                     }
                     // A suite no `suite.Run` of the package names never runs.
                     // One file alone does not say.
-                    let never_run = suite_type.filter(|t| {
-                        !skipped
-                            && h.in_package
-                            && file.ends_with("_test.go")
-                            && !h.go_suites_run.contains(*t)
-                            && !h.go_suites_run.contains("*")
+                    let never_run = suite_type.filter(|_| {
+                        !skipped && h.in_package && file.ends_with("_test.go") && !run.runs
                     });
                     if let Some(suite) = never_run {
                         skipped = true;
@@ -191,9 +190,7 @@ fn walk(
                 out.tests.push(TestCase {
                     scope: Vec::new(),
                     titles: Vec::new(),
-                    reported_as: suite_type
-                        .map(|t| go_names.suite_test_names(t, &fn_name, h))
-                        .unwrap_or_default(),
+                    reported_as: run.names,
                     requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,
                     file: file.to_string(),
