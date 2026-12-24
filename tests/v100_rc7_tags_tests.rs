@@ -180,6 +180,18 @@ fn only_an_heir_that_changes_a_hook_makes_it_undecided() {
     item("review3", 110);
 }
 
+// The fourth review. An heir that gets another hook or helper without a
+// definition in its body was taken to leave it as it is: by a decorator, class
+// keywords, a macro, an import in its body, an assignment in one of its
+// methods or from outside, another part of a C# `partial` class or a Ruby
+// class that is opened again; so was one whose base is an expression. Each is
+// beside heirs that are marked, extended or opened again and change nothing.
+// @req(CP-75)
+#[test]
+fn an_heir_that_may_get_another_hook_makes_it_undecided() {
+    item("review4", 85);
+}
+
 /// The line that is named, and a part of the reason.
 type Idle = Option<(u64, &'static str)>;
 

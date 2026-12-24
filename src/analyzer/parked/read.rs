@@ -2,8 +2,8 @@
 //! stands for which of them.
 
 use super::{
-    ANYTHING, Class, FIXTURE, GENERATES, Given, Group, MAX_CALLS, Own, Parked, Place, Read, Taken,
-    To, WORDS, Way,
+    ANYTHING, Class, FIXTURE, GENERATES, Given, Group, MAX_BASES, MAX_CALLS, Own, Parked, Place,
+    Read, Taken, To, WORDS, Way,
 };
 use crate::analyzer::{decl, node_text, ruby as rb};
 use crate::language::Language;
@@ -284,6 +284,95 @@ impl Bound {
     }
 }
 
+/// Whether a call in the body of a Ruby class is known to leave the methods
+/// of the class alone, or to name each that it defines: Ruby's own, those of
+/// Minitest, RSpec, Shoulda and Rails.
+fn is_ruby_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "include"
+            | "prepend"
+            | "extend"
+            | "using"
+            | "require"
+            | "require_relative"
+            | "load"
+            | "autoload"
+            | "raise"
+            | "puts"
+            | "p"
+            | "print"
+            | "warn"
+            | "freeze"
+            | "private"
+            | "protected"
+            | "public"
+            | "module_function"
+            | "private_class_method"
+            | "public_class_method"
+            | "private_constant"
+            | "memoize"
+            | "sig"
+            | "attr"
+            | "attr_reader"
+            | "attr_accessor"
+            | "attr_writer"
+            | "define_method"
+            | "define_singleton_method"
+            | "alias_method"
+            | "undef_method"
+            | "remove_method"
+            | "delegate"
+            | "def_delegator"
+            | "def_delegators"
+            | "setup"
+            | "teardown"
+            | "test"
+            | "should"
+            | "should_not"
+            | "should_eventually"
+            | "parallelize"
+            | "parallelize_me!"
+            | "parallelize_setup"
+            | "parallelize_teardown"
+            | "i_suck_and_my_tests_are_order_dependent!"
+            | "make_my_diffs_pretty!"
+            | "fixtures"
+            | "tests"
+            | "driven_by"
+            | "describe"
+            | "context"
+            | "feature"
+            | "it"
+            | "specify"
+            | "example"
+            | "scenario"
+            | "before"
+            | "after"
+            | "around"
+            | "prepend_before"
+            | "append_before"
+            | "prepend_after"
+            | "append_after"
+            | "let"
+            | "let!"
+            | "let_it_be"
+            | "let_it_be!"
+            | "given"
+            | "given!"
+            | "subject"
+            | "subject!"
+            | "background"
+            | "shared_context"
+            | "shared_examples"
+            | "shared_examples_for"
+            | "include_context"
+            | "include_examples"
+            | "it_behaves_like"
+            | "it_should_behave_like"
+    )
+}
+
 /// The names of methods that a Ruby call defines.
 fn ruby_defines(n: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -356,6 +445,8 @@ struct Reader<'s> {
     package: String,
     imports: BTreeMap<String, String>,
     usings: Vec<String>,
+    /// C#: `global using Base = Shop.PayTests;`, which holds in all files.
+    shared: Vec<(String, String)>,
 }
 
 /// Whether what is in it runs only sometimes, or what it raises is caught.
@@ -419,6 +510,7 @@ impl<'s> Reader<'s> {
             package: String::new(),
             imports: BTreeMap::new(),
             usings: Vec::new(),
+            shared: Vec::new(),
         };
         preorder(root, |n, _| {
             let kind = n.kind();
@@ -451,6 +543,10 @@ impl<'s> Reader<'s> {
                     let t = t.strip_prefix("using").unwrap_or(t).trim();
                     if let Some((local, full)) = t.split_once('=') {
                         let full = full.trim().trim_start_matches("global::");
+                        if node_text(n, source).trim_start().starts_with("global ") {
+                            let alias = (local.trim().to_string(), full.to_string());
+                            r.shared.push(alias);
+                        }
                         r.imports.insert(local.trim().to_string(), full.to_string());
                     } else if !t.starts_with("static ") {
                         r.usings.push(t.to_string());
@@ -1234,7 +1330,11 @@ pub(super) fn read_file(language: Language, root: Node<'_>, source: &str) -> Rea
             read.functions.plain.insert(ANYTHING.to_string());
         }
         // Most of what is imported is no test, and is not kept.
-        read.takes = r.bound.takes.clone();
+        for (module, taken) in &r.bound.takes {
+            let all = read.takes.entry(module.clone()).or_default();
+            all.star |= taken.star;
+            all.names.extend(taken.names.iter().cloned());
+        }
         read.takes.retain(|_, t| {
             let mut names = t.names.iter();
             t.star || names.any(|(n, l)| [n, l].iter().any(|n| n.to_lowercase().contains("test")))
@@ -1327,6 +1427,7 @@ pub fn go_way(body: Node<'_>, source: &str, handles: &[String]) -> Vec<String> {
         package: String::new(),
         imports: BTreeMap::new(),
         usings: Vec::new(),
+        shared: Vec::new(),
     };
     r.way(body, handles, "")
         .calls
@@ -1341,6 +1442,26 @@ pub fn go_way(body: Node<'_>, source: &str, handles: &[String]) -> Vec<String> {
 /// The quoted words in `text`.
 fn quoted(text: &str) -> impl Iterator<Item = &str> {
     text.split(['"', '\'']).skip(1).step_by(2)
+}
+
+/// Python: what the names of a file are given, each time.
+type Held<'t> = BTreeMap<&'t str, Vec<Node<'t>>>;
+
+/// Whether `n` is a number, a text or a list, which cannot be called.
+fn is_plain_value(n: Node<'_>) -> bool {
+    matches!(
+        n.kind(),
+        "integer"
+            | "float"
+            | "string"
+            | "concatenated_string"
+            | "true"
+            | "false"
+            | "list"
+            | "tuple"
+            | "set"
+            | "dictionary"
+    )
 }
 
 /// The named children of `n` but its comments.
@@ -1388,6 +1509,8 @@ struct At<'t> {
     /// It runs when the file is read.
     certain: bool,
     decorated: Option<Node<'t>>,
+    /// Ruby: it is no statement of the class, or runs with one of its tests.
+    apart: bool,
 }
 
 const TOP: At<'static> = At {
@@ -1395,6 +1518,7 @@ const TOP: At<'static> = At {
     group: 0,
     certain: true,
     decorated: None,
+    apart: false,
 };
 
 fn group(rows: (usize, usize), outer: Option<usize>, shared: Option<String>) -> Group {
@@ -1571,6 +1695,8 @@ impl Reader<'_> {
             given: Some(BTreeSet::new()),
             ..Read::default()
         };
+        // What the names of the file may hold classes in.
+        let mut held: Held<'_> = BTreeMap::new();
         preorder_with(root, TOP, |n, at| {
             let at = *at;
             match n.kind() {
@@ -1581,20 +1707,21 @@ impl Reader<'_> {
                     });
                 }
                 "class_definition" => {
-                    let bases = n
-                        .child_by_field_name("superclasses")
-                        .map(|s| {
-                            let mut w = s.walk();
-                            s.named_children(&mut w)
-                                .filter(|b| b.kind() != "keyword_argument" && b.kind() != "comment")
-                                .map(|b| self.python_base(b))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let mut class = Class {
-                        bases,
-                        ..Class::default()
-                    };
+                    let mut class = Class::default();
+                    for b in parts(n.child_by_field_name("superclasses")) {
+                        if b.kind() != "keyword_argument" {
+                            class.bases.extend(self.python_bases(b, &held));
+                        } else if !matches!(
+                            self.text(b),
+                            "metaclass=ABCMeta" | "metaclass=abc.ABCMeta"
+                        ) {
+                            // Its base or its metaclass makes something of it.
+                            class.alters.insert(ANYTHING.to_string());
+                        }
+                    }
+                    if !self.only_marks(at.decorated) {
+                        class.alters.insert(ANYTHING.to_string());
+                    }
                     let asked = self.asked(at.decorated);
                     self.class_asks(&mut class, &asked);
                     let name = self.name(n);
@@ -1620,8 +1747,29 @@ impl Reader<'_> {
                     self.python_function(n, at, &mut out);
                     return None;
                 }
+                // In a class: `from helpers import make`.
+                "import_statement" | "import_from_statement" => {
+                    if let Some(p) = at.place {
+                        let mut w = n.walk();
+                        for c in n.children_by_field_name("name", &mut w) {
+                            let name = self.text(c.child_by_field_name("alias").unwrap_or(c));
+                            let name = name.split('.').next().unwrap_or(name);
+                            out.places[p].class.methods.undecided(name);
+                        }
+                    }
+                    return None;
+                }
                 // `pytestmark = pytest.mark.usefixtures("db")`.
                 "assignment" => {
+                    if let (None, Some(l), Some(r)) = (
+                        at.place,
+                        n.child_by_field_name("left"),
+                        n.child_by_field_name("right"),
+                    ) && l.kind() == "identifier"
+                        && !self.bound.also.contains(self.text(l))
+                    {
+                        held.entry(self.text(l)).or_default().push(r);
+                    }
                     let marks = n
                         .child_by_field_name("left")
                         .is_some_and(|l| self.text(l) == "pytestmark");
@@ -1660,7 +1808,10 @@ impl Reader<'_> {
                     self.python_assigned(n, at, &mut out);
                 }
                 "call" => {
-                    if let Some(class) = self.python_made(n) {
+                    let class = self
+                        .python_made(n, &held)
+                        .or_else(|| self.python_set(n).filter(|_| at.place.is_none()));
+                    if let Some(class) = class {
                         // Nothing in the file can name it.
                         let name = format!(":type#{}", n.start_byte());
                         out.made.push((name, class));
@@ -1694,10 +1845,32 @@ impl Reader<'_> {
         };
         let place = match (at.place, left.kind()) {
             (Some(p), _) => Some(p),
-            (None, "attribute") => left
-                .child_by_field_name("object")
-                .and_then(|o| out.classes.get(self.text(o)).copied()),
+            (None, "attribute") => {
+                let of = left.child_by_field_name("object");
+                let own = of.and_then(|o| out.classes.get(self.text(o)).copied());
+                // One of another file is changed as an heir would.
+                if let (None, Some(of), Some(name)) =
+                    (own, of, left.child_by_field_name("attribute"))
+                    && !is_plain_value(right)
+                    && let Some(class) = self.python_changed(of, self.text(name))
+                {
+                    out.made.push((format!(":set#{}", n.start_byte()), class));
+                }
+                own
+            }
             (None, _) => {
+                // `test_a = compliance.test_a` is as good as an import.
+                let to = matches!(right.kind(), "identifier" | "attribute")
+                    .then(|| self.python_path(self.text(right)))
+                    .flatten();
+                if let Some((module, name)) = to.as_deref().and_then(|p| p.split_once(':'))
+                    && !module.is_empty()
+                    && left.kind() == "identifier"
+                    && !name.starts_with(char::is_uppercase)
+                {
+                    let names = &mut out.takes.entry(module.to_string()).or_default().names;
+                    names.push((name.to_string(), self.text(left).to_string()));
+                }
                 if let Some((name, class)) = renamed(n, self.source)
                     && self.bound.also.contains(name)
                     && let Some(base) = self.python_path(class)
@@ -1711,21 +1884,7 @@ impl Reader<'_> {
                 None
             }
         };
-        // A number, a text or a list cannot be called.
-        let value = matches!(
-            right.kind(),
-            "integer"
-                | "float"
-                | "string"
-                | "concatenated_string"
-                | "true"
-                | "false"
-                | "list"
-                | "tuple"
-                | "set"
-                | "dictionary"
-        );
-        let Some(p) = place.filter(|_| !value) else {
+        let Some(p) = place.filter(|_| !is_plain_value(right)) else {
             return;
         };
         let mut names = BTreeSet::new();
@@ -1745,16 +1904,112 @@ impl Reader<'_> {
         }
     }
 
+    /// The class at `of`, one of another file, with another method `name`.
+    fn python_changed(&self, of: Node<'_>, name: &str) -> Option<Class> {
+        let class = self.text(of);
+        let named = matches!(of.kind(), "identifier" | "attribute")
+            && super::bare(class).starts_with(char::is_uppercase);
+        Some(Class {
+            bases: vec![self.python_path(class).filter(|_| named)?],
+            alters: [name.to_string()].into(),
+            ..Class::default()
+        })
+    }
+
+    /// `setattr(PayTests, "make", …)` of a file itself.
+    fn python_set(&self, n: Node<'_>) -> Option<Class> {
+        let call = self.call(n).filter(|c| c.callee == "setattr")?;
+        let (of, name) = (call.args.first()?, call.args.get(1)?);
+        self.python_changed(*of, self.named_by(*name))
+    }
+
+    /// The name that a text says, or any.
+    fn named_by(&self, n: Node<'_>) -> &str {
+        match n.kind() {
+            "string" if !self.text(n).starts_with('f') => self.text(n).trim_matches(['"', '\'']),
+            _ => ANYTHING,
+        }
+    }
+
+    /// Whether the decorators of a class leave its methods as they are.
+    fn only_marks(&self, decorated: Option<Node<'_>>) -> bool {
+        const HARMLESS: &[&str] = &[
+            "pytest.mark:",
+            "unittest:",
+            "django.test:",
+            "django.test.utils:",
+        ];
+        parts(decorated)
+            .iter()
+            .filter(|d| d.kind() == "decorator")
+            .all(|d| {
+                let name = d.named_child(0).map_or("", |e| self.text(e));
+                let name = name.split('(').next().unwrap_or(name).trim();
+                name.starts_with("pytest.mark.")
+                    || (self.python_path(name))
+                        .is_some_and(|p| HARMLESS.iter().any(|h| p.starts_with(h)))
+            })
+    }
+
+    /// Adds the names that the method `func` of a class gives something else
+    /// (`cls.make = …`), or `*`.
+    fn python_alters(&self, func: Node<'_>, class: &str, out: &mut BTreeSet<String>) {
+        let own = |n: Option<Node<'_>>| {
+            n.is_some_and(|n| {
+                let of = self.text(n);
+                matches!(of, "self" | "cls" | "type(self)" | "self.__class__") || of == class
+            })
+        };
+        preorder(func, |n, _| {
+            match n.kind() {
+                "assignment" => {
+                    let right = n.child_by_field_name("right");
+                    let left = n.child_by_field_name("left");
+                    let left = left.filter(|_| right.is_some_and(|r| !is_plain_value(r)));
+                    let several = left.filter(|l| l.kind() != "attribute");
+                    for l in parts(several).into_iter().chain(left) {
+                        if l.kind() == "attribute"
+                            && own(l.child_by_field_name("object"))
+                            && let Some(name) = l.child_by_field_name("attribute")
+                        {
+                            out.insert(self.text(name).to_string());
+                        }
+                    }
+                }
+                "call" => {
+                    if let Some(call) = self.call(n)
+                        && (call.callee == "setattr" || call.callee.ends_with("patch.object"))
+                        && own(call.args.first().copied())
+                    {
+                        let name = call.args.get(1).map_or(ANYTHING, |a| self.named_by(*a));
+                        out.insert(name.to_string());
+                    }
+                }
+                _ => {}
+            }
+            Visit::Descend
+        });
+    }
+
     /// The class that `type("Mem", (PayTests,), {"make": …})` makes.
-    fn python_made(&self, n: Node<'_>) -> Option<Class> {
+    fn python_made(&self, n: Node<'_>, held: &Held<'_>) -> Option<Class> {
         let call = self.call(n)?;
         if !matches!(call.callee, "type" | "types.new_class" | "new_class") {
             return None;
         }
-        let bases = call.args.get(1).filter(|b| b.kind() == "tuple")?;
-        let bases = parts(Some(*bases)).into_iter();
+        let list = call.args.get(1)?;
+        let bases = match list.kind() {
+            "tuple" => parts(Some(*list))
+                .into_iter()
+                .flat_map(|b| self.python_bases(b, held))
+                .collect(),
+            _ => self.classes_in(*list, held),
+        };
+        if bases.is_empty() {
+            return None;
+        }
         let mut class = Class {
-            bases: bases.map(|b| self.python_base(b)).collect(),
+            bases,
             ..Class::default()
         };
         let body = call.args.get(2).filter(|b| b.kind() == "dictionary");
@@ -1789,6 +2044,59 @@ impl Reader<'_> {
                 ..Way::default()
             };
             class.methods.add("usefixtures#".to_string(), way);
+        }
+    }
+
+    /// The bases that `b` stands for among those of a class: `PayTests`,
+    /// `*BASES`, `with_store(PayTests)`.
+    fn python_bases(&self, b: Node<'_>, held: &Held<'_>) -> Vec<String> {
+        let mut out = match b.kind() {
+            "attribute" | "subscript" => Vec::new(),
+            "identifier" if !held.contains_key(self.text(b)) => Vec::new(),
+            _ => self.classes_in(b, held),
+        };
+        if out.is_empty() || b.kind() == "identifier" {
+            let base = self.python_base(b);
+            // `try: from compliance import PayTests as Base`.
+            if let Some((module, Some(name))) = self.bound.imports.get(self.text(b))
+                && base.starts_with("?:")
+            {
+                out.insert(0, "?:".to_string());
+                out.push(format!("{module}:{name}"));
+            }
+            out.push(base);
+        }
+        out
+    }
+
+    /// The classes that an expression names, itself or by a name of the
+    /// file, behind one that is not known: what it makes of them does not
+    /// show.
+    fn classes_in(&self, n: Node<'_>, held: &Held<'_>) -> Vec<String> {
+        const LONGEST: usize = 2_000;
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut next = vec![(n, true)];
+        while let Some((n, first)) = next.pop() {
+            if n.end_byte() - n.start_byte() > LONGEST || names.len() > MAX_BASES {
+                continue;
+            }
+            preorder(n, |c, _| match c.kind() {
+                "identifier" | "attribute" => {
+                    let text = self.text(c);
+                    if let Some(values) = held.get(text).filter(|_| first) {
+                        next.extend(values.iter().take(MAX_BASES).map(|v| (*v, false)));
+                    }
+                    if super::bare(text).starts_with(char::is_uppercase) {
+                        names.insert(self.python_base(c));
+                    }
+                    Visit::Skip
+                }
+                _ => Visit::Descend,
+            });
+        }
+        match names.is_empty() {
+            true => Vec::new(),
+            false => std::iter::once("?:".to_string()).chain(names).collect(),
         }
     }
 
@@ -1881,6 +2189,14 @@ impl Reader<'_> {
                 given: asked.given,
                 parts,
             });
+        }
+        if let Some(p) = at.place {
+            let own = super::bare(&out.places[p].name).to_string();
+            let alters = &mut out.places[p].class.alters;
+            self.python_alters(body, &own, alters);
+            if name == "__getattribute__" {
+                alters.insert(ANYTHING.to_string());
+            }
         }
         let coroutine = self.text(n).starts_with("async");
         let mut generates = false;
@@ -2061,8 +2377,12 @@ impl Reader<'_> {
                                 .map(|b| self.paths(self.type_name(b), &inside)),
                         );
                     }
+                    let mut w = n.walk();
                     let class = Class {
                         bases,
+                        part: self.language == Language::CSharp
+                            && n.children(&mut w)
+                                .any(|c| c.kind() == "modifier" && self.text(c) == "partial"),
                         ..Class::default()
                     };
                     let name = self.name(n).to_string();
@@ -2114,6 +2434,13 @@ impl Reader<'_> {
             }
             Some(at)
         });
+        for (name, full) in &self.shared {
+            let class = Class {
+                bases: vec![full.clone()],
+                ..Class::default()
+            };
+            out.made.push((name.clone(), class));
+        }
         out
     }
 
@@ -2209,10 +2536,18 @@ impl Reader<'_> {
                     let bases = base
                         .map(|b| vec![self.ruby_path(b, &inside)])
                         .unwrap_or_default();
-                    let class = Class {
+                    let mut class = Class {
                         bases,
+                        part: n.kind() == "class" && base.is_none(),
                         ..Class::default()
                     };
+                    // A macro without an argument: `uses_store`.
+                    let body = parts(n.child_by_field_name("body"));
+                    if (body.iter())
+                        .any(|b| b.kind() == "identifier" && !is_ruby_macro(self.text(*b)))
+                    {
+                        class.alters.insert(ANYTHING.to_string());
+                    }
                     let name = self.name(n).trim_start_matches("::").replace("::", ".");
                     let mut place = self.place(n, full_name(&inside, &name), class);
                     place.inside = at.place;
@@ -2262,7 +2597,22 @@ impl Reader<'_> {
                     }
                     return None;
                 }
-                "singleton_method" => return None,
+                "singleton_method" => {
+                    // What a module does to the class that includes it.
+                    if let Some(p) = at.place
+                        && matches!(self.name(n), "included" | "prepended" | "extended")
+                    {
+                        let alters = &mut out.places[p].class.alters;
+                        alters.insert(ANYTHING.to_string());
+                    }
+                    return None;
+                }
+                "singleton_class"
+                | "argument_list"
+                | "operator_assignment"
+                | "binary"
+                | "array"
+                | "hash" => return Some(At { apart: true, ..at }),
                 "assignment" => {
                     let parts = [
                         n.child_by_field_name("left"),
@@ -2270,15 +2620,29 @@ impl Reader<'_> {
                     ];
                     if let [Some(l), Some(r)] = parts
                         && l.kind() == "constant"
-                        && matches!(r.kind(), "constant" | "scope_resolution")
+                        && matches!(r.kind(), "constant" | "scope_resolution" | "conditional")
                     {
                         let inside = at.place.map(|p| around[p].clone()).unwrap_or_default();
+                        let mut bases = Vec::new();
+                        if r.kind() == "conditional" {
+                            // `Base = defined?(X) ? X : PayTest`.
+                            bases.push("?:".to_string());
+                            for of in ["consequence", "alternative"] {
+                                bases.extend(
+                                    r.child_by_field_name(of)
+                                        .map(|c| self.ruby_path(c, &inside)),
+                                );
+                            }
+                        } else {
+                            bases.push(self.ruby_path(r, &inside));
+                        }
                         let class = Class {
-                            bases: vec![self.ruby_path(r, &inside)],
+                            bases,
                             ..Class::default()
                         };
                         out.made.push((full_name(&inside, self.text(l)), class));
                     }
+                    return Some(At { apart: true, ..at });
                 }
                 "alias" => {
                     let name = n.child_by_field_name("name").map(|n| self.text(n));
@@ -2371,9 +2735,56 @@ impl Reader<'_> {
             // Nothing in the file can name it.
             out.made.push((format!("new#{}", n.start_byte()), class));
         }
+        // `Q.class_eval do`, `Q.include(Mem)`: as an heir would.
+        let receiver = n
+            .child_by_field_name("receiver")
+            .filter(|r| matches!(r.kind(), "constant" | "scope_resolution"));
+        if let Some(of) = receiver
+            && let Some(mut class) = self.ruby_changed(m, &args)
+        {
+            let inside = at.place.map(|p| around[p].clone()).unwrap_or_default();
+            if matches!(m, "include" | "prepend") {
+                let modules = args.iter().map(|a| self.ruby_path(*a, &inside));
+                class.bases.extend(modules);
+            }
+            class.bases.push(self.ruby_path(of, &inside));
+            out.made
+                .push((format!("changed#{}", n.start_byte()), class));
+        }
+        if let Some(p) = at.place.filter(|_| !at.apart) {
+            let alters = &mut out.places[p].class.alters;
+            if m == "extend" {
+                for a in &args {
+                    let path = self.ruby_path(*a, &around[p]);
+                    if !matches!(
+                        self.text(*a),
+                        "Forwardable" | "SingleForwardable" | "T::Sig"
+                    ) {
+                        alters.insert(format!("+{path}"));
+                    }
+                }
+            }
+            let given = |a: &Node<'_>| a.kind() == "self";
+            let strange = match on {
+                None | Some("self") => {
+                    !is_ruby_macro(m)
+                        || m == "define_method" && !args.first().is_some_and(|a| self.is_told(*a))
+                }
+                // `Store.install(self)`.
+                Some(_) => args.iter().any(given),
+            };
+            if strange {
+                alters.insert(ANYTHING.to_string());
+            }
+        }
         if !matches!(on, None | Some("RSpec" | "self")) {
             return Some(open);
         }
+        // What stands in `teardown do` is no macro of the class.
+        let open = At {
+            apart: at.apart || block.is_some(),
+            ..open
+        };
         if let Some(p) = at.place {
             for name in ruby_defines(n, self.source) {
                 out.places[p].class.methods.undecided(&name);
@@ -2487,6 +2898,55 @@ impl Reader<'_> {
                 .push((m.to_string(), row + 1, way)),
         }
         None
+    }
+
+    /// What the call of `m` on a class from outside adds to it, but for the
+    /// modules that it includes.
+    fn ruby_changed(&self, m: &str, args: &[Node<'_>]) -> Option<Class> {
+        const DEFINES: &[&str] = &[
+            "define_method",
+            "alias_method",
+            "undef_method",
+            "remove_method",
+            "attr_reader",
+            "attr_accessor",
+            "attr_writer",
+            "class_eval",
+            "class_exec",
+            "module_eval",
+            "module_exec",
+        ];
+        let sent = matches!(m, "send" | "public_send" | "__send__");
+        let first = args.first().map(|a| self.text(*a).trim_start_matches(':'));
+        let (what, name) = match sent {
+            true => (first?, args.get(1)),
+            false => (m, args.first()),
+        };
+        let includes = matches!(what, "include" | "prepend");
+        if !includes && !DEFINES.contains(&what) {
+            return None;
+        }
+        let mut class = Class::default();
+        if sent && includes {
+            class.alters.insert(ANYTHING.to_string());
+        } else if !includes {
+            let one = matches!(what, "define_method" | "alias_method");
+            let name = name.filter(|a| one && self.is_told(**a));
+            let name = name.map_or(ANYTHING, |a| self.text(*a).trim_matches([':', '"', '\'']));
+            class.alters.insert(name.to_string());
+        }
+        Some(class)
+    }
+
+    /// Whether the name that `define_method` is given shows, or at least
+    /// that it is one of a test.
+    fn is_told(&self, n: Node<'_>) -> bool {
+        let text = self.text(n).trim_start_matches([':', '"', '\'']);
+        match n.kind() {
+            "simple_symbol" => true,
+            "string" | "delimited_symbol" => !text.contains("#{") || text.starts_with("test"),
+            _ => false,
+        }
     }
 
     /// Whether an `around` hook never runs its example: it has the example
