@@ -386,7 +386,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         return Link::Done(false);
     }
     // Playwright: `Expect(page).Not.ToHaveURLAsync(…)`.
-    if name.starts_with("To") && name.ends_with("Async") {
+    if is_playwright_check(name) {
         let on = recv.map(|r| match r.child_by_field_name("name") {
             Some(n) if node_text(n, source) == "Not" => {
                 r.child_by_field_name("expression").unwrap_or(r)
@@ -406,7 +406,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
             r.kind() == "object_creation_expression"
                 && r.child_by_field_name("type").is_some_and(|t| {
                     let ty = super::inert::short(t, source);
-                    ty.split('<').next().is_some_and(|t| t.ends_with("Test"))
+                    ty.split('<').next().is_some_and(is_roslyn_test)
                 })
         })
     {
@@ -462,6 +462,59 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     {
         Some(next) => Link::Next(next),
         None => Link::Done(false),
+    }
+}
+
+/// The checks of Playwright's `Expect(…)`, which fail the test. Another
+/// library's `Expect(x).ToSettleAsync()` is not one.
+fn is_playwright_check(name: &str) -> bool {
+    let Some(check) = name.strip_suffix("Async") else {
+        return false;
+    };
+    matches!(
+        check,
+        "ToBeAttached"
+            | "ToBeChecked"
+            | "ToBeDisabled"
+            | "ToBeEditable"
+            | "ToBeEmpty"
+            | "ToBeEnabled"
+            | "ToBeFocused"
+            | "ToBeHidden"
+            | "ToBeInViewport"
+            | "ToBeOK"
+            | "ToBeVisible"
+            | "ToContainClass"
+            | "ToContainText"
+            | "ToHaveAccessibleDescription"
+            | "ToHaveAccessibleErrorMessage"
+            | "ToHaveAccessibleName"
+            | "ToHaveAttribute"
+            | "ToHaveClass"
+            | "ToHaveCount"
+            | "ToHaveCSS"
+            | "ToHaveId"
+            | "ToHaveJSProperty"
+            | "ToHaveRole"
+            | "ToHaveText"
+            | "ToHaveTitle"
+            | "ToHaveURL"
+            | "ToHaveValue"
+            | "ToHaveValues"
+            | "ToMatchAriaSnapshot"
+    )
+}
+
+/// Whether a type is one of Roslyn's test classes by its name:
+/// `CSharpAnalyzerTest`, or the `Test` of a verifier (`VerifyCS.Test`). A
+/// `LoadTest` runs something else.
+fn is_roslyn_test(ty: &str) -> bool {
+    let (on, last) = ty.trim().rsplit_once('.').unwrap_or(("", ty.trim()));
+    let kinds = ["Analyzer", "CodeFix", "CodeRefactoring", "SourceGenerator"];
+    match last.strip_suffix("Test") {
+        Some("") => on.contains("Verif"),
+        Some(kind) => kinds.iter().any(|k| kind.ends_with(k)),
+        None => false,
     }
 }
 

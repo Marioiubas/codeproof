@@ -9,6 +9,7 @@
 //! arguments.
 
 mod places;
+pub(crate) use places::is_for_one_platform;
 
 use crate::language::Language;
 use crate::model::{LocatedResult, ObservedTests, TestCase, TestKind};

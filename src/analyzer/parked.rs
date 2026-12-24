@@ -10,58 +10,618 @@
 //! a closure is one for some environments; so is any skip behind a statement
 //! that may leave the function first (`if dsn != "" { return open(dsn) }`
 //! and then `t.Skip("no db")`). What it calls on its way counts as its own.
+//!
+//! And one rule says what a name stands for: a test is reported on proof
+//! alone. A name that has two definitions, or one under a condition; that is
+//! also a parameter, a variable or an import; that a class in between, or one
+//! that inherits the test, may define again: each of these is *undecided*,
+//! and says nothing. So a definition that does not skip is kept, by its name,
+//! wherever it may stand before one that does.
 
-use super::node_text;
+mod read;
+
+pub use read::{go_way, read};
+
 use crate::language::Language;
 use crate::model::{FileAnalysis, FindingKind, Severity};
-use crate::walk::{Visit, preorder, preorder_with};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// How many calls of a function are followed, how many classes a class is
-/// taken to inherit from, and how many functions are looked at for one test.
-/// Past them a hook is not judged.
+/// taken to inherit from, how many functions are looked at for one test, and
+/// how many classes that inherit it. Past them a hook is not judged.
 const MAX_CALLS: usize = 40;
 const MAX_BASES: usize = 50;
 const MAX_STEPS: usize = 300;
+const MAX_HEIRS: usize = 200;
 
-/// Written before the name of what a hook calls in the class it inherits
-/// from, and before the name of a pytest fixture.
-const SUPER: &str = "super ";
+/// Written before the name of a pytest fixture.
 const FIXTURE: &str = "@";
+
+/// Stands among the plain functions of a Python file for all that a star
+/// imports, and the hook that may give any test its parameters.
+const ANYTHING: &str = "*";
+const GENERATES: &str = "pytest_generate_tests";
+
+/// What a class may have a method of, and a framework a word for.
+const WORDS: &[&str] = &["skip", "skipTest", "omit", "pend", "pending"];
+
+/// What a call is of. A *path* names a class or a function where it is
+/// written: `:Name` in the same Python file, `pkg.mod:Name` where a Python
+/// file imports it from, and otherwise the full names it may have, the
+/// nearest first, with a space between them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum To {
+    /// A method of the test's own class: `self.need()`.
+    Own(String),
+    /// The same, or a function of the file: `need()` in Ruby or Kotlin.
+    Either(String),
+    Function(String),
+    /// What the class above has under the name: `super().setUp()`.
+    Super(String),
+    /// `Env.need()`.
+    Of(String, String),
+    Fixture(String),
+}
+
+impl To {
+    /// The bare name of what is called.
+    fn name(&self) -> &str {
+        match self {
+            To::Own(n) | To::Either(n) | To::Super(n) | To::Of(_, n) => n,
+            To::Function(path) => bare(path),
+            To::Fixture(key) => key,
+        }
+    }
+}
+
+/// The last name of a path.
+fn bare(path: &str) -> &str {
+    path.rsplit([':', '.', ' ']).next().unwrap_or(path)
+}
 
 /// What a function does before it can end.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Way {
     /// The line it skips on.
     pub skips: Option<usize>,
+    /// The word it skips by, when a class may have a method of that name:
+    /// `skip`, `skipTest`.
+    pub word: Option<String>,
     /// What it calls until then, whatever happens.
-    pub calls: Vec<String>,
+    pub calls: Vec<To>,
     /// The runner calls it for every test, or once before them.
     pub hook: bool,
+}
+
+impl Way {
+    fn is_plain(&self) -> bool {
+        self.skips.is_none() && self.calls.is_empty()
+    }
+
+    /// Of two definitions of one name: what is so whichever is meant.
+    fn or(&self, other: &Way) -> Option<Way> {
+        let same = self == other
+            || (self.skips.is_some() && other.skips.is_some() && self.word == other.word);
+        same.then(|| self.clone())
+    }
+}
+
+/// Functions by name.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Named {
+    pub ways: BTreeMap<String, Way>,
+    /// Those that skip nothing, or that are undecided.
+    pub plain: BTreeSet<String>,
+}
+
+impl Named {
+    fn has(&self, name: &str) -> bool {
+        self.ways.contains_key(name) || self.plain.contains(name)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ways.is_empty() && self.plain.is_empty()
+    }
+
+    fn undecided(&mut self, name: &str) {
+        self.ways.remove(name);
+        self.plain.insert(name.to_string());
+    }
+
+    /// Adds a definition, perhaps the second of its name.
+    fn add(&mut self, name: String, way: Way) {
+        if self.plain.contains(&name) {
+            return;
+        }
+        let way = match self.ways.get(&name) {
+            Some(first) => first.or(&way),
+            None => Some(way),
+        };
+        match way {
+            Some(way) => {
+                self.ways.insert(name, way);
+            }
+            None => self.undecided(&name),
+        }
+    }
+
+    fn extend(&mut self, other: &Named) {
+        for name in &other.plain {
+            self.undecided(name);
+        }
+        for (name, way) in &other.ways {
+            self.add(name.clone(), way.clone());
+        }
+    }
+
+    /// Leaves only what is in `skip` by its last name.
+    fn retain(&mut self, skip: &BTreeSet<String>) {
+        let kept = |n: &str| {
+            let n = if n.starts_with(FIXTURE) { n } else { bare(n) };
+            skip.contains(n)
+        };
+        self.ways.retain(|n, _| kept(n));
+        self.plain.retain(|n| kept(n));
+    }
 }
 
 /// What the hooks of a class are read from.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Class {
+    /// Paths, in the order they are looked through.
     pub bases: Vec<String>,
-    pub methods: BTreeMap<String, Way>,
+    pub methods: Named,
+    /// Go: the files that declare the type.
+    pub declared: BTreeSet<u64>,
 }
 
 /// The hooks and helpers of a file that other files' tests may run.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Parked {
-    /// By name; `None` when several classes have it.
+    /// By full name; `None` when several classes have it.
     pub classes: BTreeMap<String, Option<Class>>,
     /// Functions of no class. Pytest's fixtures are among them, as `@name`.
-    pub functions: BTreeMap<String, Way>,
-    /// The fixtures that pytest runs for every test.
+    pub functions: Named,
+    /// The hooks and fixtures that run for every test.
     pub always: BTreeSet<String>,
+    /// The paths that the tests, hooks and classes of the file name.
+    pub asks: BTreeSet<String>,
+    /// What those paths lead to, where that is another file's.
+    #[serde(default)]
+    leads: BTreeMap<String, String>,
+    /// What the classes that inherit from one of the file's may define anew,
+    /// by the name of that one: `None` when that is not known.
+    #[serde(default)]
+    heirs: BTreeMap<String, Option<BTreeSet<String>>>,
+}
+
+/// One of the classes a test's class is made of. No class: it is not known.
+type Step<'a> = (&'a str, Option<&'a Class>);
+
+/// A proof that a test is skipped.
+#[derive(Debug, Clone)]
+struct Proof {
+    /// The line it is skipped on, 0 when that is in another function.
+    line: usize,
+    /// The names that led there: another definition of one is another end.
+    through: Rc<BTreeSet<String>>,
+}
+
+/// What a name leads to.
+enum Found<'a> {
+    Way(&'a Way, usize),
+    Undecided,
+    Nothing,
+}
+
+/// The names of a test framework's base classes, of which it is known that
+/// they have no helper of a project's.
+fn is_framework(path: &str) -> bool {
+    matches!(
+        bare(path),
+        "Test"
+            | "TestCase"
+            | "Spec"
+            | "IntegrationTest"
+            | "SystemTestCase"
+            | "IsolatedAsyncioTestCase"
+            | "SimpleTestCase"
+            | "TransactionTestCase"
+            | "LiveServerTestCase"
+            | "Suite"
+            | "Mock"
+            | "Assertions"
+            | "object"
+            | "ABC"
+            | "Object"
+            // Go's `*testing.T`.
+            | "T"
+            | "B"
+            | "TB"
+    )
+}
+
+/// The classes and functions a file's tests see: its own, then those of
+/// other files.
+struct World<'a> {
+    language: Language,
+    own: &'a Parked,
+    rest: Option<&'a Parked>,
+}
+
+impl<'a> World<'a> {
+    fn class(&self, path: &str) -> Option<&'a Class> {
+        if let Some(rest) = self.rest {
+            if let Some(key) = rest.leads.get(path) {
+                return rest.classes.get(key)?.as_ref();
+            }
+            // One of another file, which names its bases in full.
+            if let Some(class) = rest.classes.get(path)
+                && (class.is_none() || !self.own.classes.contains_key(path))
+            {
+                return class.as_ref();
+            }
+        }
+        path.split(' ')
+            .find_map(|p| self.own.classes.get(p))?
+            .as_ref()
+    }
+
+    /// The function or fixture that `path` leads to.
+    fn function(&self, path: &str) -> Found<'a> {
+        let key = self
+            .rest
+            .and_then(|r| r.leads.get(path))
+            .map_or(path, String::as_str);
+        for p in [Some(self.own), self.rest].into_iter().flatten() {
+            if p.functions.plain.contains(key) {
+                return Found::Undecided;
+            }
+            if let Some(way) = p.functions.ways.get(key) {
+                return Found::Way(way, usize::MAX);
+            }
+            if key.starts_with(FIXTURE) && p.functions.plain.contains(ANYTHING) {
+                return Found::Undecided;
+            }
+        }
+        Found::Nothing
+    }
+
+    fn mixes(&self) -> bool {
+        mixes(crate::packs::language_family(self.language))
+    }
+
+    /// `class` and what it inherits from, the nearest first.
+    fn line_of(&self, name: &'a str, class: &'a Class) -> Vec<Step<'a>> {
+        let mut line: Vec<Step<'_>> = Vec::new();
+        let mut seen: BTreeSet<&str> = [name].into();
+        let mut next = vec![(name, Some(class))];
+        while let Some((name, class)) = next.pop() {
+            line.push((name, class));
+            if line.len() == MAX_BASES {
+                // What is left out may be nearer than it looks.
+                line.push(("", None));
+                break;
+            }
+            for b in class.iter().flat_map(|c| &c.bases).rev() {
+                if seen.insert(b) {
+                    next.push((b, self.class(b)));
+                }
+            }
+        }
+        line
+    }
+
+    /// The names of the classes that the one at `i` of a line inherits from.
+    fn above(line: &[Step<'a>], i: usize) -> BTreeSet<&'a str> {
+        let by_name: BTreeMap<&str, Option<&'a Class>> = line.iter().copied().collect();
+        let mut out = BTreeSet::new();
+        let mut next = vec![line[i].0];
+        while let Some(name) = next.pop() {
+            if out.insert(name) {
+                next.extend(
+                    by_name
+                        .get(name)
+                        .copied()
+                        .flatten()
+                        .iter()
+                        .flat_map(|c| c.bases.iter().map(String::as_str)),
+                );
+            }
+        }
+        out
+    }
+
+    /// The method `name` of the first class of `line` from `from` on that
+    /// has one, if there is no doubt which that is. A `hook` has no
+    /// overloads.
+    fn method(&self, line: &[Step<'a>], from: usize, name: &str, hook: bool) -> Found<'a> {
+        let has = |s: &Step<'_>| s.1.is_some_and(|c| c.methods.has(name));
+        let Some(i) = (from..line.len()).find(|&i| has(&line[i])) else {
+            // A library's class may have it.
+            let open = line.iter().skip(from).any(|(n, c)| {
+                c.is_none() && !is_framework(n) && !(n.is_empty() && self.language == Language::Go)
+            });
+            return if open {
+                Found::Undecided
+            } else {
+                Found::Nothing
+            };
+        };
+        let rivals = |s: &Step<'_>, at: usize| has(s) || (at < i && s.1.is_none());
+        let others: Vec<&str> = (from..line.len())
+            .filter(|&k| k != i && rivals(&line[k], k))
+            .filter(|&k| {
+                // Testify's suite has none of a project's names.
+                self.language != Language::Go || line[k].1.is_some() || !is_framework(line[k].0)
+            })
+            .map(|k| line[k].0)
+            .collect();
+        if !others.is_empty() {
+            if self.mixes() {
+                let above = Self::above(line, i);
+                if others.iter().any(|o| !above.contains(o)) {
+                    return Found::Undecided;
+                }
+            } else if !hook && (from..line.len()).any(|k| k != i && has(&line[k])) {
+                // Another number of parameters, perhaps.
+                return Found::Undecided;
+            }
+        }
+        match line[i].1.and_then(|c| c.methods.ways.get(name)) {
+            Some(way) => Found::Way(way, i),
+            None => Found::Undecided,
+        }
+    }
+
+    fn find(&self, to: &To, line: &[Step<'a>], depth: usize) -> Found<'a> {
+        match to {
+            To::Own(name) => self.method(line, 0, name, false),
+            To::Either(name) => match self.method(line, 0, name, false) {
+                Found::Nothing => self.function(&format!(":{name}")),
+                found => found,
+            },
+            To::Function(path) => self.function(path),
+            // A function of no class has none above it.
+            To::Super(name) if depth < line.len() => self.method(line, depth + 1, name, true),
+            To::Super(_) => Found::Undecided,
+            To::Of(path, name) => {
+                let Some(class) = self.class(path) else {
+                    return Found::Undecided;
+                };
+                match class.methods.ways.get(name) {
+                    Some(way) => Found::Way(way, usize::MAX),
+                    None => Found::Undecided,
+                }
+            }
+            To::Fixture(key) => match self.method(line, 0, key, true) {
+                Found::Way(way, i) => Found::Way(way, i),
+                _ if line
+                    .iter()
+                    .any(|(_, c)| c.is_some_and(|c| c.methods.has(key))) =>
+                {
+                    Found::Undecided
+                }
+                _ => self.function(key),
+            },
+        }
+    }
+
+    /// Whether a function that goes `way` always skips. `line` are the
+    /// classes of the test, and `depth` says which of them the function is
+    /// in.
+    fn parks(&self, way: &'a Way, line: &[Step<'a>], depth: usize) -> Option<Proof> {
+        // `skip` may be a method of the class.
+        let holds = |way: &Way| {
+            way.skips.is_some()
+                && !way.word.as_ref().is_some_and(|w| {
+                    line.iter()
+                        .any(|(_, c)| c.is_some_and(|c| c.methods.has(w)))
+                })
+        };
+        if way.skips.is_some() {
+            return holds(way).then(|| Proof {
+                line: way.skips.unwrap_or(0),
+                through: way.word.iter().cloned().collect::<BTreeSet<_>>().into(),
+            });
+        }
+        let mut next: Vec<(&To, usize)> = way.calls.iter().map(|c| (c, depth)).collect();
+        let mut seen: BTreeSet<(&To, usize)> = BTreeSet::new();
+        while let Some((call, depth)) = next.pop() {
+            if !seen.insert((call, depth)) {
+                continue;
+            }
+            if seen.len() > MAX_STEPS {
+                return None;
+            }
+            let Found::Way(way, depth) = self.find(call, line, depth) else {
+                continue;
+            };
+            if holds(way) {
+                let mut through: BTreeSet<String> =
+                    seen.iter().map(|(c, _)| c.name().to_string()).collect();
+                through.extend(way.word.clone());
+                return Some(Proof {
+                    line: 0,
+                    through: through.into(),
+                });
+            }
+            if way.skips.is_none() {
+                next.extend(way.calls.iter().map(|c| (c, depth)));
+            }
+        }
+        None
+    }
+
+    /// The hook that skips every test of a class.
+    fn hooks_park(&self, name: &'a str, class: &'a Class) -> Option<Hook> {
+        let line = self.line_of(name, class);
+        // `setUp` is one of a `TestCase` only.
+        let case = line
+            .iter()
+            .skip(1)
+            .any(|(n, _)| ["Test", "Spec", "Case"].iter().any(|w| bare(n).contains(w)));
+        for (depth, (owner, c)) in line.iter().enumerate() {
+            let hooks = c.iter().flat_map(|c| &c.methods.ways);
+            for (m, way) in hooks.filter(|(_, w)| w.hook) {
+                // One that a class nearer to the test has replaced is only
+                // run if that one calls it. A block has no name to replace.
+                if !m.contains('#')
+                    && !matches!(self.method(&line, 0, m, true), Found::Way(_, i) if i == depth)
+                {
+                    continue;
+                }
+                if !case
+                    && matches!(
+                        m.as_str(),
+                        "setUp" | "asyncSetUp" | "setUpClass" | "setup" | "before_setup"
+                    )
+                    && self.language != Language::Go
+                    && self.mixes()
+                {
+                    continue;
+                }
+                let Some(mut proof) = self.parks(way, &line, depth) else {
+                    continue;
+                };
+                let mut through = (*proof.through).clone();
+                through.insert(m.clone());
+                proof.through = through.into();
+                return Some(Hook {
+                    name: match depth {
+                        0 => shown(m).to_string(),
+                        _ => format!("{}.{}", bare(owner), shown(m)),
+                    },
+                    // Another class may be in another file.
+                    line: (proof.line > 0 && depth == 0).then_some(proof.line),
+                    through: proof.through,
+                });
+            }
+        }
+        None
+    }
+
+    /// Whether a class that inherits from the one called `name` may give
+    /// `hook` another end: its tests run there too, and are no dead code.
+    fn revived(&self, name: &str, hook: &Hook) -> bool {
+        let known = self.rest.unwrap_or(self.own);
+        match known.heirs.get(name) {
+            Some(Some(names)) => hook.through.iter().any(|n| names.contains(n)),
+            Some(None) => true,
+            None => false,
+        }
+    }
+}
+
+/// `setup do` has no name of its own.
+fn shown(method: &str) -> &str {
+    let method = method.trim_start_matches(FIXTURE);
+    method.split('#').next().unwrap_or(method)
+}
+
+/// The hook that skips a test.
+#[derive(Debug, Clone)]
+pub struct Hook {
+    pub name: String,
+    pub line: Option<usize>,
+    through: Rc<BTreeSet<String>>,
+}
+
+/// Whether the classes a class is made of may each have a method of the same
+/// name, and the first of them wins.
+fn mixes(family: &str) -> bool {
+    matches!(family, "python" | "ruby" | "go")
+}
+
+/// The classes that inherit from each, by its last name.
+fn below<'a>(classes: impl Iterator<Item = (usize, &'a Class)>) -> BTreeMap<&'a str, Vec<usize>> {
+    let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, class) in classes {
+        for b in &class.bases {
+            let heirs = out.entry(bare(b)).or_default();
+            if heirs.last() != Some(&i) {
+                heirs.push(i);
+            }
+        }
+    }
+    out
+}
+
+/// What the heirs of the class called `name`, and what else they are made
+/// of, define: `None` when one is made of something unknown. By last names,
+/// as one too many does no harm.
+fn redefined(
+    name: &str,
+    list: &[(&str, &Class)],
+    below: &BTreeMap<&str, Vec<usize>>,
+    of: &dyn Fn(&str) -> Option<usize>,
+    mixes: bool,
+) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    // What the class itself is made of is no news to its heirs.
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    let mut up: Vec<&str> = of(name)
+        .iter()
+        .flat_map(|&i| list[i].1.bases.iter().map(String::as_str))
+        .collect();
+    while let Some(b) = up.pop() {
+        if known.len() <= MAX_BASES
+            && known.insert(b)
+            && let Some(i) = of(b)
+        {
+            up.extend(list[i].1.bases.iter().map(String::as_str));
+        }
+    }
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut heirs: Vec<usize> = below.get(bare(name)).cloned().unwrap_or_default();
+    while let Some(i) = heirs.pop() {
+        if !seen.insert(i) {
+            continue;
+        }
+        if seen.len() > MAX_HEIRS {
+            return None;
+        }
+        let (heir, class) = list[i];
+        out.extend(class.methods.plain.iter().cloned());
+        out.extend(class.methods.ways.keys().cloned());
+        heirs.extend(below.get(bare(heir)).into_iter().flatten());
+        // `class Mem(MemMixin, BackendTests)`.
+        for b in &class.bases {
+            if known.contains(b.as_str()) || bare(b) == bare(name) || is_framework(b) {
+                continue;
+            }
+            match of(b) {
+                Some(i) if seen.contains(&i) => {}
+                Some(i) => heirs.push(i),
+                // An interface, where one class alone is inherited from.
+                None if !mixes => {}
+                None => return None,
+            }
+        }
+    }
+    Some(out)
 }
 
 impl Parked {
     pub fn is_empty(&self) -> bool {
         self.classes.is_empty() && self.functions.is_empty() && self.always.is_empty()
+    }
+
+    /// Takes all for undecided: what a file defines that only some builds
+    /// have.
+    pub fn undecided(&mut self) {
+        for named in self
+            .classes
+            .values_mut()
+            .flatten()
+            .map(|c| &mut c.methods)
+            .chain([&mut self.functions])
+        {
+            let ways = std::mem::take(&mut named.ways);
+            named.plain.extend(ways.into_keys());
+        }
     }
 
     /// Adds what another file of the same Go package declares. A type's
@@ -72,322 +632,622 @@ impl Parked {
                 .classes
                 .entry(name.clone())
                 .or_insert_with(|| Some(Class::default()));
-            match (own, class) {
-                (Some(own), Some(class)) => {
-                    for b in &class.bases {
-                        if !own.bases.contains(b) {
-                            own.bases.push(b.clone());
-                        }
-                    }
-                    for (m, way) in &class.methods {
-                        own.methods.entry(m.clone()).or_insert_with(|| way.clone());
+            if let (Some(own), Some(class)) = (&mut *own, class) {
+                for b in &class.bases {
+                    if !own.bases.contains(b) {
+                        own.bases.push(b.clone());
                     }
                 }
-                (own, _) => *own = None,
+                own.methods.extend(&class.methods);
+                own.declared.extend(&class.declared);
+            }
+            // `p` and `p_test` may each have a type of the name.
+            let two = own.as_ref().is_some_and(|c| c.declared.len() > 1);
+            if two || class.is_none() {
+                *own = None;
             }
         }
-        for (name, way) in &other.functions {
-            self.functions
-                .entry(name.clone())
-                .or_insert_with(|| way.clone());
-        }
+        self.functions.extend(&other.functions);
         self.always.extend(other.always.iter().cloned());
     }
 
-    /// The functions of no class that always skip the test they are given.
+    /// Go: the functions that always skip the test they are given.
     pub fn parking(&self) -> BTreeSet<String> {
+        let world = World {
+            language: Language::Go,
+            own: self,
+            rest: None,
+        };
         self.functions
+            .ways
             .iter()
-            .filter(|(_, way)| self.parks(way, &[], 0).is_some())
-            .map(|(name, _)| name.clone())
+            .filter(|(_, way)| world.parks(way, &[], usize::MAX).is_some())
+            .map(|(name, _)| bare(name).to_string())
             .collect()
     }
 
-    /// The hook that skips every test of the class named `class`.
+    /// Go: the hook that skips every test of the suite `class`.
     pub fn class_parks(&self, class: &str) -> Option<Hook> {
-        let own = self.classes.get(class)?.as_ref()?;
-        self.hooks_park(class, own)
-    }
-
-    /// `class` and what it inherits from, the nearest first.
-    fn line_of<'a>(&'a self, name: &'a str, class: &'a Class) -> Vec<(&'a str, &'a Class)> {
-        let mut line: Vec<(&str, &Class)> = Vec::new();
-        let mut seen: BTreeSet<&str> = [name].into();
-        let mut next = vec![(name, class)];
-        while let Some((name, class)) = next.pop() {
-            line.push((name, class));
-            if line.len() == MAX_BASES {
-                break;
-            }
-            for b in class.bases.iter().rev() {
-                if let Some((b, Some(c))) = self.classes.get_key_value(b.as_str())
-                    && seen.insert(b)
-                {
-                    next.push((b, c));
-                }
-            }
-        }
-        line
-    }
-
-    fn hooks_park(&self, name: &str, class: &Class) -> Option<Hook> {
-        let line = self.line_of(name, class);
-        for (depth, (owner, c)) in line.iter().enumerate() {
-            for (m, way) in c.methods.iter().filter(|(_, w)| w.hook) {
-                // One that a class nearer to the test has replaced is only
-                // run if that one calls it.
-                if line[..depth].iter().any(|(_, c)| c.methods.contains_key(m)) {
-                    continue;
-                }
-                if let Some(at) = self.parks(way, &line, depth) {
-                    return Some(Hook {
-                        name: match depth {
-                            0 => shown(m).to_string(),
-                            _ => format!("{owner}.{}", shown(m)),
-                        },
-                        // Another class may be in another file.
-                        line: (at > 0 && depth == 0).then_some(at),
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// Whether a function that goes `way` always skips, and the line if it
-    /// is known: 0 otherwise. `line` are the classes of the test, and `depth`
-    /// says which of them the function is in.
-    fn parks(&self, way: &Way, line: &[(&str, &Class)], depth: usize) -> Option<usize> {
-        if way.skips.is_some() {
-            return way.skips;
-        }
-        let mut next: Vec<(&str, usize)> = way.calls.iter().map(|c| (c.as_str(), depth)).collect();
-        let mut seen: BTreeSet<(&str, usize)> = BTreeSet::new();
-        while let Some((call, depth)) = next.pop() {
-            if !seen.insert((call, depth)) {
-                continue;
-            }
-            if seen.len() > MAX_STEPS {
-                return None;
-            }
-            let method = |name: &str, from: usize| {
-                line.iter()
-                    .enumerate()
-                    .skip(from)
-                    .find_map(|(i, (_, c))| c.methods.get(name).map(|w| (w, i)))
-            };
-            let found = if let Some(name) = call.strip_prefix(SUPER) {
-                method(name, depth + 1)
-            } else if let Some((class, name)) = call.split_once('.') {
-                self.classes
-                    .get(class)
-                    .and_then(|c| c.as_ref()?.methods.get(name))
-                    .map(|w| (w, line.len()))
-            } else {
-                method(call, 0).or_else(|| self.functions.get(call).map(|w| (w, line.len())))
-            };
-            let Some((way, depth)) = found else { continue };
-            if way.skips.is_some() {
-                return Some(0);
-            }
-            next.extend(way.calls.iter().map(|c| (c.as_str(), depth)));
-        }
-        None
-    }
-
-    /// Drops what cannot be why a test is skipped: most files have hooks,
-    /// and few of them skip.
-    fn prune(&mut self, own: bool) {
-        // The last name of each function that skips, or may by what it calls.
-        let mut skip: BTreeSet<String> = BTreeSet::new();
-        let last = |c: &str| c.rsplit(['.', ' ']).next().unwrap_or(c).to_string();
-        loop {
-            let before = skip.len();
-            let methods = self.classes.values().flatten().flat_map(|c| &c.methods);
-            let more: Vec<String> = methods
-                .chain(&self.functions)
-                .filter(|(n, w)| {
-                    !skip.contains(*n)
-                        && (w.skips.is_some() || w.calls.iter().any(|c| skip.contains(&last(c))))
-                })
-                .map(|(n, _)| n.clone())
-                .collect();
-            skip.extend(more);
-            if skip.len() == before {
-                break;
-            }
-        }
-        // Another file may have what a hook of this one calls.
-        self.functions
-            .retain(|n, w| skip.contains(n) || (own && w.hook && !w.calls.is_empty()));
-        self.always.retain(|n| self.functions.contains_key(n));
-        for class in self.classes.values_mut().flatten() {
-            class.methods.retain(|n, w| w.hook || skip.contains(n));
-        }
-        if own {
-            self.classes.retain(|_, c| {
-                c.as_ref()
-                    .is_none_or(|c| !c.methods.is_empty() || !c.bases.is_empty())
-            });
-            return;
-        }
-        // Of the whole repository: a class that skips, and what inherits
-        // from one.
-        let mut keep: BTreeSet<String> = self
+        let (name, own) = self.classes.get_key_value(class)?;
+        let world = World {
+            language: Language::Go,
+            own: self,
+            rest: None,
+        };
+        let hook = world.hooks_park(name, own.as_ref()?)?;
+        let list: Vec<(&str, &Class)> = self
             .classes
             .iter()
-            .filter(|(_, c)| {
-                c.as_ref().is_some_and(|c| {
-                    c.methods.iter().any(|(n, w)| {
-                        w.skips.is_some()
-                            || skip.contains(n)
-                            || w.calls.iter().any(|c| skip.contains(&last(c)))
-                    })
-                })
-            })
-            .map(|(n, _)| n.clone())
+            .filter_map(|(n, c)| Some((n.as_str(), c.as_ref()?)))
             .collect();
-        loop {
-            let before = keep.len();
-            let more: Vec<String> = self
-                .classes
-                .iter()
-                .filter(|(n, c)| {
-                    !keep.contains(*n)
-                        && c.as_ref()
-                            .is_some_and(|c| c.bases.iter().any(|b| keep.contains(b)))
-                })
-                .map(|(n, _)| n.clone())
-                .collect();
-            keep.extend(more);
-            if keep.len() == before {
-                break;
+        let of = |b: &str| list.binary_search_by_key(&b, |(n, _)| n).ok();
+        let names = redefined(
+            name,
+            &list,
+            &below(list.iter().enumerate().map(|(i, (_, c))| (i, *c))),
+            &of,
+            true,
+        )?;
+        (!hook.through.iter().any(|n| names.contains(n))).then_some(hook)
+    }
+
+    /// The last names of all that skips, or may by what it calls.
+    fn skipping<'a>(all: impl Iterator<Item = &'a Parked> + Clone) -> BTreeSet<String> {
+        let ways = all.flat_map(|p| {
+            let methods = p.classes.values().flatten().flat_map(|c| &c.methods.ways);
+            methods.chain(&p.functions.ways)
+        });
+        Self::spread(ways)
+    }
+
+    fn spread<'a>(ways: impl Iterator<Item = (&'a String, &'a Way)>) -> BTreeSet<String> {
+        let last = |n: &'a str| if n.starts_with(FIXTURE) { n } else { bare(n) };
+        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut next: Vec<&str> = Vec::new();
+        for (name, way) in ways {
+            if way.skips.is_some() {
+                next.push(last(name));
+            }
+            for c in &way.calls {
+                callers.entry(c.name()).or_default().push(last(name));
             }
         }
-        self.classes.retain(|n, _| keep.contains(n));
+        let mut skip: BTreeSet<String> = BTreeSet::new();
+        while let Some(name) = next.pop() {
+            if skip.insert(name.to_string()) {
+                next.extend(callers.get(name).into_iter().flatten());
+            }
+        }
+        skip
+    }
+
+    /// Drops what cannot be why a test is skipped, nor why it is not: most
+    /// files have hooks, and few of them skip. Another file may have what a
+    /// function of this one calls.
+    fn prune(&mut self, language: Language) {
+        let calls = |w: &Way| {
+            w.calls.iter().any(|c| match c {
+                To::Function(path) => !path.starts_with(':'),
+                _ => true,
+            })
+        };
+        let skip = Self::skipping(std::iter::once(&*self));
+        let mut keep = skip.clone();
+        for (n, w) in &self.functions.ways {
+            if calls(w) {
+                keep.insert(bare(n).to_string());
+            }
+        }
+        // A fixture or helper that skips nothing may stand before one that
+        // does; its name is all that says so.
+        for (n, w) in std::mem::take(&mut self.functions.ways) {
+            if w.is_plain() || !(keep.contains(bare(&n)) || n.starts_with(FIXTURE)) {
+                self.functions.plain.insert(n);
+            } else {
+                self.functions.ways.insert(n, w);
+            }
+        }
+        // What a name of another module leads to says nothing without a way.
+        if language != Language::Go {
+            self.functions.plain.retain(|n| !n.starts_with(':'));
+        }
+        self.always.retain(|n| self.functions.has(n));
+        for class in self.classes.values_mut().flatten() {
+            for (n, w) in std::mem::take(&mut class.methods.ways) {
+                if w.is_plain() {
+                    class.methods.plain.insert(n);
+                } else {
+                    class.methods.ways.insert(n, w);
+                }
+            }
+        }
+        // Two modules of a project may each have a class of one full name; the
+        // one without a hook is why the other proves nothing.
+        let named = matches!(
+            language,
+            Language::Java | Language::Kotlin | Language::CSharp
+        );
+        self.classes.retain(|_, c| {
+            named
+                || c.as_ref()
+                    .is_none_or(|c| !c.methods.is_empty() || !c.bases.is_empty())
+        });
     }
 }
 
-/// `setup do` has no name of its own.
-fn shown(method: &str) -> &str {
-    method.split('#').next().unwrap_or(method)
-}
-
-/// The hook that skips a test.
-#[derive(Debug, Clone)]
-pub struct Hook {
-    pub name: String,
-    pub line: Option<usize>,
+/// The classes of the repository in one family of languages.
+#[derive(Debug, Default)]
+struct Family {
+    /// Each with its full name, its file and the class.
+    list: Vec<(String, usize, Class)>,
+    /// The place of each in `list`; `None` when there are several.
+    by_name: BTreeMap<String, Option<usize>>,
+    functions: Named,
+    /// Python's, of which one alone may be what a path means.
+    modules: BTreeSet<String>,
 }
 
 /// What the files of the repository say, by language and place.
 #[derive(Debug, Default)]
 pub struct Repository {
-    /// Classes of any file; the functions stay with their own.
-    classes: BTreeMap<&'static str, Parked>,
+    families: BTreeMap<&'static str, Family>,
     /// Each `conftest.py`'s fixtures, by its directory.
     conftests: BTreeMap<String, Parked>,
-    /// Python functions that always skip, by module and name.
-    helpers: BTreeMap<(String, String), Way>,
+    /// Python: all modules there are, with their directories.
+    modules: BTreeSet<String>,
+    /// The files, and what each asks for.
+    files: Vec<(&'static str, String, BTreeSet<String>)>,
+    /// What a file sees of the others.
+    seen: BTreeMap<String, Parked>,
+}
+
+/// The name of a Python file as a module, with its directories.
+fn module_of(rel_path: &str) -> &str {
+    let path = rel_path.strip_suffix(".py").unwrap_or(rel_path);
+    path.strip_suffix("/__init__").unwrap_or(path)
+}
+
+/// The hook of a `conftest.py` that runs before each test below it.
+fn is_conftest_hook(name: &str) -> bool {
+    name == ":pytest_runtest_setup"
+}
+
+fn directory(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// The full names that `path` may stand for in the file at `rel_path`.
+fn candidates(language: &str, rel_path: &str, path: &str) -> Vec<String> {
+    if language != "python" {
+        return match path.strip_prefix(':') {
+            Some(name) => vec![format!("{rel_path}:{name}")],
+            None => path.split(' ').map(str::to_string).collect(),
+        };
+    }
+    let Some((module, name)) = path.split_once(':') else {
+        return Vec::new();
+    };
+    if module.is_empty() {
+        return vec![format!("{}:{name}", module_of(rel_path))];
+    }
+    let rest = module.trim_start_matches('.');
+    let dots = module.len() - rest.len();
+    let rest = rest.replace('.', "/");
+    let at = |dir: &str| match (dir.is_empty(), rest.is_empty()) {
+        (true, _) => format!("{rest}:{name}"),
+        (_, true) => format!("{dir}:{name}"),
+        _ => format!("{dir}/{rest}:{name}"),
+    };
+    let mut dir = directory(rel_path);
+    if dots > 0 {
+        for _ in 1..dots {
+            dir = directory(dir);
+        }
+        return vec![at(dir)];
+    }
+    // From the root, from `src`, or from a directory around the file, which
+    // the runners put on the path.
+    let mut out = vec![at("src")];
+    loop {
+        out.push(at(dir));
+        if dir.is_empty() || out.len() > MAX_BASES {
+            break;
+        }
+        dir = directory(dir);
+    }
+    out.dedup();
+    out
 }
 
 impl Repository {
     /// Takes in what `parked` says of the file at `rel_path`.
     pub fn add(&mut self, language: Language, rel_path: &str, parked: Parked) {
-        if parked.is_empty() || language == Language::Go {
+        let family = crate::packs::language_family(language);
+        let python = language == Language::Python;
+        if python {
+            self.modules.insert(module_of(rel_path).to_string());
+        }
+        if language == Language::Go || (parked.is_empty() && parked.asks.is_empty()) {
             return;
         }
-        if language == Language::Python {
-            for (name, way) in &parked.functions {
-                if way.skips.is_some() && !name.starts_with(FIXTURE) {
-                    let module = super::python_module(rel_path).to_string();
-                    self.helpers.insert((module, name.clone()), way.clone());
-                }
-            }
-            if let Some(dir) = rel_path.strip_suffix("conftest.py") {
-                self.conftests.insert(
-                    dir.trim_end_matches('/').to_string(),
-                    Parked {
-                        classes: BTreeMap::new(),
-                        ..parked.clone()
-                    },
-                );
-            }
-        }
-        let all = self
-            .classes
-            .entry(crate::packs::language_family(language))
-            .or_default();
+        let file = self.files.len();
+        let place = if python {
+            module_of(rel_path)
+        } else {
+            rel_path
+        };
+        let full = |name: &str| match name.strip_prefix(':') {
+            Some(n) => format!("{place}:{n}"),
+            None => name.to_string(),
+        };
+        self.files.push((family, rel_path.to_string(), parked.asks));
+        let all = self.families.entry(family).or_default();
         for (name, class) in parked.classes {
-            all.classes
-                .entry(name)
-                .and_modify(|c| {
-                    // Two of the same name that say the same are one.
-                    if *c != class {
-                        *c = None;
-                    }
-                })
-                .or_insert(class);
+            let name = full(&name);
+            // Undecided in its own file, or known from another.
+            let known = all.by_name.contains_key(&name);
+            let at = class.map(|class| {
+                all.list.push((name.clone(), file, class));
+                all.list.len() - 1
+            });
+            all.by_name.insert(name, at.filter(|_| !known));
         }
-    }
-
-    /// Leaves only what may skip a test.
-    pub fn settle(&mut self) {
-        for all in self.classes.values_mut() {
-            all.prune(false);
+        if python && (rel_path == "conftest.py" || rel_path.ends_with("/conftest.py")) {
+            let mut c = Parked {
+                functions: parked.functions.clone(),
+                always: parked.always,
+                ..Parked::default()
+            };
+            c.functions
+                .ways
+                .retain(|n, _| n.starts_with(FIXTURE) || is_conftest_hook(n));
+            // Of a module's own hooks, those of a conftest are for no other.
+            c.always
+                .retain(|n| n.starts_with(FIXTURE) || is_conftest_hook(n));
+            self.conftests.insert(directory(rel_path).to_string(), c);
         }
-        self.classes.retain(|_, p| !p.classes.is_empty());
-    }
-
-    /// What the tests of the file at `rel_path` may inherit, `names` being
-    /// the words in it.
-    pub fn seen_by(&self, language: Language, rel_path: &str, source: &str) -> Parked {
-        let mut out = Parked::default();
-        if let Some(all) = self.classes.get(crate::packs::language_family(language)) {
-            let names = super::identifier_tokens(source);
-            let mut next: Vec<&String> = all
-                .classes
-                .keys()
-                .filter(|c| names.contains(c.as_str()))
-                .collect();
-            while let Some(name) = next.pop() {
-                if out.classes.contains_key(name) {
-                    continue;
-                }
-                let class = all.classes.get(name).cloned().flatten();
-                if let Some((_, Some(c))) = all.classes.get_key_value(name) {
-                    next.extend(c.bases.iter().filter(|b| all.classes.contains_key(*b)));
-                }
-                out.classes.insert(name.clone(), class);
+        for (name, way) in parked.functions.ways {
+            if name.starts_with(':') {
+                all.functions.ways.insert(full(&name), way);
             }
         }
-        if language != Language::Python {
+        for name in parked.functions.plain {
+            if name.starts_with(':') {
+                all.functions.plain.insert(full(&name));
+            }
+        }
+    }
+
+    /// Finds what each path leads to, and leaves only what may skip a test.
+    pub fn settle(&mut self) {
+        let mut ways: Vec<(&String, &Way)> = Vec::new();
+        for all in self.families.values() {
+            ways.extend(all.list.iter().flat_map(|(_, _, c)| &c.methods.ways));
+            ways.extend(&all.functions.ways);
+        }
+        for c in self.conftests.values() {
+            ways.extend(&c.functions.ways);
+        }
+        let mut skip = Parked::spread(ways.into_iter());
+        if skip.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        // A class may have a method that is called as a skip is.
+        for word in WORDS.iter().chain(&[ANYTHING, GENERATES]) {
+            skip.insert(word.to_string());
+        }
+        for c in self.conftests.values_mut() {
+            c.functions.retain(&skip);
+            c.always.retain(|n| c.functions.ways.contains_key(n));
+        }
+        let files = std::mem::take(&mut self.files);
+        if let Some(python) = self.families.get_mut("python") {
+            python.modules = std::mem::take(&mut self.modules);
+        }
+        let mut leads: Vec<BTreeMap<String, String>> = vec![BTreeMap::new(); files.len()];
+        for (family, all) in &mut self.families {
+            // Before what cannot skip is dropped: of two of a name, the one
+            // that is left would look like the only one.
+            for (at, (_, path, asks)) in files.iter().enumerate().filter(|(_, f)| f.0 == *family) {
+                for ask in asks {
+                    if let Some(key) = all.resolve(family, path, ask, &skip) {
+                        leads[at].insert(ask.clone(), key);
+                    }
+                }
+            }
+            if *family == "python" {
+                for (dir, c) in &mut self.conftests {
+                    let path = match dir.is_empty() {
+                        true => "conftest.py".to_string(),
+                        false => format!("{dir}/conftest.py"),
+                    };
+                    for way in c.functions.ways.values_mut() {
+                        all.settle_way(family, &path, way, &skip);
+                    }
+                }
+            }
+            all.settle(family, &files, &skip);
+        }
+        if let Some(all) = self.families.get("python") {
+            for c in self.conftests.values_mut() {
+                let calls = c.functions.ways.values().flat_map(|w| &w.calls);
+                c.leads = calls
+                    .filter_map(|call| match call {
+                        To::Function(path) | To::Of(path, _) => Some((path.clone(), path.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                all.gather(c, &[]);
+                c.leads.clear();
+            }
+        }
+        let mut lists: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (family, all) in &self.families {
+            lists.clear();
+            for (i, (_, file, _)) in all.list.iter().enumerate() {
+                lists.entry(*file).or_default().push(i);
+            }
+            let list: Vec<(&str, &Class)> =
+                all.list.iter().map(|(n, _, c)| (n.as_str(), c)).collect();
+            let below = below(list.iter().enumerate().map(|(i, (_, c))| (i, *c)));
+            let of = |b: &str| all.by_name.get(b).copied().flatten();
+            for (at, (_, path, _)) in files.iter().enumerate().filter(|(_, f)| f.0 == *family) {
+                let mut out = Parked {
+                    leads: std::mem::take(&mut leads[at]),
+                    ..Parked::default()
+                };
+                out.leads.retain(|_, key| {
+                    key.is_empty() || all.by_name.contains_key(key) || all.functions.has(key)
+                });
+                all.gather(&mut out, lists.get(&at).map_or(&[][..], |l| l));
+                for &i in lists.get(&at).into_iter().flatten() {
+                    let name = list[i].0;
+                    if below.contains_key(bare(name)) {
+                        // As the file itself names it.
+                        let own = match name.split_once(':') {
+                            Some((_, n)) if *family == "python" => format!(":{n}"),
+                            _ => name.to_string(),
+                        };
+                        out.heirs
+                            .insert(own, redefined(name, &list, &below, &of, mixes(family)));
+                    }
+                }
+                if !out.leads.is_empty() || !out.classes.is_empty() || !out.heirs.is_empty() {
+                    self.seen.insert(path.clone(), out);
+                }
+            }
+        }
+        self.families.clear();
+    }
+
+    /// What the tests of the file at `rel_path` may run of other files.
+    /// `names` are the words in it.
+    pub fn seen_by(&self, language: Language, rel_path: &str, source: &str) -> Parked {
+        let mut out = self.seen.get(rel_path).cloned().unwrap_or_default();
+        if language != Language::Python || self.conftests.is_empty() {
             return out;
         }
-        if !self.helpers.is_empty() {
-            for (module, name, local) in crate::dataflow::helpers::python_from_imports(source) {
-                if let Some(way) = self.helpers.get(&(module.to_string(), name.to_string())) {
-                    out.functions.insert(local.to_string(), way.clone());
-                }
-            }
-        }
         // The nearest `conftest.py` has the last word on a fixture.
+        let words = super::identifier_tokens(source);
+        let mut near: Vec<&Parked> = Vec::new();
         let mut dir = rel_path;
-        while !self.conftests.is_empty() {
-            dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
-            if let Some(c) = self.conftests.get(dir) {
-                for (name, way) in &c.functions {
-                    out.functions
-                        .entry(name.clone())
-                        .or_insert_with(|| way.clone());
-                }
-                out.always.extend(c.always.iter().cloned());
-            }
+        while near.len() < MAX_BASES {
+            dir = directory(dir);
+            near.extend(self.conftests.get(dir));
             if dir.is_empty() {
                 break;
             }
         }
+        let mut next: Vec<String> = Vec::new();
+        for c in &near {
+            next.extend(c.always.iter().take(MAX_STEPS).cloned());
+            out.always.extend(c.always.iter().take(MAX_STEPS).cloned());
+        }
+        if near.iter().any(|c| !c.functions.is_empty()) {
+            next.extend(words.iter().map(|w| format!("{FIXTURE}{w}")));
+            next.push(GENERATES.to_string());
+        }
+        // A star may import a fixture that stands before those farther out.
+        if let Some(i) = near.iter().position(|c| c.functions.has(ANYTHING)) {
+            near.truncate(i + 1);
+            next.push(ANYTHING.to_string());
+        }
+        while let Some(name) = next.pop() {
+            if out.functions.has(&name) {
+                continue;
+            }
+            let Some(c) = near.iter().find(|c| c.functions.has(&name)) else {
+                continue;
+            };
+            let Some(way) = c.functions.ways.get(&name) else {
+                out.functions.plain.insert(name);
+                continue;
+            };
+            for call in &way.calls {
+                match call {
+                    To::Fixture(n) | To::Function(n) => next.push(n.clone()),
+                    To::Of(..) => out
+                        .classes
+                        .extend(c.classes.iter().map(|(n, c)| (n.clone(), c.clone()))),
+                    _ => {}
+                }
+            }
+            out.functions.ways.insert(name, way.clone());
+        }
         out
+    }
+}
+
+impl Family {
+    /// The full name of what `path` leads to in the file at `at`. The empty
+    /// name is of no class: it is not known which it leads to.
+    fn resolve(
+        &self,
+        family: &str,
+        at: &str,
+        path: &str,
+        skip: &BTreeSet<String>,
+    ) -> Option<String> {
+        let mut all = candidates(family, at, path);
+        if family == "python" {
+            all.retain(|c| {
+                c.split_once(':')
+                    .is_some_and(|(m, _)| self.modules.contains(m))
+            });
+            if all.len() > 1 {
+                return Some(String::new());
+            }
+        }
+        let mut found = all
+            .into_iter()
+            .filter(|c| {
+                self.by_name.contains_key(c) || (skip.contains(bare(c)) && self.functions.has(c))
+            })
+            .collect::<Vec<_>>();
+        found.dedup();
+        let first = found.first()?;
+        // The innermost of Ruby's modules has it, and an import comes before
+        // Java's package. Which of C#'s namespaces is meant does not show.
+        let one = found.len() == 1 || family != "csharp";
+        Some(if one { first.clone() } else { String::new() })
+    }
+
+    fn settle(
+        &mut self,
+        family: &str,
+        files: &[(&'static str, String, BTreeSet<String>)],
+        skip: &BTreeSet<String>,
+    ) {
+        self.functions.retain(skip);
+        let mut ways = std::mem::take(&mut self.functions.ways);
+        for (name, way) in &mut ways {
+            // A function's file is in its name.
+            let at = name.split_once(':').map_or("", |(m, _)| m);
+            let at = if family == "python" {
+                format!("{at}.py")
+            } else {
+                at.to_string()
+            };
+            self.settle_way(family, &at, way, skip);
+        }
+        self.functions.ways = ways;
+        let mut list = std::mem::take(&mut self.list);
+        for (_, file, class) in &mut list {
+            let at = &files[*file].1;
+            for b in &mut class.bases {
+                // Where it leads nowhere its last name will do.
+                *b = self
+                    .resolve(family, at, b, skip)
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| format!("?:{}", bare(b)));
+            }
+            class.methods.retain(skip);
+            for way in class.methods.ways.values_mut() {
+                self.settle_way(family, at, way, skip);
+            }
+        }
+        self.list = list;
+        // A class that skips, what inherits from one, and what else that is
+        // made of.
+        let below = below(self.list.iter().enumerate().map(|(i, (_, _, c))| (i, c)));
+        let mut keep: BTreeSet<usize> = BTreeSet::new();
+        let mut next: Vec<usize> = (0..self.list.len())
+            .filter(|&i| !self.list[i].2.methods.ways.is_empty())
+            .collect();
+        while let Some(i) = next.pop() {
+            if keep.insert(i) {
+                next.extend(below.get(bare(&self.list[i].0)).into_iter().flatten());
+            }
+        }
+        let mut next: Vec<usize> = keep.iter().copied().collect();
+        while let Some(i) = next.pop() {
+            for b in &self.list[i].2.bases {
+                if let Some(&Some(b)) = self.by_name.get(b)
+                    && keep.insert(b)
+                {
+                    next.push(b);
+                }
+            }
+        }
+        let mut list = Vec::new();
+        for (i, entry) in std::mem::take(&mut self.list).into_iter().enumerate() {
+            if keep.contains(&i) {
+                list.push(entry);
+            }
+        }
+        // Several of one name stay as such.
+        let mut by_name: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        for (i, (name, ..)) in list.iter().enumerate() {
+            let one = self.by_name.get(name).copied().flatten().map(|_| i);
+            by_name.insert(name.clone(), one);
+        }
+        self.by_name = by_name;
+        self.list = list;
+    }
+
+    fn settle_way(&self, family: &str, at: &str, way: &mut Way, skip: &BTreeSet<String>) {
+        for c in &mut way.calls {
+            if let To::Function(path) | To::Of(path, _) = c
+                && let Some(key) = self.resolve(family, at, path, skip)
+            {
+                *path = key;
+            }
+        }
+    }
+
+    /// Adds to `out` what its `leads` lead to, and what the classes at `own`
+    /// inherit from.
+    fn gather(&self, out: &mut Parked, own: &[usize]) {
+        let mut functions: Vec<&str> = Vec::new();
+        let mut classes: Vec<&str> = own.iter().map(|&i| self.list[i].0.as_str()).collect();
+        let leads: Vec<String> = out.leads.values().cloned().collect();
+        for key in &leads {
+            functions.push(key);
+            classes.push(key);
+        }
+        let most = MAX_STEPS.max(leads.len() + own.len()) + MAX_BASES;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        while let Some(name) = classes.pop() {
+            let Some(at) = self.by_name.get(name) else {
+                continue;
+            };
+            if seen.len() >= most || !seen.insert(name) {
+                continue;
+            }
+            let class = at.map(|i| &self.list[i].2);
+            for way in class.into_iter().flat_map(|c| c.methods.ways.values()) {
+                for call in &way.calls {
+                    match call {
+                        To::Function(path) => functions.push(path),
+                        To::Of(path, _) => classes.push(path),
+                        _ => {}
+                    }
+                }
+            }
+            classes.extend(
+                class
+                    .iter()
+                    .flat_map(|c| c.bases.iter().map(String::as_str)),
+            );
+            out.classes.insert(name.to_string(), class.cloned());
+        }
+        while let Some(name) = functions.pop() {
+            if out.functions.has(name) || out.functions.ways.len() >= most {
+                continue;
+            }
+            if self.functions.plain.contains(name) {
+                out.functions.plain.insert(name.to_string());
+            }
+            let Some(way) = self.functions.ways.get(name) else {
+                continue;
+            };
+            functions.extend(way.calls.iter().filter_map(|c| match c {
+                To::Function(path) => Some(path.as_str()),
+                _ => None,
+            }));
+            out.functions.ways.insert(name.to_string(), way.clone());
+        }
     }
 }
 
@@ -398,8 +1258,18 @@ struct Place {
     rows: (usize, usize),
     /// The class around it, whose hooks run for its tests too.
     outer: Option<usize>,
+    /// The class around it, whatever the hooks.
+    inside: Option<usize>,
+    /// Under a condition, it may not be the class of its name.
+    certain: bool,
     class: Class,
+    /// The fixtures its tests are given otherwise.
+    given: Given,
 }
+
+/// What `parametrize` gives a test in place of the fixtures of those names:
+/// `None` when that does not show.
+type Given = Option<BTreeSet<String>>;
 
 /// A `describe` block, or the file.
 struct Group {
@@ -412,37 +1282,61 @@ struct Group {
     includes: Vec<String>,
 }
 
+/// A function that may be a test.
+struct Own {
+    row: usize,
+    place: Option<usize>,
+    /// The block it stands in.
+    group: usize,
+    way: Way,
+    given: Given,
+}
+
 /// All that is read of a file.
 #[derive(Default)]
 struct Read {
     places: Vec<Place>,
     groups: Vec<Group>,
-    functions: BTreeMap<String, Way>,
+    functions: Named,
     always: BTreeSet<String>,
-    /// The functions that may be tests, by name: row, class and way.
-    tests: BTreeMap<String, Vec<(usize, Option<usize>, Way)>>,
-}
-
-/// What `root` says about skipping, for the other files.
-pub fn read(language: Language, root: Node<'_>, source: &str) -> Parked {
-    let mut parked = read_file(language, root, source).shared();
-    parked.prune(true);
-    parked
+    tests: BTreeMap<String, Vec<Own>>,
+    /// As [`Place::given`], for the whole file.
+    given: Given,
 }
 
 impl Read {
     fn shared(self) -> Parked {
+        let mut asks = BTreeSet::new();
+        let mut ask = |way: &Way| {
+            for c in &way.calls {
+                if let To::Function(path) | To::Of(path, _) = c {
+                    asks.insert(path.clone());
+                }
+            }
+        };
+        for own in self.tests.values().flatten() {
+            ask(&own.way);
+        }
+        for way in self.functions.ways.values() {
+            ask(way);
+        }
         let mut classes: BTreeMap<String, Option<Class>> = BTreeMap::new();
         for p in self.places {
-            classes
-                .entry(p.name)
-                .and_modify(|c| *c = None)
-                .or_insert(Some(p.class));
+            for way in p.class.methods.ways.values() {
+                ask(way);
+            }
+            let one = p.certain && !classes.contains_key(&p.name);
+            classes.insert(p.name, one.then_some(p.class));
+        }
+        for c in classes.values().flatten() {
+            asks.extend(c.bases.iter().cloned());
         }
         Parked {
             classes,
             functions: self.functions,
             always: self.always,
+            asks,
+            ..Parked::default()
         }
     }
 }
@@ -460,9 +1354,10 @@ pub fn mark(
     if matches!(language, Language::Go | Language::Rust) || out.tests.iter().all(|t| t.skipped) {
         return;
     }
-    let mut read = read_file(language, root, source);
+    let mut read = read::read_file(language, root, source);
     let tests = std::mem::take(&mut read.tests);
     let groups = std::mem::take(&mut read.groups);
+    let mut whole = read.given.clone();
     // Each class by its own place in the file; its bases by their names, in
     // the file first.
     let places: Vec<Place> = read
@@ -472,35 +1367,79 @@ pub fn mark(
             name: p.name.clone(),
             rows: p.rows,
             outer: p.outer,
+            inside: p.inside,
+            certain: p.certain,
             class: p.class.clone(),
+            given: p.given.clone(),
         })
         .collect();
-    let mut all = read.shared();
-    if let Some(p) = package {
-        for (name, class) in &p.classes {
-            all.classes
-                .entry(name.clone())
-                .or_insert_with(|| class.clone());
+    let own = read.shared();
+    // A file read on its own knows only its own classes.
+    let alone;
+    let rest = match package {
+        Some(p) => p,
+        None => {
+            let mut one = Repository::default();
+            let mut parked = own.clone();
+            parked.prune(language);
+            one.add(language, file, parked);
+            one.settle();
+            alone = one.seen_by(language, file, source);
+            &alone
         }
-        for (name, way) in &p.functions {
-            all.functions
-                .entry(name.clone())
-                .or_insert_with(|| way.clone());
-        }
-        all.always.extend(p.always.iter().cloned());
+    };
+    if rest.functions.plain.contains(GENERATES) {
+        whole = None;
     }
+    let world = World {
+        language,
+        own: &own,
+        rest: Some(rest),
+    };
+    // Which of several classes of one name the runner sees is not known.
+    // Ruby adds to a class wherever it is written again.
+    let decided = |p: &Place| {
+        let here = own.classes.get(&p.name).is_some_and(Option::is_some);
+        here && (language != Language::Ruby || world.class(&p.name).is_some())
+    };
     let by_place: Vec<Option<Hook>> = places
         .iter()
-        .map(|p| all.hooks_park(&p.name, &p.class))
+        .map(|p| {
+            let hook = world.hooks_park(&p.name, &p.class).filter(|_| decided(p))?;
+            (!world.revived(&p.name, &hook)).then_some(hook)
+        })
         .collect();
-    let by_group = groups_park(&groups, &all);
-    let whole_file = all.always.iter().find_map(|name| {
-        let way = all.functions.get(name)?;
-        let at = all.parks(way, &[], 0)?;
+    let by_group = groups_park(&groups, &world);
+    // A fixture of the class comes before one of the file or of a
+    // `conftest.py` that has its name.
+    let nearer: Vec<BTreeSet<&str>> = places
+        .iter()
+        .map(|p| {
+            let line = match language {
+                Language::Python => world.line_of(&p.name, &p.class),
+                _ => Vec::new(),
+            };
+            let methods = line.iter().flat_map(|(_, c)| c.iter().map(|c| &c.methods));
+            methods
+                .flat_map(|m| m.plain.iter().chain(m.ways.keys()))
+                .filter(|n| n.starts_with(FIXTURE))
+                .map(String::as_str)
+                .collect()
+        })
+        .collect();
+    let here = own.always.iter().filter(|n| !is_conftest_hook(n));
+    let whole_file = here.chain(&rest.always).find_map(|name| {
+        let Found::Way(way, _) = world.function(name) else {
+            return None;
+        };
+        let proof = world.parks(way, &[], usize::MAX)?;
+        let here = own.functions.has(name);
+        let mut through = (*proof.through).clone();
+        through.insert(name.clone());
         Some(Hook {
-            name: shown(name.trim_start_matches(FIXTURE)).to_string(),
-            line: (at > 0 && !package.is_some_and(|p| p.functions.get(name) == Some(way)))
-                .then_some(at),
+            name: shown(name).trim_start_matches(':').to_string(),
+            line: (proof.line > 0 && here).then_some(proof.line),
+            through: through.into(),
         })
     });
     let spans: Vec<(usize, usize)> = places.iter().map(|p| p.rows).collect();
@@ -521,46 +1460,66 @@ pub fn mark(
         if t.skipped {
             continue;
         }
-        let mut hook = whole_file.clone();
+        let own_test = tests.get(&t.name).and_then(|at| {
+            let mut here = at
+                .iter()
+                .filter(|o| (t.line - 1..t.end_line).contains(&o.row));
+            here.next().filter(|_| here.next().is_none())
+        });
+        // A fixture that `parametrize` takes the place of does not run.
+        let stands = |hook: &Hook| {
+            let given = |g: &Given| match g {
+                Some(names) => names.iter().any(|n| hook.through.contains(n)),
+                None => hook.through.iter().any(|n| n.starts_with(FIXTURE)),
+            };
+            let around = std::iter::successors(innermost[i], |&p| places[p].inside).take(MAX_BASES);
+            language != Language::Python
+                || !(given(&whole)
+                    || around.into_iter().any(|p| given(&places[p].given))
+                    || own_test.is_none_or(|o| given(&o.given)))
+        };
+        let mut hook = whole_file.clone().filter(stands).filter(|h| {
+            innermost[i].is_none_or(|p| !h.through.iter().any(|n| nearer[p].contains(n.as_str())))
+        });
         // `@Nested`: the hooks of the class around it run as well.
         let mut place = innermost[i];
         while let (None, Some(p)) = (&hook, place) {
-            hook = by_place[p].clone();
+            hook = by_place[p].clone().filter(stands);
             place = places[p].outer;
         }
         if hook.is_none() {
             hook = in_group[i].and_then(|g| by_group[g].clone());
         }
         // What the test itself calls or asks for.
-        let own = tests.get(&t.name).and_then(|at| {
-            let mut here = at
-                .iter()
-                .filter(|(row, ..)| (t.line - 1..t.end_line).contains(row));
-            here.next().filter(|_| here.next().is_none())
-        });
         let mut called = false;
         if hook.is_none()
-            && let Some((_, place, way)) = own
-            && way.skips.is_none()
+            && let Some(o) = own_test
+            && o.way.skips.is_none()
+            && !o.way.calls.is_empty()
         {
-            let line = place
-                .map(|p| all.line_of(&places[p].name, &places[p].class))
+            let class = o.place.map(|p| &places[p]);
+            let line = class
+                .map(|p| match decided(p) {
+                    true => world.line_of(&p.name, &p.class),
+                    false => vec![(p.name.as_str(), None)],
+                })
                 .unwrap_or_default();
-            let by = way.calls.iter().find(|c| {
-                let one = Way {
-                    calls: vec![(*c).clone()],
-                    ..Way::default()
+            hook = o.way.calls.iter().find_map(|c| {
+                let Found::Way(way, depth) = world.find(c, &line, 0) else {
+                    return None;
                 };
-                all.parks(&one, &line, 0).is_some()
+                let proof = world.parks(way, &line, depth)?;
+                let mut through = (*proof.through).clone();
+                through.insert(c.name().to_string());
+                let hook = Hook {
+                    name: shown(c.name()).to_string(),
+                    line: None,
+                    through: through.into(),
+                };
+                (stands(&hook) && !class.is_some_and(|p| world.revived(&p.name, &hook)))
+                    .then_some(hook)
             });
-            called = by.is_some();
-            hook = by.map(|c| Hook {
-                name: c
-                    .trim_start_matches(FIXTURE)
-                    .trim_start_matches(SUPER)
-                    .to_string(),
-                line: None,
-            });
+            called = hook.is_some();
         }
         let Some(hook) = hook else { continue };
         t.skipped = true;
@@ -604,32 +1563,43 @@ pub fn mark(
 }
 
 /// The hook that skips the tests of each group, its own or one around it.
-fn groups_park(groups: &[Group], all: &Parked) -> Vec<Option<Hook>> {
-    let own = |g: &Group| {
+fn groups_park(groups: &[Group], world: &World<'_>) -> Vec<Option<Hook>> {
+    let known: BTreeSet<&str> = groups.iter().filter_map(|g| g.shared.as_deref()).collect();
+    // A context of another file may define the word a hook skips by.
+    let mut strange: Vec<bool> = Vec::with_capacity(groups.len());
+    for g in groups {
+        let own = g.includes.iter().any(|i| !known.contains(i.as_str()));
+        strange.push(own || g.outer.is_some_and(|o| strange[o]));
+    }
+    let own = |i: usize, g: &Group| {
         g.hooks.iter().find_map(|(name, line, way)| {
-            all.parks(way, &[], 0).map(|_| Hook {
+            let proof = world.parks(way, &[], usize::MAX)?;
+            (!strange[i] || proof.through.iter().all(|n| n == "skip")).then(|| Hook {
                 name: name.clone(),
                 line: Some(*line),
+                through: proof.through,
             })
         })
     };
-    let mut shared: BTreeMap<&str, Hook> = BTreeMap::new();
-    for g in groups {
-        if let (Some(name), Some(hook)) = (&g.shared, own(g)) {
-            shared.insert(name, hook);
+    // Of two contexts of one name, which is included is not known.
+    let mut shared: BTreeMap<&str, Option<Hook>> = BTreeMap::new();
+    for (i, g) in groups.iter().enumerate() {
+        if let Some(name) = &g.shared {
+            let hook = own(i, g);
+            shared.entry(name).and_modify(|h| *h = None).or_insert(hook);
         }
     }
     let mut out: Vec<Option<Hook>> = Vec::with_capacity(groups.len());
-    for g in groups {
+    for (i, g) in groups.iter().enumerate() {
         // An outer group comes before those inside it.
         let hook = g
             .outer
             .and_then(|o| out[o].clone())
-            .or_else(|| own(g))
+            .or_else(|| own(i, g))
             .or_else(|| {
                 g.includes
                     .iter()
-                    .find_map(|i| shared.get(i.as_str()).cloned())
+                    .find_map(|i| shared.get(i.as_str())?.clone())
             });
         out.push(hook);
     }
@@ -667,1223 +1637,4 @@ fn innermost(
             .find(|&s| spans[s].1 >= to);
     }
     out
-}
-
-/// What a call is of: `self.needs_db`, and its arguments.
-struct Call<'t, 's> {
-    callee: &'s str,
-    args: Vec<Node<'t>>,
-}
-
-/// Reads the functions of one file.
-struct Reader<'s> {
-    language: Language,
-    source: &'s str,
-    /// `from pytest import skip`: what `skip(…)` is.
-    imports_skip: bool,
-}
-
-impl<'s> Reader<'s> {
-    fn text(&self, n: Node<'_>) -> &'s str {
-        node_text(n, self.source).trim()
-    }
-
-    /// The call `n` is, unless its callee is as long as a chain that need
-    /// not be read again for each of its links.
-    fn call<'t>(&self, n: Node<'t>) -> Option<Call<'t, 's>> {
-        const LONGEST: usize = 160;
-        let args = |list: Option<Node<'t>>| -> Vec<Node<'t>> {
-            let Some(list) = list else { return Vec::new() };
-            let mut w = list.walk();
-            list.named_children(&mut w)
-                .filter(|a| !a.kind().contains("comment"))
-                .take(4)
-                .collect()
-        };
-        let short = |from: usize, to: usize| {
-            (to - from <= LONGEST)
-                .then(|| self.source.get(from..to))
-                .flatten()
-                .map(str::trim)
-        };
-        let (callee, args) = match (self.language, n.kind()) {
-            // A bare word is a call in Ruby: `skip`.
-            (Language::Ruby, "identifier") => (self.text(n), Vec::new()),
-            (Language::Ruby, "super") => ("super", Vec::new()),
-            (Language::Ruby, "call") => {
-                let m = n.child_by_field_name("method")?;
-                let from = n
-                    .child_by_field_name("receiver")
-                    .map_or(m.start_byte(), |r| r.start_byte());
-                (
-                    short(from, m.end_byte())?,
-                    args(n.child_by_field_name("arguments")),
-                )
-            }
-            (Language::Java, "method_invocation") => {
-                let m = n.child_by_field_name("name")?;
-                (
-                    short(n.start_byte(), m.end_byte())?,
-                    args(n.child_by_field_name("arguments")),
-                )
-            }
-            (Language::Kotlin, "call_expression") => {
-                let f = n.child(0)?;
-                let mut w = n.walk();
-                let list = n
-                    .named_children(&mut w)
-                    .find(|c| c.kind() == "value_arguments");
-                (short(f.start_byte(), f.end_byte())?, args(list))
-            }
-            (Language::CSharp, "invocation_expression")
-            | (Language::Python, "call")
-            | (
-                Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Go,
-                "call_expression",
-            ) => {
-                let f = n.child_by_field_name("function")?;
-                (
-                    short(f.start_byte(), f.end_byte())?,
-                    args(n.child_by_field_name("arguments")),
-                )
-            }
-            _ => return None,
-        };
-        Some(Call { callee, args })
-    }
-
-    /// Whether `call` skips the test that is running, whatever is the case.
-    /// `handles` are what the function was given that a test is skipped
-    /// through (`t` in Go).
-    fn skips(&self, call: &Call<'_, '_>, handles: &[String]) -> bool {
-        let c = call.callee;
-        let last = c.rsplit(['.', ':']).next().unwrap_or(c);
-        let on = c[..c.len() - last.len()].trim_end_matches(['.', ':', '?']);
-        // An argument, without the name it may be given by (`condition:`).
-        let arg = |i: usize| {
-            call.args.get(i).map(|a| {
-                let t = self.text(*a);
-                t.split_once(": ").map_or(t, |(_, v)| v.trim())
-            })
-        };
-        let given = |value: &str| (0..2).any(|i| arg(i) == Some(value));
-        match self.language {
-            Language::Python => {
-                c == "pytest.skip"
-                    || (c == "skip" && self.imports_skip)
-                    || (last == "skipTest" && matches!(on, "self" | "case" | "testcase"))
-            }
-            Language::Ruby => match c {
-                "skip" | "omit" | "pend" | "pending" => true,
-                "raise" => arg(0).is_some_and(|a| {
-                    a.starts_with("Minitest::Skip") || a.starts_with("RSpec::Core::Pending")
-                }),
-                _ => false,
-            },
-            Language::Java | Language::Kotlin => match last {
-                // JUnit 4 has the message first, JUnit 5 last.
-                "assumeTrue" => given("false"),
-                "assumeFalse" => given("true"),
-                "abort" => on.ends_with("Assumptions"),
-                _ => false,
-            },
-            Language::CSharp => match (on.rsplit('.').next().unwrap_or(on), last) {
-                ("Assert", "Ignore" | "Inconclusive" | "Skip") => true,
-                ("Assert", "SkipWhen") | ("Skip", "If") => arg(0) == Some("true"),
-                ("Assert", "SkipUnless") | ("Skip", "IfNot") | ("Assume", "That") => {
-                    arg(0) == Some("false")
-                }
-                _ => false,
-            },
-            Language::JavaScript | Language::TypeScript | Language::Tsx => match (on, last) {
-                ("", "pending") => true,
-                // Playwright's, which has a title and a function where it
-                // declares a test.
-                ("test", "skip" | "fixme") => {
-                    call.args.is_empty()
-                        || arg(0) == Some("true")
-                        || (call.args.len() == 1
-                            && matches!(call.args[0].kind(), "string" | "template_string"))
-                }
-                (on, "skip") => handles.iter().any(|h| h == on),
-                _ => false,
-            },
-            Language::Go => {
-                matches!(last, "Skip" | "Skipf" | "SkipNow") && handles.iter().any(|h| h == on)
-            }
-            Language::Rust => false,
-        }
-    }
-
-    /// Whether what `n` raises is a skip.
-    fn raises_skip(&self, n: Node<'_>) -> bool {
-        let text = self.text(n);
-        let text = text.get(..text.len().min(200)).unwrap_or("");
-        let text = ["raise", "throw"]
-            .iter()
-            .find_map(|w| text.strip_prefix(w))
-            .unwrap_or(text)
-            .trim_start();
-        let text = text.strip_prefix("new ").unwrap_or(text).trim_start();
-        let name = text.split(['(', ' ', '\n', ';', '{']).next().unwrap_or("");
-        let last = name.rsplit('.').next().unwrap_or(name);
-        match self.language {
-            Language::Python => last == "SkipTest" || name == "pytest.skip.Exception",
-            Language::Java | Language::Kotlin => matches!(
-                last,
-                "TestAbortedException" | "AssumptionViolatedException" | "SkipException"
-            ),
-            Language::CSharp => matches!(
-                last,
-                "IgnoreException"
-                    | "InconclusiveException"
-                    | "AssertInconclusiveException"
-                    | "SkipException"
-            ),
-            _ => false,
-        }
-    }
-
-    /// What is written where a function's code would run later, or for
-    /// something else.
-    fn is_closure(&self, kind: &str) -> bool {
-        match kind {
-            "block" | "do_block" => self.language == Language::Ruby,
-            _ => matches!(
-                kind,
-                "lambda"
-                    | "lambda_expression"
-                    | "anonymous_method_expression"
-                    | "arrow_function"
-                    | "function_expression"
-                    | "function"
-                    | "generator_function"
-                    | "func_literal"
-                    | "lambda_literal"
-                    | "annotated_lambda"
-                    | "anonymous_function"
-                    | "object_literal"
-                    | "class_body"
-                    | "class"
-                    | "module"
-                    | "method"
-                    | "singleton_method"
-                    | "function_definition"
-                    | "class_definition"
-                    | "function_declaration"
-                    | "generator_function_declaration"
-                    | "class_declaration"
-                    | "local_function_statement"
-                    | "generator_expression"
-                    | "list_comprehension"
-                    | "set_comprehension"
-                    | "dictionary_comprehension"
-            ),
-        }
-    }
-
-    /// An expression whose parts are not all evaluated.
-    fn is_choice(&self, n: Node<'_>) -> bool {
-        match n.kind() {
-            "conditional_expression"
-            | "ternary_expression"
-            | "boolean_operator"
-            | "conditional"
-            | "if_modifier"
-            | "unless_modifier"
-            | "rescue_modifier"
-            | "if_expression"
-            | "when_expression"
-            | "try_expression"
-            | "switch_expression"
-            | "if"
-            | "unless"
-            | "case"
-            | "begin" => n.is_named(),
-            "binary_expression" | "binary" | "logical_expression" => n
-                .child_by_field_name("operator")
-                .or_else(|| n.child(1))
-                .is_some_and(|o| matches!(self.text(o), "&&" | "||" | "??" | "?:" | "and" | "or")),
-            _ => false,
-        }
-    }
-
-    /// A statement that runs what is in it only sometimes, or catches what
-    /// it raises.
-    fn is_compound(&self, kind: &str) -> bool {
-        matches!(
-            kind,
-            "if_statement"
-                | "for_statement"
-                | "for_in_statement"
-                | "enhanced_for_statement"
-                | "foreach_statement"
-                | "for_each_statement"
-                | "while_statement"
-                | "do_statement"
-                | "do_while_statement"
-                | "try_statement"
-                | "try_with_resources_statement"
-                | "switch_statement"
-                | "match_statement"
-                | "expression_switch_statement"
-                | "type_switch_statement"
-                | "select_statement"
-                | "if_expression"
-                | "when_expression"
-                | "try_expression"
-                | "switch_expression"
-                | "if"
-                | "unless"
-                | "case"
-                | "case_match"
-                | "while"
-                | "until"
-                | "for"
-                | "begin"
-                | "rescue"
-                | "ensure"
-                | "else"
-                | "if_modifier"
-                | "unless_modifier"
-                | "while_modifier"
-                | "until_modifier"
-                | "rescue_modifier"
-        )
-    }
-
-    /// The statements that `n` runs one after the other, if it is a list.
-    fn in_order<'t>(&self, n: Node<'t>) -> Option<Vec<Node<'t>>> {
-        let list = match n.kind() {
-            "block" => self.language != Language::Ruby,
-            "statement_list"
-            | "body_statement"
-            | "block_body"
-            | "statement_block"
-            | "constructor_body"
-            | "function_body"
-            | "arrow_expression_clause"
-            | "lambda_literal"
-            | "labeled_statement"
-            | "parenthesized_statements" => true,
-            // What a context manager or a lock is around.
-            "with_statement" | "using_statement" | "lock_statement" | "synchronized_statement" => {
-                let mut w = n.walk();
-                return Some(n.named_children(&mut w).collect());
-            }
-            // `if true`.
-            "if_statement" | "if" | "if_expression" => {
-                let holds = n.child_by_field_name("condition").is_some_and(|c| {
-                    matches!(
-                        self.text(c).trim_matches(['(', ')']).trim(),
-                        "true" | "True"
-                    )
-                });
-                return holds
-                    .then(|| {
-                        n.child_by_field_name("consequence").or_else(|| {
-                            let mut w = n.walk();
-                            n.named_children(&mut w).nth(1)
-                        })
-                    })
-                    .flatten()
-                    .map(|c| vec![c]);
-            }
-            "then" => true,
-            _ => false,
-        };
-        list.then(|| {
-            let mut w = n.walk();
-            n.named_children(&mut w).collect()
-        })
-    }
-
-    /// Whether the function may end in `n`, with what follows left out.
-    fn may_leave(&self, n: Node<'_>) -> bool {
-        let mut leaves = false;
-        preorder_with(n, false, |c, &nested| {
-            if leaves {
-                return None;
-            }
-            let kind = c.kind();
-            leaves = c.is_named()
-                && match kind {
-                    "return_statement" | "return_expression" | "return" | "yield"
-                    | "yield_statement" => true,
-                    "next" | "break" => self.language == Language::Ruby && !nested,
-                    _ => false,
-                };
-            // A `return` in a Ruby block, or in a lambda that Kotlin
-            // inlines, leaves the function around it.
-            let inlined = match self.language {
-                Language::Ruby => matches!(kind, "block" | "do_block"),
-                Language::Kotlin => matches!(kind, "lambda_literal" | "annotated_lambda"),
-                _ => false,
-            };
-            if self.is_closure(kind) && !inlined && c.id() != n.id() {
-                return None;
-            }
-            Some(nested || inlined)
-        });
-        leaves
-    }
-
-    /// What a function with this body does before it can end.
-    fn way(&self, body: Node<'_>, handles: &[String], name: &str) -> Way {
-        let mut way = Way::default();
-        let mut next = vec![body];
-        while let Some(n) = next.pop() {
-            if let Some(mut list) = self.in_order(n) {
-                list.reverse();
-                next.extend(list);
-                continue;
-            }
-            let kind = n.kind();
-            if self.is_compound(kind) {
-                if self.may_leave(n) {
-                    break;
-                }
-                continue;
-            }
-            if self.is_closure(kind) || kind.contains("comment") {
-                continue;
-            }
-            preorder(n, |c, _| {
-                if way.skips.is_some() || self.is_closure(c.kind()) || self.is_choice(c) {
-                    return Visit::Skip;
-                }
-                let raised = matches!(
-                    c.kind(),
-                    "raise_statement" | "throw_statement" | "throw_expression"
-                ) && self.raises_skip(c);
-                if raised {
-                    way.skips = Some(c.start_position().row + 1);
-                    return Visit::Skip;
-                }
-                if let Some(call) = self.call(c) {
-                    if self.skips(&call, handles) {
-                        way.skips = Some(c.start_position().row + 1);
-                        return Visit::Skip;
-                    }
-                    if way.calls.len() < MAX_CALLS
-                        && let Some(of) = self.own_call(&call, handles, name)
-                        && !way.calls.contains(&of)
-                    {
-                        way.calls.push(of);
-                    }
-                }
-                Visit::Descend
-            });
-            if way.skips.is_some()
-                || self.may_leave(n)
-                || matches!(
-                    kind,
-                    "raise_statement" | "throw_statement" | "throw_expression"
-                )
-            {
-                break;
-            }
-        }
-        way
-    }
-
-    /// How a call is looked up, when it may be of the project's own code:
-    /// `needs_db`, `super setUp`, `Env.needsDb`.
-    fn own_call(&self, call: &Call<'_, '_>, handles: &[String], name: &str) -> Option<String> {
-        let c = call.callee;
-        let word = |w: &str| {
-            !w.is_empty()
-                && w.len() <= 100
-                && w.chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '?' | '!'))
-        };
-        if self.language == Language::Go {
-            // A helper that is given no handle skips nothing.
-            let passes = call
-                .args
-                .iter()
-                .any(|a| handles.iter().any(|h| h == self.text(*a)));
-            let own = c
-                .split_once('.')
-                .filter(|(r, _)| handles.iter().any(|h| h.strip_suffix(".T()") == Some(*r)));
-            return match own {
-                Some((_, m)) => word(m).then(|| m.to_string()),
-                None => (passes && word(c)).then(|| c.to_string()),
-            };
-        }
-        if c == "super" {
-            return Some(format!("{SUPER}{name}"));
-        }
-        let Some((on, m)) = c.rsplit_once('.') else {
-            return word(c).then(|| c.to_string());
-        };
-        if !word(m) {
-            return None;
-        }
-        match on {
-            "self" | "this" | "cls" => Some(m.to_string()),
-            "super()" | "super" | "base" => Some(format!("{SUPER}{m}")),
-            _ => (word(on) && on.starts_with(|c: char| c.is_uppercase()))
-                .then(|| format!("{on}.{m}")),
-        }
-    }
-}
-
-/// The names of a function's parameters.
-fn parameters(func: Node<'_>, source: &str) -> Vec<String> {
-    let Some(list) = func
-        .child_by_field_name("parameters")
-        .or_else(|| func.child_by_field_name("parameter"))
-    else {
-        return Vec::new();
-    };
-    if list.kind() == "identifier" {
-        return vec![node_text(list, source).trim().to_string()];
-    }
-    let mut w = list.walk();
-    list.named_children(&mut w)
-        .filter_map(|p| {
-            let p = p
-                .child_by_field_name("name")
-                .or_else(|| p.child_by_field_name("pattern"))
-                .or_else(|| {
-                    (p.kind() == "typed_parameter")
-                        .then(|| p.named_child(0))
-                        .flatten()
-                })
-                .unwrap_or(p);
-            (p.kind() == "identifier").then(|| node_text(p, source).trim().to_string())
-        })
-        .collect()
-}
-
-fn read_file(language: Language, root: Node<'_>, source: &str) -> Read {
-    let r = Reader {
-        language,
-        source,
-        imports_skip: language == Language::Python
-            && crate::dataflow::helpers::python_from_imports(source)
-                .iter()
-                .any(|(module, name, local)| {
-                    *module == "pytest" && *name == "skip" && *local == "skip"
-                }),
-    };
-    match language {
-        Language::Python => r.python(root),
-        Language::Ruby => r.ruby(root),
-        Language::Java | Language::Kotlin | Language::CSharp => r.classes(root),
-        Language::JavaScript | Language::TypeScript | Language::Tsx => r.javascript(root),
-        Language::Go => r.go(root),
-        Language::Rust => Read::default(),
-    }
-}
-
-/// The quoted words in `text`.
-fn quoted(text: &str) -> impl Iterator<Item = &str> {
-    text.split(['"', '\'']).skip(1).step_by(2)
-}
-
-impl Reader<'_> {
-    fn python(&self, root: Node<'_>) -> Read {
-        let mut out = Read::default();
-        // What a class or the module asks for every test of it.
-        let uses = |text: &str| -> Vec<String> {
-            text.split_once("usefixtures(")
-                .map(|(_, names)| {
-                    quoted(names.split(')').next().unwrap_or(""))
-                        .map(|n| format!("{FIXTURE}{n}"))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        preorder_with(
-            root,
-            (None::<usize>, None::<Node<'_>>),
-            |n, &(place, decorated)| {
-                match n.kind() {
-                    "decorated_definition" => return Some((place, Some(n))),
-                    "class_definition" => {
-                        let bases = n
-                            .child_by_field_name("superclasses")
-                            .map(|s| {
-                                let mut w = s.walk();
-                                s.named_children(&mut w)
-                                    .filter(|b| matches!(b.kind(), "identifier" | "attribute"))
-                                    .map(|b| self.last_name(b))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let mut class = Class {
-                            bases,
-                            methods: BTreeMap::new(),
-                        };
-                        let asked = decorated
-                            .map(|d| uses(self.decorators(d)))
-                            .unwrap_or_default();
-                        if !asked.is_empty() {
-                            class.methods.insert(
-                                "usefixtures#".to_string(),
-                                Way {
-                                    calls: asked,
-                                    hook: true,
-                                    ..Way::default()
-                                },
-                            );
-                        }
-                        out.places.push(self.place(n, None, class));
-                        return Some((Some(out.places.len() - 1), None));
-                    }
-                    "function_definition" => {
-                        let (Some(name), Some(body)) =
-                            (n.child_by_field_name("name"), n.child_by_field_name("body"))
-                        else {
-                            return None;
-                        };
-                        let name = self.text(name);
-                        let decorators = decorated.map(|d| self.decorators(d)).unwrap_or("");
-                        let mut way = self.way(body, &[], name);
-                        let fixture = ["@pytest.fixture", "@fixture", "@pytest_asyncio.fixture"]
-                            .iter()
-                            .any(|f| decorators.contains(f));
-                        let test = name.starts_with("test");
-                        if fixture || test {
-                            // A test or fixture has the fixtures it names.
-                            let asked = parameters(n, self.source)
-                                .into_iter()
-                                .filter(|p| !matches!(p.as_str(), "self" | "cls" | "request"))
-                                .map(|p| format!("{FIXTURE}{p}"));
-                            // They run before its own first line.
-                            let mut calls: Vec<String> = asked.collect();
-                            calls.extend(uses(decorators));
-                            calls.append(&mut way.calls);
-                            way.calls = calls;
-                        }
-                        if test {
-                            out.tests.entry(name.to_string()).or_default().push((
-                                n.start_position().row,
-                                place,
-                                way,
-                            ));
-                            return None;
-                        }
-                        if fixture {
-                            let compact: String =
-                                decorators.chars().filter(|c| !c.is_whitespace()).collect();
-                            let known_as = compact
-                                .split_once("name=")
-                                .and_then(|(_, n)| quoted(n).next().map(str::to_string))
-                                .unwrap_or_else(|| name.to_string());
-                            let key = format!("{FIXTURE}{known_as}");
-                            let always = compact.contains("autouse=True");
-                            match place {
-                                // One of a class is there for the class alone.
-                                Some(p) => {
-                                    way.hook = always;
-                                    out.places[p].class.methods.insert(key, way);
-                                }
-                                None => {
-                                    if always {
-                                        out.always.insert(key.clone());
-                                    }
-                                    way.hook = true;
-                                    out.functions.insert(key, way);
-                                }
-                            }
-                            return None;
-                        }
-                        match place {
-                            Some(p) => {
-                                let class = &mut out.places[p].class;
-                                way.hook = match name {
-                                    // Only of a `TestCase`, which has a base.
-                                    "setUp" | "asyncSetUp" | "setUpClass" => {
-                                        !class.bases.is_empty()
-                                    }
-                                    "setup_method" | "setup_class" => true,
-                                    _ => false,
-                                };
-                                class.methods.insert(name.to_string(), way);
-                            }
-                            None => {
-                                if matches!(
-                                    name,
-                                    "setUpModule" | "setup_module" | "pytest_runtest_setup"
-                                ) {
-                                    way.hook = true;
-                                    out.always.insert(name.to_string());
-                                }
-                                out.functions.insert(name.to_string(), way);
-                            }
-                        }
-                        return None;
-                    }
-                    // `pytestmark = pytest.mark.usefixtures("db")`.
-                    "assignment" if place.is_none() => {
-                        let marks = n
-                            .child_by_field_name("left")
-                            .is_some_and(|l| self.text(l) == "pytestmark");
-                        if marks && let Some(right) = n.child_by_field_name("right") {
-                            let calls = uses(self.text(right));
-                            if !calls.is_empty() {
-                                out.always.insert("pytestmark".to_string());
-                                out.functions.insert(
-                                    "pytestmark".to_string(),
-                                    Way {
-                                        calls,
-                                        hook: true,
-                                        ..Way::default()
-                                    },
-                                );
-                            }
-                        }
-                        return None;
-                    }
-                    "lambda" => return None,
-                    _ => {}
-                }
-                Some((place, None))
-            },
-        );
-        out
-    }
-
-    /// The text of the decorators of a definition.
-    fn decorators(&self, decorated: Node<'_>) -> &str {
-        let end = decorated
-            .child_by_field_name("definition")
-            .map_or(decorated.end_byte(), |d| d.start_byte());
-        self.source
-            .get(decorated.start_byte()..end)
-            .unwrap_or_default()
-    }
-
-    /// `Base` of `pkg.Base<T>`.
-    fn last_name(&self, n: Node<'_>) -> String {
-        let text = self.text(n);
-        let text = text.split(['<', '(', ' ', '\n']).next().unwrap_or(text);
-        text.rsplit(['.', ':']).next().unwrap_or(text).to_string()
-    }
-
-    fn place(&self, n: Node<'_>, outer: Option<usize>, class: Class) -> Place {
-        Place {
-            name: n
-                .child_by_field_name("name")
-                .map(|name| self.last_name(name))
-                .unwrap_or_default(),
-            rows: (n.start_position().row, n.end_position().row),
-            outer,
-            class,
-        }
-    }
-
-    /// Java, Kotlin and C#: hooks are known by their annotations.
-    fn classes(&self, root: Node<'_>) -> Read {
-        const JVM: &[&str] = &[
-            "BeforeEach",
-            "BeforeAll",
-            "Before",
-            "BeforeClass",
-            "BeforeMethod",
-            "BeforeTest",
-            "BeforeSuite",
-        ];
-        const NET: &[&str] = &["SetUp", "OneTimeSetUp", "TestInitialize", "ClassInitialize"];
-        let hooks = match self.language {
-            Language::CSharp => NET,
-            _ => JVM,
-        };
-        let mut out = Read::default();
-        preorder_with(root, None::<usize>, |n, &place| {
-            let kind = n.kind();
-            match kind {
-                "class_declaration" | "record_declaration" | "object_declaration" => {
-                    let head = self.head(n, &["class_body", "declaration_list", "enum_class_body"]);
-                    let nested = self.annotated(head, &["Nested"]);
-                    let mut bases = Vec::new();
-                    let mut w = n.walk();
-                    for c in n.named_children(&mut w) {
-                        let list = match c.kind() {
-                            "superclass" | "base_list" | "delegation_specifiers" => c,
-                            _ => continue,
-                        };
-                        let mut w = list.walk();
-                        bases.extend(
-                            list.named_children(&mut w)
-                                .filter(|b| b.kind() != "argument_list")
-                                .map(|b| self.last_name(b)),
-                        );
-                    }
-                    let class = Class {
-                        bases,
-                        methods: BTreeMap::new(),
-                    };
-                    let place = self.place(n, place.filter(|_| nested), class);
-                    out.places.push(place);
-                    return Some(Some(out.places.len() - 1));
-                }
-                "method_declaration"
-                | "function_declaration"
-                | "constructor_declaration"
-                | "anonymous_initializer" => {
-                    let body = n.child_by_field_name("body").or_else(|| {
-                        let mut w = n.walk();
-                        n.named_children(&mut w)
-                            .find(|c| matches!(c.kind(), "function_body" | "block"))
-                    })?;
-                    let name = n
-                        .child_by_field_name("name")
-                        .map(|name| self.text(name).trim_matches('`').to_string());
-                    let Some(name) = name
-                        .filter(|_| matches!(kind, "method_declaration" | "function_declaration"))
-                    else {
-                        // The runner makes an object for each test. A base's
-                        // constructor runs whatever its heirs declare.
-                        if let Some(p) = place {
-                            let mut way = self.way(body, &[], "");
-                            way.hook = true;
-                            let row = n.start_position().row;
-                            let class = &mut out.places[p];
-                            let key = format!("constructor#{}{row}", class.name);
-                            class.class.methods.insert(key, way);
-                        }
-                        return None;
-                    };
-                    let head = self.source.get(n.start_byte()..body.start_byte())?;
-                    let mut way = self.way(body, &[], &name);
-                    way.hook = self.annotated(head, hooks);
-                    match place {
-                        Some(p) => {
-                            let test = (n.start_position().row, place, way.clone());
-                            out.tests.entry(name.clone()).or_default().push(test);
-                            // Overloads: which one is called is not known.
-                            out.places[p]
-                                .class
-                                .methods
-                                .entry(name)
-                                .and_modify(|w| {
-                                    if !w.hook {
-                                        *w = Way {
-                                            hook: way.hook,
-                                            ..way.clone()
-                                        };
-                                    }
-                                })
-                                .or_insert(way);
-                        }
-                        None => {
-                            out.functions.insert(name, way);
-                        }
-                    }
-                    return None;
-                }
-                "lambda_literal" | "lambda_expression" | "object_creation_expression" => {
-                    return None;
-                }
-                _ => {}
-            }
-            Some(place)
-        });
-        out
-    }
-
-    /// The text of `n` before the body among its children.
-    fn head(&self, n: Node<'_>, bodies: &[&str]) -> &str {
-        let mut w = n.walk();
-        let end = n
-            .named_children(&mut w)
-            .find(|c| bodies.contains(&c.kind()))
-            .map_or(n.end_byte(), |b| b.start_byte());
-        self.source.get(n.start_byte()..end).unwrap_or_default()
-    }
-
-    /// Whether one of these annotations is in the head of a declaration.
-    fn annotated(&self, head: &str, names: &[&str]) -> bool {
-        let sign = match self.language {
-            Language::CSharp => &['[', ','][..],
-            _ => &['@'][..],
-        };
-        head.split(sign).skip(1).any(|a| {
-            let name = a
-                .trim_start()
-                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.')))
-                .next()
-                .unwrap_or("");
-            let name = name.rsplit('.').next().unwrap_or(name);
-            names.contains(&name.strip_suffix("Attribute").unwrap_or(name))
-        })
-    }
-
-    fn ruby(&self, root: Node<'_>) -> Read {
-        const TEST: &[&str] = &["it", "specify", "example", "scenario", "test", "should"];
-        let mut out = Read::default();
-        out.groups.push(Group {
-            rows: (0, usize::MAX),
-            outer: None,
-            hooks: Vec::new(),
-            shared: None,
-            includes: Vec::new(),
-        });
-        // The class, the group, and whether what stands here runs when it is
-        // read: not under a condition, nor in some other block.
-        preorder_with(
-            root,
-            (None::<usize>, 0usize, true),
-            |n, &(place, group, direct)| {
-                match n.kind() {
-                    "class" | "module" => {
-                        let bases = n
-                            .child_by_field_name("superclass")
-                            .and_then(|s| s.named_child(0))
-                            .map(|b| vec![self.last_name(b)])
-                            .unwrap_or_default();
-                        let class = Class {
-                            bases,
-                            methods: BTreeMap::new(),
-                        };
-                        out.places.push(self.place(n, None, class));
-                        return Some((Some(out.places.len() - 1), group, true));
-                    }
-                    "method" => {
-                        let name = n.child_by_field_name("name")?;
-                        let name = self.text(name).to_string();
-                        let mut way = n
-                            .child_by_field_name("body")
-                            .map(|b| self.way(b, &[], &name))
-                            .unwrap_or_default();
-                        match place {
-                            Some(p) => {
-                                way.hook = matches!(name.as_str(), "setup" | "before_setup");
-                                if name.starts_with("test") {
-                                    out.tests.entry(name.clone()).or_default().push((
-                                        n.start_position().row,
-                                        place,
-                                        way.clone(),
-                                    ));
-                                }
-                                out.places[p].class.methods.insert(name, way);
-                            }
-                            None => {
-                                out.functions.insert(name, way);
-                            }
-                        }
-                        return None;
-                    }
-                    "singleton_method" => return None,
-                    "call" => {
-                        let (m, on) = super::ruby::call_parts(n, self.source)?;
-                        let on = on.map(|r| self.text(r));
-                        let block = n.child_by_field_name("block");
-                        let args = self.call(n).map(|c| c.args).unwrap_or_default();
-                        if !matches!(on, None | Some("RSpec" | "self")) {
-                            return Some((place, group, false));
-                        }
-                        let shares = matches!(
-                            m,
-                            "shared_context" | "shared_examples" | "shared_examples_for"
-                        );
-                        if shares
-                            || (block.is_some()
-                                && super::ruby::group_description(n, self.source).is_some())
-                        {
-                            let named = |a: &Node<'_>| {
-                                self.text(*a).trim_matches(['"', '\'', ':']).to_string()
-                            };
-                            out.groups.push(Group {
-                                rows: (n.start_position().row, n.end_position().row),
-                                outer: Some(group),
-                                hooks: Vec::new(),
-                                shared: shares.then(|| args.first().map(named)).flatten(),
-                                includes: Vec::new(),
-                            });
-                            return Some((place, out.groups.len() - 1, true));
-                        }
-                        let mut hook = None;
-                        match m {
-                            "before" | "setup" | "prepend_before" | "append_before" | "let!"
-                            | "around"
-                                if direct =>
-                            {
-                                // `before(:each, :db)` is for tests so marked.
-                                let all = m == "let!"
-                                    || args.iter().all(|a| {
-                                        matches!(
-                                            self.text(*a),
-                                            ":each" | ":all" | ":example" | ":context"
-                                        )
-                                    });
-                                if let Some(b) = block.filter(|_| all) {
-                                    let body = b.child_by_field_name("body");
-                                    let mut way =
-                                        body.map(|b| self.way(b, &[], m)).unwrap_or_default();
-                                    // RSpec leaves an example that its hook
-                                    // never runs pending.
-                                    if m == "around" {
-                                        let example = parameters(b, self.source);
-                                        let ran = self.names(b, &example);
-                                        way = Way {
-                                            skips: (!ran).then(|| n.start_position().row + 1),
-                                            ..Way::default()
-                                        };
-                                    }
-                                    hook = Some(way);
-                                } else if m == "setup" && block.is_none() {
-                                    // `setup :needs_db`.
-                                    let calls = args
-                                        .iter()
-                                        .filter_map(|a| self.text(*a).strip_prefix(':'))
-                                        .map(str::to_string)
-                                        .collect();
-                                    hook = Some(Way {
-                                        calls,
-                                        ..Way::default()
-                                    });
-                                }
-                            }
-                            "include" | "prepend" if direct && place.is_some() => {
-                                if let Some(p) = place {
-                                    let class = &mut out.places[p].class;
-                                    // Nearer than the class it extends.
-                                    for a in &args {
-                                        class.bases.insert(0, self.last_name(*a));
-                                    }
-                                }
-                            }
-                            "include_context" | "include_examples" if direct => {
-                                out.groups[group].includes.extend(args.first().map(|a| {
-                                    self.text(*a).trim_matches(['"', '\'', ':']).to_string()
-                                }));
-                            }
-                            m if TEST.contains(&m) => {
-                                if let (Some(b), Some(title)) = (
-                                    block.and_then(|b| b.child_by_field_name("body")),
-                                    args.first(),
-                                ) {
-                                    let title = self.text(*title).trim_matches(['"', '\'']);
-                                    let way = self.way(b, &[], "");
-                                    out.tests.entry(title.to_string()).or_default().push((
-                                        n.start_position().row,
-                                        place,
-                                        way,
-                                    ));
-                                }
-                                return None;
-                            }
-                            _ => {}
-                        }
-                        if let Some(way) = hook {
-                            let line = n.start_position().row + 1;
-                            match place {
-                                // In a class it is inherited as a method is.
-                                Some(p) if group == 0 => {
-                                    let key = format!("{m}#{}{line}", out.places[p].name);
-                                    out.places[p]
-                                        .class
-                                        .methods
-                                        .insert(key, Way { hook: true, ..way });
-                                }
-                                _ => out.groups[group].hooks.push((m.to_string(), line, way)),
-                            }
-                            return None;
-                        }
-                        return Some((place, group, false));
-                    }
-                    kind if self.is_compound(kind) => return Some((place, group, false)),
-                    _ => {}
-                }
-                Some((place, group, direct))
-            },
-        );
-        out
-    }
-
-    /// Whether one of `names` is written in the body of `block`.
-    fn names(&self, block: Node<'_>, names: &[String]) -> bool {
-        let Some(body) = block.child_by_field_name("body") else {
-            return false;
-        };
-        let mut found = false;
-        preorder(body, |n, _| {
-            // `yield`, `binding`, `instance_exec(&ex)`: any may run it.
-            found |= matches!(n.kind(), "yield" | "block_argument")
-                || (n.kind() == "identifier" && names.iter().any(|x| x == self.text(n)));
-            if found { Visit::Stop } else { Visit::Descend }
-        });
-        found
-    }
-
-    fn javascript(&self, root: Node<'_>) -> Read {
-        const HOOKS: &[&str] = &[
-            "before",
-            "beforeEach",
-            "beforeAll",
-            "setup",
-            "suiteSetup",
-            "test.beforeEach",
-            "test.beforeAll",
-        ];
-        let mut out = Read::default();
-        out.groups.push(Group {
-            rows: (0, usize::MAX),
-            outer: None,
-            hooks: Vec::new(),
-            shared: None,
-            includes: Vec::new(),
-        });
-        // The group, and whether what stands here is a statement of its own.
-        preorder_with(root, (0usize, true), |n, &(group, direct)| {
-            match n.kind() {
-                "function_declaration" => {
-                    // `this` is the caller's only when it is passed on, so
-                    // what a helper skips by itself is `pending()`.
-                    if let (Some(name), Some(body)) =
-                        (n.child_by_field_name("name"), n.child_by_field_name("body"))
-                    {
-                        let name = self.text(name).to_string();
-                        let way = self.way(body, &[], &name);
-                        out.functions.insert(name, way);
-                    }
-                    return None;
-                }
-                "call_expression" => {
-                    let call = self.call(n)?;
-                    let func = |a: &&Node<'_>| {
-                        matches!(a.kind(), "arrow_function" | "function_expression")
-                    };
-                    let given = call.args.iter().find(func).copied();
-                    let line = n.start_position().row + 1;
-                    if HOOKS.contains(&call.callee) {
-                        if let Some(f) = given.filter(|_| direct)
-                            && let Some(body) = f.child_by_field_name("body")
-                        {
-                            let mut handles = parameters(f, self.source);
-                            // An arrow function has no `this` of its own.
-                            if f.kind() == "function_expression" {
-                                handles.push("this".to_string());
-                            }
-                            let way = self.way(body, &handles, "");
-                            out.groups[group]
-                                .hooks
-                                .push((call.callee.to_string(), line, way));
-                        }
-                        return None;
-                    }
-                    // Playwright: at the head of a group it skips the group.
-                    if direct
-                        && matches!(call.callee, "test.skip" | "test.fixme")
-                        && self.skips(&call, &[])
-                    {
-                        let way = Way {
-                            skips: Some(line),
-                            ..Way::default()
-                        };
-                        out.groups[group]
-                            .hooks
-                            .push((call.callee.to_string(), line, way));
-                        return None;
-                    }
-                    let first = call.callee.split('.').next().unwrap_or("");
-                    let suite = matches!(first, "describe" | "context" | "suite")
-                        || call.callee.starts_with("test.describe");
-                    if suite && given.is_some() {
-                        out.groups.push(Group {
-                            rows: (n.start_position().row, n.end_position().row),
-                            outer: Some(group),
-                            hooks: Vec::new(),
-                            shared: None,
-                            includes: Vec::new(),
-                        });
-                        return Some((out.groups.len() - 1, true));
-                    }
-                    return Some((group, false));
-                }
-                // The function a group is given is where its hooks stand.
-                "arrow_function" | "function_expression" | "arguments" => {}
-                kind if self.is_compound(kind) => return Some((group, false)),
-                "class_declaration" | "method_definition" => return None,
-                _ => {}
-            }
-            Some((group, direct))
-        });
-        out
-    }
-
-    /// Go: the helpers that are given a test, and the methods of types,
-    /// which may be suites.
-    fn go(&self, root: Node<'_>) -> Read {
-        let mut out = Read::default();
-        let mut at: BTreeMap<String, usize> = BTreeMap::new();
-        let mut class = |out: &mut Read, name: String| -> usize {
-            *at.entry(name.clone()).or_insert_with(|| {
-                out.places.push(Place {
-                    name,
-                    rows: (0, 0),
-                    outer: None,
-                    class: Class::default(),
-                });
-                out.places.len() - 1
-            })
-        };
-        let mut w = root.walk();
-        for n in root.named_children(&mut w) {
-            match n.kind() {
-                "type_declaration" => {
-                    let mut w = n.walk();
-                    for spec in n.named_children(&mut w) {
-                        let (Some(name), Some(ty)) = (
-                            spec.child_by_field_name("name"),
-                            spec.child_by_field_name("type"),
-                        ) else {
-                            continue;
-                        };
-                        let mut w = ty.walk();
-                        let fields = ty
-                            .named_children(&mut w)
-                            .find(|f| f.kind() == "field_declaration_list");
-                        let Some(fields) = fields else { continue };
-                        let mut w = fields.walk();
-                        let bases: Vec<String> = fields
-                            .named_children(&mut w)
-                            .filter(|f| f.child_by_field_name("name").is_none())
-                            .filter_map(|f| f.child_by_field_name("type"))
-                            .map(|t| self.last_name(t).trim_start_matches('*').to_string())
-                            .collect();
-                        let p = class(&mut out, self.text(name).to_string());
-                        out.places[p].class.bases = bases;
-                    }
-                }
-                "function_declaration" | "method_declaration" => {
-                    let (Some(name), Some(body)) =
-                        (n.child_by_field_name("name"), n.child_by_field_name("body"))
-                    else {
-                        continue;
-                    };
-                    let name = self.text(name).to_string();
-                    let mut handles = super::decl::go_testing_names(n, self.source);
-                    let receiver = n
-                        .child_by_field_name("receiver")
-                        .and_then(|r| r.named_child(0));
-                    let Some(receiver) = receiver else {
-                        if !handles.is_empty() && !name.starts_with("Test") {
-                            let way = self.way(body, &handles, &name);
-                            out.functions.insert(name, way);
-                        }
-                        continue;
-                    };
-                    let Some(ty) = receiver.child_by_field_name("type") else {
-                        continue;
-                    };
-                    if let Some(r) = receiver.child_by_field_name("name") {
-                        handles.push(format!("{}.T()", self.text(r)));
-                    }
-                    let mut way = self.way(body, &handles, &name);
-                    way.hook = matches!(name.as_str(), "SetupSuite" | "SetupTest" | "BeforeTest");
-                    let ty = self.last_name(ty).trim_start_matches('*').to_string();
-                    let p = class(&mut out, ty);
-                    out.places[p].class.methods.insert(name, way);
-                }
-                _ => {}
-            }
-        }
-        out
-    }
 }

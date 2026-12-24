@@ -274,7 +274,9 @@ impl<'t> Idle<'t> {
             self.fluent.push(span(n));
         } else if n.kind() == "local_declaration_statement" {
             let text = short(n, source);
-            if text.contains("new AssertionScope(") && !text.starts_with("using") {
+            if text.contains("new AssertionScope(")
+                && !text.trim_start_matches("await ").starts_with("using")
+            {
                 let made = named(n)
                     .into_iter()
                     .flat_map(named)

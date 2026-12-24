@@ -493,21 +493,21 @@ fn is_go_branch(node: Node<'_>) -> bool {
 }
 
 /// How a Go test skips: by itself, or through a helper it hands its `t`.
-enum Skip<'s> {
+enum Skip {
     Itself,
-    Helper(&'s str),
+    Helper(String),
 }
 
 /// How the test body always skips, if it does, a subtest's own skip aside. A
 /// skip inside an `if`, `switch` or `select` (`if runtime.GOOS == "windows" {
 /// t.Skip(...) }`) guards an environment; the test runs everywhere else.
 /// `parking` are the helpers that skip whatever they are given.
-fn has_go_skip_call<'s>(
+fn has_go_skip_call(
     body: Node<'_>,
-    source: &'s str,
+    source: &str,
     receivers: &[String],
     parking: &std::collections::BTreeSet<String>,
-) -> Option<Skip<'s>> {
+) -> Option<Skip> {
     let mut found = None;
     preorder(body, |node, _| {
         if is_go_branch(node) || subtest_body(node, source).is_some() {
@@ -524,35 +524,16 @@ fn has_go_skip_call<'s>(
                 found = Some(Skip::Itself);
                 return Visit::Stop;
             }
-            // Not in a closure, which may never be called.
-            if parking.contains(fn_txt) && !in_closure(node, body) {
-                let given = node.child_by_field_name("arguments").is_some_and(|a| {
-                    let mut w = a.walk();
-                    a.named_children(&mut w)
-                        .any(|a| is_go_test_handle(node_text(a, source).trim(), receivers))
-                });
-                if given {
-                    found = Some(Skip::Helper(fn_txt));
-                    return Visit::Stop;
-                }
-            }
         }
         Visit::Descend
     });
-    found
-}
-
-/// Whether `node` stands in a function literal of `body`. Asked of the few
-/// calls that skip.
-fn in_closure(node: Node<'_>, body: Node<'_>) -> bool {
-    let mut cur = node.parent();
-    while let Some(n) = cur.filter(|n| n.id() != body.id()) {
-        if n.kind() == "func_literal" {
-            return true;
-        }
-        cur = n.parent();
+    if found.is_none() && !parking.is_empty() {
+        found = super::parked::go_way(body, source, receivers)
+            .into_iter()
+            .find(|name| parking.contains(name))
+            .map(Skip::Helper);
     }
-    false
+    found
 }
 
 /// The assertions of a test body, those of the `skipped` subtests aside.
@@ -630,7 +611,7 @@ fn own_names<'s>(body: Node<'_>, source: &'s str) -> std::collections::BTreeSet<
 }
 
 /// Whether `.AnyTimes()`, `.Maybe()` or `.MinTimes(0)` is chained on `expectation`.
-fn allows_no_call(expectation: Node<'_>, source: &str) -> bool {
+pub(super) fn allows_no_call(expectation: Node<'_>, source: &str) -> bool {
     let called = |call: Node<'_>| {
         call.child_by_field_name("function")
             .and_then(|f| f.child_by_field_name("field"))

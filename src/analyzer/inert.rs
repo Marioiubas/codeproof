@@ -190,29 +190,94 @@ fn literal_condition(
     }
     let text = if said.is_empty() { text } else { &said };
     let holds = crate::dataflow::assertion::truth(family, text)?;
-    // `if got != got { t.Fatal("NaN") }`: of a float it can be true.
-    let mut end = (n.end_byte() + 200).min(source.len());
-    while !source.is_char_boundary(end) {
-        end -= 1;
+    match compared_with_itself(text) {
+        Some(name) if !is_no_float(name, n, source) => None,
+        _ => Some(holds),
     }
-    let about_nan = text.contains("!=")
-        && source.get(n.start_byte()..end).is_some_and(|t| {
-            words(t)
-                .any(|w| w.contains("NaN") || w.eq_ignore_ascii_case("nan") || w.ends_with("_nan"))
-        });
-    (!about_nan).then_some(holds)
+}
+
+/// What `text` compares with itself. `if got != got { t.Fatal("NaN") }`: of a
+/// float it can be true, and what `<-c != <-c` reads need not be the same
+/// twice. What a literal is, is known.
+fn compared_with_itself(text: &str) -> Option<&str> {
+    text.match_indices("!=").find_map(|(at, op)| {
+        let ends = |c: char| matches!(c, '&' | '|' | ';' | '{' | '}');
+        let trim = |t: &'_ str| -> usize { t.len() - t.trim_start_matches(['(', ' ', '!']).len() };
+        let left = text[..at].rsplit(ends).next().unwrap_or("");
+        let left = left[trim(left)..].trim_end();
+        let right = text[at + op.len()..].trim_start_matches('=').trim_start();
+        let right = right.split(ends).next().unwrap_or("");
+        let right = right.trim_end_matches([')', ' ']);
+        let same = left == right || left.trim_end_matches(')') == right;
+        let first = right.chars().next()?;
+        let literal = first.is_ascii_digit()
+            || matches!(first, '"' | '\'' | '`' | '-')
+            || matches!(right, "true" | "false" | "nil" | "null" | "undefined");
+        (same && !literal).then_some(right)
+    })
+}
+
+/// Whether the variable `name` is shown to hold something other than a
+/// float, by its declaration in the function around `n`. Asked of the few
+/// conditions that compare one with itself.
+fn is_no_float(name: &str, n: Node<'_>, source: &str) -> bool {
+    const LONGEST: usize = 20_000;
+    const OTHERS: &[&str] = &[
+        "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+        "byte", "rune", "string", "bool", "error", "long", "short", "char", "boolean", "String",
+        "Int", "Long", "Boolean", "Short", "Byte", "Char", "i8", "i16", "i32", "i64", "i128",
+        "isize", "u8", "u16", "u32", "u64", "u128", "usize", "str",
+    ];
+    if matches!(name, "err" | "error") {
+        return true;
+    }
+    let mut func = n;
+    while !is_function(func.kind()) {
+        match func.parent() {
+            Some(p) => func = p,
+            None => return false,
+        }
+    }
+    if func.end_byte() - func.start_byte() > LONGEST {
+        return false;
+    }
+    let (mut others, mut all) = (0, 0);
+    preorder(func, |d, _| {
+        let is_it = |d: Node<'_>| node_text(d, source).trim() == name;
+        let binds = ["name", "left", "pattern"]
+            .iter()
+            .filter_map(|f| d.child_by_field_name(f))
+            .any(is_it);
+        let other = d.kind().starts_with("binary")
+            || d.kind().starts_with("comparison")
+            || is_function(d.kind());
+        if binds && !other {
+            all += 1;
+            // Java and C# have the type on the declaration around it.
+            let of = d
+                .child_by_field_name("type")
+                .or_else(|| d.parent().and_then(|p| p.child_by_field_name("type")))
+                .map(|t| short(t, source).trim_start_matches([':', ' ']));
+            others += usize::from(of.is_some_and(|t| OTHERS.contains(&t)));
+        }
+        Visit::Descend
+    });
+    all > 0 && all == others
 }
 
 /// The file's constants that hold `true` or `false`, by name: those whose
-/// name nothing else in the file is given.
+/// name nothing else in the file is given, or written where another is meant.
 pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
     // Most files have none.
     if !["const", "final"].iter().any(|w| source.contains(w)) {
         return BTreeMap::new();
     }
     let mut found: BTreeMap<&str, Option<bool>> = BTreeMap::new();
-    preorder(root, |n, _| {
+    // The block each is declared in: outside it the name is another's.
+    let mut scopes: BTreeMap<&str, Span> = BTreeMap::new();
+    crate::walk::preorder_with(root, span(root), |n, &block| {
         if let Some((name, value)) = super::idle::binding(n, source) {
+            scopes.insert(name, block);
             let holds = match short(value, source) {
                 "true" => Some(true),
                 "false" => Some(false),
@@ -235,7 +300,8 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
             let holds = holds.filter(|_| constant || declared());
             found.entry(name).and_modify(|h| *h = None).or_insert(holds);
         }
-        Visit::Descend
+        let opens = is_block(n.kind()) || n.kind().ends_with("_body");
+        Some(if opens { span(n) } else { block })
     });
     found.retain(|_, holds| holds.is_some());
     if found.is_empty() {
@@ -245,13 +311,29 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
     let mut binds = (0, 0);
     preorder(root, |n, _| {
         let kind = n.kind();
+        let part = |of: &str| n.child_by_field_name(of);
         if n.child_count() == 0 {
-            if n.start_byte() >= binds.0
-                && n.start_byte() < binds.1
-                && let Some(h) = found.get_mut(node_text(n, source))
+            let at = n.start_byte();
+            let text = node_text(n, source);
+            if let Some(h) = found.get_mut(text)
+                && ((at >= binds.0 && at < binds.1)
+                    || scopes.get(text).is_some_and(|s| at < s.0 || at >= s.1))
             {
                 *h = None;
             }
+        } else if let Some(l) = match kind {
+            // `for (const strict of [true, false])`, `strict => …`.
+            "for_in_statement" | "foreach_statement" => part("left"),
+            "enhanced_for_statement" => part("name"),
+            "arrow_function" | "catch_clause" => part("parameter"),
+            "lambda_expression" => part("parameters"),
+            "for_statement" => n
+                .named_child(0)
+                .filter(|c| c.kind() == "variable_declaration"),
+            _ if kind.starts_with("import") => Some(n),
+            _ => None,
+        } {
+            binds = (l.start_byte(), l.end_byte().max(binds.1));
         } else if kind.contains("parameter") || kind.contains("pattern") {
             binds = (n.start_byte(), n.end_byte().max(binds.1));
         } else if (kind.starts_with("assignment")

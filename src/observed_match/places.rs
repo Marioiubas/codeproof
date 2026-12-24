@@ -340,6 +340,16 @@ const MACHINES: &[&str] = &[
     "ppc64le", "riscv64", "s390x", "wasm",
 ];
 
+/// Whether a Go file is built for one system or machine alone, by its name:
+/// `x_windows_test.go`, `x_linux_arm64.go`.
+pub fn is_for_one_platform(file: &str) -> bool {
+    let name = parts(file).pop().unwrap_or_default();
+    let stem = name.strip_suffix(".go").unwrap_or(name);
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    let last = stem.split('_').skip(1).last();
+    last.is_some_and(|w| SYSTEMS.contains(&w) || MACHINES.contains(&w))
+}
+
 /// How `go test` was called, as far as the command says.
 #[derive(Default)]
 pub(super) struct GoRun {
