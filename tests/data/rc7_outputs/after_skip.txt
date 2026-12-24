@@ -694,6 +694,7 @@ no @N-1
 def pay(n):
     return n * 2
 @@@ file test_a.py
+import os
 import unittest
 
 from pay import pay
@@ -722,11 +723,11 @@ class TestPay(unittest.TestCase):
             self.skipTest("not yet")
 
     # @req(N-1)
-    @unittest.skip("later")
+    @unittest.skipUnless(os.environ.get("DB"), "no db")
     def test_all(self):
         self.assertEqual(pay(5), 10)
 @@@ console
-test_all (test_a.TestPay.test_all) ... skipped 'later'
+test_all (test_a.TestPay.test_all) ... skipped 'no db'
 test_before (test_a.TestPay.test_before) ... 
   test_before (test_a.TestPay.test_before) [a] ... skipped 'rest later'
 test_header (test_a.TestPay.test_header) ... 
