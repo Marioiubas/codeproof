@@ -586,6 +586,10 @@ mod unix {
     fn an_entry_that_is_written_in_part_is_taken_back() {
         let log = Log::new(2);
         let before = log.bytes();
+        // The entry alone is larger than the limit: macOS may measure an
+        // append from the start of the opened file.
+        let large = format!("{{\"n\":\"{}\"}}", "9".repeat(8192));
+        std::fs::write(log.dir.path().join("r.json"), large).unwrap();
         let limit = before.len() as u64 + 100;
         let mut c = log.audit(1);
         // SAFETY: both calls are async-signal-safe and touch nothing shared.
@@ -603,8 +607,10 @@ mod unix {
             });
         }
         let o = c.output().unwrap();
-        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-        assert!(stderr(&o).contains("was not logged"), "{}", stderr(&o));
+        let now = log.bytes().len();
+        let e = format!("limit {limit}, log {now}: {}", stderr(&o));
+        assert_eq!(o.status.code(), Some(2), "{e}");
+        assert!(e.contains("was not logged"), "{e}");
         assert_eq!(log.bytes(), before);
         assert_eq!(log.audit(1).status().unwrap().code(), Some(0));
         assert_eq!(log.valid(), 3);
