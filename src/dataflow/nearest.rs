@@ -16,7 +16,8 @@
 
 use super::assertion::Family;
 use super::defs::{
-    ANY, Call, DEEPEST, Def, Defs, Kind, LAMBDA, OBJECT, PARAM, Scope, Verdict, go_on_some,
+    ANY, ASSERTER, Call, DEEPEST, Def, Defs, Given, Kind, LAMBDA, OBJECT, PARAM, Scope, Verdict,
+    go_on_some,
 };
 use super::helpers::{BY_ITSELF, way_to_fail};
 use super::owners::{LONGEST, links};
@@ -64,6 +65,8 @@ type Members<'a> = Rc<ByName<'a>>;
 type ByName<'a> = HashMap<&'a str, Vec<(usize, Place, &'a [u32])>>;
 /// What was worked out before.
 type Known<K, V> = RefCell<HashMap<K, V>>;
+/// Which of the functions of a name is meant, and whether another may be.
+type Pick = Option<(usize, bool)>;
 
 struct Engine<'a> {
     files: &'a [File<'a>],
@@ -86,13 +89,18 @@ struct Engine<'a> {
     /// number would double with each level.
     typed: Known<(From, &'a str, usize), Option<Typed>>,
     receivers: Known<(Place, Option<Place>, usize), Receiver>,
-    lines: Known<(Place, Option<Place>), bool>,
-    /// For a type of which each base was found: whether all are sure to be
-    /// the ones meant.
-    bases: Known<Place, Option<bool>>,
-    /// Types that another of the project extends, and what those define again.
-    extended: HashSet<Place>,
-    overridden: HashSet<(Place, &'a str)>,
+    lines: Known<Place, Rc<Line<'a>>>,
+    /// What each type in a line says of it: see [`Engine::clear`].
+    clears: Known<Place, Rc<Clear>>,
+    links: Known<Place, Rc<Link>>,
+    /// Where the function that a call on a type names is among those of its
+    /// name, and whether another part of that type has one as well.
+    picks: Known<(Place, &'a str, u8, usize), Pick>,
+    /// What extends each type of the project, and which types that extend
+    /// another define a name.
+    below: HashMap<Place, HashSet<Place>>,
+    definers: HashMap<&'a str, Vec<Place>>,
+    overridden: Known<(Place, &'a str), bool>,
     /// Names that some file puts something else in the place of.
     patched: HashSet<&'a str>,
     /// See [`Defs::remade`], [`Defs::fed`] and [`Defs::unread`].
@@ -105,7 +113,6 @@ struct Engine<'a> {
     /// functions that types have, in the languages with extensions.
     extensions: HashMap<&'a str, usize>,
     methods: HashSet<&'a str>,
-    hooks: Known<Place, bool>,
     /// The project has files of another language that can extend the types
     /// of Java and Kotlin: see [`verdicts`].
     mixed: bool,
@@ -117,6 +124,49 @@ struct Engine<'a> {
     wholes: Vec<Vec<u32>>,
     /// The types of each group by that number: the parts of one type.
     parts: HashMap<(&'a str, u32), Vec<Place>>,
+}
+
+/// A type and all it extends, asked about by the names in it. A class may have
+/// thousands of bases and call a method of each, so nothing walks the line for
+/// one call.
+struct Line<'a> {
+    all: Rc<Vec<Place>>,
+    at: HashMap<Place, usize>,
+    /// The places in the line of what has a variable of a name.
+    vars: HashMap<&'a str, Vec<usize>>,
+    /// The first in it that gives a name something else ([`Scope::rebound`]).
+    rebound: HashMap<&'a str, usize>,
+    /// How many names of functions come before each place.
+    names: Vec<usize>,
+}
+
+/// Up to where the line of a type is clear: see [`Engine::clear`].
+#[derive(Default)]
+struct Clear {
+    /// Something in it has a say in all of it: see [`Scope::hooked`].
+    hooked: bool,
+    /// The first that is unclear itself, and the first whose bases are.
+    itself: Option<usize>,
+    bases: Option<usize>,
+    /// Those where it depends on what is asked for.
+    depends: Vec<(usize, Rc<Link>)>,
+}
+
+/// What the bases of one type leave open.
+enum Link {
+    Sure,
+    Open,
+    /// Some were not found. Before the base through which the owner is
+    /// reached each has to be a plain one, after it one that no type of the
+    /// project has the name of.
+    Partly {
+        /// The first base that has each type in its line.
+        through: HashMap<Place, usize>,
+        /// The first that is not plain.
+        strange: usize,
+        /// The last that has the name of a type of the project.
+        known: Option<usize>,
+    },
 }
 
 /// How a value is known to be of a type.
@@ -209,6 +259,24 @@ fn segments(path: &str) -> impl Iterator<Item = &str> {
     whole.rsplit('/')
 }
 
+impl Link {
+    fn clear(&self, owner: Option<Place>) -> bool {
+        match self {
+            Link::Sure => true,
+            Link::Open => false,
+            Link::Partly {
+                through,
+                strange,
+                known,
+            } => {
+                let by = owner.and_then(|o| through.get(&o).copied());
+                let by = by.unwrap_or(usize::MAX);
+                *strange >= by && known.is_none_or(|k| k < by)
+            }
+        }
+    }
+}
+
 impl<'a> Engine<'a> {
     fn new(files: &'a [File<'a>], mixed: bool) -> Self {
         let mut e = Engine {
@@ -226,9 +294,12 @@ impl<'a> Engine<'a> {
             typed: RefCell::default(),
             receivers: RefCell::default(),
             lines: RefCell::default(),
-            bases: RefCell::default(),
-            extended: HashSet::new(),
-            overridden: HashSet::new(),
+            clears: RefCell::default(),
+            links: RefCell::default(),
+            picks: RefCell::default(),
+            below: HashMap::new(),
+            definers: HashMap::new(),
+            overridden: RefCell::default(),
             patched: HashSet::new(),
             remade: HashSet::new(),
             fed: HashSet::new(),
@@ -236,7 +307,6 @@ impl<'a> Engine<'a> {
             called: Vec::with_capacity(files.len()),
             extensions: HashMap::new(),
             methods: HashSet::new(),
-            hooks: RefCell::default(),
             mixed,
             some: Vec::with_capacity(files.len()),
             everywhere: false,
@@ -329,8 +399,8 @@ impl<'a> Engine<'a> {
             }
             e.imports.push(locals);
         }
-        let mut extended = HashSet::new();
-        let mut overridden = HashSet::new();
+        let mut below: HashMap<Place, HashSet<Place>> = HashMap::new();
+        let mut definers: HashMap<&'a str, Vec<Place>> = HashMap::new();
         for (i, f) in files.iter().enumerate() {
             for (t, s) in f.defs.scopes.iter().enumerate() {
                 if s.kind != Kind::Type || s.bases.is_empty() {
@@ -348,20 +418,52 @@ impl<'a> Engine<'a> {
                     }
                 }
                 above.remove(&t);
-                let own = s.names.keys().chain(s.vars.keys()).chain(&s.rebound);
-                let own: Vec<&str> = own.map(String::as_str).collect();
-                for a in above {
-                    if e.same_type(a, t) {
-                        continue;
+                for n in s.names.keys().chain(s.vars.keys()).chain(&s.rebound) {
+                    let all = definers.entry(n).or_default();
+                    if all.last() != Some(&t) {
+                        all.push(t);
                     }
-                    extended.insert(a);
-                    overridden.extend(own.iter().map(|n| (a, *n)));
+                }
+                for a in above {
+                    if !e.same_type(a, t) {
+                        below.entry(a).or_default().insert(t);
+                    }
                 }
             }
         }
-        e.extended = extended;
-        e.overridden = overridden;
+        e.below = below;
+        e.definers = definers;
         e
+    }
+
+    /// Whether another type of the project extends `t`.
+    fn extended(&self, t: Place) -> bool {
+        self.below.contains_key(&t)
+    }
+
+    /// Whether one that extends `t` defines `name` again.
+    fn overridden(&self, t: Place, name: &str) -> bool {
+        let (Some(below), Some((name, all))) =
+            (self.below.get(&t), self.definers.get_key_value(name))
+        else {
+            return false;
+        };
+        if let Some(known) = self.overridden.borrow().get(&(t, *name)) {
+            return *known;
+        }
+        // A class with a thousand bases, or one with a thousand that extend
+        // it: by whichever are fewer.
+        let answer = match below.len() < all.len() {
+            true => below.iter().any(|b| {
+                let s = self.scope(*b);
+                s.names.contains_key(*name)
+                    || s.vars.contains_key(*name)
+                    || s.rebound.contains(*name)
+            }),
+            false => all.iter().any(|b| below.contains(b)),
+        };
+        self.overridden.borrow_mut().insert((t, *name), answer);
+        answer
     }
 
     /// What the functions a file declares outside any type are shared by, in
@@ -539,50 +641,124 @@ impl<'a> Engine<'a> {
     /// nowhere has no place after `owner` only where it comes from outside the
     /// project, which cannot extend what is in it.
     fn clear(&self, t: Place, owner: Option<Place>) -> bool {
-        let key = (t, owner);
-        if let Some(known) = self.lines.borrow().get(&key) {
-            return *known;
-        }
-        // A type that extends itself is followed no further.
-        self.lines.borrow_mut().insert(key, false);
-        let mut answer = !self.hooked(t);
-        for p in self.ancestors_of(t).iter() {
+        let line = self.line_of(t);
+        let known = self.clears.borrow().get(&t).cloned();
+        let c = known.unwrap_or_else(|| {
+            let c = Rc::new(self.look_along(&line));
+            self.clears.borrow_mut().insert(t, c.clone());
+            c
+        });
+        let end = owner.and_then(|o| line.at.get(&o).copied());
+        // The owner has to be clear itself, not what it extends.
+        let last = end.unwrap_or(line.all.len());
+        !c.hooked
+            && c.itself.is_none_or(|i| i > last)
+            && c.bases.is_none_or(|i| i >= last)
+            && c.depends
+                .iter()
+                .take_while(|(i, _)| *i < last)
+                .all(|(_, link)| link.clear(owner))
+    }
+
+    fn look_along(&self, line: &Line<'a>) -> Clear {
+        let mut c = Clear::default();
+        for (i, p) in line.all.iter().enumerate() {
             let s = self.scope(*p);
-            answer &= !s.unclear && !self.replaced(p.0, &s.name);
-            if Some(*p) == owner || !answer {
-                break;
+            c.hooked |= s.hooked;
+            if s.unclear || self.replaced(p.0, &s.name) {
+                c.itself.get_or_insert(i);
             }
-            answer &= !s.cut;
-            if let Some(sure) = self.bases_found(*p) {
-                answer &= sure;
-                continue;
+            let link = self.link(*p);
+            match *link {
+                Link::Sure if !s.cut => {}
+                Link::Partly { .. } if !s.cut => c.depends.push((i, link)),
+                _ => drop(c.bases.get_or_insert(i)),
             }
-            let mut after = false;
-            for b in &s.bases {
-                match self.find_type((p.0, s.parent), b) {
-                    Some(b) => {
-                        answer &= b.sure;
-                        after |= owner.is_some_and(|o| self.ancestors_of(b.at).contains(&o));
+        }
+        c
+    }
+
+    /// What the bases of the type `t` leave open.
+    fn link(&self, t: Place) -> Rc<Link> {
+        if let Some(known) = self.links.borrow().get(&t) {
+            return known.clone();
+        }
+        let s = self.scope(t);
+        let mut sure = true;
+        let mut found = Vec::new();
+        let (mut strange, mut known) = (usize::MAX, None);
+        for (i, b) in s.bases.iter().enumerate() {
+            match self.find_type((t.0, s.parent), b) {
+                Some(b) => {
+                    sure &= b.sure;
+                    found.push((i, b.at));
+                }
+                None => {
+                    if !plain_base(b) {
+                        strange = strange.min(i);
                     }
-                    None if after => answer &= !self.named.contains_key(last_segment(b)),
-                    None => answer &= plain_base(b),
+                    if self.named.contains_key(last_segment(b)) {
+                        known = Some(i);
+                    }
                 }
             }
         }
-        self.lines.borrow_mut().insert(key, answer);
-        answer
+        let link = Rc::new(match (strange, known) {
+            _ if !sure => Link::Open,
+            (usize::MAX, None) => Link::Sure,
+            (usize::MAX, _) if found.is_empty() => Link::Sure,
+            _ if found.is_empty() => Link::Open,
+            _ => {
+                let mut through = HashMap::new();
+                for (i, b) in found {
+                    for a in self.ancestors_of(b).iter() {
+                        through.entry(*a).or_insert(i);
+                    }
+                }
+                Link::Partly {
+                    through,
+                    strange,
+                    known,
+                }
+            }
+        });
+        self.links.borrow_mut().insert(t, link.clone());
+        link
     }
 
-    /// Whether something in the line of `t` has a say in all of it: see
-    /// [`Scope::hooked`].
-    fn hooked(&self, t: Place) -> bool {
-        if let Some(known) = self.hooks.borrow().get(&t) {
-            return *known;
+    fn line_of(&self, t: Place) -> Rc<Line<'a>> {
+        let all = self.ancestors_of(t);
+        // One asked for while what `t` extends was worked out is not whole.
+        if let Some(known) = self.lines.borrow().get(&t)
+            && Rc::ptr_eq(&known.all, &all)
+        {
+            return known.clone();
         }
-        let line = self.ancestors_of(t);
-        let answer = line.iter().any(|p| self.scope(*p).hooked);
-        self.hooks.borrow_mut().insert(t, answer);
-        answer
+        self.clears.borrow_mut().remove(&t);
+        let mut line = Line {
+            at: HashMap::with_capacity(all.len()),
+            vars: HashMap::new(),
+            rebound: HashMap::new(),
+            names: Vec::with_capacity(all.len() + 1),
+            all: all.clone(),
+        };
+        let mut names = 0;
+        for (i, p) in all.iter().enumerate() {
+            let s = self.scope(*p);
+            line.at.insert(*p, i);
+            line.names.push(names);
+            names += s.names.len();
+            for v in s.vars.keys() {
+                line.vars.entry(v).or_default().push(i);
+            }
+            for r in &s.rebound {
+                line.rebound.entry(r).or_insert(i);
+            }
+        }
+        line.names.push(names);
+        let line = Rc::new(line);
+        self.lines.borrow_mut().insert(t, line.clone());
+        line
     }
 
     /// Whether some code may put something else in the place of `name`, which
@@ -594,20 +770,6 @@ impl<'a> Engine<'a> {
                 || self.remade.contains(name)
                 || own.contains(name)
                 || own.contains("*"))
-    }
-
-    /// Whether the bases of the type `t` are sure, when each is found. That
-    /// says the same for every owner, and a type may have thousands.
-    fn bases_found(&self, t: Place) -> Option<bool> {
-        if let Some(known) = self.bases.borrow().get(&t) {
-            return *known;
-        }
-        let s = self.scope(t);
-        let found = s.bases.iter().try_fold(true, |sure, b| {
-            Some(self.find_type((t.0, s.parent), b)?.sure && sure)
-        });
-        self.bases.borrow_mut().insert(t, found);
-        found
     }
 
     /// The files an import names, of those it was resolved to.
@@ -878,6 +1040,50 @@ impl<'a> Engine<'a> {
         out
     }
 
+    /// Go: whether the type that `d` is a method of has this method of a
+    /// testify suite (`.Equal`), and none of its own that is called so, or
+    /// holds an assertion object in this field.
+    fn asserts_by(&self, d: DefRef, by: &str) -> bool {
+        self.class_of((d.0, self.def(d).scope)).is_some_and(|t| {
+            let line = self.line_of(t);
+            if let Some(method) = by.strip_prefix('.') {
+                return line.all.iter().any(|p| self.scope(*p).suite)
+                    && !self.members_of(t).contains_key(method);
+            }
+            let field = by;
+            // Of a suite whose tests were always read, any doubt counts.
+            if self.scope(t).suite && self.remade.contains(format!("odd.{field}").as_str()) {
+                return false;
+            }
+            let first = line.vars.get(field).map(|at| line.all[at[0]]);
+            let ty = first.and_then(|p| self.scope(p).vars.get(field));
+            ty.is_some_and(|ty| ty.trim_start_matches(':') == ASSERTER)
+        })
+    }
+
+    /// Python: whether one of these asserts how many arguments it was given.
+    fn counts(&self, nodes: &[Node]) -> bool {
+        let mut judged = nodes
+            .iter()
+            .filter_map(|(d, _)| self.def(*d).judged.as_ref());
+        judged.any(|j| j.counts)
+    }
+
+    /// Go: whether what is given to a function is certain to be called by it:
+    /// that is seen in its body, or it is a subtest.
+    fn runs_given(&self, from: From, (_, to, nth): &'a Given) -> bool {
+        if to.is_empty() {
+            return false;
+        }
+        match self.bodies(from, to, ANY, &mut 0) {
+            Some(ran) => {
+                let mut to = ran.nodes.iter().map(|(d, _)| self.def(*d));
+                ran.certain && to.all(|d| d.runs.contains(nth))
+            }
+            None => to.ends_with(".Run"),
+        }
+    }
+
     /// What a type extends, as it is written, and the other parts of it.
     fn above(&self, t: Place) -> Vec<Place> {
         let s = self.scope(t);
@@ -936,21 +1142,22 @@ impl<'a> Engine<'a> {
 
     /// Whether `name`, found in `owner`, is what a value of the type `t` has.
     fn has(&self, t: Typed, name: &str, owner: Place) -> bool {
-        let line = self.ancestors_of(t.at);
-        let mut before = line.iter().take_while(|p| **p != owner);
+        let line = self.line_of(t.at);
+        let end = line.at.get(&owner).copied().unwrap_or(line.all.len());
         // `self.check = …` comes before any function of that name.
-        let taken = |p: &Place| {
-            let s = self.scope(*p);
-            s.vars.contains_key(name) && self.binds(p.0) || s.rebound.contains(name)
-        };
+        let vars = line.vars.get(name).into_iter().flatten();
+        let taken = vars
+            .take_while(|i| **i < end)
+            .any(|i| self.binds(line.all[*i].0))
+            || line.rebound.get(name).is_some_and(|i| *i < end);
         t.sure
             && self.clear(t.at, Some(owner))
-            && !before.any(taken)
+            && !taken
             && !self.scope(owner).rebound.contains(name)
             && match t.how {
                 How::Made => true,
-                How::Own => !self.overridden.contains(&(t.at, name)),
-                How::Declared => !self.extended.contains(&t.at),
+                How::Own => !self.overridden(t.at, name),
+                How::Declared => !self.extended(t.at),
             }
     }
 
@@ -963,39 +1170,27 @@ impl<'a> Engine<'a> {
     fn member_after(&self, of: Typed, name: &str, args: u8, after: Option<Place>) -> Named {
         let t = of.at;
         let members = self.members_of(t);
-        let Some(all) = members.get(name) else {
+        let Some((name, all)) = members.get_key_value(name) else {
             return Named::default();
         };
-        let line = after.map(|a| (a, self.ancestors_of(t)));
-        let from = line
-            .and_then(|(a, line)| line.iter().position(|p| *p == a))
-            .map_or(0, |i| i + 1);
+        let after_it = |a| self.line_of(t).at.get(&a).copied();
+        let from = after.and_then(after_it).map_or(0, |i| i + 1);
         let all = &all[all.partition_point(|(i, _, _)| *i < from)..];
-        // What a type of the same name in another file adds comes last.
-        for last in [false, true] {
-            for (_, p, defs) in all {
-                if (p.0 != t.0 && self.same_type(*p, t)) != last {
-                    continue;
-                }
-                let found = self.takes(p.0, defs, args);
-                if !found.is_empty() {
-                    // Another part of the same type has one as well.
-                    let twice = all.iter().any(|(_, o, defs)| {
-                        o != p
-                            && self.same_type(*o, *p)
-                            && self.whole(*o) == self.whole(*p)
-                            && !self.takes(o.0, defs, args).is_empty()
-                    });
-                    return Named {
-                        defs: found,
-                        on: Some(t),
-                        // What comes after a class is not looked at from its
-                        // end.
-                        sure: !twice
-                            && (self.has(of, name, *p) || after.is_some() && self.clear(t, None)),
-                    };
-                }
-            }
+        let key = (t, *name, args, from);
+        let known = self.picks.borrow().get(&key).copied();
+        let pick = known.unwrap_or_else(|| {
+            let pick = self.pick(t, all, args);
+            self.picks.borrow_mut().insert(key, pick);
+            pick
+        });
+        if let Some((i, twice)) = pick {
+            let (_, p, defs) = all[i];
+            return Named {
+                defs: self.takes(p.0, defs, args),
+                on: Some(t),
+                // What comes after a class is not looked at from its end.
+                sure: !twice && (self.has(of, name, p) || after.is_some() && self.clear(t, None)),
+            };
         }
         // None takes that many: how it is called was not understood.
         match all {
@@ -1006,6 +1201,29 @@ impl<'a> Engine<'a> {
             },
             _ => Named::default(),
         }
+    }
+
+    /// Which of `all` in the line of `t` a call with so many arguments names,
+    /// and whether another part of the same type has one as well.
+    fn pick(&self, t: Place, all: &[(usize, Place, &[u32])], args: u8) -> Option<(usize, bool)> {
+        // What a type of the same name in another file adds comes last.
+        for last in [false, true] {
+            for (i, (_, p, defs)) in all.iter().enumerate() {
+                if (p.0 != t.0 && self.same_type(*p, t)) != last
+                    || self.takes(p.0, defs, args).is_empty()
+                {
+                    continue;
+                }
+                let twice = all.iter().any(|(_, o, defs)| {
+                    o != p
+                        && self.same_type(*o, *p)
+                        && self.whole(*o) == self.whole(*p)
+                        && !self.takes(o.0, defs, args).is_empty()
+                });
+                return Some((i, twice));
+            }
+        }
+        None
     }
 
     fn same_type(&self, a: Place, b: Place) -> bool {
@@ -1111,11 +1329,14 @@ impl<'a> Engine<'a> {
                 let d = found.defs.first()?;
                 self.returned(*d, &found, steps - 1)
             } else {
-                let holds = self.ancestors_of(t.at).iter().find_map(|a| {
+                let line = self.line_of(t.at);
+                let mut held = line.vars.get(name).into_iter().flatten();
+                let holds = held.find_map(|i| {
+                    let a = &line.all[*i];
                     let value = self.scope(*a).vars.get(name)?;
                     let from = From { at: *a, me: None };
                     let found = self.type_of(from, value, steps - 1)?;
-                    let same = t.how == How::Made || !self.overridden.contains(&(t.at, name));
+                    let same = t.how == How::Made || !self.overridden(t.at, name);
                     let sure = t.sure && same && self.clear(t.at, Some(*a));
                     Some(Typed {
                         sure: found.sure && sure && !self.patched.contains(name),
@@ -1202,7 +1423,7 @@ impl<'a> Engine<'a> {
                 }
                 // An attribute can be another in a class that extends this.
                 let of = self.scope(s).kind == Kind::Type;
-                let sure = !of || !self.overridden.contains(&(s, field));
+                let sure = !of || !self.overridden(s, field);
                 // `global page`; JavaScript's are seen where they are.
                 let python = self.family(s.0) == Family::Python;
                 let again = &self.files[s.0 as usize].defs.reassigned;
@@ -1373,8 +1594,7 @@ impl<'a> Engine<'a> {
 
     /// Whether a type, or one it extends, has a variable of that name.
     fn has_field(&self, t: Place, name: &str) -> bool {
-        let line = self.ancestors_of(t);
-        line.iter().any(|a| self.scope(*a).vars.contains_key(name))
+        self.line_of(t).vars.contains_key(name)
     }
 
     /// Whether a name is a variable where it is used.
@@ -1431,7 +1651,7 @@ impl<'a> Engine<'a> {
                     found.sure &= clear;
                     return found;
                 }
-                clear &= self.clear(of.at, None) && !self.overridden.contains(&(of.at, name));
+                clear &= self.clear(of.at, None) && !self.overridden(of.at, name);
                 // A property that can be called comes before what is outside.
                 clear &= !hides || !self.has_field(of.at, name);
                 continue;
@@ -1649,13 +1869,22 @@ impl<'a> Engine<'a> {
             return *known;
         }
         let known = self.members_of(of);
-        let line = self.ancestors_of(t);
-        let answer = line.iter().take_while(|p| **p != of).any(|p| {
-            self.scope(*p)
-                .names
+        let line = self.line_of(t);
+        let end = line.at.get(&of).copied().unwrap_or(line.all.len());
+        // By the names of `of`, or by those that come before it: whichever
+        // are fewer.
+        let answer = if known.len() < line.names[end] {
+            let own = self.members_of(t);
+            let first = |n: &&str| own.get(*n).and_then(|all| all.first());
+            known
                 .keys()
-                .any(|n| known.contains_key(n.as_str()))
-        });
+                .any(|n| first(n).is_some_and(|(i, _, _)| *i < end))
+        } else {
+            line.all[..end].iter().any(|p| {
+                let mut names = self.scope(*p).names.keys();
+                names.any(|n| known.contains_key(n.as_str()))
+            })
+        };
         self.overrides.borrow_mut().insert((t, of), answer);
         answer
     }
@@ -1884,6 +2113,8 @@ pub(crate) fn verdicts<'a>(
     // The file, what the call runs, whether that is certain, what it is given.
     type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>);
     let mut calls: Vec<Made> = Vec::new();
+    // Go: functions that are named without being called.
+    let mut values: Vec<(usize, (u32, u32), usize, bool)> = Vec::new();
     // Functions that call what they were given, or something with no name.
     let mut given_calls: HashSet<DefRef> = HashSet::new();
     for (i, f) in files.iter().enumerate() {
@@ -1916,16 +2147,30 @@ pub(crate) fn verdicts<'a>(
                 certain,
             }) = found
             {
-                let ran = ran.into_iter().map(|n| id(n, &mut nodes)).collect();
                 let mut given: Vec<usize> = Vec::new();
-                let mut certain = certain;
+                let mut certain = certain && !(c.spreads && e.counts(&ran));
                 for h in c.hands.iter().filter(|h| *h != LAMBDA) {
                     match e.bodies(from, h, ANY, &mut again) {
                         Some(r) => given.extend(r.nodes.into_iter().map(|n| id(n, &mut nodes))),
                         None => certain &= way_to_fail(h).is_none(),
                     }
                 }
+                let ran = ran.into_iter().map(|n| id(n, &mut nodes)).collect();
                 calls.push((i, c, ran, certain, given));
+            }
+        }
+        for (span, scope, given) in f.defs.values.iter().filter(|_| f.support) {
+            let from = From {
+                at: (i32, *scope),
+                me: None,
+            };
+            if let Some(Ran {
+                nodes: ran,
+                certain: true,
+            }) = e.bodies(from, &given.0, ANY, &mut again)
+                && let [n] = ran[..]
+            {
+                values.push((i, *span, id(n, &mut nodes), e.runs_given(from, given)));
             }
         }
     }
@@ -1950,14 +2195,27 @@ pub(crate) fn verdicts<'a>(
             });
             continue;
         }
+        let by_suite = j.suite.iter().any(|field| e.asserts_by(d, field));
         // Named like an assertion, and not a call that can be looked up.
         let other = |c: &&String| !j.calls.iter().any(|(k, _)| k == *c);
         let mut r = Reached {
-            asserts: j.asserts || j.named.iter().any(|c| other(&c)),
+            asserts: j.asserts || by_suite || j.named.iter().any(|c| other(&c)),
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
-            open: j.leaves || given_calls.contains(&d),
+            open: j.leaves || !j.suite.is_empty() && !by_suite || given_calls.contains(&d),
             ..Reached::default()
         };
+        for given in &j.gives {
+            let runs = e.runs_given(from, given);
+            let Some(ran) = e.bodies(from, &given.0, ANY, &mut again) else {
+                continue;
+            };
+            r.open |= !ran.certain;
+            let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+            match runs {
+                true => r.calls.extend(ran),
+                false => r.hands.extend(ran),
+            }
+        }
         for h in &def.hands {
             match e.bodies(from, h, ANY, &mut again) {
                 Some(ran) => {
@@ -1977,7 +2235,9 @@ pub(crate) fn verdicts<'a>(
             let plain = j.ways.is_some() && way_to_fail(callee).is_none();
             let named = j.named.contains(callee);
             let ran = e.bodies(from, callee, *args, &mut again);
-            let certain = ran.as_ref().is_some_and(|r| r.certain);
+            let spread = j.spreads.contains(callee);
+            let certain =
+                (ran.as_ref()).is_some_and(|r| r.certain && !(spread && e.counts(&r.nodes)));
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             for n in ran.into_iter().flat_map(|r| r.nodes) {
@@ -2047,6 +2307,15 @@ pub(crate) fn verdicts<'a>(
             && !given.iter().any(|n| asserts[*n] || open[*n]);
         if known || v.asserts && v.fails {
             out[file].insert(c.span, v);
+        }
+    }
+    for (file, span, n, runs) in values {
+        if asserts[n] || !open[n] {
+            let v = Verdict {
+                asserts: asserts[n],
+                fails: runs,
+            };
+            out[file].insert(span, v);
         }
     }
     out

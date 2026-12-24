@@ -67,9 +67,10 @@ struct Directory {
 #[derive(Debug, Default)]
 pub struct Setup {
     command: String,
-    root_env: Option<bool>,
-    /// What Jest runs by the configuration that the command names.
+    /// What Jest runs by the environment or the configuration that the command
+    /// names, and whether it also starts it without either.
     named: Option<Vec<Project>>,
+    plain: bool,
     directories: BTreeMap<PathBuf, Directory>,
     /// The Python modules, of those pytest does not collect by their name,
     /// that another file mentions.
@@ -114,7 +115,6 @@ impl Setup {
     pub fn read(files: &[ScannedFile], command: Option<&str>) -> Self {
         let mut out = Self {
             command: command.unwrap_or_default().to_string(),
-            root_env: jest::environment_option(command.unwrap_or_default()),
             ..Self::default()
         };
         let root = files.first().and_then(|f| {
@@ -122,7 +122,7 @@ impl Setup {
             f.abs_path.ancestors().nth(depth)
         });
         if let Some(root) = root {
-            out.named = jest::named_config(&out.command, root);
+            (out.named, out.plain) = jest::commanded(&out.command, root);
         }
         // Each directory is asked about once in each language.
         let mut asked: BTreeSet<(PathBuf, u8)> = BTreeSet::new();
@@ -186,14 +186,16 @@ impl Setup {
                 && elsewhere.iter().any(|w| self.command.contains(w));
             let own = || {
                 let mut above = self.above(file).map(|d| &d.jest);
-                let all = self.named.as_ref().or(above.find(|j| !j.is_empty()));
+                let all = above.find(|j| !j.is_empty());
                 all.is_some_and(|all| jest::in_jsdom(all, &file.abs_path))
             };
+            let named = self.named.as_ref();
             out.jsdom = !other_command
                 && !self.throws_at_once
                 && !elsewhere.iter().any(|w| imports(&file.source, w))
                 && (self.command.contains("jest") || !any(|d| d.not_jest))
-                && self.root_env.unwrap_or_else(own);
+                && named.is_none_or(|all| jest::in_jsdom(all, &file.abs_path))
+                && (named.is_some() && !self.plain || own());
         } else if file.language == Language::Python {
             let pytest = match runs_pytest(&self.command) {
                 Runs::Pytest => true,

@@ -9,9 +9,10 @@
 //! nothing reads drops it, and the assertion with it.
 //!
 //! An RxJS subscriber is told of a value the same way, and what it throws
-//! is thrown again outside the test. A runner on Node fails with it; Jest's
-//! jsdom prints it and carries on, so there the assertion is lost too (see
-//! [`Chains::subscribed`]).
+//! is thrown again outside the test, by a timer. A runner on Node fails with
+//! it. So does Jest's jsdom if a test of the file is still running then: one
+//! has to wait for a timer of its own. Where none does, the assertion is lost
+//! too (see [`Chains::subscribed`] and [`Chains::last_wait`]).
 //!
 //! Whatever is undecided is consumed: the promise is an argument of an
 //! unknown function, is stored in a field, or a callback calls a parameter
@@ -127,8 +128,10 @@ struct Chains<'t, 's> {
     flushed: super::flushed::Flushed<'s>,
     /// How many variables and functions deep [`Chains::value`] is.
     depth: usize,
-    /// What a subscriber throws is lost.
+    /// What a subscriber throws is lost, unless something waits: up to where
+    /// it is not.
     uncaught: bool,
+    waits: usize,
 }
 
 /// Where a chain of variables is taken for consumed. A call in more functions
@@ -165,8 +168,12 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         ends: HashMap::new(),
         depth: 0,
         uncaught,
+        waits: 0,
     };
     let calls = c.index(root);
+    if uncaught {
+        c.waits = c.last_wait(&calls);
+    }
     let queued = c.queues();
     let mut lost = Vec::new();
     for call in calls {
@@ -458,7 +465,9 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                 }
             }
-            "subscribe" if self.uncaught => self.subscribed(call, lost),
+            "subscribe" if self.uncaught && call.end_byte() > self.waits => {
+                self.subscribed(call, lost)
+            }
             "expect" if self.is_expectation(call) => {
                 // `req.expect(200); await req;`: the request is the
                 // variable's.
@@ -478,6 +487,99 @@ impl<'t, 's> Chains<'t, 's> {
             }
             _ => {}
         }
+    }
+
+    /// Where the file last waits for a timer, or for something that may take
+    /// as long: what was thrown before that is seen by the test that waits.
+    /// The end of the file for what a hook does after each test.
+    fn last_wait(&self, calls: &[Node<'t>]) -> usize {
+        const HOOKS: &[&str] = &["beforeEach", "afterEach", "afterAll"];
+        const TESTS: &[&str] = &["test", "it", "beforeEach", "afterEach", "afterAll"];
+        let mut by_name: HashMap<&'s str, Vec<Node<'t>>> = HashMap::new();
+        for call in calls {
+            let callee = call.child_by_field_name("function");
+            let name = callee.and_then(|f| match f.kind() {
+                "identifier" => Some(f),
+                _ => f.child_by_field_name("property"),
+            });
+            if let Some(name) = name {
+                by_name.entry(self.text(name)).or_default().push(*call);
+            }
+        }
+        let named: HashMap<usize, &'s str> = self
+            .functions
+            .iter()
+            .map(|(name, f)| (f.id(), *name))
+            .collect();
+        let mut last = 0;
+        // The places that wait, and the file's functions that do.
+        let mut open: Vec<Node<'t>> = Vec::new();
+        let mut known: HashSet<&'s str> = HashSet::new();
+        for (name, all) in &by_name {
+            open.extend(
+                all.iter()
+                    .filter(|c| waits_for_a_timer(name, **c, self.source)),
+            );
+        }
+        // `await new Promise(r => server.listen(0, r))`
+        for n in self.names.get("Promise").into_iter().flatten() {
+            let made = self
+                .links
+                .parent(*n)
+                .filter(|p| p.kind() == "new_expression");
+            let within = made.and_then(|m| self.links.parent(m));
+            if within.is_some_and(|p| matches!(p.kind(), "await_expression" | "return_statement")) {
+                open.extend(made);
+            }
+        }
+        // `(done) => { server.close(done); }`
+        for call in TESTS.iter().filter_map(|t| by_name.get(t)).flatten() {
+            let body = arguments(*call)
+                .into_iter()
+                .filter_map(function)
+                .next_back();
+            let Some(f) = body else { continue };
+            for done in parameters(f)
+                .into_iter()
+                .flat_map(|p| bound(p, self.source))
+            {
+                let all = self.names.get(done).map_or(&[][..], |all| all);
+                let from = all.partition_point(|n| n.start_byte() < f.start_byte());
+                let given = all[from..]
+                    .iter()
+                    .take_while(|n| n.end_byte() <= f.end_byte())
+                    .filter_map(|n| self.links.parent(*n).filter(|p| p.kind() == "arguments"))
+                    .filter_map(|args| self.links.parent(args))
+                    .filter(|c| self.method(*c).is_none_or(|(_, m)| m != "subscribe"));
+                open.extend(given);
+            }
+        }
+        while let Some(n) = open.pop() {
+            let around = self.around(n);
+            if let Some(name) = around.iter().find_map(|f| named.get(&f.id())) {
+                if known.insert(name) {
+                    open.extend(by_name.get(name).into_iter().flatten());
+                }
+                continue;
+            }
+            // `setTimeout(poll, 5);` in a test that does not wait for it.
+            let steps = self.method(n).map_or("", |(_, m)| m).contains("Timer")
+                || n.child_by_field_name("function")
+                    .is_some_and(|f| matches!(self.text(f), "tick" | "flush"));
+            let waited = |f: &Node<'t>| {
+                is_async(*f) || !parameters(*f).is_empty() || self.returned(*f).is_some()
+            };
+            if !steps && !around.iter().any(waited) {
+                continue;
+            }
+            let hook = self.links.ancestors(n).any(|p| {
+                p.kind() == "call_expression"
+                    && p.child_by_field_name("function")
+                        .is_some_and(|f| HOOKS.contains(&self.text(f)))
+            });
+            last = last.max(if hook { usize::MAX } else { n.end_byte() });
+        }
+        last
     }
 
     /// Records what the callbacks of an RxJS subscription lose: a subscriber
@@ -1140,6 +1242,39 @@ impl<'t, 's> Chains<'t, 's> {
         let from = self.last_tell(f).unwrap_or(f.start_byte());
         (from < f.end_byte()).then_some((from, f.end_byte()))
     }
+}
+
+/// Whether a call of this name takes a timer's time: `setTimeout(done, 5)`,
+/// `await flushPromises()`, `jest.runAllTimers()`.
+fn waits_for_a_timer(name: &str, call: Node<'_>, source: &str) -> bool {
+    let on = call
+        .child_by_field_name("function")
+        .and_then(|f| f.child_by_field_name("object"));
+    let lower = name.to_ascii_lowercase();
+    let part = [
+        "settimeout",
+        "setinterval",
+        "setimmediate",
+        "delay",
+        "flushpromises",
+        "pause",
+        "settle",
+        "sleep",
+        "timeout",
+        "timer",
+        "whenstable",
+    ];
+    // `jest.setTimeout(10000)`, `req.flush(prices)`
+    let other = ["clear", "use", "micro"].iter().any(|w| lower.contains(w))
+        || name == "setTimeout" && on.is_some_and(|o| node_text(o, source) == "jest")
+        || name == "flush" && on.is_some();
+    !other
+        && (part.iter().any(|w| lower.contains(w))
+            || lower.starts_with("wait")
+            || matches!(
+                lower.as_str(),
+                "axios" | "fetch" | "flush" | "interval" | "request" | "supertest" | "tick"
+            ))
 }
 
 /// The name a callee or an assigned expression starts with.

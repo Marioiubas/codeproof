@@ -14,8 +14,28 @@ pub(crate) struct GoTables<'t, 's> {
     /// Read at the first table that holds a function.
     read: OnceCell<Uses<'t, 's>>,
     /// What was found for a table and one of its fields.
-    known: RefCell<BTreeMap<(usize, String), bool>>,
+    known: RefCell<BTreeMap<(usize, String), Runs>>,
 }
+
+/// Whether what a table holds is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Runs {
+    No,
+    /// Something is given it that is not followed.
+    Maybe,
+    Yes,
+}
+
+impl From<bool> for Runs {
+    /// Of what is not certain either way.
+    fn from(may: bool) -> Self {
+        if may { Runs::Maybe } else { Runs::No }
+    }
+}
+
+/// Whether a function that is named runs, or the call that it is given to and
+/// its place there.
+pub(crate) type Given<'s> = Result<Runs, (&'s str, u8)>;
 
 struct Uses<'t, 's> {
     links: Links<'t>,
@@ -46,28 +66,38 @@ impl<'t, 's> GoTables<'t, 's> {
     /// The functions that `n`, a call's arguments or an element of a table,
     /// names without calling them, and that may run: `testA` in
     /// `t.Run("a", testA)`. `live` says whether code can run at all.
-    pub(crate) fn values(&self, n: Node<'t>, live: &dyn Fn(Node<'t>) -> bool) -> Vec<Node<'t>> {
+    ///
+    /// Each with whether it is seen to run, or with the call it is an argument
+    /// of and its place there.
+    pub(crate) fn values(
+        &self,
+        n: Node<'t>,
+        live: &dyn Fn(Node<'t>) -> bool,
+    ) -> Vec<(Node<'t>, Given<'s>)> {
         if !matches!(n.kind(), "argument_list" | "literal_element") {
             return Vec::new();
         }
-        let named = |v: &Node<'_>| {
-            v.kind() == "identifier"
-                // A method value: `s.testA`.
-                || (v.kind() == "selector_expression"
-                    && v.child_by_field_name("operand")
-                        .is_some_and(|o| o.kind() == "identifier"))
-        };
         let mut w = n.walk();
-        let found: Vec<Node<'t>> = n.named_children(&mut w).filter(named).collect();
-        let runs = !found.is_empty()
-            && match n.kind() {
-                "literal_element" => self.runs(n, live),
-                _ => {
-                    let call = self.uses(live).links.parent(n);
-                    !call.is_some_and(|c| self.only_prints(c))
-                }
-            };
-        if runs { found } else { Vec::new() }
+        let given = n.named_children(&mut w).filter(|c| c.kind() != "comment");
+        let found = given.enumerate().take(super::defs::ANY as usize);
+        let found: Vec<(usize, Node<'t>)> = found
+            .filter(|(_, v)| super::defs::is_go_value(*v))
+            .collect();
+        if found.is_empty() {
+            return Vec::new();
+        }
+        if n.kind() == "literal_element" {
+            let runs = self.runs(n, live);
+            let found = found.into_iter().filter(|_| runs != Runs::No);
+            return found.map(|(_, v)| (v, Ok(runs))).collect();
+        }
+        let call = self.uses(live).links.parent(n);
+        if call.is_some_and(|c| self.only_prints(c)) {
+            return Vec::new();
+        }
+        let to = call.map_or("", |c| self.callee(c));
+        let found = found.into_iter();
+        found.map(|(i, v)| (v, Err((to, i as u8)))).collect()
     }
 
     /// Whether `n` is a function literal in a table that nothing runs.
@@ -77,7 +107,7 @@ impl<'t, 's> GoTables<'t, 's> {
                 .uses(live)
                 .links
                 .parent(n)
-                .is_some_and(|e| e.kind() == "literal_element" && !self.runs(e, live))
+                .is_some_and(|e| e.kind() == "literal_element" && self.runs(e, live) == Runs::No)
     }
 
     fn uses(&self, live: &dyn Fn(Node<'t>) -> bool) -> &Uses<'t, 's> {
@@ -97,7 +127,7 @@ impl<'t, 's> GoTables<'t, 's> {
     }
 
     /// Whether the test may run what `element` of a table holds.
-    fn runs(&self, element: Node<'t>, live: &dyn Fn(Node<'t>) -> bool) -> bool {
+    fn runs(&self, element: Node<'t>, live: &dyn Fn(Node<'t>) -> bool) -> Runs {
         let uses = self.uses(live);
         let up = |n: Node<'t>| uses.links.parent(n);
         let text = |n: Node<'_>| node_text(n, self.source).trim();
@@ -106,7 +136,7 @@ impl<'t, 's> GoTables<'t, 's> {
         let mut key = None;
         if let Some(keyed) = row.filter(|r| r.kind() == "keyed_element") {
             if keyed.child_by_field_name("key").map(|k| k.id()) == Some(element.id()) {
-                return false;
+                return Runs::No;
             }
             key = keyed
                 .child_by_field_name("key")
@@ -114,7 +144,9 @@ impl<'t, 's> GoTables<'t, 's> {
                 .filter(|k| k.kind() == "identifier");
             row = up(keyed);
         }
-        let Some(row) = row else { return true };
+        let Some(row) = row else {
+            return Runs::Maybe;
+        };
         let (mut top, mut depth) = (row, 0);
         while let Some(p) = up(top) {
             match p.kind() {
@@ -126,7 +158,7 @@ impl<'t, 's> GoTables<'t, 's> {
             top = p;
         }
         let Some(table) = first_literal(top) else {
-            return true;
+            return Runs::Maybe;
         };
         let ty = table.child_by_field_name("type");
         if !ty.is_some_and(|t| {
@@ -136,7 +168,7 @@ impl<'t, 's> GoTables<'t, 's> {
             )
         }) {
             // A mock's or an option's function: whoever has it may call it.
-            return true;
+            return Runs::Maybe;
         }
         // A table's own rows have no fields.
         let is_row = depth > 0;
@@ -185,7 +217,7 @@ impl<'t, 's> GoTables<'t, 's> {
         field: &Field<'s>,
         uses: &Uses<'t, 's>,
         seen: &mut BTreeSet<&'s str>,
-    ) -> bool {
+    ) -> Runs {
         let is = |a: Option<Node<'_>>, b: Node<'_>| a.is_some_and(|a| a.id() == b.id());
         let (mut e, mut chosen) = (n, chosen);
         while let Some(p) = uses.links.parent(e) {
@@ -201,67 +233,77 @@ impl<'t, 's> GoTables<'t, 's> {
                 "call_expression" => {
                     // `c.fn(t)`; `c.setup(t)` runs another field.
                     return match (chosen, field.name) {
-                        (None, _) => true,
-                        (Some(c), Some(f)) => c == f || !field.all.contains(c),
-                        (Some(_), None) => true,
+                        (Some(c), Some(f)) if c != f => (!field.all.contains(c)).into(),
+                        (Some(_), None) => Runs::Maybe,
+                        // `cases[0](t)`, and not `run(cases)`.
+                        _ if is(p.child_by_field_name("function"), e) => Runs::Yes,
+                        _ => Runs::Maybe,
                     };
                 }
                 "argument_list" => {
                     let Some(call) = uses.links.parent(p) else {
-                        return true;
+                        return Runs::Maybe;
                     };
                     if self.only_prints(call) {
-                        return false;
+                        return Runs::No;
                     }
+                    let runs = match self.is_t_run(call) && !is(p.named_child(0), e) {
+                        true => Runs::Yes,
+                        false => Runs::Maybe,
+                    };
                     return match (chosen, field.name) {
-                        (None, _) => true,
-                        (Some(c), Some(f)) => c == f,
+                        (None, _) => runs,
+                        (Some(c), Some(f)) if c == f => runs,
+                        (Some(_), Some(_)) => Runs::No,
                         // `t.Run(c.name, …)`: the name of the case.
                         (Some(_), None) => {
-                            !(field.unnamed && is(p.named_child(0), e) && self.is_t_run(call))
+                            (!(field.unnamed && is(p.named_child(0), e) && self.is_t_run(call)))
+                                .into()
                         }
                     };
                 }
                 "range_clause" => {
                     if !is(p.child_by_field_name("right"), e) {
-                        return false;
+                        return Runs::No;
                     }
                     // `for i := range cases` leaves it to `cases[i]`.
                     let row = p.child_by_field_name("left").and_then(|l| l.named_child(1));
-                    return row.is_some_and(|v| self.name_runs(v, chosen, field, uses, seen));
+                    let run = |v| self.name_runs(v, chosen, field, uses, seen);
+                    return row.map_or(Runs::No, run);
                 }
                 "expression_list" => {
                     let Some(at) = uses.links.parent(p) else {
-                        return true;
+                        return Runs::Maybe;
                     };
                     let names = match at.kind() {
                         "short_var_declaration" | "assignment_statement" => {
                             at.child_by_field_name("left")
                         }
                         "var_spec" => Some(at),
-                        "range_clause" => return false,
-                        _ => return true,
+                        "range_clause" => return Runs::No,
+                        _ => return Runs::Maybe,
                     };
                     if is(names, p) {
-                        return false;
+                        return Runs::No;
                     }
                     let i = (0..p.named_child_count()).find(|i| is(p.named_child(*i as _), e));
                     let name = names.zip(i).and_then(|(l, i)| l.named_child(i as _));
-                    return name.is_none_or(|v| {
-                        v.kind() != "identifier" || self.name_runs(v, chosen, field, uses, seen)
-                    });
+                    let name = name.filter(|v| v.kind() == "identifier");
+                    let run = |v| self.name_runs(v, chosen, field, uses, seen);
+                    return name.map_or(Runs::Maybe, run);
                 }
                 // `c.fn == nil`, and the variable's own declaration.
-                "binary_expression" | "var_spec" | "parameter_declaration" => return false,
+                "binary_expression" | "var_spec" | "parameter_declaration" => return Runs::No,
                 _ => break,
             }
             e = p;
         }
         // `if c.wantErr {`: another field.
-        match (chosen, field.name) {
+        let may = match (chosen, field.name) {
             (Some(c), Some(f)) => c == f || !field.all.contains(c),
             _ => true,
-        }
+        };
+        may.into()
     }
 
     /// Whether some use of the variable `v` runs what it holds.
@@ -272,23 +314,27 @@ impl<'t, 's> GoTables<'t, 's> {
         field: &Field<'s>,
         uses: &Uses<'t, 's>,
         seen: &mut BTreeSet<&'s str>,
-    ) -> bool {
+    ) -> Runs {
         // `check := c.name`.
         if let (Some(c), Some(f)) = (chosen, field.name)
             && c != f
         {
-            return false;
+            return Runs::No;
         }
         let name = node_text(v, self.source);
         if name == "_" || !seen.insert(name) {
-            return false;
+            return Runs::No;
         }
-        uses.of
-            .get(name)
-            .into_iter()
-            .flatten()
-            .filter(|u| u.id() != v.id())
-            .any(|u| self.is_run(*u, chosen, field, uses, seen))
+        let mut most = Runs::No;
+        for u in uses.of.get(name).into_iter().flatten() {
+            if most == Runs::Yes {
+                break;
+            }
+            if u.id() != v.id() {
+                most = most.max(self.is_run(*u, chosen, field, uses, seen));
+            }
+        }
+        most
     }
 
     fn callee(&self, call: Node<'_>) -> &'s str {
