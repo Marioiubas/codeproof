@@ -217,6 +217,9 @@ pub struct FileAnalysis {
     pub tests: Vec<TestCase>,
     #[serde(default)]
     pub suppressed_findings: usize,
+    /// The lines of the `codeproof:ignore` comments that suppressed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressing_lines: Vec<usize>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -949,6 +952,10 @@ pub struct VerificationReport {
     pub test_cases_found: usize,
     #[serde(default)]
     pub suppressed_findings: usize,
+    /// The files and lines of the comments that suppressed them, for the
+    /// notes of the run: no part of the report.
+    #[serde(skip)]
+    pub suppressing: std::collections::BTreeSet<(String, usize)>,
     pub manifest: ArtifactManifest,
     pub test_run: Option<TestRunSummary>,
     pub findings: Vec<Finding>,

@@ -896,7 +896,8 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 OutputFormat::Html => render_html(&report),
             };
             emit_output(rendered, output.as_deref())?;
-            let idle = codeproof::analyzer::idle_markers(&ws_root, &report.findings);
+            let idle =
+                codeproof::analyzer::idle_markers(&ws_root, &report.findings, &report.suppressing);
             for note in codeproof::analyzer::idle_markers_notes(&idle) {
                 note!("note: {note}");
             }
@@ -973,7 +974,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             }
             let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
             let root = codeproof::verifier::resolve_project_root(&path)?;
-            let idle = codeproof::analyzer::idle_markers(&root, &scan.findings);
+            let idle = codeproof::analyzer::idle_markers(&root, &scan.findings, &scan.suppressing);
             let rendered = match format {
                 ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",

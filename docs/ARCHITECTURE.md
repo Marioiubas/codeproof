@@ -62,7 +62,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    only: the runner names the subtest as skipped or names its siblings and not
    it, or nothing that its body reaches is a check. What is not identified, a
    helper from a library or a computed name, is not held against it.
-   A `codeproof:ignore` that stands near a finding and does not cover it is
+   A `codeproof:ignore` that suppressed nothing and was probably meant for a
+   finding that is reported (in the head or body of its test, or just above) is
    named in the same way, and listed in `idle_suppressions`.
    Whether a set-up hook skips every test it applies to, in the file or one
    it inherits from, is decided in `analyzer::parked`. Only a name with one
