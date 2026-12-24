@@ -1031,41 +1031,6 @@ pub fn compare_models(
     report
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn scorers() {
-        assert!(Scorer::Exact.score(&json!("a"), &json!("a"), 0.0));
-        assert!(!Scorer::Exact.score(&json!("a"), &json!("A"), 0.0));
-        assert!(Scorer::Normalized.score(&json!(" Hello  World"), &json!("hello world"), 0.0));
-        assert!(Scorer::Contains.score(&json!("paris"), &json!("It is Paris."), 0.0));
-        assert!(Scorer::Json.score(&json!({"a": 1}), &json!("{\"a\": 1}"), 0.0));
-        assert!(Scorer::Numeric.score(&json!(1.0), &json!("1.004"), 0.01));
-        assert!(!Scorer::Numeric.score(&json!(1.0), &json!("x"), 0.01));
-    }
-
-    #[test]
-    fn threshold_rule_matches_the_intelligence_os_spec() {
-        let t = Threshold {
-            min_score: 0.85,
-            min_samples: 100,
-        };
-        assert_eq!(threshold_verdict(0.86, 0.92, 120, t), CheckVerdict::Pass);
-        assert_eq!(
-            threshold_verdict(0.78, 0.91, 120, t),
-            CheckVerdict::Inconclusive
-        );
-        assert_eq!(threshold_verdict(0.70, 0.84, 120, t), CheckVerdict::Fail);
-        assert_eq!(
-            threshold_verdict(0.90, 0.99, 50, t),
-            CheckVerdict::Inconclusive
-        );
-    }
-}
-
 /// Options for [`evaluate_trials`].
 #[derive(Debug, Clone)]
 pub struct TrialOptions {
@@ -1220,4 +1185,39 @@ pub fn evaluate_trials(
     ];
     report.refresh_verdict();
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scorers() {
+        assert!(Scorer::Exact.score(&json!("a"), &json!("a"), 0.0));
+        assert!(!Scorer::Exact.score(&json!("a"), &json!("A"), 0.0));
+        assert!(Scorer::Normalized.score(&json!(" Hello  World"), &json!("hello world"), 0.0));
+        assert!(Scorer::Contains.score(&json!("paris"), &json!("It is Paris."), 0.0));
+        assert!(Scorer::Json.score(&json!({"a": 1}), &json!("{\"a\": 1}"), 0.0));
+        assert!(Scorer::Numeric.score(&json!(1.0), &json!("1.004"), 0.01));
+        assert!(!Scorer::Numeric.score(&json!(1.0), &json!("x"), 0.01));
+    }
+
+    #[test]
+    fn threshold_rule_matches_the_intelligence_os_spec() {
+        let t = Threshold {
+            min_score: 0.85,
+            min_samples: 100,
+        };
+        assert_eq!(threshold_verdict(0.86, 0.92, 120, t), CheckVerdict::Pass);
+        assert_eq!(
+            threshold_verdict(0.78, 0.91, 120, t),
+            CheckVerdict::Inconclusive
+        );
+        assert_eq!(threshold_verdict(0.70, 0.84, 120, t), CheckVerdict::Fail);
+        assert_eq!(
+            threshold_verdict(0.90, 0.99, 50, t),
+            CheckVerdict::Inconclusive
+        );
+    }
 }

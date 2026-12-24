@@ -151,7 +151,7 @@ fn point(file: &Path, r: &AcceptanceReport, integrity: Integrity, digest: String
         subject: Some(r.subject.clone()),
         checks,
         passed,
-        pass_rate: (checks > 0).then(|| passed as f64 / checks as f64),
+        pass_rate: (checks > 0).then_some(passed as f64 / checks as f64),
         integrity: integrity.label().into(),
         digest,
         anchor: self_reported(),

@@ -724,7 +724,7 @@ fn pytest(
                 .is_some_and(|s| named(s).iter().any(|b| node_text(*b, source) != "object"));
             let asks = extends
                 || asks_to_be_awaited(decorators)
-                || n.child_by_field_name("body").is_some_and(&marked);
+                || n.child_by_field_name("body").is_some_and(marked);
             return Some((reason.clone().or(own), *plain && !asks, None));
         }
         if n.kind() == "function_definition" {
