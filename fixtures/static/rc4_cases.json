@@ -1760,8 +1760,10 @@
     "app.py": "# do not use codeproof:ignore here\nKEY = \"{{KEY}}\"\n"
    },
    "tests": 0,
-   "exit": 0,
-   "findings": []
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:app.py:2"
+   ]
   }
  },
  "S9": {
@@ -2423,7 +2425,8 @@
    "tests": 2,
    "exit": 1,
    "findings": [
-    "skipped_test:a.spec.ts:2"
+    "skipped_test:a.spec.ts:2",
+    "skipped_test:a.spec.ts:3"
    ]
   },
   "pw_fixme_decl_ctl": {

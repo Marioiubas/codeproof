@@ -33,6 +33,9 @@ pub struct Imported {
     /// Files that matched but predate the run, or could not be read or
     /// parsed, each with the reason.
     pub refused: Vec<String>,
+    /// A file says that a test passed which it does not list
+    /// ([`Parsed::says_some_passed`]).
+    pub says_some_passed: bool,
 }
 
 /// The results files that were there before a run, so that the ones it left
@@ -195,6 +198,7 @@ pub fn import_new(
         match parse(&text) {
             Some(parsed) => {
                 formats.insert(parsed.format);
+                out.says_some_passed |= parsed.says_some_passed && parsed.contradiction.is_none();
                 if let Some(why) = &parsed.contradiction {
                     out.refused
                         .push(format!("{rel_s}: only its failures were read: {why}"));
@@ -508,6 +512,10 @@ struct Parsed {
     contradiction: Option<String>,
     /// How many tests it lists and how many it counts, when it counts more.
     short: Option<(u64, u64)>,
+    /// Node.js writes a test that has subtests as a suite and lists only the
+    /// subtests. When all of those were skipped, only its own sum at the end,
+    /// `<!-- pass 1 -->`, says that the test itself ran.
+    says_some_passed: bool,
 }
 
 impl Parsed {
@@ -527,6 +535,7 @@ impl Parsed {
             contradiction: (failed > listed_failed)
                 .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
             short: (total > listed).then_some((listed, total)),
+            says_some_passed: false,
         }
     }
 }
@@ -774,7 +783,13 @@ fn parse_junit(text: &str) -> Parsed {
     let mut block = 0;
     let mut contradiction = None;
     let mut short = None;
+    let mut says_some_passed = false;
     let read = results_xml::read(text, &mut |e| match e {
+        Event::Comment(says) => {
+            let passed = says.trim().strip_prefix("pass ");
+            says_some_passed |= path.as_slice() == ["testsuites"]
+                && passed.is_some_and(|n| n.parse().is_ok_and(|n: u64| n > 0));
+        }
         Event::Open(name, tag) => {
             let parent = path.last().copied();
             path.push(name);
@@ -922,6 +937,7 @@ fn parse_junit(text: &str) -> Parsed {
         results,
         contradiction: read.err().or(contradiction),
         short,
+        says_some_passed,
     }
 }
 

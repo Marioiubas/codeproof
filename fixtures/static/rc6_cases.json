@@ -563,7 +563,7 @@
    },
    "tests": 1,
    "findings": [
-    "assertionless_test:TestPaid"
+    "skipped_test:TestPaid"
    ]
   },
   "go_short_skip_ctl": {
@@ -718,7 +718,7 @@
    },
    "tests": 1,
    "findings": [
-    "assertionless_test:test_paid"
+    "skipped_test:test_paid"
    ]
   },
   "py_condition_skip_ctl": {
@@ -746,7 +746,7 @@
    },
    "tests": 1,
    "findings": [
-    "assertionless_test:test_paid"
+    "skipped_test:test_paid"
    ]
   },
   "ruby_skip_reason": {
@@ -756,7 +756,7 @@
    },
    "tests": 1,
    "findings": [
-    "assertionless_test:test_paid"
+    "skipped_test:test_paid"
    ]
   },
   "ruby_raise_ctl": {

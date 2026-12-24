@@ -230,6 +230,11 @@ pub fn js_declaration<'a>(
         n
     };
     let function = named.iter().skip(1).map(wrapped).find(is_fn);
+    // Playwright's `test.skip(isMobile, "reason")` skips the tests around it
+    // when the condition holds. It declares none.
+    if skip && !suite && function.is_none() && base && is_js_condition(&named, source) {
+        return None;
+    }
     // Prefixed roots, and suites (`context`, `suite` are common names
     // too), declare something only with a function to run.
     if (prefixed || suite || own_import) && function.is_none() {
@@ -267,6 +272,26 @@ pub fn js_declaration<'a>(
         name,
         body,
     })
+}
+
+/// Whether the arguments of `test.skip(…)` are a condition, and perhaps a
+/// reason, rather than a title. `true` is no condition.
+fn is_js_condition(args: &[Node<'_>], source: &str) -> bool {
+    let Some(first) = args.first() else {
+        return false;
+    };
+    let is_text = |n: &Node<'_>| matches!(n.kind(), "string" | "template_string");
+    match first.kind() {
+        "false" => true,
+        "unary_expression" => node_text(*first, source).starts_with('!'),
+        "binary_expression" => first
+            .child_by_field_name("operator")
+            .is_some_and(|o| node_text(o, source) != "+"),
+        "identifier" | "member_expression" | "call_expression" | "parenthesized_expression" => {
+            args.get(1).is_some_and(is_text)
+        }
+        _ => false,
+    }
 }
 
 /// `skip: true`, or `skip: "why"`, among a test's options.
@@ -1037,36 +1062,67 @@ pub fn rust_macro_tests<'a>(invocation: Node<'a>, source: &str) -> Vec<RustMacro
     out
 }
 
-/// Assertion macros called in a raw token body, `assert!(true)` aside.
-pub fn rust_token_assertions(body: Node<'_>, source: &str) -> usize {
-    let mut count = 0;
+/// The assertion macros called in a raw token body, less those that always
+/// hold, which come second. What follows a `return` in the same block, or
+/// stands under `if false`, does not run: the grammar reads no statements
+/// there, so they are told by their tokens.
+pub fn rust_token_assertions<'a>(body: Node<'a>, source: &'a str) -> (usize, Vec<Node<'a>>) {
+    let rust = crate::dataflow::assertion::Family::Rust;
+    let (mut count, mut empty) = (0, Vec::new());
     let mut stack = vec![body];
     while let Some(n) = stack.pop() {
         let mut w = n.walk();
-        let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+        let kids: Vec<Node<'a>> = n.children(&mut w).collect();
+        let text = |k: usize| kids.get(k).map_or("", |t| node_text(*t, source));
+        let block = |k: usize| text(k).starts_with('{');
+        let in_block = n.kind() == "token_tree" && node_text(n, source).starts_with('{');
+        let mut starts = in_block;
+        let mut returned = false;
+        // The branch that never runs.
+        let mut dead = None;
         for (k, kid) in kids.iter().enumerate() {
+            let first = std::mem::replace(
+                &mut starts,
+                in_block && (k == 0 || block(k) || text(k) == ";"),
+            );
+            if first && text(k) == "return" {
+                returned = true;
+            }
+            if returned && text(k) == ";" {
+                break;
+            }
+            if matches!(text(k), "if" | "while")
+                && let Some(then) = (k + 1..kids.len().min(k + 40)).find(|j| block(*j))
+                && source
+                    .get(kid.end_byte()..kids[then].start_byte())
+                    .and_then(|c| crate::dataflow::assertion::truth(rust, c))
+                    == Some(false)
+            {
+                dead = Some(then);
+            }
+            if dead == Some(k) {
+                continue;
+            }
             if kid.kind() == "identifier"
-                && kids
-                    .get(k + 1)
-                    .is_some_and(|b| node_text(*b, source) == "!")
+                && text(k + 1) == "!"
                 && let Some(args) = kids.get(k + 2).filter(|a| a.kind() == "token_tree")
             {
                 let name = node_text(*kid, source);
-                let is_assert = name.starts_with("assert")
-                    || name.starts_with("prop_assert")
-                    || name.starts_with("debug_assert");
-                let compact: String = node_text(*args, source)
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                if is_assert && compact != "(true)" {
+                let is_assert = ["assert", "prop_assert", "debug_assert"]
+                    .iter()
+                    .any(|a| name.starts_with(a));
+                let call = source.get(kid.start_byte()..args.end_byte()).unwrap_or("");
+                if is_assert && crate::dataflow::assertion::is_tautological(rust, call) {
+                    empty.push(*kid);
+                } else if is_assert {
                     count += 1;
                 }
             }
             stack.push(*kid);
         }
     }
-    count
+    empty.sort_by_key(|n| n.start_byte());
+    (count, empty)
 }
 
 /// The names a Go test asserts through: its `*testing.T` parameters and
@@ -1088,6 +1144,19 @@ pub struct GoTestNames {
     /// Struct fields and variables that hold a testify assertion:
     /// `tt.wantErr(t, err)`.
     pub checks: std::rc::Rc<std::collections::BTreeSet<String>>,
+    /// Variables that hold a `testing.T` made by hand.
+    fakes: Vec<String>,
+    /// Variables that hold a mock checked when the test ends.
+    mocks: Vec<String>,
+    /// Testify suites with no test, and the variables that hold one.
+    untested: std::rc::Rc<std::collections::BTreeSet<String>>,
+    untested_locals: Vec<String>,
+    /// `tt.Fatal` of a struct that holds the test and has its own `Fatal`.
+    own_failures: Vec<String>,
+    /// Which of testify's mock checks the package's types have themselves.
+    own_mock_checks: std::rc::Rc<std::collections::BTreeSet<&'static str>>,
+    /// The mocks made in the function that nothing is expected of.
+    unexpecting: Vec<String>,
 }
 
 /// The methods of testify's `suite.Suite` that do not assert.
@@ -1378,6 +1447,105 @@ pub struct GoFileNames {
     suite_pkg: Option<String>,
     suite_methods: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
     checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
+    carriers: std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    parking: std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    own_failures: std::cell::OnceCell<OwnFailures>,
+    own_mock_checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<&'static str>>>,
+    untested: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
+    runners: std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>>,
+}
+
+/// The struct types that embed a `*testing.T`, or a type that does: calling
+/// `Fatal` on one fails the test.
+pub fn go_carriers(
+    h: &crate::dataflow::helpers::FileHelpers,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut next = vec!["testing.T".to_string(), "testing.TB".to_string()];
+    while let Some(t) = next.pop() {
+        for outer in h.go_embedded_in.get(&t).into_iter().flatten() {
+            if out.insert(outer.clone()) {
+                next.push(outer.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Adds what the call `n` says of a mock: `m.On("Save", x)`, or that it
+/// is handed on (`expectSave(m)`). `Maybe()` expects nothing.
+fn note_expectation(
+    n: Node<'_>,
+    source: &str,
+    h: &crate::dataflow::helpers::FileHelpers,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let Some(func) = n.child_by_field_name("function") else {
+        return;
+    };
+    let text = super::inert::short(func, source);
+    let method = text.rsplit('.').next().unwrap_or(text).trim();
+    if GO_MOCK_CHECKS.contains(&method) {
+        return;
+    }
+    if matches!(method, "On" | "EXPECT") {
+        if !super::go::allows_no_call(n, source)
+            && let Some((mock, _)) = text.split_once('.')
+        {
+            out.insert(mock.trim().to_string());
+        }
+        return;
+    }
+    // Handed to the code under test it expects nothing by that; a helper
+    // of the tests may set it up.
+    let helper = h.no_return.contains(method) || h.returns_value.contains(method);
+    if let Some(args) = n.child_by_field_name("arguments").filter(|_| helper) {
+        let mut w = args.walk();
+        for a in args.named_children(&mut w).take(20) {
+            let a = super::inert::short(a, source).trim_start_matches('&');
+            if a.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                out.insert(a.to_string());
+            }
+        }
+    }
+}
+
+/// By carrier: which of the test's failing methods it, or a type it embeds,
+/// has of its own.
+type OwnFailures = std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>;
+
+fn go_own_failures(
+    carriers: &std::collections::BTreeSet<String>,
+    h: &crate::dataflow::helpers::FileHelpers,
+) -> OwnFailures {
+    let mut out = OwnFailures::new();
+    let mut next: Vec<(&str, &'static str)> = h
+        .go_methods
+        .iter()
+        .filter_map(|tm| {
+            let (ty, m) = tm.split_once('.')?;
+            let m = GO_FAILURES.iter().find(|f| **f == m)?;
+            carriers.contains(ty).then_some((ty, *m))
+        })
+        .collect();
+    while let Some((ty, m)) = next.pop() {
+        if out.entry(ty.to_string()).or_default().insert(m) {
+            let outer = h.go_embedded_in.get(ty).into_iter().flatten();
+            next.extend(outer.map(|t| (t.as_str(), m)));
+        }
+    }
+    out
+}
+
+/// In [`crate::dataflow::helpers::FileHelpers::go_makes`]: the mock that a
+/// constructor returns checks its own expectations.
+pub const CHECKED: &str = "checked ";
+
+/// `Tester` of `*Tester` or `&pkg.Tester`.
+fn go_type_name(compact: &str) -> &str {
+    let t = compact.trim_start_matches(['*', '&']);
+    let t = t.split(['{', '[', '(']).next().unwrap_or(t);
+    t.rsplit('.').next().unwrap_or(t)
 }
 
 impl GoFileNames {
@@ -1386,7 +1554,63 @@ impl GoFileNames {
             suite_pkg: go_testify_suite_alias(root, source),
             suite_methods: std::cell::OnceCell::new(),
             checks: std::cell::OnceCell::new(),
+            carriers: std::cell::OnceCell::new(),
+            parking: std::cell::OnceCell::new(),
+            own_mock_checks: std::cell::OnceCell::new(),
+            own_failures: std::cell::OnceCell::new(),
+            untested: std::cell::OnceCell::new(),
+            runners: Default::default(),
         }
+    }
+
+    /// The names `go test` reports the method `method` of `suite` under, as
+    /// many as are kept. Which tests run the suite is asked once, not for
+    /// each of its methods.
+    pub fn suite_test_names(
+        &self,
+        suite: &str,
+        method: &str,
+        h: &crate::dataflow::helpers::FileHelpers,
+    ) -> Vec<String> {
+        let mut known = self.runners.borrow_mut();
+        let runners = known
+            .entry(suite.to_string())
+            .or_insert_with(|| h.go_suite_runners(suite, super::scope::MAX_AROUND + 1));
+        super::scope::within_bounds(runners.iter().map(|t| format!("{t}/{method}")).collect())
+    }
+
+    /// The suites without a test of their own: `suite.Run` passes having run
+    /// nothing. One that embeds more than testify's suite may have others'.
+    fn untested(
+        &self,
+        h: &crate::dataflow::helpers::FileHelpers,
+    ) -> std::rc::Rc<std::collections::BTreeSet<String>> {
+        let read = || {
+            let plain = format!("{}.Suite", self.suite_pkg.as_deref().unwrap_or("suite"));
+            let mut out = h.go_suites.clone();
+            for tm in &h.go_methods {
+                if let Some((ty, m)) = tm.split_once('.')
+                    && m.starts_with("Test")
+                {
+                    out.remove(ty);
+                }
+            }
+            for (_, outer) in h.go_embedded_in.iter().filter(|(t, _)| **t != plain) {
+                for ty in outer {
+                    out.remove(ty);
+                }
+            }
+            std::rc::Rc::new(out)
+        };
+        self.untested.get_or_init(read).clone()
+    }
+
+    /// The helpers that skip whatever test they are given.
+    pub fn parking(
+        &self,
+        h: &crate::dataflow::helpers::FileHelpers,
+    ) -> &std::collections::BTreeSet<String> {
+        self.parking.get_or_init(|| h.parked.parking())
     }
 
     /// The names of the test function `func`: a testify suite method when
@@ -1412,9 +1636,58 @@ impl GoFileNames {
             .checks
             .get_or_init(|| std::rc::Rc::new(h.go_checks.clone()))
             .clone();
+        names.own_mock_checks = self
+            .own_mock_checks
+            .get_or_init(|| {
+                let own = h.go_methods.iter().filter_map(|tm| {
+                    let m = tm.split_once('.')?.1;
+                    GO_MOCK_CHECKS.iter().find(|c| **c == m).copied()
+                });
+                std::rc::Rc::new(own.collect())
+            })
+            .clone();
+        names.untested = self.untested(h);
+        let carriers = self.carriers.get_or_init(|| go_carriers(h));
+        let own_failures = self
+            .own_failures
+            .get_or_init(|| go_own_failures(carriers, h));
+        names.note_locals(func, source, carriers, own_failures, h);
         names
     }
 }
+
+/// Testify's checks of what a mock was called with. Each is given the test.
+pub(crate) const GO_MOCK_CHECKS: &[&str] = &[
+    "AssertExpectations",
+    "AssertExpectationsForObjects",
+    "AssertCalled",
+    "AssertNotCalled",
+    "AssertNumberOfCalls",
+];
+
+/// What `c := qt.New(t)` has beside its checks: it is a test itself.
+const GO_TEST_METHODS: &[&str] = &[
+    "Run",
+    "RunAssertRequire",
+    "Parallel",
+    "Helper",
+    "Log",
+    "Logf",
+    "Cleanup",
+    "Defer",
+    "Setenv",
+    "Unsetenv",
+    "TempDir",
+    "Mkdir",
+    "Name",
+    "Context",
+    "Deadline",
+    "Skip",
+    "Skipf",
+    "SkipNow",
+    "Skipped",
+    "Failed",
+];
 
 const GO_FAILURES: &[&str] = &["Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow"];
 
@@ -1445,6 +1718,10 @@ impl GoTestNames {
                     "is.New(",
                     "qt.New(",
                     "quicktest.New(",
+                    // go-testdeep
+                    "td.NewT(",
+                    "td.Assert(",
+                    "td.Require(",
                 ]
                 .iter()
                 .any(|p| value.starts_with(p))
@@ -1461,11 +1738,168 @@ impl GoTestNames {
         Self {
             t: go_testing_names(func, source),
             asserters,
+            own_failures: Vec::new(),
+            own_mock_checks: Default::default(),
+            unexpecting: Vec::new(),
             suites: Vec::new(),
             defined: Default::default(),
             suite_pkg,
             checks: Default::default(),
+            fakes: Vec::new(),
+            mocks: Vec::new(),
+            untested: Default::default(),
+            untested_locals: Vec::new(),
         }
+    }
+
+    /// Reads what the function's own variables are: another name for its
+    /// `t`, a struct that embeds it, a test nobody runs, or a mock that
+    /// checks itself.
+    fn note_locals(
+        &mut self,
+        func: Node<'_>,
+        source: &str,
+        carriers: &std::collections::BTreeSet<String>,
+        own_failures: &OwnFailures,
+        h: &crate::dataflow::helpers::FileHelpers,
+    ) {
+        let compact = |n: Node<'_>| -> String {
+            node_text(n, source)
+                .chars()
+                .take(200)
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        // The mocks that the function makes, and those of them that something
+        // is expected of, or that another function is given.
+        let mut made_here = std::collections::BTreeSet::new();
+        let mut expecting = std::collections::BTreeSet::new();
+        crate::walk::preorder(func, |n, _| {
+            if n.kind() == "call_expression" {
+                note_expectation(n, source, h, &mut expecting);
+            }
+            let (name, ty, value) = match n.kind() {
+                "short_var_declaration" | "assignment_statement" => {
+                    let one = |f: &str| {
+                        n.child_by_field_name(f)
+                            .filter(|l| l.named_child_count() == 1)
+                            .and_then(|l| l.named_child(0))
+                    };
+                    (one("left"), None, one("right"))
+                }
+                "var_spec" => (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("type"),
+                    n.child_by_field_name("value")
+                        .map(|v| v.named_child(0).unwrap_or(v)),
+                ),
+                "parameter_declaration" => (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("type"),
+                    None,
+                ),
+                _ => return crate::walk::Visit::Descend,
+            };
+            let Some(name) = name.filter(|n| n.kind() == "identifier") else {
+                return crate::walk::Visit::Descend;
+            };
+            let name = node_text(name, source).trim().to_string();
+            let ty = ty.map(compact).unwrap_or_default();
+            let text = value.map(compact).unwrap_or_default();
+            let handle = |a: &str| self.t.iter().any(|t| t == a) || a.ends_with(".T()");
+            let first = value
+                .filter(|v| v.kind() == "call_expression")
+                .and_then(|v| v.child_by_field_name("arguments"))
+                .and_then(|a| a.named_child(0))
+                .map(compact);
+            let made_by = text.split('(').next().unwrap_or("");
+            let made = go_type_name(made_by);
+            let kind = if text == "new(testing.T)" {
+                "testing.T"
+            } else if made_by == "new" {
+                first.as_deref().unwrap_or("")
+            } else {
+                text.trim_start_matches('&').split('{').next().unwrap_or("")
+            };
+            if self.untested.contains(kind) || self.untested.contains(&ty) {
+                self.untested_locals.push(name);
+            } else if kind == "testing.T" || (text.is_empty() && ty == "testing.T") {
+                self.fakes.push(name);
+            } else if handle(&text)
+                || text
+                    .strip_prefix("testing.TB(")
+                    .and_then(|a| a.strip_suffix(')'))
+                    .is_some_and(handle)
+                || carriers.contains(go_type_name(kind))
+                || carriers.contains(go_type_name(&ty))
+                || (first.is_some()
+                    && h.go_makes
+                        .get(made)
+                        .is_some_and(|t| carriers.contains(t.trim_start_matches(CHECKED))))
+            {
+                // `func (t tester) Fatal(a ...any) {}`: its own, whatever
+                // the test it holds would do.
+                let of = [
+                    go_type_name(kind),
+                    go_type_name(&ty),
+                    h.go_makes
+                        .get(made)
+                        .map_or("", |t| t.trim_start_matches(CHECKED)),
+                ];
+                for method in of.iter().filter_map(|t| own_failures.get(*t)).flatten() {
+                    self.own_failures.push(format!("{name}.{method}"));
+                }
+                if !self.t.contains(&name) {
+                    self.t.push(name);
+                }
+            } else if made.starts_with("New")
+                && first.as_deref().is_some_and(handle)
+                // Mockery's own is seldom committed. One that is, or that is
+                // written by hand, says itself whether it checks.
+                && h.go_makes
+                    .get(made)
+                    .map_or(
+                        !h.returns_value.contains(made)
+                            && made_by.to_ascii_lowercase().contains("mock"),
+                        |t| t.starts_with(CHECKED),
+                    )
+            {
+                self.mocks.push(name);
+            } else if value.is_some_and(|v| {
+                v.kind() == "composite_literal"
+                    || made_by == "new"
+                    || (v.kind() == "unary_expression" && text.starts_with('&'))
+            }) {
+                made_here.insert(name);
+            }
+            crate::walk::Visit::Descend
+        });
+        self.unexpecting = made_here.difference(&expecting).cloned().collect();
+    }
+
+    /// `m.AssertExpectations(t)`, `mock.AssertExpectationsForObjects(t, m)`.
+    /// A method that the package defines itself is judged by its body.
+    pub fn is_mock_check(&self, callee: &str, first_arg: Option<&str>) -> bool {
+        callee.rsplit_once('.').is_some_and(|(on, m)| {
+            let m = m.trim();
+            GO_MOCK_CHECKS.contains(&m)
+                && !self.own_mock_checks.contains(m)
+                && !(m == "AssertExpectations" && self.unexpecting.iter().any(|u| u == on.trim()))
+        }) && first_arg.is_some_and(|a| self.is_t(a.trim()) || a.trim().ends_with("T()"))
+    }
+
+    /// Whether `name` holds a mock that its constructor has checked when the
+    /// test ends (`m := mocks.NewStore(t)`).
+    pub fn is_checked_mock(&self, name: &str) -> bool {
+        self.mocks.iter().any(|m| m == name)
+    }
+
+    /// Whether `arg` is a `testing.T` made by hand, which fails no test.
+    pub fn is_fake(&self, arg: &str) -> bool {
+        let arg = arg.trim();
+        arg == "&testing.T{}"
+            || arg == "new(testing.T)"
+            || self.fakes.iter().any(|f| arg.trim_start_matches('&') == f)
     }
 
     /// The names of a testify suite test whose receiver is `receiver`;
@@ -1488,7 +1922,8 @@ impl GoTestNames {
     pub fn is_failure_call(&self, callee: &str) -> bool {
         callee.rsplit_once('.').is_some_and(|(recv, method)| {
             GO_FAILURES.contains(&method)
-                && (self.t.iter().any(|t| t == recv)
+                && !self.own_failures.iter().any(|f| f == callee)
+                && (self.is_t(recv.strip_suffix(".T").unwrap_or(recv))
                     || recv
                         .strip_suffix(".T()")
                         .is_some_and(|s| self.suites.iter().any(|x| x == s)))
@@ -1522,6 +1957,28 @@ impl GoTestNames {
         compact.strip_suffix(".Run") == Some(pkg) && first_arg.is_some_and(|a| self.is_t(a.trim()))
     }
 
+    /// `suite.Run(t, new(S))` of a suite that has no test.
+    pub fn runs_no_test(&self, call: Node<'_>, source: &str) -> bool {
+        if self.untested.is_empty() {
+            return false;
+        }
+        let Some(given) = call
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(1))
+        else {
+            return false;
+        };
+        let given = node_text(given, source).trim().trim_start_matches('&');
+        let made = given
+            .strip_prefix("new(")
+            .and_then(|g| g.strip_suffix(')'))
+            .or_else(|| given.split_once('{').map(|(ty, _)| ty));
+        match made {
+            Some(ty) => self.untested.contains(ty.trim()),
+            None => self.untested_locals.iter().any(|v| v == given),
+        }
+    }
+
     /// A testify assertion: `assert.Equal(t, …)`, or a method on an object
     /// from `assert.New(t)`. The constructors themselves assert nothing.
     pub fn is_assert_call(&self, callee: &str) -> bool {
@@ -1540,7 +1997,8 @@ impl GoTestNames {
         if method == "New" || method.contains('.') {
             return false;
         }
-        matches!(recv, "assert" | "require") || self.asserters.iter().any(|a| a == recv)
+        matches!(recv, "assert" | "require")
+            || (!GO_TEST_METHODS.contains(&method) && self.asserters.iter().any(|a| a == recv))
     }
 
     /// True when `arg` is a testing name (the leading `t` of a testify call).
@@ -1642,11 +2100,11 @@ mod tests {
         let p = rust_macro_tests(calls[0], src);
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].name, "adds");
-        assert_eq!(rust_token_assertions(p[0].body, src), 1);
+        assert_eq!(rust_token_assertions(p[0].body, src).0, 1);
         let q = rust_macro_tests(calls[1], src);
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].name, "rev");
         assert!(q[0].returns);
-        assert_eq!(rust_token_assertions(q[0].body, src), 0);
+        assert_eq!(rust_token_assertions(q[0].body, src).0, 0);
     }
 }

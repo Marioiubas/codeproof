@@ -362,6 +362,52 @@ def charge(n):
 def refund(n):
     return n
 @@@ file test_pay.py
+import os
+
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_charge():
+    assert charge(5) == 5
+
+
+class TestRefund:
+    @pytest.fixture(autouse=True)
+    def _db(self):
+        if not os.environ.get("DB"):
+            pytest.skip("later")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 2 items
+
+test_pay.py .s                                                           [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: an autouse fixture, always
+traced @PAY-1
+failed @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
 import pytest
 
 from pay import charge, refund

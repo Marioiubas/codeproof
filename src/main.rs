@@ -896,6 +896,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 OutputFormat::Html => render_html(&report),
             };
             emit_output(rendered, output.as_deref())?;
+            let idle = codeproof::analyzer::idle_markers(&ws_root, &report.findings);
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
+                note!("note: {note}");
+            }
             // A requirement without a test may have lost its tag.
             let untested: Vec<&str> = report
                 .requirements
@@ -968,6 +972,8 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 scan.findings = shown;
             }
             let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let idle = codeproof::analyzer::idle_markers(&root, &scan.findings);
             let rendered = match format {
                 ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",
@@ -1004,6 +1010,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         "suppressed_findings": scan.suppressed_findings,
                         "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
                         "unbound_tags": unbound,
+                        "idle_suppressions": idle,
                         "findings": scan.findings
                     }))?
                 ),
@@ -1045,11 +1052,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 }
             };
             emit_output(rendered, output.as_deref())?;
-            let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
                 note!("note: {}", term::sanitize(&note));
             }
             for note in codeproof::analyzer::unbound_tags_notes(&unbound) {
+                note!("note: {note}");
+            }
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
                 note!("note: {note}");
             }
             let blocking = scan.findings.iter().filter(|f| fail_on.blocks(f.severity));

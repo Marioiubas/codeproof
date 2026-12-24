@@ -50,7 +50,6 @@ What is not seen, so that a test or subtest which did not run can still be credi
 Valid tests that are not credited, or not matched:
 
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
-- a pytest test under a decorator with `fixture` in its text, such as `@pytest.mark.usefixtures(…)`: it is taken for a fixture, and `scan` says that its tag binds to no test;
 - a Minitest test in a module that the test class includes.
 
 ## Diff Invalidation Rule (`CP014`)

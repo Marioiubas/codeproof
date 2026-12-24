@@ -1358,6 +1358,11 @@ fn results_without_a_test_that_ran_are_a_zero() {
     let skipped = "<testsuite name=\"s\" tests=\"1\" skipped=\"1\"><testcase classname=\"a\" name=\"t\"><skipped/></testcase></testsuite>";
     let empty = "<testsuite name=\"s\" tests=\"0\"/>";
     let passed = "<testsuite name=\"s\" tests=\"2\" skipped=\"1\"><testcase classname=\"a\" name=\"t\"/><testcase classname=\"a\" name=\"u\"><skipped/></testcase></testsuite>";
+    let node = |sum: &str, inside: &str| {
+        format!(
+            "<testsuites><testsuite name=\"s\" tests=\"1\" skipped=\"1\">{inside}<testcase classname=\"test\" name=\"t\"><skipped/></testcase></testsuite>{sum}</testsuites>"
+        )
+    };
     for (xml, console, code) in [
         (skipped, "", 3),
         (empty, "", 3),
@@ -1366,6 +1371,15 @@ fn results_without_a_test_that_ran_are_a_zero() {
         (skipped, "3 passed in 0.1s", 0),
         (empty, "3 passed in 0.1s", 0),
         (passed, "no tests ran in 0.1s", 0),
+        // Node.js lists the subtests alone: its sum tells of the test that
+        // has them. Only where Node writes it, and only for a test that
+        // passed.
+        (&node("<!-- pass 1 -->", ""), "", 0),
+        (&node("<!-- pass 0 -->", ""), "", 3),
+        (&node("<!-- pass -->", ""), "", 3),
+        (&node("<!-- skipped 1 -->", ""), "", 3),
+        (&node("", "<!-- pass 1 -->"), "", 3),
+        (&node("<![CDATA[<!-- pass 1 -->]]>", ""), "", 3),
     ] {
         let (got, out) = verdict_of(
             &[("r.txt", xml)],
