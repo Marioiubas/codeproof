@@ -4,19 +4,20 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
 pub fn analyze_go_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_go_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::go_file_helpers(root, source).with_package(None);
+    analyze_go_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_go_dataflow`] with the helpers of the file's package.
-pub fn analyze_go_dataflow_with_package(
+/// [`analyze_go_dataflow`] with the helpers the file sees, its
+/// own and those of its package.
+pub fn analyze_go_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let helpers = helpers::go_file_helpers(root, source).with_package(package);
-    visit_go_tests(root, source, file, &helpers, out);
+    visit_go_tests(root, source, file, helpers, out);
 }
 
 /// Analyses every Go test function under `root`, in document order.

@@ -8,20 +8,21 @@ use super::*;
 
 /// Runs conservative intraprocedural data-flow analysis on Rust `#[test]` functions.
 pub fn analyze_rust_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_rust_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::rust_file_helpers(root, source).with_package(None);
+    analyze_rust_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_rust_dataflow`] with the helpers of the file's package.
-pub fn analyze_rust_dataflow_with_package(
+/// [`analyze_rust_dataflow`] with the helpers the file sees, its
+/// own and those of its package.
+pub fn analyze_rust_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     let has_prod_context = has_rust_prod_context(root, source);
-    let helpers = helpers::rust_file_helpers(root, source).with_package(package);
-    visit_rust_tests(root, source, file, has_prod_context, &helpers, out);
+    visit_rust_tests(root, source, file, has_prod_context, helpers, out);
 }
 
 pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {

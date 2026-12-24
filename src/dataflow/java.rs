@@ -4,21 +4,22 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_java_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::java_file_helpers(root, source).with_package(None);
+    analyze_java_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_java_dataflow`] with the helpers of the file's package (see
+/// [`analyze_java_dataflow`] with the helpers the file sees, its
+/// own and those of its package (see
 /// [`helpers::package_scope`]): assertion helpers from sibling test
 /// classes, and the repository's `void` methods, whose calls discard
 /// nothing.
-pub fn analyze_java_dataflow_with_package(
+pub fn analyze_java_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    resolved: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let resolved = helpers::java_file_helpers(root, source).with_package(package);
     let mut asserting = resolved.clone();
     collect_java_assertion_helpers(root, source, &mut asserting.asserting);
     let void_methods: BTreeSet<String> = resolved

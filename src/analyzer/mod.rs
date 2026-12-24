@@ -1941,15 +1941,15 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
     let root = tree.root_node();
     let h = crate::dataflow::helpers::FileHelpers::default();
     match language {
-        Language::Rust => rust::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Rust => rust::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze_with(root, source, rel_path, is_test_file, h, &mut out)
         }
         Language::Python => {
             python::analyze_with(root, source, rel_path, is_test_file, &h, &mut out)
         }
-        Language::Go => go::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
-        Language::Java => java::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Go => go::analyze(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Java => java::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::Kotlin => {
             let h = kotlin::file_helpers(root, source);
             kotlin::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
@@ -2705,14 +2705,17 @@ fn analyze_source_with_helpers(
     };
 
     let root = tree.root_node();
+    use crate::dataflow::helpers;
+    // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
-            rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_rust_dataflow_with_package(
+            let h = &helpers::rust_file_helpers(root, source).with_package(package);
+            rust::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_rust_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }
@@ -2733,25 +2736,34 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Python => {
-            python::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = helpers::python_file_helpers(root, source).with_package(package);
+            python::analyze(
+                root,
+                source,
+                rel_path,
+                is_test_file,
+                h.clone(),
+                &mut analysis,
+            );
             if is_test_file {
-                crate::dataflow::analyze_python_dataflow_with_package(
+                crate::dataflow::analyze_python_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
         }
         Language::Go => {
-            go::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = &helpers::go_file_helpers(root, source).with_package(package);
+            go::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
             if is_test_file || rel_path.ends_with("_test.go") {
-                crate::dataflow::analyze_go_dataflow_with_package(
+                crate::dataflow::analyze_go_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
@@ -2766,12 +2778,13 @@ fn analyze_source_with_helpers(
             ruby::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
         }
         Language::Java => {
-            java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_java_dataflow_with_package(
+            let h = &helpers::java_file_helpers(root, source).with_package(package);
+            java::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_java_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }

@@ -8,21 +8,21 @@ use super::*;
 
 /// Runs conservative intraprocedural data-flow analysis on Python test files.
 pub fn analyze_python_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_python_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::python_file_helpers(root, source).with_package(None);
+    analyze_python_dataflow_with_helpers(root, source, file, h, out);
 }
 
 /// [`analyze_python_dataflow`], with the helpers the file sees from its
 /// package and imports: a call to an asserting helper is an assertion, not
 /// a discarded return value.
-pub fn analyze_python_dataflow_with_package(
+pub fn analyze_python_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    mut h: helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     let mut imports = collect_python_imports(root, source);
-    let mut h = helpers::python_file_helpers(root, source).with_package(package);
     h.imported_asserting
         .extend(helpers::python_testing_imports(root, source));
     imports.helpers = Some(h);
