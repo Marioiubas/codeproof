@@ -171,6 +171,23 @@ fn many_writers_at_once_lose_no_entry() {
     assert!(!log.lock().exists());
 }
 
+// The writer takes back what it could not write in full.
+// @req(CP-60)
+#[test]
+fn a_reader_does_not_report_a_line_that_was_taken_back() {
+    let log = Log::new(3);
+    let whole = log.bytes();
+    std::fs::write(&log.path, [&whole[..], b"{\"schema\":"].concat()).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(60));
+            let f = std::fs::OpenOptions::new().write(true).open(&log.path);
+            f.unwrap().set_len(whole.len() as u64).unwrap();
+        });
+        assert_eq!(translog::read(&log.path).unwrap().len(), 3);
+    });
+}
+
 // @req(CP-60)
 #[test]
 fn a_reader_waits_for_a_line_that_is_being_written() {

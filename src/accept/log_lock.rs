@@ -188,46 +188,86 @@ fn lock_file(log: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// The log under each of its names, with their lock files.
-pub(super) fn files(log: &Path) -> Vec<PathBuf> {
-    let mut names = links_from(log);
-    names.push(log.to_path_buf());
-    let locks: Vec<_> = names.iter().map(|n| lock_file(n)).collect();
-    names.extend(locks);
-    names
+/// Whether writing `out` would replace the log or a lock file of any of its
+/// names. The file system tells, which knows what names it takes for one:
+/// where nothing is yet, a file is made for the question and removed.
+/// Directories that `out` needs are made, and stay.
+pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
+    let mut files = links_from(log);
+    files.push(log.to_path_buf());
+    files.extend(files.clone().iter().map(|name| lock_file(name)));
+    let taken = |p: &Path| files.iter().any(|f| same_name(f, p) || same_file(f, p));
+    if taken(out) {
+        return Ok(true);
+    }
+    let mut above: Vec<&Path> = out.ancestors().skip(1).collect();
+    above.reverse();
+    for dir in above {
+        if dir.as_os_str().is_empty() || dir.exists() {
+            continue;
+        }
+        std::fs::create_dir(dir)?;
+        if taken(dir) {
+            std::fs::remove_dir(dir)?;
+            return Ok(true);
+        }
+    }
+    if taken(out) {
+        return Ok(true);
+    }
+    // What a link in the repository leads to is not written, the link is
+    // replaced.
+    let there = std::fs::metadata(out).map_or_else(|e| e.kind() != ErrorKind::NotFound, |_| true);
+    let links = links_from(out);
+    if there || !links.is_empty() && crate::output::is_in_checkout(out) {
+        return Ok(false);
+    }
+    let end = links.last().map_or(out, |p| p.as_path());
+    match OpenOptions::new().write(true).create_new(true).open(end) {
+        Ok(_) => {
+            let answer = taken(end);
+            std::fs::remove_file(end)?;
+            Ok(answer)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(taken(end)),
+        Err(e) => Err(e),
+    }
 }
 
-/// The directory that a path is in.
-pub(super) fn directory(path: &Path) -> std::io::Result<PathBuf> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
-    std::fs::canonicalize(dir.unwrap_or(Path::new(".")))
+/// Whether two paths are the same name in the same directory.
+fn same_name(a: &Path, b: &Path) -> bool {
+    a.file_name().is_some() && a.file_name() == b.file_name() && same_file(parent(a), parent(b))
 }
 
-/// Whether two paths name one file, there or not yet: by itself, or where the
-/// links at them lead.
-pub(super) fn same_place(a: &Path, b: &Path) -> bool {
+fn parent(p: &Path) -> &Path {
+    match p.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// An error if the directory that `path` is in is not there.
+pub(super) fn directory(path: &Path) -> std::io::Result<()> {
+    std::fs::metadata(parent(path)).map(|_| ())
+}
+
+/// Whether two paths lead to one file, or directory, that is there.
+fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
+        matches!(
+            (std::fs::metadata(a), std::fs::metadata(b)),
+            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+        )
     }
-    // A file system may not tell upper from lower case, and before both are
-    // there nothing says so.
-    let places = |p: &Path| -> Vec<(PathBuf, String)> {
-        let mut names = links_from(p);
-        names.push(p.to_path_buf());
-        names
-            .iter()
-            .filter_map(|p| {
-                let name = p.file_name()?.to_string_lossy().to_lowercase();
-                Some((directory(p).ok()?, name))
-            })
-            .collect()
-    };
-    let b = places(b);
-    places(a).iter().any(|p| b.contains(p))
+    #[cfg(not(unix))]
+    {
+        matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
 }
 
 fn not_allowed(e: &anyhow::Error) -> bool {

@@ -124,7 +124,7 @@ pub fn refuse_planted_links(path: &Path) -> Result<()> {
 
 /// Whether the entry `path` lies in a git work tree or below the current
 /// directory.
-fn is_in_checkout(path: &Path) -> bool {
+pub(crate) fn is_in_checkout(path: &Path) -> bool {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

@@ -848,7 +848,7 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
     for out in [&new, &f.p("new/a.jsonl.lock")] {
         let (code, _, e) = f.gate(&["--log", s(&new), "--decision-out", s(out)]);
         assert_eq!(code, Some(2), "{e}");
-        assert!(!new.exists() && e.contains("name one file"), "{e}");
+        assert!(!new.exists() && e.contains("would be replaced"), "{e}");
     }
     #[cfg(unix)]
     {
@@ -860,7 +860,7 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
         ] {
             let (code, _, e) = f.gate(&["--log", s(log), "--decision-out", s(&out)]);
             assert_eq!(code, Some(2), "{e}");
-            assert!(e.contains("name one file"), "{e}");
+            assert!(e.contains("would be replaced"), "{e}");
         }
     }
     // Neither the log nor any lock is touched when only a directory that the
@@ -892,19 +892,28 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
         std::fs::create_dir(f.p("ln")).unwrap();
         std::os::unix::fs::symlink("../old.jsonl", f.p("ln/a.jsonl")).unwrap();
         std::os::unix::fs::symlink("old.jsonl.lock", f.p("to-lock")).unwrap();
-        for (log, out) in [("ln/a.jsonl", "old.jsonl.lock"), ("old.jsonl", "to-lock")] {
+        // And a directory by two names, with a log that is not there yet.
+        std::os::unix::fs::symlink(".", f.p("ln/same")).unwrap();
+        for (log, out) in [
+            ("ln/a.jsonl", "old.jsonl.lock"),
+            ("old.jsonl", "to-lock"),
+            ("ln/new.jsonl", "ln/same/new.jsonl"),
+            ("ln/new.jsonl", "ln/same/new.jsonl.lock"),
+            ("ln/new.jsonl", "ln/same/new.jsonl.lock/d.json"),
+        ] {
             let (code, _, e) = f.gate(&["--log", s(&f.p(log)), "--decision-out", s(&f.p(out))]);
             assert_eq!(code, Some(2), "{e}");
-            assert!(e.contains("name one file"), "{e}");
+            assert!(e.contains("would be replaced"), "{e}");
             assert!(!f.p("old.jsonl.lock").exists());
         }
+        assert_eq!(std::fs::read_dir(f.p("ln")).unwrap().count(), 2);
     }
     // The log itself, before and after there is one, by another spelling.
     std::fs::create_dir(f.p("sub")).unwrap();
     let same = f.p("sub/../audit.jsonl");
     let (code, _, e) = gate(&same);
     assert_eq!(code, Some(2), "{e}");
-    assert!(!log.exists() && e.contains("name one file"), "{e}");
+    assert!(!log.exists() && e.contains("would be replaced"), "{e}");
     assert_eq!(gate(&f.p("d.json")).0, Some(0));
     let before = std::fs::read(&log).unwrap();
     assert_eq!(gate(&same).0, Some(2));

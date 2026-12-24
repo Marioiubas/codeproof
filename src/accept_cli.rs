@@ -369,21 +369,10 @@ fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>
     Ok(())
 }
 
-/// Refuses a `--decision-out` that would replace the log or its lock.
-fn refuse_log_as_output(a: &GateArgs) -> Result<()> {
-    if let (Some(log), Some(out)) = (&a.log, &a.decision_out)
-        && translog::is_file_of(log, out)
-    {
-        anyhow::bail!(
-            "--decision-out and --log name one file ({}): the decision would replace the log or its lock",
-            log.display()
-        );
-    }
-    Ok(())
-}
-
 pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
-    refuse_log_as_output(&a)?;
+    if let (Some(log), Some(out)) = (&a.log, &a.decision_out) {
+        translog::refuse_as_output(log, out)?;
+    }
     let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let (changed_paths, changed_submodules) = match (&a.diff, &a.changed_files) {
         (Some(base), _) => (
@@ -632,14 +621,6 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             .as_deref()
             .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
         if let Some(p) = out {
-            // Paths can be compared once their directories are there. Nothing
-            // is written before that.
-            codeproof::output::refuse_planted_links(p)?;
-            if let Some(dir) = p.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            translog::directory_of(log)?;
-            refuse_log_as_output(&a)?;
             write_file(p, "")?;
         }
         let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {

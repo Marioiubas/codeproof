@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 pub const SCHEMA: &str = "codeproof-log/1";
@@ -85,22 +85,17 @@ fn record_format_supported(e: &Entry) -> std::result::Result<(), String> {
 
 /// Reads every entry; a line that does not parse is an error naming it.
 pub fn read(path: &Path) -> Result<Vec<Entry>> {
+    let Some(mut log) = open(path)? else {
+        return Ok(Vec::new());
+    };
     // A writer may be in the middle of the last line: a reader has no lock.
     // Nobody is when the log has not changed for a second.
     // (A pipe can be read only once.)
-    let again = std::fs::metadata(path).is_ok_and(|m| m.is_file());
+    let again = log.metadata().is_ok_and(|m| m.is_file());
     let start = std::time::Instant::now();
     let (mut held, mut since) = (0, start);
-    let mut before = None;
     loop {
-        let bytes = read_bytes(path)?;
-        // Not a log that grows: `/dev/stdin` of macOS goes on where the last
-        // read ended.
-        if bytes.len() < held
-            && let Some(e) = before.take()
-        {
-            return Err(e);
-        }
+        let bytes = read_all(&mut log, path)?;
         if bytes.len() != held {
             (held, since) = (bytes.len(), std::time::Instant::now());
         }
@@ -110,34 +105,46 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
         if whole || entries.is_ok() || given_up {
             return entries;
         }
-        before = entries.err();
         std::thread::sleep(std::time::Duration::from_millis(20));
+        log.rewind()
+            .with_context(|| format!("Failed to read {}", path.display()))?;
     }
 }
 
-/// An error if the directory of the log is not there: appending makes none.
+/// Refuses `out` as the place of another file if writing it would replace the
+/// log at `path` or one of its lock files. Makes the directory of `out`.
 #[doc(hidden)]
-pub fn directory_of(path: &Path) -> Result<()> {
-    super::log_lock::directory(path)
-        .map(|_| ())
-        .with_context(|| format!("Failed to open {}", path.display()))
+pub fn refuse_as_output(path: &Path, out: &Path) -> Result<()> {
+    crate::output::refuse_planted_links(out)?;
+    if super::log_lock::is_file_of(path, out)
+        .with_context(|| format!("Failed to write {}", out.display()))?
+    {
+        bail!(
+            "{} is the log {} itself or its lock: it would be replaced",
+            out.display(),
+            path.display()
+        );
+    }
+    // Appending makes no directory. And what `new/../a.jsonl` is, nothing
+    // tells while there is no `new`.
+    super::log_lock::directory(path).with_context(|| format!("Failed to open {}", path.display()))
 }
 
-/// Whether `other` is the log at `path` or one of its lock files, by any
-/// name, there or not yet. The directories of both must be there.
-#[doc(hidden)]
-pub fn is_file_of(path: &Path, other: &Path) -> bool {
-    super::log_lock::files(path)
-        .iter()
-        .any(|f| super::log_lock::same_place(f, other))
-}
-
-/// The bytes of the log; none if it is not there yet.
-fn read_bytes(path: &Path) -> Result<Vec<u8>> {
+/// The log, or none if it is not there yet.
+fn open(path: &Path) -> Result<Option<std::fs::File>> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))
+    std::fs::File::open(path)
+        .map(Some)
+        .with_context(|| format!("Failed to read {}", path.display()))
+}
+
+fn read_all(log: &mut std::fs::File, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    log.read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    Ok(bytes)
 }
 
 fn to_text(bytes: Vec<u8>, path: &Path) -> Result<String> {
@@ -205,7 +212,10 @@ pub fn append_if(
     crate::output::refuse_planted_append(path)?;
     let patience = Patience::new();
     let _lock = Lock::acquire(path, &patience)?;
-    let text = to_text(read_bytes(path)?, path)?;
+    let text = match open(path)? {
+        Some(mut log) => to_text(read_all(&mut log, path)?, path)?,
+        None => String::new(),
+    };
     let entries = parse(&text, path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
