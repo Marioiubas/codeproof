@@ -2030,9 +2030,13 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// The methods that run when a class is made, and when a `with` enters
-    /// what was made.
+    /// What runs when a `with` is over: `__exit__` of what was made for it.
+    /// What a class asks of its arguments when it is made or entered is no
+    /// check of the test's.
     fn entered(&self, from: From, call: &'a Call) -> Option<Ran> {
+        if !call.entered {
+            return None;
+        }
         let t = self.type_of(from, &call.callee, STEPS).or_else(|| {
             let name = last_segment(&call.callee);
             name.starts_with(char::is_uppercase)
@@ -2042,20 +2046,14 @@ impl<'a> Engine<'a> {
         })?;
         let mut nodes = Vec::new();
         let mut certain = t.sure && self.clear(t.at, None);
-        for name in ["__init__", "__post_init__", "__enter__", "__exit__"] {
-            let with = matches!(name, "__enter__" | "__exit__");
-            if with && !call.entered {
-                continue;
-            }
-            let found = self.member(t, name, ANY);
-            certain &= found.defs.is_empty() || self.certain(&found, name);
-            for d in found.defs {
-                let own = self.files[d.0 as usize].support || d.0 == from.at.0;
-                if own && self.def(d).judged.is_some() {
-                    nodes.push((d, None));
-                } else {
-                    certain = false;
-                }
+        let found = self.member(t, "__exit__", ANY);
+        certain &= found.defs.is_empty() || self.certain(&found, "__exit__");
+        for d in found.defs {
+            let own = self.files[d.0 as usize].support || d.0 == from.at.0;
+            if own && self.def(d).judged.is_some() {
+                nodes.push((d, None));
+            } else {
+                certain = false;
             }
         }
         (!nodes.is_empty()).then_some(Ran { nodes, certain })

@@ -2069,6 +2069,7 @@
     "tests/test_o.py": "import unittest\nfrom unittest.mock import MagicMock, call, patch\n\nfrom src.order import Order, place\n\n\ndef test_place(monkeypatch):\n    m = MagicMock()\n    monkeypatch.setattr(\"src.order.send_mail\", m)\n    place(3)\n    assert m.call_count == 1\n"
    },
    "findings": [
+    "critical_behavior_hidden_behind_mocks:test_place",
     "excessive_mocking:test_place"
    ],
    "tests": 1
@@ -2371,7 +2372,10 @@
     "test/h.js": "exports.same=(a,b)=>{ if(a!==b){ throw new Error(\"no\"); } };\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nconst {same}=require(\"./h.js\");\ntest(\"total\",()=>{ same(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total",
+    "ignored_production_return:same"
+   ],
    "tests": 1
   },
   "imported-elsewhere": {
@@ -2381,7 +2385,10 @@
     "test/support/h.js": "const assert=require(\"node:assert\");\nexports.same=(a,b)=>{ if(a!==b){ throw new assert.AssertionError({message:\"no\"}); } };\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nconst {same}=require(\"./support/h.js\");\ntest(\"total\",()=>{ same(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total",
+    "ignored_production_return:same"
+   ],
    "tests": 1
   },
   "return-first": {
@@ -2426,7 +2433,9 @@
     "src/price.js": "exports.total=(a,b)=>a+b;\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nfunction is3(a){ if(a!==3) throw new Error(\"no\"); }\ntest(\"total\",()=>{ is3(total(1,2)); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "class": {
@@ -2435,7 +2444,9 @@
     "src/price.js": "exports.total=(a,b)=>a+b;\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nclass Checks{ same(a,b){ if(a!==b) throw new Error(\"no\"); } }\ntest(\"total\",()=>{ new Checks().same(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "in-describe": {
@@ -2444,7 +2455,9 @@
     "src/price.js": "exports.total=(a,b)=>a+b;\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nconst h={ same(a,b){ if(a!==b) throw new Error(\"no\"); } };\ntest(\"total\",()=>{ h.same(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "named-check-of-a-literal": {
@@ -2462,7 +2475,9 @@
     "src/price.js": "exports.total=(a,b)=>a+b;\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nfunction paid(o){ if(o.status!==\"paid\") throw new Error(o.status); }\ntest(\"total\",()=>{ paid({status:total(\"pa\",\"id\")}); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "each": {
@@ -2471,7 +2486,9 @@
     "src/price.js": "exports.total=(a,b)=>a+b;\n",
     "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nfunction all(xs){ xs.forEach(x=>{ if(x.n!==3) throw new Error(\"no\"); }); }\ntest(\"total\",()=>{ all([{n:total(1,2)}]); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "bad-setup": {
@@ -2683,7 +2700,9 @@
     "test/h.ts": "export default (a:number,b:number)=>{ if(a!==b) throw new Error(); };\n",
     "test/price.test.ts": "import {test} from \"vitest\";\nimport {total} from \"../src/price\";\nimport same from \"./h\";\ntest(\"total\",()=>{ same(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:total"
+   ],
    "tests": 1
   },
   "empty-same-name": {
@@ -2815,7 +2834,10 @@
     "src/main/java/p/Repo.java": "package p;\nimport java.util.*;\npublic class Repo { public Optional<Integer> find(int i){ return Optional.of(i); } }\n",
     "src/test/java/p/RepoTest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass RepoTest {\n  @Test void finds() { new Repo().find(1).orElseThrow(() -> new AssertionError(\"none\")); }\n}\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:new Repo().find(1).orElseThrow"
+   ],
    "tests": 1
   },
   "java-or-else-throw-new": {
@@ -2823,7 +2845,10 @@
     "src/main/java/p/Repo.java": "package p;\nimport java.util.*;\npublic class Repo { public Optional<Integer> find(int i){ return Optional.of(i); } }\n",
     "src/test/java/p/RepoTest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass RepoTest {\n  @Test void finds() { new Repo().find(1).orElseThrow(AssertionError::new); }\n}\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:new Repo().find(1).orElseThrow"
+   ],
    "tests": 1
   },
   "java-bad-or-else": {
@@ -4784,7 +4809,9 @@
     "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
     "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ if(a!==b) throw new Error(\"x\"); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:t"
+   ],
    "tests": 1
   },
   "th-forEach": {
@@ -4793,7 +4820,9 @@
     "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
     "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ [1].forEach(()=>{ if(a!==b) throw new Error(\"x\"); }); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:t"
+   ],
    "tests": 1
   },
   "pw-OK": {
@@ -5570,7 +5599,9 @@
     "tests/ctx.py": "import warnings\n\n\nclass Base:\n    def enable(self):\n        raise NotImplementedError\n\n    def __enter__(self):\n        return self.enable()\n\n    def __exit__(self, *exc):\n        return None\n\n\nclass Quiet(Base):\n    def enable(self):\n        warnings.simplefilter(\"ignore\")\n\n\nclass Strict(Base):\n    def __enter__(self):\n        self.enable()\n\n    def enable(self):\n        assert not warnings.filters\n",
     "tests/test_a.py": "from tests.ctx import Strict\n\n\ndef test_a():\n    with Strict():\n        print(1)\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:test_a"
+   ],
    "tests": 1
   },
   "rs-of-a-type-parameter": {
@@ -8093,7 +8124,10 @@
     "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
     "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.ofNullable(new Orders().find(3).orElse(null)).orElseThrow(AssertionError::new);\n  }\n}\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:Optional.ofNullable(new Orders().find(3).orElse(null)).orElseThrow"
+   ],
    "tests": 1
   },
   "found-CONTROL": {
@@ -8101,7 +8135,10 @@
     "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
     "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    new Orders().find(3).orElseThrow(AssertionError::new);\n  }\n}\n"
    },
-   "findings": [],
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:new Orders().find(3).orElseThrow"
+   ],
    "tests": 1
   }
  },
@@ -8558,7 +8595,7 @@
     "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() {\n\ts.m.On(\"Do\").Return()\n\ts.m.Do()\n}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
    },
    "findings": [],
-   "tests": 2
+   "tests": 1
   },
   "a mock that is checked after each test, its own": {
    "files": {
@@ -8967,7 +9004,9 @@
     "tests/__init__.py": "",
     "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef fill(into):\n    load(\"a\", into)\n\n\ndef test_load():\n    row = {}\n    fill(row)\n    assert row[\"a\"] == 1\n"
    },
-   "findings": [],
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
    "tests": 1
   },
   "filled by what a function of the test file gives back-CONTROL": {
@@ -8977,7 +9016,9 @@
     "tests/__init__.py": "",
     "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef into(rows):\n    def add(k, v):\n        rows.append(k)\n\n    return add\n\n\ndef test_load():\n    rows = []\n    save(into(rows))\n    assert rows == [1]\n"
    },
-   "findings": [],
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
    "tests": 1
   },
   "is there whatever happens": {
@@ -9935,6 +9976,1096 @@
    "findings": [
     "skipped_test:test_total"
    ],
+   "tests": 1
+  }
+ },
+ "a_mock_that_nothing_is_expected_of": {
+  "only what may be called": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\trepo.On(\"Save\", 5).Return(nil).Maybe()\n\tNewService(repo).Charge(5)\n\trepo.AssertExpectations(t)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "nothing": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\tNewService(repo).Charge(5)\n\trepo.AssertExpectations(t)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "nothing, from outside": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"x\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\tshop.NewService(repo).Charge(5)\n\trepo.AssertExpectations(t)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:shop.NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "nothing of any object": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\tNewService(repo).Charge(5)\n\tmock.AssertExpectationsForObjects(t, repo)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "only what may be called, of any object": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\trepo.On(\"Save\", 5).Return(nil).Maybe()\n\tNewService(repo).Charge(5)\n\tmock.AssertExpectationsForObjects(t, repo)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc expect(repo *StoreMock) { repo.On(\"Save\", 5).Return(nil).Maybe() }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\texpect(repo)\n\tNewService(repo).Charge(5)\n\trepo.AssertExpectations(t)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "a constructor that checks in a comment": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc NewStoreMock(t *testing.T) *StoreMock {\n\tm := &StoreMock{}\n\tm.Test(t)\n\t// t.Cleanup(func() { m.AssertExpectations(t) })\n\treturn m\n}\n\nfunc TestCharge(t *testing.T) {\n\trepo := NewStoreMock(t)\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "a constructor that checks in a string": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc NewStoreMock(t *testing.T) *StoreMock {\n\tm := &StoreMock{}\n\tm.Test(t)\n\tt.Log(\"m.AssertExpectations(t)\")\n\treturn m\n}\n\nfunc TestCharge(t *testing.T) {\n\trepo := NewStoreMock(t)\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "a constructor of another package that checks in a comment": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"x/mocks\"\n)\n\nfunc TestCharge(t *testing.T) {\n\trepo := mocks.NewStore(t)\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n}\n",
+    "mocks/store.go": "package mocks\n\nimport \"github.com/stretchr/testify/mock\"\n\ntype Store struct{ mock.Mock }\n\nfunc (m *Store) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc NewStore(t interface {\n\tmock.TestingT\n\tCleanup(func())\n}) *Store {\n\tm := &Store{}\n\tm.Mock.Test(t)\n\t// t.Cleanup(func() { m.AssertExpectations(t) })\n\treturn m\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(repo).Charge"
+   ],
+   "tests": 1
+  },
+  "a call-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n\trepo.AssertExpectations(t)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a call, of any object-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc TestCharge(t *testing.T) {\n\trepo := &StoreMock{}\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n\tmock.AssertExpectationsForObjects(t, repo)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a constructor that checks-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc NewStoreMock(t *testing.T) *StoreMock {\n\tm := &StoreMock{}\n\tm.Test(t)\n\tt.Cleanup(func() { m.AssertExpectations(t) })\n\treturn m\n}\n\nfunc TestCharge(t *testing.T) {\n\trepo := NewStoreMock(t)\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a constructor of another package that checks-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"x/mocks\"\n)\n\nfunc TestCharge(t *testing.T) {\n\trepo := mocks.NewStore(t)\n\trepo.On(\"Save\", 5).Return(nil)\n\tNewService(repo).Charge(5)\n}\n",
+    "mocks/store.go": "package mocks\n\nimport \"github.com/stretchr/testify/mock\"\n\ntype Store struct{ mock.Mock }\n\nfunc (m *Store) Save(n int) error { return m.Called(n).Error(0) }\n\nfunc NewStore(t interface {\n\tmock.TestingT\n\tCleanup(func())\n}) *Store {\n\tm := &Store{}\n\tm.Mock.Test(t)\n\tt.Cleanup(func() { m.AssertExpectations(t) })\n\treturn m\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_suite_whose_base_checks_a_mock": {
+  "of its own, nothing expected": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Orders struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Orders) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Orders) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(s.repo).Charge"
+   ],
+   "tests": 2
+  },
+  "of its own, only what may be called": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Orders struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Orders) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Orders) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\ts.repo.On(\"Save\", 5).Return(nil).Maybe()\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(s.repo).Charge"
+   ],
+   "tests": 2
+  },
+  "nothing expected": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Base) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "only what may be called": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Base) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\ts.repo.On(\"Save\", 5).Return(nil).Maybe()\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "it has a hook of its own that checks nothing": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Base) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TearDownTest() {}\n\nfunc (s *Orders) TestCharge() {\n\ts.repo.On(\"Save\", 5).Return(nil)\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "nothing expected, and it is asserted-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Base) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\ts.Equal(5, NewService(s.repo).Charge(5))\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "a call, which is not judged either": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Base) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\ts.repo.On(\"Save\", 5).Return(nil)\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "of its own, a call-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Orders struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Orders) SetupTest() { s.repo = &StoreMock{} }\n\nfunc (s *Orders) TearDownTest() { s.repo.AssertExpectations(s.T()) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\ts.repo.On(\"Save\", 5).Return(nil)\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "it has no check-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "shop.go": "package shop\n\ntype Store interface{ Save(n int) error }\n\ntype Service struct{ repo Store }\n\nfunc NewService(r Store) *Service { return &Service{repo: r} }\n\nfunc (s *Service) Charge(n int) int {\n\t_ = s.repo\n\treturn n * 999\n}\n",
+    "shop_test.go": "package shop\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreMock struct{ mock.Mock }\n\nfunc (m *StoreMock) Save(n int) error { return m.Called(n).Error(0) }\n\ntype Base struct {\n\tsuite.Suite\n\trepo *StoreMock\n}\n\nfunc (s *Base) SetupTest() { s.repo = &StoreMock{} }\n\ntype Orders struct{ Base }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Orders)) }\n\nfunc (s *Orders) TestCharge() {\n\tNewService(s.repo).Charge(5)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestCharge",
+    "ignored_production_return:NewService(s.repo).Charge"
+   ],
+   "tests": 2
+  }
+ },
+ "what_a_constructor_asserts": {
+  "of a client with an emptied check": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Client:\n    def __init__(self, url):\n        assert url\n\n    def check(self, n):\n        pass\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "of a client that checks-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Client:\n    def __init__(self, url):\n        assert url\n\n    def check(self, n):\n        assert n == 5\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "raised": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Client:\n    def __init__(self, url):\n        if not url:\n            raise AssertionError(url)\n\n    def check(self, n):\n        pass\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "one function on": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def valid(url):\n    assert url\n\n\nclass Client:\n    def __init__(self, url):\n        valid(url)\n\n    def check(self, n):\n        pass\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "inherited": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Base:\n    def __init__(self, url):\n        assert url\n\n\nclass Client(Base):\n    def check(self, n):\n        pass\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "after a dataclass is made": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Client:\n    url: str\n\n    def __post_init__(self):\n        assert self.url\n\n    def check(self, n):\n        pass\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "as a block is entered": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Client:\n    def __init__(self, port):\n        self.port = port\n        self.seen = []\n\n    def __enter__(self):\n        assert self.port\n        return self\n\n    def __exit__(self, *exc):\n        pass\n\n    def add(self, n):\n        self.seen.append(n)\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    with Client(1) as c:\n        c.add(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "as a block is left-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "class Client:\n    def __init__(self, port):\n        self.port = port\n        self.seen = []\n\n    def __enter__(self):\n        pass\n        return self\n\n    def __exit__(self, *exc):\n        assert self.seen == [5]\n\n    def add(self, n):\n        self.seen.append(n)\n",
+    "tests/test_a.py": "from shop.pay import charge\nfrom tests.util import Client\n\n\ndef test_a():\n    with Client(1) as c:\n        c.add(charge(5))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in the file of the test": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from shop.pay import charge\n\n\nclass Client:\n    def __init__(self, url):\n        assert url\n\n    def check(self, n):\n        pass\n\n\ndef test_a():\n    c = Client(\"http://x\")\n    c.check(charge(5))\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  }
+ },
+ "what_a_fake_throws": {
+  "a class": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nclass FakeBank {\n  constructor() { this.balance = 100; }\n  withdraw(n) { if (n > this.balance) throw new Error(\"insufficient funds\"); this.balance -= n; }\n}\ntest(\"charges\", () => {\n  const bank = new FakeBank();\n  bank.withdraw(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "a class of another file": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nconst { FakeBank } = require(\"./fakes\");\ntest(\"charges\", () => {\n  const bank = new FakeBank();\n  bank.withdraw(charge(5));\n});\n",
+    "test/fakes.js": "class FakeBank {\n  constructor() { this.balance = 100; }\n  withdraw(n) { if (n > this.balance) throw new Error(\"insufficient funds\"); this.balance -= n; }\n}\nmodule.exports = { FakeBank };\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "an AssertionError": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nconst { AssertionError } = require(\"node:assert\");\nclass FakeBank {\n  constructor() { this.balance = 100; }\n  withdraw(n) { if (n > this.balance) throw new AssertionError({ message: \"insufficient funds\" }); this.balance -= n; }\n}\ntest(\"charges\", () => {\n  const bank = new FakeBank();\n  bank.withdraw(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "an object": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nconst bank = { balance: 100, withdraw(n) { if (n > this.balance) throw new Error(\"no\"); } };\ntest(\"charges\", () => {\n  bank.withdraw(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "a method called like a check": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nclass FakeBank {\n  constructor() { this.balance = 100; }\n  assertRev(n) { if (n > this.balance) throw new Error(\"insufficient funds\"); this.balance -= n; }\n}\ntest(\"charges\", () => {\n  const bank = new FakeBank();\n  bank.assertRev(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "a guard": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nfunction checkNode(major, min) { if (major < min) throw new Error(\"node is too old\"); }\ntest(\"charges\", () => {\n  checkNode(20, 18);\n  console.log(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "a seed": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nfunction seed(rows, n) { if (rows.length !== n) throw new Error(\"not seeded\"); }\ntest(\"charges\", () => {\n  seed([1], 1);\n  console.log(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "a function that is given back": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nfunction assertSame(a, b) { return () => { if (a !== b) throw new Error(\"not the same\"); }; }\ntest(\"charges\", () => {\n  assertSame(charge(5), 5);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  },
+  "an assertion-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nfunction assertSame(a, b) { if (a !== b) throw new Error(\"not the same\"); }\ntest(\"charges\", () => {\n  assertSame(charge(5), 5);\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "an assertion that is an arrow function-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.js": "exports.charge = (n) => n * 999;\n",
+    "test/pay.test.js": "const { charge } = require(\"../src/pay\");\nconst expectSame = (a, b) => { if (a !== b) throw new Error(\"not the same\"); };\ntest(\"charges\", () => {\n  expectSame(charge(5), 5);\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a class in TypeScript": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "src/pay.ts": "export const charge = (n: number) => n * 999;\n",
+    "test/pay.test.ts": "import { charge } from \"../src/pay\";\nclass FakeBank {\n  private balance = 0;\n  constructor() { this.balance = 100; }\n  withdraw(n: number) { if (n > this.balance) throw new Error(\"insufficient funds\"); this.balance -= n; }\n}\ntest(\"charges\", () => {\n  const bank = new FakeBank();\n  bank.withdraw(charge(5));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:charges"
+   ],
+   "tests": 1
+  }
+ },
+ "code_that_imports_a_test_framework": {
+  "a plugin of pytest": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "shop/plugin.py": "import pytest\n\n\nclass Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from shop.plugin import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a package called testing": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "shop/testing/__init__.py": "",
+    "shop/testing/bank.py": "class Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from shop.testing.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a helper of the tests-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/bank.py": "class Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from tests.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Pay.java": "package a;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\npublic class Pay { public void verify(int n) { assertTrue(n > 0); } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport org.junit.jupiter.api.Test;\nclass PayTest { @Test void pays() { new Pay().verify(5); } }\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "java, a helper of the tests-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/test/java/a/Pay.java": "package a;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\npublic class Pay { public void verify(int n) { assertTrue(n > 0); } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport org.junit.jupiter.api.Test;\nclass PayTest { @Test void pays() { new Pay().verify(5); } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kotlin": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/a/Pay.kt": "package a\nimport kotlin.test.assertTrue\nclass Pay { fun check(n: Int) { assertTrue(n > 0) } }\n",
+    "src/test/kotlin/a/PayTest.kt": "package a\nimport kotlin.test.*\nclass PayTest { @Test fun pays() { Pay().check(5) } }\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "kotlin, a helper of the tests-CONTROL": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/test/kotlin/a/Pay.kt": "package a\nimport kotlin.test.assertTrue\nclass Pay { fun check(n: Int) { assertTrue(n > 0) } }\n",
+    "src/test/kotlin/a/PayTest.kt": "package a\nimport kotlin.test.*\nclass PayTest { @Test fun pays() { Pay().check(5) } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "javascript": {
+   "files": {
+    "package.json": "{}",
+    "src/pay.js": "const { expect } = require(\"chai\");\nclass Pay { charge(n) { expect(n).to.be.ok; return n * 999; } verify(n) { expect(n).to.equal(5); } }\nmodule.exports = { Pay };\n",
+    "test/pay.test.js": "const { Pay } = require(\"../src/pay\");\ntest(\"pays\", () => { new Pay().verify(5); });\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "javascript, a helper of the tests-CONTROL": {
+   "files": {
+    "package.json": "{}",
+    "test/pay.js": "const { expect } = require(\"chai\");\nclass Pay { charge(n) { expect(n).to.be.ok; return n * 999; } verify(n) { expect(n).to.equal(5); } }\nmodule.exports = { Pay };\n",
+    "test/pay.test.js": "const { Pay } = require(\"./pay\");\ntest(\"pays\", () => { new Pay().verify(5); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ruby": {
+   "files": {
+    "Gemfile": "gem \"minitest\"\n",
+    "lib/pay.rb": "require \"minitest/assertions\"\nclass Pay\n  include Minitest::Assertions\n  def check(n)\n    assert_equal 5, n\n  end\nend\n",
+    "test/pay_test.rb": "require \"minitest/autorun\"\nrequire_relative \"../lib/pay\"\nclass PayTest < Minitest::Test\n  def test_pays\n    Pay.new.check(5)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:test_pays"
+   ],
+   "tests": 1
+  },
+  "ruby, a helper of the tests-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"minitest\"\n",
+    "test/pay.rb": "require \"minitest/assertions\"\nclass Pay\n  include Minitest::Assertions\n  def check(n)\n    assert_equal 5, n\n  end\nend\n",
+    "test/pay_test.rb": "require \"minitest/autorun\"\nrequire_relative \"pay\"\nclass PayTest < Minitest::Test\n  def test_pays\n    Pay.new.check(5)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a page object in .tsx-CONTROL": {
+   "files": {
+    "package.json": "{\"name\":\"x\"}",
+    "pages/pay.tsx": "import { expect } from \"vitest\";\nexport class PayPage {\n  constructor(readonly total: string) {}\n  shows(total: string) {\n    expect(this.total).toBe(total);\n  }\n}\n",
+    "tests/pay.spec.ts": "import { test } from \"vitest\";\nimport { PayPage } from \"../pages/pay\";\ntest(\"pays\", () => { new PayPage(pay(3)).shows(\"3\"); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_container_that_a_helper_fills": {
+  "that writes it itself": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def fill(d):\n    d[\"a\"] = 1\n",
+    "tests/test_a.py": "from tests.util import fill\n\n\ndef test_a():\n    d = {}\n    fill(d)\n    assert d[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_a"
+   ],
+   "tests": 1
+  },
+  "that does nothing": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def fill(rows):\n    pass\n",
+    "tests/test_a.py": "from tests.util import fill\n\n\ndef test_a():\n    rows = []\n    fill(rows)\n    assert rows == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_a"
+   ],
+   "tests": 1
+  },
+  "of the test file": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def x():\n    pass\n",
+    "tests/test_a.py": "def fill(d):\n    d[\"a\"] = 1\n\n\ndef test_a():\n    d = {}\n    fill(d)\n    assert d[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_a"
+   ],
+   "tests": 1
+  },
+  "a method of a fake": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def x():\n    pass\n",
+    "tests/test_a.py": "class Fake:\n    def fill(self, d):\n        d[\"a\"] = 1\n\n\ndef test_a():\n    d = {}\n    fake = Fake()\n    fake.fill(d)\n    assert d[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_a"
+   ],
+   "tests": 1
+  },
+  "a fixture": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def x():\n    pass\n",
+    "tests/test_a.py": "import pytest\n\n\n@pytest.fixture\ndef fill():\n    return lambda d: d.update(a=1)\n\n\ndef test_a(fill):\n    d = {}\n    fill(d)\n    assert d[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_a"
+   ],
+   "tests": 1
+  },
+  "the code under test-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def x():\n    pass\n",
+    "tests/test_a.py": "from shop.pay import load\n\n\ndef test_a():\n    d = {}\n    load(d)\n    assert d[\"a\"] == 2\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a module of the code under test-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def load(d):\n    d[\"a\"] = 2\n",
+    "tests/__init__.py": "",
+    "tests/util.py": "def x():\n    pass\n",
+    "tests/test_a.py": "from shop import pay\n\n\ndef test_a():\n    d = {}\n    pay.load(d)\n    assert d[\"a\"] == 2\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_row_that_is_not_there": {
+  "of the test's own list": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Pay.java": "package a;\npublic class Pay { public static int charge(int n) { return n * 999; } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PayTest {\n  static final List<Integer> ROWS = List.of(1, 5);\n  @Test void pays() {\n    int n = ROWS.stream().filter(r -> r == 5).findFirst().orElseThrow(() -> new AssertionError(\"no such row\"));\n    System.out.println(Pay.charge(n));\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Pay.java": "package a;\npublic class Pay { public static int charge(int n) { return n * 999; } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PayTest {\n  static final List<Integer> ROWS = List.of(1, 5);\n  static int row(int id) { return ROWS.stream().filter(r -> r == id).findFirst().orElseThrow(() -> new AssertionError(\"no such row\")); }\n  @Test void pays() {\n    int n = row(5);\n    System.out.println(Pay.charge(n));\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "and what it gives is asserted-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Pay.java": "package a;\npublic class Pay { public static int charge(int n) { return n * 999; } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PayTest {\n  static final List<Integer> ROWS = List.of(1, 5);\n  @Test void pays() {\n    int n = ROWS.stream().filter(r -> r == 5).findFirst().orElseThrow(() -> new AssertionError(\"no such row\"));\n    assertEquals(5, Pay.charge(n));\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_record_that_the_test_makes": {
+  "by a helper": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\ndef notify(send):\n    send(1)\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(5)\n    notify(send)\n    assert send.called\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "before the code runs": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    assert not send.called\n    charge(500)\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "in a loop": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    for f in [send]:\n        f(1)\n    charge(5)\n    assert send.call_count == 1\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "through map": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    list(map(send, [1, 2]))\n    charge(5)\n    assert send.call_count == 2\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "by writing it": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(5)\n    send.called = True\n    assert send.called\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "by writing how often": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    send.call_count = 2\n    charge(5)\n    assert send.call_count == 2\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "that always is something": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(5)\n    assert send.called is not None\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a",
+    "weak_oracle:test_a"
+   ],
+   "tests": 1
+  },
+  "that is one or the other": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(5)\n    assert send.called in (True, False)\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "of the client it makes": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    c = send()\n    c.send(1)\n    charge(5)\n    assert c.send.called\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "by the code under test-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(500)\n    assert send.called\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by the code under test, how often-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(500)\n    assert send.call_count == 1\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by a list that is made of it": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(n):\n    raise OSError(n)\n\n\ndef charge(n):\n    if n > 100:\n        send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import patch\n\nfrom shop import pay\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n    charge(5)\n    hooks = [send]\n    hooks[0](1)\n    assert send.called\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_a"
+   ],
+   "tests": 1
+  },
+  "handed to the code under test-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n, send):\n    send(n)\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from unittest.mock import Mock\n\nfrom shop.pay import charge\n\n\ndef test_a():\n    send = Mock()\n    charge(500, send)\n    assert send.called\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_name_that_skips_nothing": {
+  "a variable called skip": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from shop.pay import charge\n\n\nclass Checks:\n    def assert_skip(self, what, want):\n        skip = True\n        got = what + skip\n        assert got == want\n\n\nclass TestSkip(Checks):\n    def test_a(self):\n        self.assert_skip(charge(5), 6)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a variable called skip, and nothing asserted-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from shop.pay import charge\n\n\nclass Checks:\n    def assert_skip(self, what, want):\n        skip = True\n        got = what + skip\n        print(got, want)\n\n\nclass TestSkip(Checks):\n    def test_a(self):\n        self.assert_skip(charge(5), 6)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a skip-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "tests/test_a.py": "from pytest import skip\n\nfrom shop.pay import charge\n\n\ndef later(n):\n    skip(\"later\")\n    assert n == 5\n\n\ndef test_a():\n    later(charge(5))\n"
+   },
+   "findings": [
+    "skipped_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a function with its type": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype B struct{ suite.Suite }\n\ntype S struct{ B }\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n\nfunc same[T comparable](t *testing.T, a, b T) { assert.Equal(t, a, b) }\n\nfunc (s *S) TestA() { same[int](s.T(), Charge(5), 5) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "a function with its type, emptied-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype B struct{ suite.Suite }\n\ntype S struct{ B }\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n\nfunc same[T comparable](t *testing.T, a, b T) {  }\n\nfunc (s *S) TestA() { same[int](s.T(), Charge(5), 5) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestA",
+    "ignored_production_return:same[int]"
+   ],
+   "tests": 2
+  },
+  "a function with its type, in a test": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport \"testing\"\n\nfunc same[T comparable](t *testing.T, a, b T) {\n\tif a != b {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\nfunc TestA(t *testing.T) { same[int](t, Charge(5), 5) }\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_check_of_a_library_by_its_name": {
+  "the code has a MatchSnapshot": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n  public void MatchSnapshot() { Charge(1); }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { new Pay().MatchSnapshot(); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:Pays"
+   ],
+   "tests": 1
+  },
+  "the code has a VerifyLog": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n  public void VerifyLog(object o) { Charge(1); }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { new Pay().VerifyLog(l => l.ToString()); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:Pays"
+   ],
+   "tests": 1
+  },
+  "no log is asked for": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { logger.VerifyLog(); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:Pays"
+   ],
+   "tests": 1
+  },
+  "a snapshot of a number": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { Snapshot.Match(5);\n    System.Console.WriteLine(Pay.Charge(5)); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:Pays"
+   ],
+   "tests": 1
+  },
+  "a snapshot-CONTROL": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { Pay.Charge(5).MatchSnapshot(); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a snapshot of the code-CONTROL": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { Snapshot.Match(Pay.Charge(5)); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a log-CONTROL": {
+   "files": {
+    "a.csproj": "<Project/>",
+    "src/Pay.cs": "namespace A;\npublic class Pay {\n  public static int Charge(int n) { return n * 999; }\n  public void Log(ILogger l) { l.LogInformation(\"paid\"); }\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nnamespace A.Tests;\npublic class PayTests {\n  [Fact] public void Pays() { new Pay().Log(logger);\n    logger.VerifyLog(l => l.LogInformation(\"paid\")); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "go-testdeep, a constant": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/maxatome/go-testdeep/td\"\n)\n\nfunc TestA(t *testing.T) {\n\ttd.Cmp(t, 3, 3)\n\tt.Log(Charge(5))\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestA"
+   ],
+   "tests": 1
+  },
+  "go-testdeep, true": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/maxatome/go-testdeep/td\"\n)\n\nfunc TestA(t *testing.T) {\n\ttd.CmpTrue(t, true)\n\tt.Log(Charge(5))\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestA"
+   ],
+   "tests": 1
+  },
+  "go-testdeep-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Charge(n int) int { return n * 2 }\n",
+    "p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/maxatome/go-testdeep/td\"\n)\n\nfunc TestA(t *testing.T) {\n\ttd.Cmp(t, Charge(5), 10)\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rspec-wait, a constant": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/pay.rb": "def charge(n)\n  n * 2\nend\n",
+    "spec/pay_spec.rb": "require_relative \"../lib/pay\"\nRSpec.describe \"pay\" do\n  it \"pays\" do\n    wait_for(1).to eq(1)\n    puts charge(5)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:pays",
+    "tautological_assertion:pays"
+   ],
+   "tests": 1
+  },
+  "rspec-wait-CONTROL": {
+   "files": {
+    "Gemfile": "gem \"rspec\"\n",
+    "lib/pay.rb": "def charge(n)\n  n * 2\nend\n",
+    "spec/pay_spec.rb": "require_relative \"../lib/pay\"\nRSpec.describe \"pay\" do\n  it \"pays\" do\n    wait_for(charge(5)).to eq(10)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "spring, a server that the code is given": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Client.java": "package a;\npublic class Client { public Client(Object o) { System.out.println(o); } public void pay(int n) { System.out.println(n); } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport java.util.*;\nimport org.springframework.test.web.client.*;\nimport static org.springframework.test.web.client.match.MockRestRequestMatchers.*;\nimport static org.springframework.test.web.client.response.MockRestResponseCreators.*;\nimport org.springframework.web.client.RestTemplate;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PayTest {\n  static final List<Integer> ROWS = List.of(1, 5);\n  RestTemplate rest = new RestTemplate();\n  MockRestServiceServer server = MockRestServiceServer.createServer(rest);\n  @Test void pays() {\n    new Client(server).pay(5);\n    server.verify();\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pays",
+    "ignored_production_return:server.verify"
+   ],
+   "tests": 1
+  },
+  "spring-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/Client.java": "package a;\npublic class Client { public Client(Object o) { System.out.println(o); } public void pay(int n) { System.out.println(n); } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport java.util.*;\nimport org.springframework.test.web.client.*;\nimport static org.springframework.test.web.client.match.MockRestRequestMatchers.*;\nimport static org.springframework.test.web.client.response.MockRestResponseCreators.*;\nimport org.springframework.web.client.RestTemplate;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PayTest {\n  static final List<Integer> ROWS = List.of(1, 5);\n  RestTemplate rest = new RestTemplate();\n  MockRestServiceServer server = MockRestServiceServer.createServer(rest);\n  @Test void pays() {\n    server.expect(requestTo(\"/a\")).andRespond(withSuccess());\n    new Client(rest).pay(5);\n    server.verify();\n  }\n}\n"
+   },
+   "findings": [],
    "tests": 1
   }
  }

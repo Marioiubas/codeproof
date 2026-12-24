@@ -75,6 +75,10 @@ pub struct FileHelpers {
     /// same-named helper of the package scope is not what it calls.
     #[serde(default)]
     pub shadowed: BTreeSet<String>,
+    /// Python: the names this file imports from test code. Per file, like
+    /// `foreign`.
+    #[serde(default)]
+    pub of_tests: BTreeSet<String>,
     /// Each non-asserting function's callees exactly as written
     /// (`thing.check`, `h.check`, `check`), for the symbol index, which
     /// must not resolve `thing.check` to a function named `check`. Per
@@ -659,11 +663,6 @@ impl FileHelpers {
         defined && self.is_asserting_call(name)
     }
 
-    /// Whether the file or its package has a function of this name.
-    pub fn is_free(&self, name: &str) -> bool {
-        self.free.contains(name)
-    }
-
     /// Whether nothing fills this table of the file.
     pub fn is_empty_table(&self, name: &str) -> bool {
         self.empty_tables.contains(name) && !self.go_assigned.contains(name)
@@ -682,6 +681,7 @@ impl FileHelpers {
         self.imported_asserting
             .extend(other.imported_asserting.iter().cloned());
         self.shadowed.extend(other.shadowed.iter().cloned());
+        self.of_tests.extend(other.of_tests.iter().cloned());
         self.go_suites.join(&other.go_suites);
         self.go_suites_run.join(&other.go_suites_run);
         self.go_suite_entries.join(&other.go_suite_entries);
@@ -1015,6 +1015,7 @@ impl FileHelpers {
             && self.collection.refused.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
+            && self.of_tests.is_empty()
             && self.go_suites.is_empty()
             && self.go_suites_run.is_empty()
             && self.go_assigned.is_empty()
@@ -1613,6 +1614,53 @@ fn go_check_values(root: Node<'_>, source: &str) -> BTreeSet<String> {
     checks
 }
 
+/// What a Go call calls, without its type arguments: `same` of
+/// `same[int](t, a, b)`. An element of a table (`checks[name](t)`) reads the
+/// same but for what is in the brackets.
+pub(crate) fn go_callee<'t>(call: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let f = call.child_by_field_name("function")?;
+    if f.kind() != "index_expression" {
+        return Some(f);
+    }
+    let of = f.child_by_field_name("index")?;
+    let is_type = match of.kind() {
+        "identifier" => matches!(
+            node_text(of, source),
+            "any"
+                | "bool"
+                | "byte"
+                | "error"
+                | "rune"
+                | "string"
+                | "uintptr"
+                | "complex64"
+                | "complex128"
+                | "float32"
+                | "float64"
+                | "int"
+                | "int8"
+                | "int16"
+                | "int32"
+                | "int64"
+                | "uint"
+                | "uint8"
+                | "uint16"
+                | "uint32"
+                | "uint64"
+        ),
+        // `same[time.Duration]`
+        "selector_expression" => node_text(of, source)
+            .rsplit('.')
+            .next()
+            .is_some_and(|t| t.starts_with(char::is_uppercase)),
+        _ => false,
+    };
+    match is_type {
+        true => f.child_by_field_name("operand"),
+        false => Some(f),
+    }
+}
+
 /// Collects Go helpers from a parsed `_test.go` file.
 pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
@@ -1666,11 +1714,22 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if let Some(body) = n.child_by_field_name("body") {
                     let tests = go_carried(n, source, &carriers);
                     let suite = go_receiver(n, source);
-                    // A constructor's mocks are checked for what the test
-                    // expects of them, which may be nothing.
-                    let makes = go_makes(n, source);
-                    if let Some(ty) = &makes {
-                        let checked = node_text(body, source).contains("AssertExpectations(");
+                    // `m.AssertExpectations(t)` checks what the test expects
+                    // of the mock, which may be nothing.
+                    if let Some(ty) = go_makes(n, source) {
+                        let checks = |c: Node<'_>| {
+                            c.child_by_field_name("function")
+                                .and_then(|f| f.child_by_field_name("field"))
+                                .is_some_and(|f| node_text(f, source) == "AssertExpectations")
+                        };
+                        let mut checked = false;
+                        crate::walk::preorder(body, |c, _| {
+                            checked |= c.kind() == "call_expression" && checks(c);
+                            match checked {
+                                true => crate::walk::Visit::Stop,
+                                false => crate::walk::Visit::Descend,
+                            }
+                        });
                         let mark = if checked {
                             crate::analyzer::decl::CHECKED
                         } else {
@@ -1679,10 +1738,10 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         h.go_makes.insert(name.clone(), format!("{mark}{ty}"));
                     }
                     let checks_mock = |callee: &str| {
-                        makes.is_none()
-                            && callee.rsplit_once('.').is_some_and(|(_, m)| {
-                                crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m)
-                            })
+                        callee.rsplit_once('.').is_some_and(|(_, m)| {
+                            crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m)
+                                && !m.starts_with("AssertExpectations")
+                        })
                     };
                     if asserts_beyond_tautology(
                         body,
@@ -1690,7 +1749,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         super::assertion::Family::Go,
                         &|c| {
                             c.kind() == "call_expression"
-                                && c.child_by_field_name("function").is_some_and(|f| {
+                                && go_callee(c, source).is_some_and(|f| {
                                     let callee = node_text(f, source).trim();
                                     checks_mock(callee)
                                         || go_call_fails(callee, source, &h.go_checks, &tests)
@@ -1776,7 +1835,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 }
                             }
                             if c.kind() == "call_expression"
-                                && let Some(f) = c.child_by_field_name("function")
+                                && let Some(f) = go_callee(c, source)
                                 && reach.counts(c)
                             {
                                 callees.insert(base_name(node_text(f, source)).to_string());
@@ -2367,8 +2426,6 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let mut told: BTreeMap<String, BTreeMap<usize, usize>> = BTreeMap::new();
     let mut asked: Vec<(String, usize, usize)> = Vec::new();
     let mut method = (0, 0);
-    // What is given to something else, which may tell it.
-    let mut given: BTreeSet<&str> = BTreeSet::new();
     // What runs after each test.
     let mut teardown: Vec<&str> = Vec::new();
     let text = |n: Node<'_>| -> &str {
@@ -2430,13 +2487,6 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                     _ => {}
                 }
             }
-            "argument_list" => {
-                let mut w = n.walk();
-                let names = n
-                    .named_children(&mut w)
-                    .filter(|a| a.kind() == "identifier");
-                given.extend(names.map(text));
-            }
             "method_declaration" => {
                 method = (n.start_byte(), n.end_byte());
                 let after = n
@@ -2472,7 +2522,7 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
         .map(|(of, ..)| of.as_str())
         .collect();
     for name in servers {
-        if !expecting.contains(name) && !given.contains(name) {
+        if !expecting.contains(name) {
             continue;
         }
         out.insert(format!("{name}.verify"));
@@ -4012,7 +4062,8 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && let Some(guards) = &guards
                 && reach.counts(c)
             {
-                s.asserts |= guards.checks(c)
+                s.asserts |= guards.in_check(c)
+                    && guards.checks(c)
                     && (throws_assertion_error(node_text(c, source)) || guards.compares(c));
             }
             if c.kind() == "call_expression"

@@ -148,38 +148,6 @@ fn only_looks(callee: &str, function: Node<'_>) -> bool {
             .is_some_and(|o| matches!(o.kind(), "string" | "concatenated_string"))
 }
 
-/// Adds the functions that stand in `block` and call nothing but what only
-/// looks at a value or changes one: what they put into a container is the
-/// test's own.
-pub(super) fn note_idle(block: Node<'_>, source: &str, idle: &mut BTreeSet<String>) {
-    let mut w = block.walk();
-    for f in block.named_children(&mut w) {
-        let (Some(name), Some(body)) =
-            (f.child_by_field_name("name"), f.child_by_field_name("body"))
-        else {
-            continue;
-        };
-        if f.kind() != "function_definition" {
-            continue;
-        }
-        let mut works = false;
-        crate::walk::preorder(body, |n, _| {
-            // What it hands back may be called by anything.
-            works |= matches!(n.kind(), "function_definition" | "lambda");
-            works |= n.kind() == "call"
-                && n.child_by_field_name("function")
-                    .is_none_or(|f| !only_looks(node_text(f, source).trim(), f));
-            match works {
-                true => Visit::Stop,
-                false => Visit::Descend,
-            }
-        });
-        if !works {
-            idle.insert(node_text(name, source).trim().to_string());
-        }
-    }
-}
-
 /// Whether an assertion says something of a name that no call can change:
 /// that it is not `None`.
 fn is_of_the_name(asserted: Node<'_>, source: &str) -> bool {
@@ -217,16 +185,16 @@ fn is_empty(n: Node<'_>) -> bool {
 }
 
 impl<'t, 's> Filled<'t, 's> {
-    /// Reads the test's body. `mocks` are the names of what it replaces, and
-    /// `idle` the functions of the file that only do the test's own work.
+    /// Reads the test's body. `mocks` are the names of what it replaces.
+    /// Only the code under test fills a container: what a function of the
+    /// tests puts into one is the test's own, and so is what a fake does.
     pub(super) fn new(
         body: Node<'t>,
         source: &'s str,
         mocks: &BTreeSet<String>,
-        idle: &BTreeSet<String>,
+        imports: &PyImportTable,
     ) -> Self {
-        let mut own_idle = BTreeSet::new();
-        note_idle(body, source, &mut own_idle);
+        let made = super::python::made_by_code(body, source, imports);
         let mut out = Self {
             source,
             of: BTreeMap::new(),
@@ -281,12 +249,11 @@ impl<'t, 's> Filled<'t, 's> {
                     }
                     let function = n.child_by_field_name("function");
                     let callee = function.map_or("", text);
-                    let root = callee.split('.').next().unwrap_or(callee);
+                    let root = function.map_or("", |f| super::python::root_name(f, source));
                     let last = callee.rsplit('.').next().unwrap_or(callee);
                     let looks = function.is_none_or(|f| only_looks(callee, f))
                         || own_mocks.contains(root)
-                        || idle.contains(callee)
-                        || own_idle.contains(callee)
+                        || !(imports.is_code(root) || made.contains(root))
                         || mocks.contains(last)
                         || mocks.contains(root);
                     if !looks {

@@ -2465,6 +2465,7 @@ impl PackageIndex {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
             out.production.extend(b.production.iter().cloned());
+            out.of_tests.extend(b.of_tests.iter().cloned());
         }
         out.indexed = true;
         out.setup = self.setup.of(file);
@@ -2525,11 +2526,11 @@ struct Calls<'a> {
     imports: Option<Vec<crate::index::Import>>,
 }
 
-/// Which files hold test code.
+/// Which files hold test code whose definitions judge a call.
 fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTreeSet<String> {
     inputs
         .iter()
-        .filter(|i| crate::index::is_test_support(i))
+        .filter(|i| crate::index::is_judged_as_test_code(i))
         .map(|i| i.rel_path.to_string())
         .collect()
 }

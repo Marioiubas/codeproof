@@ -138,7 +138,8 @@ fn a_spring_mock_server_checks_when_it_is_verified() {
     cases("spring_mock_server", 7);
 }
 
-// A JavaScript helper that throws when two values differ was refused.
+// A JavaScript helper that throws when two values differ was refused. It
+// checks something when it is a function that is called an assertion.
 // @req(CP-75)
 #[test]
 fn a_helper_that_throws_when_values_differ_is_a_check() {
@@ -153,8 +154,8 @@ fn a_default_export_is_judged_by_its_body() {
     cases("default_exports", 20);
 }
 
-// Checks made through `orElseThrow`, `functools.partial`, a lambda, a context
-// manager's exit or a robot of another package were refused.
+// Checks made through `functools.partial`, a lambda, a context manager's exit
+// or a robot of another package were refused.
 // @req(CP-75)
 #[test]
 fn a_check_made_another_way_is_a_check() {
@@ -561,7 +562,8 @@ fn asking_for_arguments_is_no_check() {
     cases("what_only_asks_for_arguments", 12);
 }
 
-// `Optional.of(3).orElseThrow(AssertionError::new)` cannot fail.
+// `Optional.of(3).orElseThrow(AssertionError::new)` cannot fail, and what
+// another Optional was made of is not looked for.
 // @req(CP-75)
 #[test]
 fn an_optional_that_is_never_empty_checks_nothing() {
@@ -827,4 +829,111 @@ fn many_go_suites_that_another_package_runs_are_linear() {
 #[test]
 fn the_configuration_that_jest_is_given_says_whether_it_is_jsdom() {
     cases("jsdom_by_configuration", 52);
+}
+
+// A testify mock that nothing is expected of, or only calls that may be made,
+// passes `AssertExpectations`, and was credited as a check; a constructor was
+// taken for one that checks its mock by a comment.
+// @req(CP-75)
+#[test]
+fn a_mock_that_nothing_is_expected_of_checks_nothing() {
+    cases("a_mock_that_nothing_is_expected_of", 13);
+}
+
+// Every test of a suite was credited with the mock that the suite it embeds
+// checks after each test, also with a hook of its own that checks nothing.
+// @req(CP-75)
+#[test]
+fn a_mock_that_an_embedded_suite_checks_is_no_check_of_each_test() {
+    cases("a_suite_whose_base_checks_a_mock", 9);
+}
+
+// What a Python class asserts of its arguments as it is made or entered was
+// credited to the test, whose own check had been emptied.
+// @req(CP-75)
+#[test]
+fn what_a_constructor_asserts_is_no_check_of_the_test() {
+    cases("what_a_constructor_asserts", 9);
+}
+
+// `if (n > this.balance) throw new Error(…)` in a fake, and the same in a
+// guard or a seed, was credited as if it compared a result.
+// @req(CP-75)
+#[test]
+fn a_fake_that_refuses_a_call_checks_nothing() {
+    cases("what_a_fake_throws", 11);
+}
+
+// A method of the code under test that asserts was credited to the test when
+// its file imports a test framework, as a plugin of pytest does, or is in a
+// package called `testing`.
+// @req(CP-75)
+#[test]
+fn code_that_imports_a_test_framework_is_not_test_code() {
+    cases("code_that_imports_a_test_framework", 12);
+}
+
+// A dictionary that a helper of the tests fills with what is then asserted
+// was taken for one that the code under test fills.
+// @req(CP-75)
+#[test]
+fn a_container_that_a_helper_fills_shows_nothing() {
+    cases("a_container_that_a_helper_fills", 7);
+}
+
+// `orElseThrow(() -> new AssertionError(…))` was credited where it looks for
+// a row in the test's own list.
+// @req(CP-75)
+#[test]
+fn looking_for_a_row_of_the_test_is_no_check() {
+    cases("a_row_that_is_not_there", 3);
+}
+
+// `assert send.called` was credited where the test itself called the mock or
+// wrote the record, and where any record passes.
+// @req(CP-75)
+#[test]
+fn a_record_that_the_test_makes_is_no_evidence() {
+    cases("a_record_that_the_test_makes", 13);
+}
+
+// `skip = True` in a helper was read as pytest's `skip`, and what follows as
+// never run; a Go helper was not found when it is called with its type.
+// @req(CP-75)
+#[test]
+fn a_variable_called_skip_skips_nothing() {
+    cases("a_name_that_skips_nothing", 6);
+}
+
+// Checks that are known by the name a library gives them were credited where
+// that is a method of the code under test, and where they cannot fail.
+// @req(CP-75)
+#[test]
+fn a_check_of_a_library_is_more_than_its_name() {
+    cases("a_check_of_a_library_by_its_name", 14);
+}
+
+// Who calls a mock, and what fills a container, is read once for each test.
+// @req(CP-75)
+#[test]
+fn a_python_test_with_many_records_and_containers_is_linear() {
+    scales("python, records of a mock", 250, |repo, n| {
+        repo.write(
+            "shop/pay.py",
+            "def send(n):\n    pass\n\n\ndef charge(n):\n    send(n)\n",
+        );
+        let mut text = String::from(
+            "from unittest.mock import patch\n\nfrom shop.pay import charge\n\n\n@patch(\"shop.pay.send\")\ndef test_a(send):\n",
+        );
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "    v{i} = charge({i})\n    d{i} = []\n    v{i}.x(d{i})\n    assert send.called\n    assert d{i} == [{i}]"
+            );
+        }
+        for i in 1..n {
+            let _ = writeln!(text, "\n\ndef test_b{i}():\n    assert charge({i}) == {i}");
+        }
+        repo.write("tests/test_a.py", &text);
+    });
 }

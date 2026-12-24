@@ -1134,7 +1134,10 @@ impl<'s> Reader<'s> {
             )
         };
         // Kotlin: `with(page) { … }` is a call of a call.
-        let function = n.child_by_field_name("function");
+        let function = match self.family {
+            Family::Go => super::helpers::go_callee(n, self.source),
+            _ => n.child_by_field_name("function"),
+        };
         let written_there = |f: Node<'_>| {
             let inner = f.named_child(0).map_or("", |c| c.kind());
             inner.contains("function") || inner.contains("lambda") || inner.contains("closure")
@@ -2733,7 +2736,7 @@ impl<'s> Reader<'s> {
                 }
             }
             "call_expression" => {
-                let callee = n.child_by_field_name("function");
+                let callee = super::helpers::go_callee(n, self.source);
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
                 self.go_runs(callee.as_deref().unwrap_or_default(), at.scope);

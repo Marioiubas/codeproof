@@ -34,14 +34,19 @@ pub(super) struct PyImportTable {
     symbols: BTreeMap<String, String>,
     modules: BTreeSet<String>,
     helpers: Option<helpers::FileHelpers>,
-    /// The functions of the file that only do the test's own work.
-    idle: BTreeSet<String>,
 }
 
 impl PyImportTable {
     fn names(&self) -> &super::py_names::Names {
         static NONE: super::py_names::Names = super::py_names::Names::new();
         self.helpers.as_ref().map_or(&NONE, |h| &h.py_names)
+    }
+
+    /// Whether `name` is imported from something that is not test code.
+    pub(super) fn is_code(&self, name: &str) -> bool {
+        (self.symbols.contains_key(name) || self.modules.contains(name))
+            && !matches!(name, "conftest" | "test" | "tests" | "testing")
+            && !(self.helpers.as_ref()).is_some_and(|h| h.of_tests.contains(name))
     }
 }
 
@@ -56,7 +61,6 @@ pub(super) fn is_python_stdlib_or_test_mod(mod_name: &str) -> bool {
 
 pub(super) fn collect_python_imports(root: Node<'_>, source: &str) -> PyImportTable {
     let mut table = PyImportTable::default();
-    super::py_filled::note_idle(root, source, &mut table.idle);
     let mut w = root.walk();
     for ch in root.children(&mut w) {
         match ch.kind() {
@@ -168,10 +172,10 @@ pub(super) struct PyTestState<'a> {
     escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
     patched_symbols: BTreeSet<String>,
-    /// The mocks whose calls the code under test made, as far as can be
-    /// seen: none when the test runs no such code.
-    called_by_code: bool,
-    /// The names of mocks the test calls itself.
+    /// Where the test first calls the code under test: what its mocks
+    /// recorded before that is the test's own.
+    called_by_code: Option<usize>,
+    /// The names of mocks the test calls, sets or hands on itself.
     called_by_test: BTreeSet<&'a str>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -202,7 +206,7 @@ pub(super) fn analyze_python_test_body<'a>(
         escaped,
         env: BTreeMap::new(),
         patched_symbols,
-        called_by_code: false,
+        called_by_code: None,
         called_by_test: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -229,7 +233,7 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 
     if !state.patched_symbols.is_empty() {
-        note_calls(func, body, source, decorators, imports, &mut state);
+        note_calls(body, source, imports, &mut state);
     }
     analyze_python_block(body, source, imports, &mut state);
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
@@ -251,7 +255,7 @@ pub(super) fn analyze_python_test_body<'a>(
                 }
                 // That says nothing of what the other calls give back.
                 let mocks = &state.patched_symbols;
-                let of = || super::py_filled::Filled::new(body, source, mocks, &imports.idle);
+                let of = || super::py_filled::Filled::new(body, source, mocks, imports);
                 if filled.get_or_init(of).checks(rec.node) {
                     continue;
                 }
@@ -336,77 +340,117 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 }
 
-/// Notes who calls what in a test with patches: whether code other than a
-/// mock runs, and which mocks the test calls itself.
+/// The name that an expression starts with: `client` of
+/// `client.get("/").json()`.
+pub(super) fn root_name<'s>(mut n: Node<'_>, source: &'s str) -> &'s str {
+    while let Some(o) = match n.kind() {
+        "attribute" => n.child_by_field_name("object"),
+        "call" => n.child_by_field_name("function"),
+        "subscript" => n.child_by_field_name("value"),
+        "await" | "parenthesized_expression" => n.named_child(0),
+        _ => None,
+    } {
+        n = o;
+    }
+    match n.kind() {
+        "identifier" => node_text(n, source).trim(),
+        _ => "",
+    }
+}
+
+/// The variables of `body` that only ever hold what the code under test
+/// made: `service` of `service = Service()`.
+pub(super) fn made_by_code<'s>(
+    body: Node<'_>,
+    source: &'s str,
+    imports: &PyImportTable,
+) -> BTreeSet<&'s str> {
+    let mut made: BTreeSet<&str> = BTreeSet::new();
+    let mut other: BTreeSet<&str> = BTreeSet::new();
+    crate::walk::preorder(body, |n, _| {
+        let (name, value) = match n.kind() {
+            "assignment" => (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            ),
+            // `with Service() as service:`
+            "as_pattern" => (
+                n.child_by_field_name("alias")
+                    .and_then(|a| a.named_child(0)),
+                n.named_child(0),
+            ),
+            "for_statement" | "for_in_clause" | "named_expression" => (
+                n.child_by_field_name("left")
+                    .or_else(|| n.child_by_field_name("name")),
+                None,
+            ),
+            _ => return Visit::Descend,
+        };
+        if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+            let name = node_text(name, source).trim();
+            let root = value.map_or("", |v| root_name(v, source));
+            match imports.is_code(root) || made.contains(root) {
+                true => made.insert(name),
+                false => other.insert(name),
+            };
+        }
+        Visit::Descend
+    });
+    made.retain(|n| !other.contains(n));
+    made
+}
+
+/// Notes who calls what in a test with patches: where the code under test
+/// first runs, and which mocks the test calls, sets or hands on itself.
 fn note_calls<'a>(
-    func: Node<'a>,
     body: Node<'a>,
     source: &'a str,
-    decorators: &[String],
     imports: &PyImportTable,
     state: &mut PyTestState<'a>,
 ) {
-    // `@patch(target)` hands over a mock, the first ones after `self`;
-    // `@patch(target, new)` does not. What comes after is a fixture.
-    let handed = decorators
-        .iter()
-        .filter(|d| d.contains("patch(") || d.contains("patch.object("))
-        .count();
-    let params: Vec<&str> = func
-        .child_by_field_name("parameters")
-        .map(|p| {
-            let mut w = p.walk();
-            p.named_children(&mut w)
-                .filter(|p| p.kind() == "identifier")
-                .map(|p| node_text(p, source).trim())
-                .filter(|p| *p != "self")
-                .collect()
-        })
-        .unwrap_or_default();
-    let fixtures: BTreeSet<&str> = params
-        .into_iter()
-        .skip(handed)
-        .filter(|p| !p.starts_with("mock") && !matches!(*p, "monkeypatch" | "request"))
-        .collect();
-    crate::walk::preorder(body, |n, _| {
-        let Some(f) = (n.kind() == "call")
-            .then(|| n.child_by_field_name("function"))
-            .flatten()
-        else {
-            return Visit::Descend;
-        };
-        let mut root = f;
-        while let Some(o) = match root.kind() {
-            "attribute" => root.child_by_field_name("object"),
-            "call" => root.child_by_field_name("function"),
-            "subscript" => root.child_by_field_name("value"),
-            _ => None,
-        } {
-            root = o;
-        }
-        let root = node_text(root, source).trim();
-        let text = node_text(f, source).trim();
-        let leaf = text.rsplit('.').next().unwrap_or(text);
-        if state.patched_symbols.contains(leaf) || state.patched_symbols.contains(root) {
-            state.called_by_test.insert(leaf);
-            state.called_by_test.insert(root);
-        } else if state.env.get(root) == Some(&ValueOrigin::MockedProduction)
-            && !fixtures.contains(root)
-        {
-            // `m.assert_called_once()`, `m.reset_mock()` call nothing.
-            if !leaf.starts_with("assert_") && !leaf.ends_with("_mock") {
-                state.called_by_test.insert(root);
+    let made = made_by_code(body, source, imports);
+    // Identifiers that hand nothing on: `m` of `m.called` and of `m = …`.
+    let mut plain: BTreeSet<usize> = BTreeSet::new();
+    // Whether a node is given to the code under test.
+    crate::walk::preorder_with(body, false, |n, &given| {
+        match n.kind() {
+            "call" => {
+                let f = n.child_by_field_name("function")?;
+                let root = root_name(f, source);
+                let text = node_text(f, source).trim();
+                let leaf = text.rsplit('.').next().unwrap_or(text);
+                if state.patched_symbols.contains(leaf) || state.patched_symbols.contains(root) {
+                    state.called_by_test.extend([leaf, root]);
+                } else if imports.is_code(root) || made.contains(root) {
+                    state.called_by_code.get_or_insert(n.end_byte());
+                    return Some(true);
+                } else if !leaf.starts_with("assert_") && leaf != "reset_mock" {
+                    state.called_by_test.insert(root);
+                }
+                Some(false)
             }
-        } else if imports.symbols.contains_key(root)
-            || imports.modules.contains(root)
-            || fixtures.contains(root)
-            // `self.client.get("/")`
-            || (root == "self" && text.matches('.').count() > 1)
-            || imports.helpers.as_ref().is_some_and(|h| h.is_free(text))
-        {
-            state.called_by_code = true;
+            // `send.called = True`
+            "assignment" | "augmented_assignment" => {
+                let left = n.child_by_field_name("left");
+                if let Some(l) = left.filter(|l| is_call_record(*l, source)) {
+                    state.called_by_test.insert(root_name(l, source));
+                }
+                plain.extend(left.map(|l| l.id()));
+                Some(given)
+            }
+            "attribute" | "keyword_argument" | "as_pattern_target" => {
+                let parts = ["object", "attribute", "name"];
+                let parts = parts.iter().filter_map(|p| n.child_by_field_name(p));
+                plain.extend(parts.chain(n.named_child(0)).map(|p| p.id()));
+                Some(given)
+            }
+            // `notify(send)`, `for f in [send]`: under another name from here.
+            "identifier" if !given && !plain.contains(&n.id()) => {
+                state.called_by_test.insert(node_text(n, source).trim());
+                None
+            }
+            _ => Some(given),
         }
-        Visit::Descend
     });
 }
 
@@ -423,25 +467,42 @@ const CALL_RECORDS: &[&str] = &[
     "mock_calls",
 ];
 
+fn is_call_record(node: Node<'_>, source: &str) -> bool {
+    node.child_by_field_name("attribute")
+        .is_some_and(|a| CALL_RECORDS.contains(&node_text(a, source).trim()))
+}
+
 /// Whether `node` reads how the code under test called a mock (`m.called`,
 /// `m.call_args[0]`): what a mock returns is the test's own, how it was
 /// called is not, unless the test called it.
 fn reads_calls_of_code(node: Node<'_>, source: &str, state: &PyTestState<'_>) -> bool {
-    if !state.called_by_code
-        || !node
-            .child_by_field_name("attribute")
-            .is_some_and(|a| CALL_RECORDS.contains(&node_text(a, source).trim()))
+    if !is_call_record(node, source) || state.called_by_code.is_none_or(|at| at > node.start_byte())
     {
         return false;
     }
-    let text = node_text(node, source).trim();
     // A mock under a parameter's name: which patch it is of is not known.
     let patched = state
         .patched_symbols
         .iter()
         .any(|p| state.called_by_test.contains(p.as_str()));
-    let root = text.split(['.', '(', '[']).next().unwrap_or(text);
-    !patched && !state.called_by_test.contains(root)
+    !patched && !state.called_by_test.contains(root_name(node, source))
+}
+
+/// `send.called is not None`, `send.called in (True, False)`: what is asked
+/// of a mock's record, where that says little or nothing.
+fn asks_little<'t>(comparison: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let record = comparison
+        .named_child(0)
+        .filter(|r| is_call_record(*r, source))?;
+    let mut w = comparison.walk();
+    let little = comparison.children(&mut w).any(|c| match c.kind() {
+        "in" | "not in" => true,
+        "is" | "is not" => comparison
+            .named_child(1)
+            .is_some_and(|o| o.kind() == "none"),
+        _ => false,
+    });
+    record.child_by_field_name("object").filter(|_| little)
 }
 
 /// Whether a `try` statement is the expected-exception idiom: its body ends
@@ -688,6 +749,10 @@ fn eval_py_step<'t>(
             }
             ValueOrigin::Unknown
         }
+        "comparison_operator" if asks_little(node, source).is_some() => {
+            work.extend(asks_little(node, source));
+            ValueOrigin::LocalPure
+        }
         "binary_operator"
         | "unary_operator"
         | "not_operator"
@@ -781,6 +846,19 @@ pub(super) fn eval_py_call_args_origin(
     };
     let mut out = ValueOrigin::LocalPure;
     let mut saw = false;
+    let asks = call_node
+        .child_by_field_name("function")
+        .map_or("", |f| node_text(f, source).trim());
+    if matches!(
+        asks,
+        "self.assertIsNotNone" | "self.assertIsNone" | "self.assertIn" | "self.assertNotIn"
+    ) && let Some(record) = args
+        .named_child(0)
+        .filter(|r| is_call_record(*r, source))
+        .and_then(|r| r.child_by_field_name("object"))
+    {
+        return eval_py_expr(record, source, imports, state);
+    }
     let mut w = args.walk();
     for ch in args.named_children(&mut w) {
         saw = true;

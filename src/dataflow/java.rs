@@ -61,28 +61,6 @@ pub(super) fn collect_java_assertion_helpers(
     });
 }
 
-/// `Optional.of(x)`, and `Optional.ofNullable` of a literal: there is always
-/// something in it.
-fn is_never_empty(optional: Node<'_>, source: &str) -> bool {
-    let text = |field: &str| {
-        optional
-            .child_by_field_name(field)
-            .map_or("", |n| node_text(n, source).trim())
-    };
-    let given = optional.child_by_field_name("arguments");
-    let given = given.and_then(|a| a.named_child(0));
-    matches!(
-        text("object").rsplit('.').next(),
-        Some("Optional" | "OptionalInt" | "OptionalLong" | "OptionalDouble")
-    ) && match text("name") {
-        "of" => true,
-        "ofNullable" => {
-            given.is_some_and(|g| g.kind().ends_with("_literal") && g.kind() != "null_literal")
-        }
-        _ => false,
-    }
-}
-
 /// True for a call that is an assertion: a JUnit/TestNG/Hamcrest assert, a
 /// custom `assert*`/`fail` helper, a same-file helper that asserts, or a
 /// fluent chain rooted in `assertThat`/`assertWithMessage`/`verify`/`expect`
@@ -129,25 +107,6 @@ pub(super) fn is_java_assertion_call(
                 && c.child_by_field_name("object").is_some_and(|o| {
                     o.kind() == "identifier" && node_text(o, source).trim() == "expect"
                 });
-            // `orElseThrow(() -> new AssertionError("none"))` fails for one
-            // that is empty.
-            if name == "orElseThrow"
-                && !c
-                    .child_by_field_name("object")
-                    .is_some_and(|o| is_never_empty(o, source))
-                && c.child_by_field_name("arguments").is_some_and(|a| {
-                    let given = node_text(a, source);
-                    let given = given.trim_start_matches(['(', ')', ' ', '-', '>', '\n']);
-                    let error = given.strip_prefix("new ").unwrap_or(given);
-                    let end = error.find(['(', ':']).unwrap_or(error.len());
-                    matches!(
-                        error[..end].rsplit('.').next().unwrap_or("").trim(),
-                        "AssertionError" | "AssertionFailedError"
-                    )
-                })
-            {
-                return true;
-            }
             // The project's own, with nothing in its body that checks; and
             // what starts a chain of only such.
             let receiver = c.child_by_field_name("object");

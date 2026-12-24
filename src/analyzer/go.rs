@@ -164,9 +164,10 @@ fn walk(
                     assertions = count_go_assertions(
                         body, source, file, &fn_name, h, &names, &idle, parking, out,
                     );
-                    // What it does to a mock is checked when it is over.
-                    if assertions == 0 && names.checked_after && calls_something(body) {
-                        assertions = 1;
+                    // Neither credited nor reported: it is not read, as before
+                    // embedded suites were.
+                    if assertions == 0 && !skipped && names.undecided {
+                        return Visit::Skip;
                     }
                     // Nothing is checked beside what is skipped.
                     skipped |= !idle.is_empty() && assertions == 0;
@@ -624,15 +625,6 @@ fn count_go_assertions(
     count
 }
 
-fn calls_something(body: Node<'_>) -> bool {
-    let mut found = false;
-    preorder(body, |n, _| {
-        found |= n.kind() == "call_expression";
-        if found { Visit::Skip } else { Visit::Descend }
-    });
-    found
-}
-
 /// The names a test body declares itself: a closure `check := func…` there
 /// is what `check(t)` calls, not the package's function of that name.
 fn own_names<'s>(body: Node<'_>, source: &'s str) -> std::collections::BTreeSet<&'s str> {
@@ -731,7 +723,7 @@ fn go_assertions_at(
     let mut count = 0;
 
     if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
+        && let Some(func) = crate::dataflow::helpers::go_callee(node, source)
     {
         let fn_txt = node_text(func, source).trim();
         let is_testing_failure = names.is_failure_call(fn_txt);
@@ -767,9 +759,13 @@ fn go_assertions_at(
         if is_testing_failure
             || expects
             || on_checked_mock
-            || names.is_mock_check(fn_txt, first_arg)
+            || names.is_mock_check(fn_txt, node, source)
             || (!own.contains(fn_txt) && h.asserts_at(fn_txt, node))
-            || is_library_check(fn_txt, source)
+            || (is_library_check(fn_txt, source)
+                && !crate::dataflow::assertion::is_tautological(
+                    crate::dataflow::assertion::Family::Go,
+                    &as_testify(node_text(node, source)),
+                ))
             || (names.is_suite_run(fn_txt, first_arg) && !names.runs_no_test(node, source))
         {
             count += 1;
@@ -795,6 +791,19 @@ fn go_assertions_at(
     }
 
     count
+}
+
+/// `td.CmpTrue(t, ok)` and `be.True(t, ok)` as testify has them.
+fn as_testify(call: &str) -> String {
+    let compact: String = call.chars().filter(|c| !c.is_whitespace()).collect();
+    match compact.strip_prefix("td.Cmp") {
+        Some(rest) if rest.starts_with('(') => format!("assert.Equal{rest}"),
+        Some(rest) => format!("assert.{rest}"),
+        None => match compact.strip_prefix("be.") {
+            Some(rest) => format!("assert.{rest}"),
+            None => compact,
+        },
+    }
 }
 
 /// Gomega's `Expect(x).To(…)` and `Eventually(f).Should(…)`, on the package

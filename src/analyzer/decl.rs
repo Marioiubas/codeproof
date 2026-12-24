@@ -1151,14 +1151,15 @@ pub struct GoTestNames {
     /// Testify suites with no test, and the variables that hold one.
     untested: crate::dataflow::shared::Held<std::collections::BTreeSet<String>>,
     untested_locals: Vec<String>,
-    /// A hook of what the suite embeds checks a mock after each test.
-    pub(crate) checked_after: bool,
+    /// A hook of what the suite embeds checks a mock after each test, unless
+    /// the suite has a hook of its own: a test without a check is not judged.
+    pub(crate) undecided: bool,
     /// `tt.Fatal` of a struct that holds the test and has its own `Fatal`.
     own_failures: Vec<String>,
     /// Which of testify's mock checks the package's types have themselves.
     own_mock_checks: std::rc::Rc<std::collections::BTreeSet<&'static str>>,
-    /// The mocks made in the function that nothing is expected of.
-    unexpecting: Vec<String>,
+    /// The mocks that the function expects something of.
+    expecting: std::collections::BTreeSet<String>,
 }
 
 /// The methods of testify's `suite.Suite` that do not assert.
@@ -1973,41 +1974,19 @@ pub fn go_carriers(
     out
 }
 
-/// Adds what the call `n` says of a mock: `m.On("Save", x)`, or that it
-/// is handed on (`expectSave(m)`). `Maybe()` expects nothing.
-fn note_expectation(
-    n: Node<'_>,
-    source: &str,
-    h: &crate::dataflow::helpers::FileHelpers,
-    out: &mut std::collections::BTreeSet<String>,
-) {
+/// Adds the mock that the call `n` expects something of: `m.On("Save", x)`.
+/// `Maybe()` expects nothing.
+fn note_expectation(n: Node<'_>, source: &str, out: &mut std::collections::BTreeSet<String>) {
     let Some(func) = n.child_by_field_name("function") else {
         return;
     };
     let text = super::inert::short(func, source);
-    let method = text.rsplit('.').next().unwrap_or(text).trim();
-    if GO_MOCK_CHECKS.contains(&method) {
-        return;
-    }
-    if matches!(method, "On" | "EXPECT") {
-        if !super::go::allows_no_call(n, source)
-            && let Some((mock, _)) = text.split_once('.')
-        {
-            out.insert(mock.trim().to_string());
-        }
-        return;
-    }
-    // Handed to the code under test it expects nothing by that; a helper
-    // of the tests may set it up.
-    let helper = h.no_return.contains(method) || h.returns_value.contains(method);
-    if let Some(args) = n.child_by_field_name("arguments").filter(|_| helper) {
-        let mut w = args.walk();
-        for a in args.named_children(&mut w).take(20) {
-            let a = super::inert::short(a, source).trim_start_matches('&');
-            if a.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                out.insert(a.to_string());
-            }
-        }
+    if let Some((mock, "On" | "EXPECT")) = text.rsplit_once('.')
+        && !super::go::allows_no_call(n, source)
+    {
+        // `m.On("Save", x).Return(nil).On(…)`
+        let mock = mock.split(".On(").next().unwrap_or(mock);
+        out.insert(mock.trim().to_string());
     }
 }
 
@@ -2184,10 +2163,13 @@ impl GoFileNames {
                 .extend(fields.iter().map(|f| format!("{receiver}.{f}")));
             if !names.own_mock_checks.contains("AssertExpectations") {
                 let mocks = of(MOCK);
-                names.checked_after = !mocks.is_empty() && !direct;
-                names
-                    .mocks
-                    .extend(mocks.iter().map(|m| format!("{receiver}.{m}")));
+                if direct {
+                    names
+                        .mocks
+                        .extend(mocks.iter().map(|m| format!("{receiver}.{m}")));
+                } else {
+                    names.undecided = !mocks.is_empty();
+                }
             }
         }
         if let Some(s) = names.suites.first().filter(|_| !hidden) {
@@ -2342,14 +2324,14 @@ impl GoTestNames {
             asserters,
             own_failures: Vec::new(),
             own_mock_checks: Default::default(),
-            unexpecting: Vec::new(),
+            expecting: Default::default(),
             suites: Vec::new(),
             defined: Default::default(),
             suite_pkg,
             checks: Default::default(),
             fakes: Vec::new(),
             mocks: Vec::new(),
-            checked_after: false,
+            undecided: false,
             untested: Default::default(),
             untested_locals: Vec::new(),
         }
@@ -2373,13 +2355,11 @@ impl GoTestNames {
                 .filter(|c| !c.is_whitespace())
                 .collect()
         };
-        // The mocks that the function makes, and those of them that something
-        // is expected of, or that another function is given.
-        let mut made_here = std::collections::BTreeSet::new();
+        // The mocks that something is expected of.
         let mut expecting = std::collections::BTreeSet::new();
         crate::walk::preorder(func, |n, _| {
             if n.kind() == "call_expression" {
-                note_expectation(n, source, h, &mut expecting);
+                note_expectation(n, source, &mut expecting);
             }
             let (name, ty, value) = match n.kind() {
                 "short_var_declaration" | "assignment_statement" => {
@@ -2468,27 +2448,41 @@ impl GoTestNames {
                     )
             {
                 self.mocks.push(name);
-            } else if value.is_some_and(|v| {
-                v.kind() == "composite_literal"
-                    || made_by == "new"
-                    || (v.kind() == "unary_expression" && text.starts_with('&'))
-            }) {
-                made_here.insert(name);
             }
             crate::walk::Visit::Descend
         });
-        self.unexpecting = made_here.difference(&expecting).cloned().collect();
+        self.expecting = expecting;
     }
 
-    /// `m.AssertExpectations(t)`, `mock.AssertExpectationsForObjects(t, m)`.
-    /// A method that the package defines itself is judged by its body.
-    pub fn is_mock_check(&self, callee: &str, first_arg: Option<&str>) -> bool {
-        callee.rsplit_once('.').is_some_and(|(on, m)| {
-            let m = m.trim();
-            GO_MOCK_CHECKS.contains(&m)
-                && !self.own_mock_checks.contains(m)
-                && !(m == "AssertExpectations" && self.unexpecting.iter().any(|u| u == on.trim()))
-        }) && first_arg.is_some_and(|a| self.is_t(a.trim()) || a.trim().ends_with("T()"))
+    /// `m.AssertExpectations(t)`, `mock.AssertExpectationsForObjects(t, m)`,
+    /// where the test itself expects something of `m`: neither can fail
+    /// otherwise. A method that the package defines itself is judged by its
+    /// body.
+    pub fn is_mock_check(&self, callee: &str, call: Node<'_>, source: &str) -> bool {
+        let Some((on, m)) = callee.rsplit_once('.') else {
+            return false;
+        };
+        let m = m.trim();
+        if !GO_MOCK_CHECKS.contains(&m) || self.own_mock_checks.contains(m) {
+            return false;
+        }
+        let Some(args) = call.child_by_field_name("arguments") else {
+            return false;
+        };
+        let mut w = args.walk();
+        let mut given = args
+            .named_children(&mut w)
+            .map(|a| super::inert::short(a, source).trim());
+        given
+            .next()
+            .is_some_and(|t| self.is_t(t) || t.ends_with("T()"))
+            && match m {
+                "AssertExpectations" => self.expecting.contains(on.trim()),
+                "AssertExpectationsForObjects" => {
+                    given.any(|m| self.expecting.contains(m.trim_start_matches('&')))
+                }
+                _ => true,
+            }
     }
 
     /// Whether `name` holds a mock that its constructor has checked when the
