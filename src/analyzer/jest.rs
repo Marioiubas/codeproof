@@ -91,7 +91,7 @@ fn option<'c>(command: &'c str, names: &[&str]) -> Option<&'c str> {
 }
 
 /// `--env=jsdom` in a command that runs Jest: whether it is jsdom.
-pub(super) fn environment_option(command: &str) -> Option<bool> {
+fn environment_option(command: &str) -> Option<bool> {
     option(
         command,
         &["--env", "--testEnvironment", "--test-environment"],
@@ -101,7 +101,7 @@ pub(super) fn environment_option(command: &str) -> Option<bool> {
 
 /// What Jest runs by the configuration a command names, from `dir`. One that
 /// was not read may say anything, which is held against no test.
-pub(super) fn named_config(command: &str, dir: &Path) -> Option<Vec<Project>> {
+fn named_config(command: &str, dir: &Path) -> Option<Vec<Project>> {
     if !command.contains("jest") {
         return None;
     }
@@ -116,6 +116,29 @@ pub(super) fn named_config(command: &str, dir: &Path) -> Option<Vec<Project>> {
         Some((text, dir)) => projects(&text, dir),
         None => vec![Project::all(false)],
     })
+}
+
+/// What the project's test command says that Jest runs, from `dir`, and
+/// whether it also starts Jest without saying it: `jest --env=jsdom ui; cd api
+/// && jest`.
+pub(super) fn commanded(command: &str, dir: &Path) -> (Option<Vec<Project>>, bool) {
+    let mut all: Vec<&str> = runs(command).collect();
+    if all.len() < 2 {
+        // `npm test -- --env=jsdom`
+        all = vec![command];
+    }
+    let mut named: Option<Vec<Project>> = None;
+    let mut plain = false;
+    for run in all {
+        match environment_option(run) {
+            Some(jsdom) => (named.get_or_insert_default()).push(Project::all(jsdom)),
+            None => match named_config(run, dir) {
+                Some(projects) => named.get_or_insert_default().extend(projects),
+                None => plain = true,
+            },
+        }
+    }
+    (named, plain)
 }
 
 /// The scripts that `from` run, themselves included, by the names that
@@ -143,7 +166,8 @@ fn named_scripts(scripts: &[(&str, &str)], command: &str) -> impl Iterator<Item 
         "run-p",
         "concurrently",
     ];
-    let words = || command.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '&'));
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ';' | '|' | '(' | ')');
+    let words = || command.split(ends);
     let mut names: BTreeSet<&str> = BTreeSet::new();
     if words().any(|w| RUNNERS.contains(&w.strip_prefix("npm:").map_or(w, |_| "npm"))) {
         names.extend(words().map(|w| w.strip_prefix("npm:").unwrap_or(w)));
@@ -220,6 +244,7 @@ pub(super) fn configured(
         }
     }
     if plain {
+        let before = out.len();
         let own = package.get("jest").map(ToString::to_string);
         let exts = ["js", "cjs", "mjs", "ts", "cts", "mts", "json"].iter();
         let files = exts.filter_map(|ext| read(&dir.join(format!("jest.config.{ext}"))));
@@ -241,6 +266,10 @@ pub(super) fn configured(
         if !known && angular().is_some() {
             out.clear();
             out.push(Project::all(true));
+        } else if !out.is_empty() && out.len() == before {
+            // `jest --env=jsdom ui && jest api`: the second has what Jest has
+            // without a configuration, which is Node.
+            out.push(Project::all(false));
         }
     }
     (out, not_jest)
@@ -333,11 +362,15 @@ fn environment(text: &str, whole: &str) -> Option<bool> {
                 _ => "",
             };
         }
-        // `CI ? "node" : "jsdom"` is neither, and an environment of the
-        // project's own may do anything.
-        let own = value.contains("./") || value.contains("<rootDir>");
-        let is = value.contains("jsdom") && !value.contains('?') && !own;
+        // `CI ? "node" : "jsdom"` and `process.env.IN || "jsdom"` are neither,
+        // and an environment of the project's own may do anything.
+        let open = ["?", "|", "&", "./", "<rootDir>"];
+        let is = value.contains("jsdom") && !open.iter().any(|w| value.contains(w));
         jsdom = Some(jsdom.unwrap_or(true) && is);
+    }
+    // `delete config.testEnvironment`
+    if whole.contains("delete ") {
+        jsdom = jsdom.map(|_| false);
     }
     jsdom.or_else(|| PRESETS.iter().any(|p| text.contains(p)).then_some(true))
 }
