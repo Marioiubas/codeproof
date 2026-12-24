@@ -1145,5 +1145,5 @@ fn an_assertion_in_a_group_of_skipped_subtests_is_no_evidence() {
 // @req(CP-75)
 #[test]
 fn a_result_is_not_that_of_a_namesake() {
-    check(include_str!("data/rc7_outputs/namesakes.txt"), 5);
+    check(include_str!("data/rc7_outputs/namesakes.txt"), 7);
 }

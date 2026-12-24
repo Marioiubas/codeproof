@@ -179,6 +179,64 @@ test_pg.py::TestStore::test_save SKIPPED (no db)                         [ 83%]
 test_pg.py::TestMem::test_save PASSED                                    [100%]
 
 ========================= 4 passed, 2 skipped in 0.01s =========================
+=== python: a class in one that has the name of another file's
+no @N-1
+ran @R-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_base.py
+from pay import pay
+
+
+class TestStore:
+    # @req(B-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_db.py
+import unittest
+import os
+
+import pytest
+
+from pay import pay
+
+
+class TestOrders:
+    # @req(X-1)
+    def test_save(self):
+        if not os.environ.get("DB"):
+            pytest.skip("no db")
+        assert pay(2) == 4
+
+    class In(unittest.TestCase):
+        # @req(N-1)
+        def test_save(self):
+            assert pay(2) == 4
+@@@ file test_b.py
+from pay import pay
+
+
+class TestOrders:
+    # @req(R-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_a.py
+from test_b import TestOrders as TestAlias
+
+
+class TestOrders(TestAlias):
+    z = 1
+@@@ console
+============================= test session starts ==============================
+platform linux
+collecting ... collected 3 items
+
+test_a.py::TestAlias::test_save PASSED                                   [ 33%]
+test_a.py::TestOrders::test_save PASSED                                  [ 66%]
+test_b.py::TestOrders::test_save PASSED                                  [100%]
+
+============================== 3 passed in 0.01s ===============================
 === python: control: files of one name in two packages
 traced @R-1
 no @N-1
@@ -219,3 +277,55 @@ test_x (p2.test_same.TestB.test_x) ... skipped 'no db'
 Ran 2 tests in 0.01s
 
 OK (skipped=1)
+=== js: a subtest in one whose name begins like the suite (node22, file)
+no @R-1
+no @N-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+describe("orders", () => {
+  // @req(R-1)
+  test("takes", async (t) => {
+    assert.equal(pay(4), 8);
+    await t.test("refunds twice", async (t) => {
+      await t.test('saves "x"', () => assert.equal(pay(1), 2));
+    });
+  });
+  describe("refunds", { skip: !process.env.DB }, () => {
+    // @req(N-1)
+    test('saves "x"', () => assert.equal(pay(1), 2));
+  });
+  describe("credits", () => {
+    // @req(R-2)
+    test('saves "y"', () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="3" failures="0" skipped="1">
+		<testsuite name="takes" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testsuite name="refunds twice" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="saves &amp;quot;x&amp;quot;" time="0.1" classname="test"/>
+			</testsuite>
+		</testsuite>
+		<testcase name="refunds" time="0.1" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+		<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="saves &amp;quot;y&amp;quot;" time="0.1" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 3 -->
+	<!-- pass 4 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>

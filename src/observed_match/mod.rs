@@ -1787,9 +1787,12 @@ impl<'a> Tree<'a> {
         let Some((&heir, package)) = said.split_last() else {
             return Relation::Around;
         };
-        // The class around the test's own one.
+        // The class around the test's own one, if it is of the same file.
         if heir != base && t.scope.windows(said.len()).any(|w| w == said) {
-            return Relation::Around;
+            let (its, file) = (parts(r.file), parts(&t.file));
+            if its.is_empty() || file.ends_with(&its) || its.ends_with(&file) {
+                return Relation::Around;
+            }
         }
         let classes = self.classes.get_or_init(|| classes_of(root));
         if classes.contains_key(heir) && !self.can_extend(classes, heir, base) {
@@ -2673,6 +2676,8 @@ struct JsResult<'a> {
     /// Those that its class names, which is about the test alone. jest-junit
     /// calls the `<testsuite>` of a whole file by its first `describe`.
     class: String,
+    /// Node 22 wrote it, which lists each suite in the one around it.
+    nested: bool,
 }
 
 /// Between the names of suites.
@@ -2712,6 +2717,7 @@ impl<'a> JsResult<'a> {
             suites: !suites.is_empty(),
             said: said.join(BETWEEN),
             class: class.join(BETWEEN),
+            nested: r.within == ["test"],
             name,
         }
     }
@@ -2814,23 +2820,27 @@ fn fit_js(r: &JsResult<'_>, t: &TestCase, own: &Script, rooted: Rooted, tree: &T
 /// test: [`WEAK`] when they are others.
 fn suite_fit(r: &JsResult<'_>, own: &Script, title: &str, tree: &Tree<'_>) -> u32 {
     if !r.class.is_empty() {
-        let by_class = suites_in(&r.class, own, title, tree.exact_suites);
+        let by_class = suites_in(&r.class, own, title, tree.exact_suites, false);
         // A class that is the same for all says nothing about this one.
         if by_class != WEAK || !tree.one_class {
             return by_class;
         }
     }
-    suites_in(&r.said, own, title, tree.exact_suites)
+    suites_in(&r.said, own, title, tree.exact_suites, r.nested)
 }
 
-/// [`suite_fit`] for the suites `said`.
-fn suites_in(said: &str, own: &Script, title: &str, exact: bool) -> u32 {
+/// [`suite_fit`] for the suites `said`. Those that are `nested` have their
+/// whole names in it: `refunds` is not `refunds twice`.
+fn suites_in(said: &str, own: &Script, title: &str, exact: bool, nested: bool) -> u32 {
     // The parts are found in order, whatever stands between them.
     let mut rest = said;
     let mut other = String::new();
     let mut found = 0u32;
     let mut missing = false;
-    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let edge = |c: Option<char>| match nested {
+        true => c.is_none_or(|c| BETWEEN.contains(c)),
+        false => c.is_none_or(|c| !c.is_alphanumeric()),
+    };
     for (s, computed) in &own.scope {
         let at = rest.match_indices(s.as_str()).map(|(i, _)| i).find(|&i| {
             edge(rest[..i].chars().next_back()) && edge(rest[i + s.len()..].chars().next())
