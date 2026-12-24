@@ -525,3 +525,12 @@ fn many_go_suites_of_one_base_are_linear() {
         repo.write("a_test.go", &text);
     });
 }
+
+// Jest's environment was known only from a `jest.config` of the directory
+// with one plain key: not from a file the command or a script names, not for
+// one project of several, and not by the presets that bring jsdom.
+// @req(CP-75)
+#[test]
+fn the_configuration_that_jest_is_given_says_whether_it_is_jsdom() {
+    cases("jsdom_by_configuration", 52);
+}

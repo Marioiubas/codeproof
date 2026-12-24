@@ -12,6 +12,7 @@ mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
+mod jest;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;

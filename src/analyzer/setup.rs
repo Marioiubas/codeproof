@@ -10,6 +10,7 @@
 //! read, or not understood, nothing is held against the tests.
 
 use super::ScannedFile;
+use super::jest::{self, Project};
 use crate::language::Language;
 use serde_json::Value;
 use std::cell::Cell;
@@ -39,8 +40,8 @@ pub struct FileSetup {
 /// What one directory's configuration files say.
 #[derive(Debug, Default)]
 struct Directory {
-    /// Whether Jest's environment is jsdom, where it is configured.
-    jsdom: Option<bool>,
+    /// What Jest runs by what is configured here.
+    jest: Vec<Project>,
     rxjs: bool,
     rxjs_ends: bool,
     /// Runs tests that are not Jest's.
@@ -67,6 +68,8 @@ struct Directory {
 pub struct Setup {
     command: String,
     root_env: Option<bool>,
+    /// What Jest runs by the configuration that the command names.
+    named: Option<Vec<Project>>,
     directories: BTreeMap<PathBuf, Directory>,
     /// The Python modules, of those pytest does not collect by their name,
     /// that another file mentions.
@@ -79,7 +82,7 @@ pub struct Setup {
 
 const LARGEST: u64 = 1 << 20;
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < LARGEST);
     small.then(|| std::fs::read_to_string(path).ok()).flatten()
 }
@@ -111,9 +114,16 @@ impl Setup {
     pub fn read(files: &[ScannedFile], command: Option<&str>) -> Self {
         let mut out = Self {
             command: command.unwrap_or_default().to_string(),
-            root_env: environment_option(command.unwrap_or_default()),
+            root_env: jest::environment_option(command.unwrap_or_default()),
             ..Self::default()
         };
+        let root = files.first().and_then(|f| {
+            let depth = f.rel_path.split('/').count();
+            f.abs_path.ancestors().nth(depth)
+        });
+        if let Some(root) = root {
+            out.named = jest::named_config(&out.command, root);
+        }
         // Each directory is asked about once in each language.
         let mut asked: BTreeSet<(PathBuf, u8)> = BTreeSet::new();
         for f in files {
@@ -131,7 +141,10 @@ impl Setup {
                 let d = out.directories.entry(dir.to_path_buf()).or_default();
                 match kind {
                     0 => python(dir, d),
-                    1 => javascript(dir, d),
+                    1 => {
+                        let command = (Some(dir) == root).then_some(out.command.as_str());
+                        javascript(dir, command, d);
+                    }
                     _ => jvm(dir, d),
                 }
             }
@@ -171,13 +184,16 @@ impl Setup {
             let elsewhere = ["vitest", "mocha", "karma", "jasmine", "node:test"];
             let other_command = !self.command.contains("jest")
                 && elsewhere.iter().any(|w| self.command.contains(w));
-            let own = || self.above(file).find_map(|d| d.jsdom);
+            let own = || {
+                let mut above = self.above(file).map(|d| &d.jest);
+                let all = self.named.as_ref().or(above.find(|j| !j.is_empty()));
+                all.is_some_and(|all| jest::in_jsdom(all, &file.abs_path))
+            };
             out.jsdom = !other_command
                 && !self.throws_at_once
-                && (self.root_env.is_some() || !other_config(&self.command))
                 && !elsewhere.iter().any(|w| imports(&file.source, w))
-                && !any(|d| d.not_jest)
-                && self.root_env.or_else(own) == Some(true);
+                && (self.command.contains("jest") || !any(|d| d.not_jest))
+                && self.root_env.unwrap_or_else(own);
         } else if file.language == Language::Python {
             let pytest = match runs_pytest(&self.command) {
                 Runs::Pytest => true,
@@ -248,160 +264,20 @@ fn imports(source: &str, module: &str) -> bool {
     })
 }
 
-/// `--env=jsdom` in a command that runs Jest: whether it is jsdom.
-fn environment_option(command: &str) -> Option<bool> {
-    let i = ["--env", "--testEnvironment", "--test-environment"]
-        .iter()
-        .find_map(|o| {
-            let i = command.find(o)? + o.len();
-            command[i..].starts_with(['=', ' ']).then_some(i)
-        })?;
-    let value = command[i + 1..].trim_start();
-    let value = value.split_whitespace().next().unwrap_or("");
-    Some(value.contains("jsdom"))
-}
-
-/// Whether a command names the configuration file for Jest to use.
-fn other_config(command: &str) -> bool {
-    command.contains("jest") && (command.contains("--config") || command.contains(" -c "))
-}
-
-/// JavaScript, or JSON that allows them, without its comments.
-fn without_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut quote: Option<char> = None;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                out.push(c);
-                if c == '\\' {
-                    out.extend(chars.next());
-                } else if c == q || (c == '\n' && q != '`') {
-                    quote = None;
-                }
-            }
-            None if matches!(c, '"' | '\'' | '`') => {
-                quote = Some(c);
-                out.push(c);
-            }
-            None if c == '/' && chars.peek() == Some(&'/') => {
-                while chars.next_if(|c| *c != '\n').is_some() {}
-            }
-            None if c == '/' && chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut last = ' ';
-                for c in chars.by_ref() {
-                    if last == '*' && c == '/' {
-                        break;
-                    }
-                    last = c;
-                }
-                out.push(' ');
-            }
-            None => out.push(c),
-        }
+fn javascript(dir: &Path, command: Option<&str>, d: &mut Directory) {
+    let text = read(&dir.join("package.json"));
+    let json: Value = text
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    for deps in ["dependencies", "devDependencies", "peerDependencies"] {
+        let version = json.get(deps).and_then(|v| v.get("rxjs"));
+        d.rxjs |= version.is_some();
+        d.rxjs_ends |= version.and_then(Value::as_str).is_some_and(|v| {
+            let major = v.trim_start_matches(|c: char| !c.is_ascii_digit());
+            major.starts_with(['5', '6'])
+        });
     }
-    out
-}
-
-/// Whether a Jest configuration's environment is jsdom, if it says.
-fn configured(text: &str) -> Option<bool> {
-    let text = &without_comments(text);
-    let mut jsdom = None;
-    for (i, w) in text.match_indices("testEnvironment") {
-        // The key: `testEnvironment: …`, `"testEnvironment": …`; neither
-        // `testEnvironmentOptions` nor a word in some text.
-        let starts = !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        let rest = text[i + w.len()..].trim_start_matches(['"', '\'']);
-        let Some(value) = rest.trim_start().strip_prefix(':').filter(|_| starts) else {
-            continue;
-        };
-        let value = value
-            .trim_start()
-            .split([',', '\n', '}'])
-            .next()
-            .unwrap_or("");
-        // Projects of both kinds: which one this file is in is not known.
-        // `CI ? "node" : "jsdom"` is neither.
-        let is = value.contains("jsdom") && !value.contains('?');
-        jsdom = Some(jsdom.unwrap_or(true) && is);
-    }
-    jsdom.or_else(|| {
-        ["jest-preset-angular", "@angular-builders/jest"]
-            .iter()
-            .any(|p| text.contains(p))
-            .then_some(true)
-    })
-}
-
-fn javascript(dir: &Path, d: &mut Directory) {
-    let mut texts = Vec::new();
-    if let Some(text) = read(&dir.join("package.json"))
-        && let Ok(json) = serde_json::from_str::<Value>(&text)
-    {
-        for deps in ["dependencies", "devDependencies", "peerDependencies"] {
-            let version = json.get(deps).and_then(|v| v.get("rxjs"));
-            d.rxjs |= version.is_some();
-            d.rxjs_ends |= version.and_then(Value::as_str).is_some_and(|v| {
-                let major = v.trim_start_matches(|c: char| !c.is_ascii_digit());
-                major.starts_with(['5', '6'])
-            });
-        }
-        let scripts: Vec<&str> = json
-            .get("scripts")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| k.contains("test"))
-            .filter_map(|(_, v)| v.as_str())
-            .collect();
-        let jest = |s: &&&str| s.contains("jest") || s.contains("react-scripts test");
-        d.not_jest = !scripts.iter().any(|s| jest(&s))
-            && scripts
-                .iter()
-                .any(|s| ["vitest", "mocha", "karma"].iter().any(|w| s.contains(w)));
-        for s in scripts.iter().filter(jest) {
-            let own = environment_option(s)
-                // Its own default.
-                .or_else(|| s.contains("react-scripts test").then_some(true))
-                // One that is not read.
-                .or_else(|| other_config(s).then_some(false));
-            // Of two scripts, which one runs a file is not known.
-            d.jsdom = match (d.jsdom, own) {
-                (Some(a), Some(b)) => Some(a && b),
-                (a, b) => a.or(b),
-            };
-        }
-        if let Some(own) = json.get("jest") {
-            texts.push(own.to_string());
-        }
-    }
-    for ext in ["js", "cjs", "mjs", "ts", "cts", "mts", "json"] {
-        let text = read(&dir.join(format!("jest.config.{ext}")));
-        texts.extend(text.map(|t| without_comments(&t)));
-    }
-    let given = !texts.is_empty();
-    // `preset: "../jest.preset.js"`, `...require("./jest.base")`
-    let shared: Vec<String> = texts
-        .iter()
-        .flat_map(|t| t.split(['"', '\'', '`']))
-        .filter(|p| p.starts_with("./") || p.starts_with("../"))
-        .take(8)
-        .flat_map(|p| ["", ".js", ".cjs", ".ts", ".json"].map(|ext| dir.join(format!("{p}{ext}"))))
-        .filter_map(|p| read(&p))
-        .collect();
-    d.jsdom = d
-        .jsdom
-        .or_else(|| texts.iter().find_map(|t| configured(t)))
-        .or_else(|| shared.iter().find_map(|t| configured(t)))
-        .or_else(|| {
-            read(&dir.join("angular.json"))
-                .filter(|t| t.contains("@angular-builders/jest"))
-                .map(|_| true)
-        })
-        // Jest's own default is Node.
-        .or_else(|| given.then_some(false));
+    (d.jest, d.not_jest) = jest::configured(dir, &json, command);
 }
 
 fn jvm(dir: &Path, d: &mut Directory) {
@@ -938,52 +814,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_environment_is_what_is_written() {
-        for (text, is) in [
-            ("module.exports = { testEnvironment: 'jsdom' }", Some(true)),
-            (
-                r#"{"testEnvironment":"jest-environment-jsdom"}"#,
-                Some(true),
-            ),
-            ("{ testEnvironment: 'node' }", Some(false)),
-            ("{ testEnvironmentOptions: { url: 'http://jsdom' } }", None),
-            (
-                "projects: [{ testEnvironment: 'node' }, { testEnvironment: 'jsdom' }]",
-                Some(false),
-            ),
-            ("{ preset: 'jest-preset-angular' }", Some(true)),
-            ("{ verbose: true }", None),
-            // What `jest --init` writes, with jsdom chosen and with Node.
-            (
-                "const config = {\n  // The test environment that will be used for testing\n  \
-                 testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the \
-                 testEnvironment\n  // testEnvironmentOptions: {},\n};",
-                Some(true),
-            ),
-            (
-                "const config = {\n  // The test environment that will be used for testing\n  \
-                 // testEnvironment: \"jest-environment-node\",\n};",
-                None,
-            ),
-            ("{\n  // testEnvironment: 'jsdom',\n  bail: 1 }", None),
-            ("{ /* testEnvironment: 'jsdom', */ bail: 1 }", None),
-            (
-                "{ roots: ['http://x'], testEnvironment: 'jsdom' }",
-                Some(true),
-            ),
-            ("{ testEnvironment: 'node' // not jsdom\n }", Some(false)),
-            ("{ testEnvironment: ci ? 'node' : 'jsdom' }", Some(false)),
-        ] {
-            assert_eq!(configured(text), is, "{text}");
-        }
-        for (command, is) in [
-            ("jest --env=jsdom", Some(true)),
-            ("npx jest --env node src", Some(false)),
-            ("jest --environment", None),
-            ("jest", None),
-        ] {
-            assert_eq!(environment_option(command), is, "{command}");
-        }
+    fn a_docblock_says_which_environment() {
         for (source, is) in [
             ("/** @jest-environment jsdom */\n", Some(true)),
             ("/**\n * @jest-environment node\n */\n", Some(false)),
