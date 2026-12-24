@@ -2,8 +2,8 @@
 //! stands for which of them.
 
 use super::{
-    ANYTHING, Class, FIXTURE, GENERATES, Given, Group, MAX_CALLS, Own, Parked, Place, Read, To,
-    WORDS, Way,
+    ANYTHING, Class, FIXTURE, GENERATES, Given, Group, MAX_CALLS, Own, Parked, Place, Read, Taken,
+    To, WORDS, Way,
 };
 use crate::analyzer::{decl, node_text, ruby as rb};
 use crate::language::Language;
@@ -30,6 +30,25 @@ struct Bound {
     playwright: bool,
     /// `from fixtures import *`.
     star: bool,
+    /// Python: all that is imported by name, by module.
+    takes: BTreeMap<String, Taken>,
+    /// Python: another name for a class, once and whatever happens.
+    also: BTreeSet<String>,
+}
+
+/// The class that `n`, an assignment of a Python file, may give another name:
+/// `Base = compliance.PayTests`.
+fn renamed<'s>(n: Node<'_>, source: &'s str) -> Option<(&'s str, &'s str)> {
+    let left = n.child_by_field_name("left")?;
+    let right = n.child_by_field_name("right")?;
+    let class = node_text(right, source).trim();
+    (left.kind() == "identifier"
+        && matches!(right.kind(), "identifier" | "attribute")
+        && super::bare(class).starts_with(|c: char| c.is_uppercase())
+        && class
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')))
+    .then(|| (node_text(left, source).trim(), class))
 }
 
 /// The names in a pattern, a list of parameters or the like.
@@ -85,6 +104,13 @@ impl Bound {
                 }
             };
             match (language, kind) {
+                (Language::Python, "assignment")
+                    if sure
+                        && top
+                        && renamed(n, source).is_some_and(|(name, _)| {
+                            b.top.insert(name.to_string());
+                            b.also.insert(name.to_string())
+                        }) => {}
                 (
                     Language::Python,
                     "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause",
@@ -191,6 +217,9 @@ impl Bound {
         for c in n.named_children(&mut w) {
             if c.kind() == "wildcard_import" {
                 self.star |= top;
+                if let Some(m) = module.filter(|_| top) {
+                    self.takes.entry(m.to_string()).or_default().star = true;
+                }
                 continue;
             }
             if n.child_by_field_name("module_name") == Some(c) {
@@ -211,6 +240,10 @@ impl Bound {
             };
             let local = local.unwrap_or(name).to_string();
             if top {
+                if let Some(m) = module {
+                    let names = &mut self.takes.entry(m.to_string()).or_default().names;
+                    names.push((name.to_string(), local.clone()));
+                }
                 self.top.insert(local.clone());
             }
             if !sure || self.imports.contains_key(&local) {
@@ -247,55 +280,62 @@ impl Bound {
 
     /// `let(:pending) { … }`, `attr_reader :skip`, `receive(:need)`.
     fn defined_by_call(&mut self, n: Node<'_>, source: &str) {
-        let Some(m) = n.child_by_field_name("method") else {
-            return;
-        };
-        let defines = matches!(
-            node_text(m, source),
-            "let"
-                | "let!"
-                | "subject"
-                | "subject!"
-                | "let_it_be"
-                | "let_it_be!"
-                | "given"
-                | "given!"
-                | "attr_reader"
-                | "attr_accessor"
-                | "attr_writer"
-                | "attr"
-                | "define_method"
-                | "define_singleton_method"
-                | "alias_method"
-                | "undef_method"
-                | "remove_method"
-                | "delegate"
-                | "def_delegator"
-                | "def_delegators"
-                | "receive"
-                | "receive_messages"
-                | "stub"
-                | "stubs"
-                | "expects"
-                | "stub_any_instance"
-        );
-        let Some(args) = n.child_by_field_name("arguments").filter(|_| defines) else {
-            return;
-        };
-        let mut w = args.walk();
-        for a in args.named_children(&mut w) {
-            let name = match a.kind() {
-                "simple_symbol" | "string" => a,
-                "pair" => match a.child_by_field_name("key") {
-                    Some(k) => k,
-                    None => continue,
-                },
-                _ => continue,
-            };
-            let name = node_text(name, source).trim_matches([':', '"', '\'']);
-            self.any.insert(name.to_string());
-        }
+        self.any.extend(ruby_defines(n, source));
     }
+}
+
+/// The names of methods that a Ruby call defines.
+fn ruby_defines(n: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(m) = n.child_by_field_name("method") else {
+        return out;
+    };
+    let defines = matches!(
+        node_text(m, source),
+        "let"
+            | "let!"
+            | "subject"
+            | "subject!"
+            | "let_it_be"
+            | "let_it_be!"
+            | "given"
+            | "given!"
+            | "attr_reader"
+            | "attr_accessor"
+            | "attr_writer"
+            | "attr"
+            | "define_method"
+            | "define_singleton_method"
+            | "alias_method"
+            | "undef_method"
+            | "remove_method"
+            | "delegate"
+            | "def_delegator"
+            | "def_delegators"
+            | "receive"
+            | "receive_messages"
+            | "stub"
+            | "stubs"
+            | "expects"
+            | "stub_any_instance"
+    );
+    let Some(args) = n.child_by_field_name("arguments").filter(|_| defines) else {
+        return out;
+    };
+    let mut w = args.walk();
+    for a in args.named_children(&mut w) {
+        let name = match a.kind() {
+            "simple_symbol" | "string" => a,
+            "pair" => match a.child_by_field_name("key") {
+                Some(k) => k,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let name = node_text(name, source).trim_matches([':', '"', '\'']);
+        out.push(name.to_string());
+    }
+    out
 }
 
 /// What a call is of: `self.needs_db`, and its arguments.
@@ -409,7 +449,10 @@ impl<'s> Reader<'s> {
                 "using_directive" => {
                     let t = head("global ");
                     let t = t.strip_prefix("using").unwrap_or(t).trim();
-                    if !t.contains('=') && !t.starts_with("static ") {
+                    if let Some((local, full)) = t.split_once('=') {
+                        let full = full.trim().trim_start_matches("global::");
+                        r.imports.insert(local.trim().to_string(), full.to_string());
+                    } else if !t.starts_with("static ") {
                         r.usings.push(t.to_string());
                     }
                 }
@@ -1041,7 +1084,14 @@ impl<'s> Reader<'s> {
         if inside.first().is_some_and(|i| i.starts_with(TOO_DEEP)) {
             return String::new();
         }
-        let name = name.trim_start_matches("::").replace("::", ".");
+        let mut name = name.trim_start_matches("::").replace("::", ".");
+        // `using Base = Shop.PayTests;`
+        if self.language == Language::CSharp {
+            let first = name.split('.').next().unwrap_or(&name);
+            if let Some(full) = self.imports.get(first) {
+                name = format!("{full}{}", &name[first.len()..]);
+            }
+        }
         let mut out: Vec<String> = Vec::new();
         let first = name.split('.').next().unwrap_or(&name);
         let packaged = matches!(self.language, Language::Java | Language::Kotlin);
@@ -1160,6 +1210,7 @@ pub(super) fn read_file(language: Language, root: Node<'_>, source: &str) -> Rea
             None => {
                 let name = name.trim_start_matches(':');
                 r.bound.any.contains(name)
+                    || r.bound.also.contains(name)
                     || r.bound.imports.contains_key(name)
                     || r.bound.imported.contains(name)
             }
@@ -1176,6 +1227,12 @@ pub(super) fn read_file(language: Language, root: Node<'_>, source: &str) -> Rea
         if r.bound.star {
             read.functions.plain.insert(ANYTHING.to_string());
         }
+        // Most of what is imported is no test, and is not kept.
+        read.takes = r.bound.takes.clone();
+        read.takes.retain(|_, t| {
+            let mut names = t.names.iter();
+            t.star || names.any(|(n, l)| [n, l].iter().any(|n| n.to_lowercase().contains("test")))
+        });
         if r.defined.contains(GENERATES) {
             read.functions.plain.insert(GENERATES.to_string());
             read.given = None;
@@ -1280,7 +1337,15 @@ fn quoted(text: &str) -> impl Iterator<Item = &str> {
     text.split(['"', '\'']).skip(1).step_by(2)
 }
 
-fn fixture(name: &str) -> String {
+/// The named children of `n` but its comments.
+fn parts(n: Option<Node<'_>>) -> Vec<Node<'_>> {
+    let Some(n) = n else { return Vec::new() };
+    let mut w = n.walk();
+    let parts = n.named_children(&mut w);
+    parts.filter(|p| !p.kind().contains("comment")).collect()
+}
+
+pub(super) fn fixture(name: &str) -> String {
     format!("{FIXTURE}{name}")
 }
 
@@ -1300,7 +1365,7 @@ struct Asked {
     uses: Vec<To>,
     /// Those that `parametrize` takes the place of.
     given: Given,
-    /// It is a fixture itself: the text of that decorator.
+    /// It is a fixture itself: the options of that which count here.
     fixture: Option<String>,
     /// `patch` hands over arguments of its own.
     patched: bool,
@@ -1370,7 +1435,17 @@ impl Reader<'_> {
                 name,
                 "pytest.fixture" | "fixture" | "pytest_asyncio.fixture" | "pytest.yield_fixture"
             ) {
-                out.fixture = Some(self.text(e).to_string());
+                // Its options alone: a comment among them is none.
+                let options = parts(e.child_by_field_name("arguments"));
+                let options = options
+                    .iter()
+                    .filter(|a| a.kind() == "keyword_argument")
+                    .filter_map(|a| {
+                        let name = self.text(a.child_by_field_name("name")?);
+                        let value = self.text(a.child_by_field_name("value")?);
+                        matches!(name, "name" | "autouse").then(|| format!("{name}={value}"))
+                    });
+                out.fixture = Some(options.collect::<Vec<_>>().join(","));
             } else if first == "patch" || name.contains(".patch") {
                 out.patched = true;
             } else if !KNOWN.contains(&first) && !KNOWN.contains(&last) && first != "mark" {
@@ -1525,6 +1600,10 @@ impl Reader<'_> {
                     place.inside = at.place;
                     place.given = asked.given;
                     place.certain = at.certain;
+                    if at.place.is_none() {
+                        let name = place.name.trim_start_matches(':').to_string();
+                        out.classes.insert(name, out.places.len());
+                    }
                     out.places.push(place);
                     return Some(At {
                         place: Some(out.places.len() - 1),
@@ -1572,7 +1651,14 @@ impl Reader<'_> {
                             (all, _) => *all = None,
                         }
                     }
-                    return None;
+                    self.python_assigned(n, at, &mut out);
+                }
+                "call" => {
+                    if let Some(class) = self.python_made(n) {
+                        // Nothing in the file can name it.
+                        let name = format!(":type#{}", n.start_byte());
+                        out.made.push((name, class));
+                    }
                 }
                 "lambda" => return None,
                 kind if is_compound(kind) => {
@@ -1589,6 +1675,99 @@ impl Reader<'_> {
             })
         });
         out
+    }
+
+    /// What an assignment of a file or of a class body defines: `make =
+    /// lambda self: None`, `TestMem.make = make`, `Base = PayTests`.
+    fn python_assigned(&self, n: Node<'_>, at: At<'_>, out: &mut Read) {
+        let (Some(left), Some(right)) = (
+            n.child_by_field_name("left"),
+            n.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        let place = match (at.place, left.kind()) {
+            (Some(p), _) => Some(p),
+            (None, "attribute") => left
+                .child_by_field_name("object")
+                .and_then(|o| out.classes.get(self.text(o)).copied()),
+            (None, _) => {
+                if let Some((name, class)) = renamed(n, self.source)
+                    && self.bound.also.contains(name)
+                    && let Some(base) = self.python_path(class)
+                {
+                    let class = Class {
+                        bases: vec![base],
+                        ..Class::default()
+                    };
+                    out.made.push((format!(":{name}"), class));
+                }
+                None
+            }
+        };
+        // A number, a text or a list cannot be called.
+        let value = matches!(
+            right.kind(),
+            "integer"
+                | "float"
+                | "string"
+                | "concatenated_string"
+                | "true"
+                | "false"
+                | "list"
+                | "tuple"
+                | "set"
+                | "dictionary"
+        );
+        let Some(p) = place.filter(|_| !value) else {
+            return;
+        };
+        let mut names = BTreeSet::new();
+        match left.child_by_field_name("attribute") {
+            Some(a) if at.place.is_none() => {
+                names.insert(self.text(a).to_string());
+            }
+            _ => names_in(left, self.source, &mut names),
+        }
+        let supplies = self.text(right).contains("fixture");
+        let methods = &mut out.places[p].class.methods;
+        for name in names {
+            if supplies {
+                methods.undecided(&fixture(&name));
+            }
+            methods.undecided(&name);
+        }
+    }
+
+    /// The class that `type("Mem", (PayTests,), {"make": …})` makes.
+    fn python_made(&self, n: Node<'_>) -> Option<Class> {
+        let call = self.call(n)?;
+        if !matches!(call.callee, "type" | "types.new_class" | "new_class") {
+            return None;
+        }
+        let bases = call.args.get(1).filter(|b| b.kind() == "tuple")?;
+        let bases = parts(Some(*bases)).into_iter();
+        let mut class = Class {
+            bases: bases.map(|b| self.python_base(b)).collect(),
+            ..Class::default()
+        };
+        let body = call.args.get(2).filter(|b| b.kind() == "dictionary");
+        let mut known = body.is_some();
+        for part in parts(body.copied()) {
+            let key = part.child_by_field_name("key");
+            match key.filter(|k| k.kind() == "string") {
+                Some(key) => {
+                    let name = self.text(key).trim_matches(['"', '\'']);
+                    class.methods.undecided(name);
+                    class.methods.undecided(&fixture(name));
+                }
+                None => known = false,
+            }
+        }
+        if !known {
+            class.bases.push("?:".to_string());
+        }
+        Some(class)
     }
 
     /// What the marks of a class are for each of its tests, and for those of
@@ -1620,6 +1799,46 @@ impl Reader<'_> {
         })
     }
 
+    /// What a Python test does whose every step is in subtests (`with
+    /// self.subTest(…)`, `with subtests.test(…)`) that skip. Its other
+    /// statements only prepare them: one that is a call may check something.
+    fn only_skipped_parts(&self, body: Node<'_>, name: &str) -> Option<Way> {
+        let mut parts = Vec::new();
+        let mut next = vec![body];
+        while let Some(n) = next.pop() {
+            match n.kind() {
+                "block" => {
+                    let mut w = n.walk();
+                    next.extend(n.named_children(&mut w));
+                }
+                "for_statement" if n.child_by_field_name("alternative").is_none() => {
+                    next.extend(n.child_by_field_name("body"));
+                }
+                "with_statement" => {
+                    let part = n.child_by_field_name("body")?;
+                    let head = self.source.get(n.start_byte()..part.start_byte())?;
+                    let callee = head.trim_start_matches("with").split('(').next()?.trim();
+                    let one = matches!(callee, "self.subTest" | "subtests.test");
+                    if !one || head.contains("),") {
+                        return None;
+                    }
+                    parts.push(part);
+                }
+                "expression_statement"
+                    if n.named_child(0)
+                        .is_some_and(|c| matches!(c.kind(), "string" | "assignment")) => {}
+                "comment" | "pass_statement" | "import_statement" | "import_from_statement" => {}
+                _ => return None,
+            }
+        }
+        let mut ways: Vec<Way> = parts.iter().map(|p| self.way(*p, &[], name)).collect();
+        // Which helper skips is known later, and for one of them only.
+        if ways.len() > 1 && ways.iter().any(|w| w.skips.is_none()) {
+            return None;
+        }
+        ways.pop()
+    }
+
     fn python_function(&self, n: Node<'_>, at: At<'_>, out: &mut Read) {
         let Some(body) = n.child_by_field_name("body") else {
             return;
@@ -1628,6 +1847,14 @@ impl Reader<'_> {
         let asked = self.asked(at.decorated);
         let mut way = self.way(body, &[], name);
         let test = name.starts_with("test");
+        let mut parts = None;
+        if test
+            && way.skips.is_none()
+            && let Some(part) = self.only_skipped_parts(body, name)
+        {
+            parts = part.skips;
+            way.calls.extend(part.calls);
+        }
         if test || asked.fixture.is_some() {
             // They run before its own first line.
             let mut calls = match asked.patched || asked.strange {
@@ -1646,6 +1873,7 @@ impl Reader<'_> {
                 group: 0,
                 way: way.clone(),
                 given: asked.given,
+                parts,
             });
         }
         let coroutine = self.text(n).starts_with("async");
@@ -1844,6 +2072,19 @@ impl Reader<'_> {
                         ..TOP
                     });
                 }
+                "type_alias" => {
+                    let mut w = n.walk();
+                    let to = n.named_children(&mut w).last();
+                    if let (Some(name), Some(to)) = (n.child_by_field_name("type"), to) {
+                        let inside = inside(&around, &spaces);
+                        let class = Class {
+                            bases: vec![self.paths(self.type_name(to), &inside)],
+                            ..Class::default()
+                        };
+                        out.made.push((full_name(&inside, self.text(name)), class));
+                    }
+                    return None;
+                }
                 "method_declaration"
                 | "function_declaration"
                 | "constructor_declaration"
@@ -1924,6 +2165,7 @@ impl Reader<'_> {
                     group: 0,
                     way: way.clone(),
                     given: Some(BTreeSet::new()),
+                    parts: None,
                 });
                 let methods = &mut out.places[p].class.methods;
                 match sure {
@@ -1994,6 +2236,7 @@ impl Reader<'_> {
                                     group: at.group,
                                     way: way.clone(),
                                     given: Some(BTreeSet::new()),
+                                    parts: None,
                                 });
                             }
                             let methods = &mut out.places[p].class.methods;
@@ -2014,6 +2257,31 @@ impl Reader<'_> {
                     return None;
                 }
                 "singleton_method" => return None,
+                "assignment" => {
+                    let parts = [
+                        n.child_by_field_name("left"),
+                        n.child_by_field_name("right"),
+                    ];
+                    if let [Some(l), Some(r)] = parts
+                        && l.kind() == "constant"
+                        && matches!(r.kind(), "constant" | "scope_resolution")
+                    {
+                        let inside = at.place.map(|p| around[p].clone()).unwrap_or_default();
+                        let class = Class {
+                            bases: vec![self.ruby_path(r, &inside)],
+                            ..Class::default()
+                        };
+                        out.made.push((full_name(&inside, self.text(l)), class));
+                    }
+                }
+                "alias" => {
+                    let name = n.child_by_field_name("name").map(|n| self.text(n));
+                    if let (Some(p), Some(name)) = (at.place, name) {
+                        let methods = &mut out.places[p].class.methods;
+                        methods.undecided(name.trim_start_matches(':'));
+                    }
+                    return None;
+                }
                 "call" => return self.ruby_call(n, at, TEST, VISIBLE, &around, &mut out),
                 kind if is_compound(kind) => {
                     return Some(At {
@@ -2080,8 +2348,30 @@ impl Reader<'_> {
             certain: false,
             ..at
         };
+        if let (Some("Class"), "new", Some(base)) = (on, m, args.first()) {
+            let inside = at.place.map(|p| around[p].clone()).unwrap_or_default();
+            let mut class = Class {
+                bases: vec![self.ruby_path(*base, &inside)],
+                ..Class::default()
+            };
+            let body = block.and_then(|b| b.child_by_field_name("body"));
+            for part in parts(body) {
+                match part.kind() {
+                    "method" => class.methods.undecided(self.name(part)),
+                    _ if class.bases.len() == 1 => class.bases.push("?:".to_string()),
+                    _ => {}
+                }
+            }
+            // Nothing in the file can name it.
+            out.made.push((format!("new#{}", n.start_byte()), class));
+        }
         if !matches!(on, None | Some("RSpec" | "self")) {
             return Some(open);
+        }
+        if let Some(p) = at.place {
+            for name in ruby_defines(n, self.source) {
+                out.places[p].class.methods.undecided(&name);
+            }
         }
         let named = |a: &Node<'_>| self.text(*a).trim_matches(['"', '\'', ':']).to_string();
         let shares = matches!(
@@ -2170,6 +2460,7 @@ impl Reader<'_> {
                         group: at.group,
                         way: self.way(b, &[], ""),
                         given: Some(BTreeSet::new()),
+                        parts: None,
                     });
                 }
                 return None;
