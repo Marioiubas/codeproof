@@ -265,15 +265,34 @@ fn is_no_float(name: &str, n: Node<'_>, source: &str) -> bool {
     all > 0 && all == others
 }
 
+/// How many `//` lines before a value are looked past, before they are taken
+/// to follow a `=`.
+const MOST_NOTES: usize = 8;
+
 /// The file's constants that hold `true` or `false`, by name: those whose
 /// name nothing else in the file is given, or written where another is meant.
 pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
     // Most files have none, and Python has none at all: `= true`, perhaps
-    // behind a comment.
+    // behind comments, of which one that ends its line may end in any word.
     let given = |value: &str| {
-        source
-            .match_indices(value)
-            .any(|(at, _)| source[..at].trim_end().ends_with(['=', '/']))
+        source.match_indices(value).any(|(at, _)| {
+            let mut head = &source[..at];
+            for _ in 0..MOST_NOTES {
+                let code = head.trim_end();
+                if code.ends_with(['=', '/']) {
+                    return true;
+                }
+                let line = match head[code.len()..].contains('\n') {
+                    true => code.rsplit('\n').next().unwrap_or(code),
+                    false => return false,
+                };
+                let Some(note) = line.find("//") else {
+                    return false;
+                };
+                head = &code[..code.len() - line.len() + note];
+            }
+            true
+        })
     };
     if !["const", "final"].iter().any(|w| source.contains(w)) || !(given("true") || given("false"))
     {
