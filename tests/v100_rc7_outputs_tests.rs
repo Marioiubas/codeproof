@@ -1117,7 +1117,7 @@ fn a_name_that_reporters_write_differently_is_not_told() {
 // @req(CP-75)
 #[test]
 fn what_goes_on_after_a_skip_is_skipped() {
-    check(include_str!("data/rc7_outputs/after_skip.txt"), 6);
+    check(include_str!("data/rc7_outputs/after_skip.txt"), 7);
 }
 
 // Beside a runner that names its tests, what node lists was evidence, also where the name is that of another test.
@@ -1145,5 +1145,5 @@ fn an_assertion_in_a_group_of_skipped_subtests_is_no_evidence() {
 // @req(CP-75)
 #[test]
 fn a_result_is_not_that_of_a_namesake() {
-    check(include_str!("data/rc7_outputs/namesakes.txt"), 4);
+    check(include_str!("data/rc7_outputs/namesakes.txt"), 5);
 }

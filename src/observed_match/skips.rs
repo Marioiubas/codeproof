@@ -61,10 +61,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
                 Some(said) if said.starts_with("skipped") => {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
                 }
-                Some("ok") => {
-                    out.ok.insert(at.1.clone());
-                    out.passed.insert(at.1);
-                }
+                Some("ok") => drop(out.passed.insert(at.1)),
                 // Its docstring comes next, or what it prints.
                 _ => open = Some(at),
             }
@@ -84,7 +81,6 @@ fn read_into(text: &str, out: &mut RunSkips) {
             if said.starts_with("skipped") {
                 out.named.push(SkipNote::unittest(&class, &name, None));
             } else if said == "ok" {
-                out.ok.insert(name.clone());
                 out.passed.insert(name);
             }
             open = None;
@@ -145,10 +141,6 @@ pub(crate) fn of(
     let named: Vec<&SkipNote> = can.notes(test).map(|i| &skips.named[i]).collect();
     if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(skips, test) {
         return Some(Skipped::Named("the runner says that it was skipped".into()));
-    }
-    if !skips.ok.contains(&test.name) && can.in_a_subtest.contains(&key_of(test)) {
-        let why = "the runner says that its only subtest was skipped, and it checks nothing else";
-        return Some(Skipped::Named(why.into()));
     }
     // A subtest: it matters to the tag that is about it.
     // The source's names of Python's subtests have no brackets.
@@ -247,9 +239,6 @@ pub(crate) struct CanSkip {
     /// The tests by name, and the notes of a run that can be about each.
     names: BTreeMap<String, usize>,
     notes: BTreeMap<Test, Vec<usize>>,
-    /// Tests of unittest that do nothing but open one subtest, which was
-    /// skipped.
-    in_a_subtest: BTreeSet<Test>,
     /// What node lists, and then what others printed.
     listed: Vec<Listed>,
 }
@@ -351,10 +340,6 @@ impl Listed {
 /// A test by its file and line.
 type Test = (String, usize);
 
-fn key_of(t: &TestCase) -> Test {
-    (t.file.clone(), t.line)
-}
-
 /// A class of a file: its rows from 1, its name and what it inherits.
 struct Class<'a> {
     name: &'a str,
@@ -397,7 +382,6 @@ impl CanSkip {
         }
         if !skips.named.is_empty() {
             out.read_notes(skips, tests);
-            out.read_subtests(skips, root, tests);
             out.read_heirs(skips, files, tests);
         } else if skips.counted > 0 {
             out.read_source(files, tests);
@@ -453,24 +437,6 @@ impl CanSkip {
             of.extend(of_place.iter());
             if !of.is_empty() {
                 self.notes.insert((t.file.clone(), t.line), of);
-            }
-        }
-    }
-
-    /// unittest does not list a subtest that passed: only where there is no
-    /// more than the one that was skipped is it known that nothing ran.
-    fn read_subtests(&mut self, skips: &RunSkips, root: &Path, tests: &[TestCase]) {
-        if skips.named.iter().all(|n| n.subtest.is_none()) {
-            return;
-        }
-        let texts = places::Texts::new(Some(root));
-        for t in tests {
-            let of_subtest = |i: usize| skips.named[i].subtest.is_some();
-            if language_of(t) == Some(Language::Python)
-                && self.notes(t).any(of_subtest)
-                && places::is_one_subtest(&texts, t)
-            {
-                self.in_a_subtest.insert(key_of(t));
             }
         }
     }

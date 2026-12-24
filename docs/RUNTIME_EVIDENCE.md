@@ -39,7 +39,7 @@ Node's JUnit has a test with subtests only as the suite around them, and does no
 
 When a command runs Node beside another runner that names its tests (`node --test && pytest -v`), the output of Node's `spec` reporter, and JUnit XML that it prints, is no evidence for Node's tests: they are not tested. Use `--test-reporter=tap`, which is read beside the other output, or let each runner write a results file of its own (`node --test --test-reporter=junit --test-reporter-destination=node.xml && pytest --junitxml=py.xml`, with both in `[project] results`).
 
-The pass of a class that inherits a test counts for that test. When two classes of one name in different files have it, as `class TestStore(test_base.TestStore)` and its base do, and the result does not name the file of either, it counts for neither. Give the classes different names.
+The pass of a class that inherits a test counts for that test. When two classes of one name in different files have it, as `class TestStore(test_base.TestStore)` and its base do, it counts for neither: the result names the heir and its file, not the class that it extends. Give the classes different names.
 
 A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
 
@@ -55,7 +55,7 @@ What is not seen, so that a test or subtest which did not run can still be credi
 
 - a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported in another way than by name, when the title is not specific;
 - a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
-- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`), and a test of unittest whose only checks are in subtests that were skipped, unless it has no docstring and does nothing but open one subtest;
+- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`), and a test of unittest whose checks are all in subtests that were skipped, unless the skip has no condition (`CP002` reports it);
 - in the output of node's `spec` reporter, or JUnit XML on the console, when no other runner in the command names its tests: a test that is not listed at all, or one that was skipped and has a line break in its title. In that JUnit XML also a test with subtests that called `t.skip()` after one, or is marked `todo`;
 - a subtest whose name differs only by signs from that of another one that ran, when the source does not write the other name (`returns []` and a row `returns {}`);
 - a title from a parameter that has the name of an imported list;
@@ -69,7 +69,7 @@ Valid tests that are not credited, or not matched:
 - in a JUnit file of Node, every test with subtests;
 - node's tests beside another runner that names its own, unless Node writes TAP or a results file;
 - a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
-- a test that only the heir of its class ran, when a class of the same name in another file has it too and the result does not name the file;
+- a test that only the heir of its class ran, when a class of the same name in another file has it too;
 - a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
 - a Minitest test in a module that the test class includes;

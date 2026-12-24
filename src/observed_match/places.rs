@@ -736,26 +736,6 @@ fn asserts_outside(texts: &Texts<'_>, file: &str, body: &str, lang: Option<Langu
     }
 }
 
-/// Whether a Python test does nothing but open one subtest, once: outside it
-/// are only values, and calls that a value is taken from.
-pub(super) fn is_one_subtest(texts: &Texts<'_>, t: &TestCase) -> bool {
-    static AGAIN: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:for|while)\b"));
-    static VALUE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*[\w.]+(?:\s*:[^=]+)?\s*=[^=]"));
-    let text = texts.get(&t.file);
-    let lines: Vec<&str> = text.of(t).lines().collect();
-    let opened = lines.iter().filter(|l| OPENS_SUBTEST.is_match(l)).count();
-    let outside = without_subtests(&lines);
-    // The head can be over several lines, and has a docstring below it.
-    let mut rest = outside.lines().skip_while(|l| !l.trim_end().ends_with(':'));
-    opened == 1
-        && rest.next().is_some()
-        && !AGAIN.is_match(&outside)
-        && rest.all(|l| {
-            let l = l.trim();
-            VALUE.is_match(l) || l == "pass" || l == "return" || l.starts_with(['"', '\''])
-        })
-}
-
 /// The group of shared examples that `t` stands in, by its name.
 fn shared_group(texts: &Texts<'_>, t: &TestCase) -> Option<String> {
     static GROUP: LazyLock<Regex> = LazyLock::new(|| {

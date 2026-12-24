@@ -1179,16 +1179,15 @@ fn best(
         .filter(|(how, _)| *how == nearest)
         .map(|(_, i)| *i)
         .collect();
-    // Two classes of one name in different files have it, and the result does
-    // not say which: what `TestStore(test_base.TestStore)` is, a name alone
-    // does not tell.
+    // Two classes of one name in different files have it. The file of the
+    // result is that of the heir, and does not say which it extends: what
+    // `TestStore(test_base.TestStore)` is, a name alone does not tell.
     let namesake = |i: usize| {
         let t = &tests[i];
-        file_fit(r.file, &t.file, rooted, tree) == 0
-            && elsewhere.iter().any(|&o| {
-                let o = &tests[o];
-                o.file != t.file && o.scope.last() == t.scope.last()
-            })
+        elsewhere.iter().any(|&o| {
+            let o = &tests[o];
+            o.file != t.file && o.scope.last() == t.scope.last()
+        })
     };
     let weak =
         (heir && nearest.len() == 1 && nearest.iter().any(|&i| namesake(i))).then_some(OTHER_CLASS);

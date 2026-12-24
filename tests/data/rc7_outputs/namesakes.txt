@@ -109,6 +109,76 @@ class TestMem(TestFile):
 @@@ console
 ..                                                                       [100%]
 2 passed in 0.01s
+=== python: an heir and a base that is imported under another name, in the class's file
+no @N-1
+no @N-2
+ran @R-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_base.py
+from pay import pay
+
+
+class TestStore:
+    # @req(B-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ file test_pg.py
+import os
+
+import pytest
+
+from pay import pay
+from test_base import TestStore as Base
+
+
+class TestStore(Base):
+    # @req(N-1)
+    def test_save(self):
+        if not os.environ.get("DB"):
+            pytest.skip("no db")
+        assert pay(2) == 4
+
+
+class TestMem(Base):
+    z = 1
+@@@ file test_a.py
+import os
+
+import pytest
+
+from pay import pay
+from test_b import TestOrders as TestAlias
+
+
+class TestOrders(TestAlias):
+    # @req(N-2)
+    def test_save(self):
+        if not os.environ.get("DB"):
+            pytest.skip("no db")
+        assert pay(2) == 4
+@@@ file test_b.py
+from pay import pay
+
+
+class TestOrders:
+    # @req(R-1)
+    def test_save(self):
+        assert pay(2) == 4
+@@@ console
+============================= test session starts ==============================
+platform linux
+collecting ... collected 6 items
+
+test_a.py::TestAlias::test_save PASSED                                   [ 16%]
+test_a.py::TestOrders::test_save SKIPPED (no db)                         [ 33%]
+test_b.py::TestOrders::test_save PASSED                                  [ 50%]
+test_base.py::TestStore::test_save PASSED                                [ 66%]
+test_pg.py::TestStore::test_save SKIPPED (no db)                         [ 83%]
+test_pg.py::TestMem::test_save PASSED                                    [100%]
+
+========================= 4 passed, 2 skipped in 0.01s =========================
 === python: control: files of one name in two packages
 traced @R-1
 no @N-1

@@ -649,8 +649,6 @@ pub struct RunSkips {
     pub named: Vec<SkipNote>,
     /// The names of tests that it says passed, where it does.
     pub passed: std::collections::BTreeSet<String>,
-    /// Those of them that it calls `ok`; the end of the others is not found.
-    pub ok: std::collections::BTreeSet<String>,
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,

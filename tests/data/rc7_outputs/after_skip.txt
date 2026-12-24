@@ -593,8 +593,8 @@ ok 5 - holds
 # todo 1
 # duration_ms 0.1
 === py: the only subtest was skipped (unittest)
-no @N-1
-no @N-2
+traced @N-1
+traced @N-2
 traced @R-1
 traced @R-2
 traced @R-3
@@ -685,3 +685,56 @@ test_shared (test_a.TestShared.test_shared) ...
 Ran 7 tests in 0.01s
 
 OK (skipped=6)
+=== py: a check beside a subtest that was skipped (unittest)
+traced @R-1
+traced @R-2
+traced @R-3
+no @N-1
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_a.py
+import unittest
+
+from pay import pay
+
+
+class TestPay(unittest.TestCase):
+    def pay_ok(self, n):
+        self.assertEqual(pay(n), 2 * n)
+        return n
+
+    # @req(R-1)
+    def test_helper(self):
+        r = self.pay_ok(5)
+        with self.subTest("refund"):
+            self.skipTest("not yet")
+
+    # @req(R-2)
+    def test_before(self):
+        with self.subTest("a"):
+            self.assertEqual(pay(5), 10)
+            self.skipTest("rest later")
+
+    # @req(R-3)
+    def test_header(self):
+        with self.subTest(self.pay_ok(5)):
+            self.skipTest("not yet")
+
+    # @req(N-1)
+    @unittest.skip("later")
+    def test_all(self):
+        self.assertEqual(pay(5), 10)
+@@@ console
+test_all (test_a.TestPay.test_all) ... skipped 'later'
+test_before (test_a.TestPay.test_before) ... 
+  test_before (test_a.TestPay.test_before) [a] ... skipped 'rest later'
+test_header (test_a.TestPay.test_header) ... 
+  test_header (test_a.TestPay.test_header) [5] ... skipped 'not yet'
+test_helper (test_a.TestPay.test_helper) ... 
+  test_helper (test_a.TestPay.test_helper) [refund] ... skipped 'not yet'
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.01s
+
+OK (skipped=4)
