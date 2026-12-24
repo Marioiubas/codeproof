@@ -78,6 +78,9 @@ Whether any of this is a defect is for CodeProof's maintainer to decide.
 
 ## What it keeps
 
+Each observation names the binary by its SHA-256 (`binary_sha256`), and the source it was built from by the SHA-256 of
+`git archive --format=tar` of the pin (`archive_sha256`), because no release archive was used.
+
 `OUT/observations/SCENARIO/run-N.json` is the observation. `OUT/raw/SCENARIO/run-N/` keeps the log, each command's
 output, events and strace record, the records and policies, and the public keys. The private keys are made for one run
 and deleted at its end.

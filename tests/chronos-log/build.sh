@@ -18,9 +18,12 @@ export CARGO_TARGET_DIR="${2:-$out/target}"
 cp "$CARGO_TARGET_DIR/release/codeproof" "$out/codeproof"
 gcc -std=gnu11 -Wall -Wextra -Werror -O2 -shared -fPIC -o "$out/steps.so" "$here/steps.c" -ldl
 sum() { sha256sum "$1" | cut -d' ' -f1; }
+# No release was downloaded: the binary comes from the commit's files, so their tar stands for the archive.
+archive=$(git -C "$source" archive --format=tar "$pin" | sha256sum | cut -d' ' -f1)
 cat > "$out/build.json" <<JSON
 {
   "revision": "$pin",
+  "archive_sha256": "$archive",
   "binary_sha256": "$(sum "$out/codeproof")",
   "steps_sha256": "$(sum "$out/steps.so")",
   "rustc": "$(rustc --version)"

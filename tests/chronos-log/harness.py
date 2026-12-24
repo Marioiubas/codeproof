@@ -768,7 +768,7 @@ def observation(build, scenario, processes, checks, troubles, result, number, se
             "violations": {check: found for check, found in checks.failed.items() if found} if checks else {},
             "milliseconds": round(seconds * 1000),
             "harness_changed_since": build["harness_changed"],
-            "binary": {k: build[k] for k in ("binary_sha256", "rustc", "steps_sha256")},
+            "binary": {k: build[k] for k in ("archive_sha256", "binary_sha256", "rustc", "steps_sha256")},
             "host": " ".join(os.uname()[i] for i in (0, 2, 4)),
             "watched_by_strace": [p.command.number for p in processes.values() if p.watched],
             "exit_reasons": {str(p.command.number): reason(p) for p in processes.values() if p.code == 2},
