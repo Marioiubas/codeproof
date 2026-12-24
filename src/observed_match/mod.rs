@@ -9,6 +9,7 @@
 //! arguments.
 
 mod go_build;
+mod node_spec;
 mod places;
 mod rows;
 mod skips;
@@ -1420,7 +1421,7 @@ impl<'a> Tree<'a> {
                 let data =
                     data.map_or(String::new(), |d| format!(", which reads titles from {d},"));
                 format!(
-                    "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, or use an output that names the file of each test, which node's own reporters do not"
+                    "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, or use an output that names the file of each test, as node's `junit` reporter does from Node 24 on"
                 )
             }
             None => why.to_string(),

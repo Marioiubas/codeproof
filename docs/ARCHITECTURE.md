@@ -65,6 +65,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    function from a library, a call past the 200th or a name that the source
    does not give, is not held against it. `observed_match::titles` and
    `observed_match::rows` read which titles a file can give its tests.
+   `observed_match::node_spec` reads what node's `spec` reporter prints, for
+   its skips only: its passes leave a requirement at `traced`.
    A `codeproof:ignore` that stands near a finding and does not cover it is
    named in the same way, and listed in `idle_suppressions`.
    Whether a set-up hook skips every test it applies to, in the file or one

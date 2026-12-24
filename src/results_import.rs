@@ -540,6 +540,56 @@ impl Parsed {
     }
 }
 
+/// The JUnit reports in what a run printed (`--test-reporter=junit`).
+pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
+    let mut out: Option<ObservedTests> = None;
+    let mut rest = text;
+    while let Some(from) = rest.find("<testsuite") {
+        let several = rest[from..].starts_with("<testsuites");
+        let end = if several {
+            rest[from..].find("</testsuites>").map(|i| i + 13)
+        } else {
+            rest[from..].rfind("</testsuite>").map(|i| i + 12)
+        };
+        // One that is cut off still says what it lists.
+        let end = end.map_or(rest.len(), |i| from + i);
+        let p = parse_junit(&rest[from..end]);
+        rest = &rest[end..];
+        let out = out.get_or_insert_with(|| ObservedTests {
+            formats: vec![p.format.to_string()],
+            complete: true,
+            passed: Vec::new(),
+            failed: Vec::new(),
+            ignored: Vec::new(),
+            located: Vec::new(),
+            hints: ResultHints::default(),
+        });
+        out.complete &= p.contradiction.is_none() && p.short.is_none();
+        for r in p.results {
+            let (list, outcome) = match r.outcome {
+                Outcome::Passed => (&mut out.passed, "passed"),
+                Outcome::Failed => (&mut out.failed, "failed"),
+                Outcome::Ignored => (&mut out.ignored, "ignored"),
+            };
+            if r.place.file.is_empty() {
+                list.push(r.name.clone());
+            }
+            if r.place != Place::default() {
+                out.located.push(LocatedResult {
+                    name: r.name,
+                    file: r.place.file,
+                    within: r.place.class.into_iter().collect(),
+                    suites: r.place.suites,
+                    line: r.place.line,
+                    outcome: outcome.to_string(),
+                    times: 1,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Recognises the format by content and reads it.
 fn parse(text: &str) -> Option<Parsed> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
@@ -744,7 +794,7 @@ fn parse_trx(text: &str) -> Parsed {
 }
 
 /// The name of a test or a suite. node's reporter escapes a double quote in
-/// it twice.
+/// it twice, before Node 24.
 fn title_of(tag: &str, by_node: bool) -> String {
     let name = attr(tag, "name").unwrap_or_default();
     let name = name.trim();
@@ -761,6 +811,7 @@ fn title_of(tag: &str, by_node: bool) -> String {
 fn parse_junit(text: &str) -> Parsed {
     struct Suite {
         name: String,
+        by_node: bool,
         file: Option<String>,
         failed: u64,
         total: u64,
@@ -796,8 +847,10 @@ fn parse_junit(text: &str) -> Parsed {
             match name {
                 "testsuite" | "testsuites" => {
                     block += 1;
+                    let by_node = attr(tag, "disabled").is_some();
                     suites.push(Suite {
-                        name: title_of(tag, attr(tag, "disabled").is_some()),
+                        name: title_of(tag, by_node),
+                        by_node,
                         file: attr(tag, "file"),
                         failed: count_attr(tag, "failures")
                             .saturating_add(count_attr(tag, "errors")),
@@ -852,18 +905,25 @@ fn parse_junit(text: &str) -> Parsed {
                         // word that does not say it passed.
                         Outcome::Ignored
                     };
-                    let class = attr(tag, "classname")
+                    let mut class = attr(tag, "classname")
                         .map(|c| c.trim().to_string())
                         .filter(|c| !c.is_empty());
+                    // Node 24 names the file, and in the class the suites
+                    // around the test, which was `test` before.
+                    let file = attr(tag, "file");
+                    if said.is_empty() && file.is_some() && suites.last().is_some_and(|s| s.by_node)
+                    {
+                        let around = suites.iter().map(|s| s.name.as_str());
+                        let around: Vec<&str> = around.filter(|s| !s.is_empty()).collect();
+                        if class.as_deref() == Some(around.join(".").as_str()) {
+                            class = Some("test".to_string());
+                        }
+                    }
                     let near = suites.last().and_then(|s| s.file.clone());
                     case = Some(Case {
-                        name: title_of(tag, class.as_deref() == Some("test")),
+                        name: title_of(tag, file.is_none() && class.as_deref() == Some("test")),
                         place: Place {
-                            file: attr(tag, "file")
-                                .or(near)
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
+                            file: file.or(near).unwrap_or_default().trim().to_string(),
                             suites: suites
                                 .iter()
                                 .map(|s| s.name.clone())

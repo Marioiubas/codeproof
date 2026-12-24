@@ -538,6 +538,13 @@ fn a_skip_is_that_of_the_tests_it_can_be_about() {
     check(include_str!("data/rc7_outputs/counts.txt"), 9);
 }
 
+// The default output of Node 24 names what was skipped, and a requirement on such a test was verified all the same.
+// @req(CP-75)
+#[test]
+fn a_skip_that_node_prints_is_seen() {
+    check(include_str!("data/rc7_outputs/node.txt"), 38);
+}
+
 // The person has to know which subtest it is, and what to change.
 // @req(CP-75)
 #[test]
@@ -749,8 +756,39 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
             ..Case::default()
         }
     };
-    let all: [&dyn Fn(usize) -> Case<'static>; 6] =
-        [&subtests, &titles, &chain, &lists, &heirs, &skips];
+    // node's `spec` lines: suites with a test that ran and one that did not.
+    let spec = |n: usize| {
+        let mut source = "import { test, describe } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\n\n".to_string();
+        let mut console = String::new();
+        for i in 0..n {
+            source += &format!(
+                "describe(\"s{i}\", () => {{\n  test(\"ran\", () => {{ assert.equal(two(), 2); }});\n  // @req(X-{i})\n  test(\"n{i}\", (t) => {{ if (off) return t.skip(); assert.equal(two(), 2); }});\n}});\n"
+            );
+            let last = if i == 0 {
+                "✔ n0 (0.1ms)".to_string()
+            } else {
+                format!("﹣ n{i} (0.1ms) # no db")
+            };
+            console += &format!("▶ s{i}\n  ✔ ran (0.1ms)\n  {last}\n✔ s{i} (0.1ms)\n");
+        }
+        console += &format!(
+            "ℹ tests {}\nℹ suites {n}\nℹ skipped {}\nℹ duration_ms 1\n",
+            2 * n,
+            n - 1
+        );
+        Case {
+            name: "spec",
+            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("a.test.js", source),
+            ],
+            console,
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 7] =
+        [&subtests, &titles, &chain, &lists, &heirs, &spec, &skips];
     for case in all {
         let few = took(300, case);
         let many = took(2400, case);

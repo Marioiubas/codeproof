@@ -1,0 +1,1262 @@
+=== js: a test that skips itself (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.668598ms)
+﹣ refunds (0.214891ms) # no db
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a test that skips itself (node24, color)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+(node:32321) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[32m✔ charges [90m(0.781099ms)[39m[39m
+[90m﹣ refunds [90m(0.166442ms)[39m # no db[39m
+[34mℹ tests 2[39m
+[34mℹ suites 0[39m
+[34mℹ pass 1[39m
+[34mℹ fail 0[39m
+[34mℹ cancelled 0[39m
+[34mℹ skipped 1[39m
+[34mℹ todo 0[39m
+[34mℹ duration_ms 0[39m
+(node:32305) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== js: a test that skips itself (node22, spec)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.667351ms)
+﹣ refunds (0.207816ms) # no db
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a test that skips itself (node22, tap)
+ran @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+TAP version 13
+# Subtest: charges
+ok 1 - charges
+# Subtest: refunds
+ok 2 - refunds # SKIP no db
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: a test that skips itself (node24, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds" time="0" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a test that skips itself (node24, file)
+ran @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds" time="0" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a hook that skips (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', () => {
+  beforeEach((t) => { if (!process.env.DB) t.skip('no db'); });
+  // @req(R-2)
+  it('refunds', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.5184ms)
+▶ db
+  ﹣ refunds (1.256327ms) # no db
+✔ db (1.580791ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a hook that skips (node22, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', () => {
+  beforeEach((t) => { if (!process.env.DB) t.skip('no db'); });
+  // @req(R-2)
+  it('refunds', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test"/>
+	<testsuite name="db" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testcase name="refunds" time="0" classname="test">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a hook that skips (node24, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', () => {
+  beforeEach((t) => { if (!process.env.DB) t.skip('no db'); });
+  // @req(R-2)
+  it('refunds', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testsuite name="db" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testcase name="refunds" time="0" classname="db" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a hook that skips (node24, file)
+ran @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', () => {
+  beforeEach((t) => { if (!process.env.DB) t.skip('no db'); });
+  // @req(R-2)
+  it('refunds', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testsuite name="db" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testcase name="refunds" time="0" classname="db" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a suite that is skipped (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', { skip: !process.env.DB }, () => {
+  // @req(R-2)
+  it('refunds', () => { assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.901388ms)
+﹣ db (0.173624ms) # SKIP
+ℹ tests 1
+ℹ suites 1
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a suite that is skipped (node24, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('db', { skip: !process.env.DB }, () => {
+  // @req(R-2)
+  it('refunds', () => { assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="db" time="0" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 1 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: several files (node24, default)
+traced @R-1
+no @R-2
+traced @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file sub/c.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from '../pay.mjs';
+// @req(R-3)
+test('totals', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.667692ms)
+﹣ refunds (0.747706ms) # no db
+✔ totals (0.982853ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: several files (node24, junit)
+traced @R-1
+no @R-2
+traced @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file sub/c.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from '../pay.mjs';
+// @req(R-3)
+test('totals', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds" time="0" classname="test" file="/p/b.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testcase name="totals" time="0" classname="test" file="/p/sub/c.test.mjs"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: equal names (node24, default)
+no @R-1
+no @R-2
+traced @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+// @req(R-3)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ refunds (0.499103ms)
+﹣ refunds (1.256294ms) # no db
+✔ charges (0.53ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: equal names (node22, junit)
+no @R-1
+no @R-2
+traced @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+// @req(R-3)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="refunds" time="0" classname="test"/>
+	<testcase name="refunds" time="0" classname="test">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testcase name="charges" time="0" classname="test"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: equal names (node22, tap)
+no @R-1
+no @R-2
+ran @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+// @req(R-3)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: refunds
+ok 2 - refunds # SKIP no db
+# Subtest: charges
+ok 3 - charges
+1..3
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: equal names, and the file of each (node24, junit)
+traced @R-1
+no @R-2
+traced @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+// @req(R-3)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="refunds" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds" time="0" classname="test" file="/p/b.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testcase name="charges" time="0" classname="test" file="/p/b.test.mjs"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: equal names, and the file of each (node24, file)
+ran @R-1
+no @R-2
+ran @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+// @req(R-3)
+test('charges', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="refunds" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds" time="0" classname="test" file="/p/b.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testcase name="charges" time="0" classname="test" file="/p/b.test.mjs"/>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: equal names in two suites (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+describe('a', () => {
+  // @req(R-1)
+  it('works', () => { assert.equal(charge(5), 5); });
+});
+describe('b', () => {
+  // @req(R-2)
+  it('works', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ a
+  ✔ works (0.539557ms)
+✔ a (1.612933ms)
+▶ b
+  ﹣ works (3.903127ms) # no db
+✔ b (4.113956ms)
+ℹ tests 2
+ℹ suites 2
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a suite with the name of the test (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+describe('refunds', () => {
+  // @req(R-1)
+  it('charges', () => { assert.equal(charge(5), 5); });
+});
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-2)
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ refunds
+  ✔ charges (0.538443ms)
+✔ refunds (1.44049ms)
+﹣ refunds (0.645607ms) # no db
+ℹ tests 2
+ℹ suites 1
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a subtest that skips itself (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+test('all', async (t) => {
+  // @req(R-1)
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  // @req(R-2)
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ all
+  ✔ charges (0.523406ms)
+  ﹣ refunds (0.145026ms) # no db
+✔ all (1.687397ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a subtest that skips itself (node24, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+test('all', async (t) => {
+  // @req(R-1)
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  // @req(R-2)
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="all" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="charges" time="0" classname="all" file="/p/a.test.mjs"/>
+		<testcase name="refunds" time="0" classname="all" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a subtest that skips itself (node24, file)
+ran @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+test('all', async (t) => {
+  // @req(R-1)
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  // @req(R-2)
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="all" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="charges" time="0" classname="all" file="/p/a.test.mjs"/>
+		<testcase name="refunds" time="0" classname="all" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: every subtest skips itself (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('all', async (t) => {
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+// @req(R-2)
+test('none', async (t) => {
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ all
+  ✔ charges (4.748908ms)
+  ﹣ refunds (0.170206ms) # no db
+✔ all (6.082934ms)
+▶ none
+  ﹣ refunds (0.261798ms) # no db
+✔ none (4.206367ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 0
+=== js: every subtest skips itself (node24, file)
+ran @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('all', async (t) => {
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+// @req(R-2)
+test('none', async (t) => {
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="all" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="charges" time="0" classname="all" file="/p/a.test.mjs"/>
+		<testcase name="refunds" time="0" classname="all" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<testsuite name="none" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testcase name="refunds" time="0" classname="none" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 2 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: every subtest skips itself, beside a suite (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('all', async (t) => {
+  await t.test('charges', () => { assert.equal(charge(5), 5); });
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+// @req(R-2)
+test('none', async (t) => {
+  await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+});
+describe('g', () => { it('x', () => { assert.equal(charge(5), 5); }); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ all
+  ✔ charges (0.700679ms)
+  ﹣ refunds (0.173135ms) # no db
+✔ all (2.992131ms)
+▶ none
+  ﹣ refunds (2.410165ms) # no db
+✔ none (2.853269ms)
+▶ g
+  ✔ x (0.140358ms)
+✔ g (0.380304ms)
+ℹ tests 6
+ℹ suites 1
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 0
+=== js: titles from a loop (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+for (const k of ['a', 'b']) {
+  // @req(R-1)
+  test(`charges ${k}`, () => { assert.equal(charge(5), 5); });
+  // @req(R-2)
+  test(`refunds ${k}`, (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+}
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges a (0.642371ms)
+﹣ refunds a (0.134389ms) # no db
+✔ charges b (0.07031ms)
+﹣ refunds b (0.06034ms) # no db
+ℹ tests 4
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a test that prints (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { process.stdout.write('.'); console.log('✔ refunds'); assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds', (t) => { process.stdout.write('.'); if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+.✔ refunds
+.✔ charges (5.720047ms)
+﹣ refunds (0.280488ms) # no db
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a time and a quote in the title (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('says "yes" & <b>', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds # "no" (3ms)', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ says "yes" & <b> (0.658078ms)
+﹣ refunds # "no" (3ms) (0.142931ms) # no db
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: a time and a quote in the title (node24, junit)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('says "yes" & <b>', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('refunds # "no" (3ms)', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="says &quot;yes&quot; &amp; &lt;b>" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="refunds # &quot;no&quot; (3ms)" time="0" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a test that is still to do (node24, default)
+traced @R-1
+no @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+// @req(R-2)
+test('soon', { todo: true }, () => { assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (0.722044ms)
+⚠ soon (0.710633ms) # TODO
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 1
+ℹ duration_ms 0
+
+✖ failing tests:
+
+test at a.test.mjs:7:1
+⚠ soon (0.710633ms) # TODO
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  999 !== 5
+  
+      at TestContext.<anonymous> (file:///p/a.test.mjs:7:45)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 999,
+    expected: 5,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+=== js: control: nothing is skipped (node24, default)
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('g', () => {
+  // @req(R-2)
+  it('totals', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ charges (4.831901ms)
+▶ g
+  ✔ totals (0.149138ms)
+✔ g (0.433539ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0
+=== js: control: nothing is skipped (node24, junit)
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+describe('g', () => {
+  // @req(R-2)
+  it('totals', () => { assert.equal(charge(5), 5); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charges" time="0" classname="test" file="/p/a.test.mjs"/>
+	<testsuite name="g" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="totals" time="0" classname="g" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: the other test of the name is skipped in the source (node24, default)
+traced @R-1
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+test.skip('refunds', () => { assert.equal(charge(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+✔ refunds (0.631359ms)
+﹣ refunds (6.752895ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: control: one of the subtests is skipped (node24, default)
+traced @R-1
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('all', async (t) => {
+  for (const n of [1, 2]) await t.test(`n ${n}`, (t) => { if (n === 2) return t.skip('x'); assert.equal(charge(n), n); });
+});
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ all
+  ✔ n 1 (0.598771ms)
+  ﹣ n 2 (0.231632ms) # x
+✔ all (2.804904ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: control: a subtest elsewhere has the name of the suite (node24, default)
+traced @R-1
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+describe('refunds', () => {
+  // @req(R-1)
+  it(`works ${1 + 1}`, () => { assert.equal(charge(5), 5); });
+});
+@@@ file b.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+test('all', async (t) => { await t.test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); }); await t.test('b', () => { assert.equal(charge(5), 5); }); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ console
+▶ refunds
+  ✔ works 2 (0.618266ms)
+✔ refunds (1.407261ms)
+▶ all
+  ﹣ refunds (0.432806ms) # no db
+  ✔ b (0.115854ms)
+✔ all (1.382611ms)
+ℹ tests 4
+ℹ suites 1
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+=== js: beside another runner (node24, default)
+traced @R-1
+traced @R-2
+no @R-3
+@@@ file a.test.mjs
+import { test, describe, it, beforeEach, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge, refund } from './pay.mjs';
+// @req(R-1)
+test('charges', () => { assert.equal(charge(5), 5); });
+test('refunds', (t) => { if (!process.env.DB) return t.skip('no db'); assert.equal(refund(5), 5); });
+@@@ file pay.mjs
+export const charge = (n) => n;
+export const refund = (n) => 999;
+@@@ file pay.py
+def charge(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge
+
+
+class TestPay(unittest.TestCase):
+    # @req(R-2)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+    # @req(R-3)
+    def test_refund(self):
+        self.skipTest('no db') if not os.environ.get('DB') else None
+        self.assertEqual(charge(6), 6)
+@@@ console
+✔ charges (0.901841ms)
+﹣ refunds (0.259632ms) # no db
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0
+test_charge (test_pay.TestPay.test_charge) ... ok
+test_refund (test_pay.TestPay.test_refund) ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)

@@ -44,6 +44,7 @@ What is not seen, so that a test or subtest which did not run can still be credi
 - a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported from another module, when the title is not specific;
 - a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
 - a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`);
+- in the output of node's `spec` reporter, or JUnit XML on the console, a test that is not listed at all, or one that was skipped and has a line break in its title;
 - in TAP, a test that a name pattern left out, when a subtest of the same name passed;
 - a class that JUnit 5 leaves out by a tag inside an annotation of the project's own.
 
