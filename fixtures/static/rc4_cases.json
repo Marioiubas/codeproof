@@ -1965,8 +1965,11 @@
     "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
    },
    "tests": 1,
-   "exit": 0,
-   "findings": []
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:4",
+    "ignored_production_return:o.rs:6"
+   ]
   },
   "s10_helper_used_properly": {
    "files": {

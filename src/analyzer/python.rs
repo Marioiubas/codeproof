@@ -399,9 +399,13 @@ fn python_assertions_at(
             let text = node_text(node, source);
             let helper = node
                 .child_by_field_name("function")
-                .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
-            if crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names) || helper {
-                if !helper && assertion::is_tautological(Family::Python, text) {
+                .is_some_and(|f| h.asserts_at(node_text(f, source).trim(), node));
+            // `self.assertPaid(x)` is the class's own, not unittest's.
+            let own = h.verdict(node).is_some();
+            if helper
+                || !own && crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names)
+            {
+                if !helper && (assertion::is_tautological(Family::Python, text)) {
                     out.findings.push(make_finding(
                         FindingKind::TautologicalAssertion,
                         Severity::High,

@@ -722,7 +722,7 @@ fn go_assertions_at(
             || expects
             || on_checked_mock
             || names.is_mock_check(fn_txt, first_arg)
-            || (!own.contains(fn_txt) && h.is_asserting_call(fn_txt))
+            || (!own.contains(fn_txt) && h.asserts_at(fn_txt, node))
             || is_library_check(fn_txt, source)
             || (names.is_suite_run(fn_txt, first_arg) && !names.runs_no_test(node, source))
         {

@@ -165,6 +165,11 @@ pub(super) struct PyTestState<'a> {
     escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
     patched_symbols: BTreeSet<String>,
+    /// The mocks whose calls the code under test made, as far as can be
+    /// seen: none when the test runs no such code.
+    called_by_code: bool,
+    /// The names of mocks the test calls itself.
+    called_by_test: BTreeSet<&'a str>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -194,6 +199,8 @@ pub(super) fn analyze_python_test_body<'a>(
         escaped,
         env: BTreeMap::new(),
         patched_symbols,
+        called_by_code: false,
+        called_by_test: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -218,6 +225,9 @@ pub(super) fn analyze_python_test_body<'a>(
         }
     }
 
+    if !state.patched_symbols.is_empty() {
+        note_calls(func, body, source, decorators, imports, &mut state);
+    }
     analyze_python_block(body, source, imports, &mut state);
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
     if state.budget.exceeded() {
@@ -316,6 +326,114 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 }
 
+/// Notes who calls what in a test with patches: whether code other than a
+/// mock runs, and which mocks the test calls itself.
+fn note_calls<'a>(
+    func: Node<'a>,
+    body: Node<'a>,
+    source: &'a str,
+    decorators: &[String],
+    imports: &PyImportTable,
+    state: &mut PyTestState<'a>,
+) {
+    // `@patch(target)` hands over a mock, the first ones after `self`;
+    // `@patch(target, new)` does not. What comes after is a fixture.
+    let handed = decorators
+        .iter()
+        .filter(|d| d.contains("patch(") || d.contains("patch.object("))
+        .count();
+    let params: Vec<&str> = func
+        .child_by_field_name("parameters")
+        .map(|p| {
+            let mut w = p.walk();
+            p.named_children(&mut w)
+                .filter(|p| p.kind() == "identifier")
+                .map(|p| node_text(p, source).trim())
+                .filter(|p| *p != "self")
+                .collect()
+        })
+        .unwrap_or_default();
+    let fixtures: BTreeSet<&str> = params
+        .into_iter()
+        .skip(handed)
+        .filter(|p| !p.starts_with("mock") && !matches!(*p, "monkeypatch" | "request"))
+        .collect();
+    crate::walk::preorder(body, |n, _| {
+        let Some(f) = (n.kind() == "call")
+            .then(|| n.child_by_field_name("function"))
+            .flatten()
+        else {
+            return Visit::Descend;
+        };
+        let mut root = f;
+        while let Some(o) = match root.kind() {
+            "attribute" => root.child_by_field_name("object"),
+            "call" => root.child_by_field_name("function"),
+            "subscript" => root.child_by_field_name("value"),
+            _ => None,
+        } {
+            root = o;
+        }
+        let root = node_text(root, source).trim();
+        let text = node_text(f, source).trim();
+        let leaf = text.rsplit('.').next().unwrap_or(text);
+        if state.patched_symbols.contains(leaf) || state.patched_symbols.contains(root) {
+            state.called_by_test.insert(leaf);
+            state.called_by_test.insert(root);
+        } else if state.env.get(root) == Some(&ValueOrigin::MockedProduction)
+            && !fixtures.contains(root)
+        {
+            // `m.assert_called_once()`, `m.reset_mock()` call nothing.
+            if !leaf.starts_with("assert_") && !leaf.ends_with("_mock") {
+                state.called_by_test.insert(root);
+            }
+        } else if imports.symbols.contains_key(root)
+            || imports.modules.contains(root)
+            || fixtures.contains(root)
+            // `self.client.get("/")`
+            || (root == "self" && text.matches('.').count() > 1)
+            || imports.helpers.as_ref().is_some_and(|h| h.is_free(text))
+        {
+            state.called_by_code = true;
+        }
+        Visit::Descend
+    });
+}
+
+/// What a mock keeps of its calls.
+const CALL_RECORDS: &[&str] = &[
+    "await_args",
+    "await_args_list",
+    "await_count",
+    "call_args",
+    "call_args_list",
+    "call_count",
+    "called",
+    "method_calls",
+    "mock_calls",
+];
+
+/// Whether `node` reads how the code under test called a mock (`m.called`,
+/// `m.call_args[0]`): what a mock returns is the test's own, how it was
+/// called is not, unless the test called it.
+fn reads_calls_of_code(node: Node<'_>, source: &str, state: &PyTestState<'_>) -> bool {
+    if !state.called_by_code
+        || !node
+            .child_by_field_name("attribute")
+            .is_some_and(|a| CALL_RECORDS.contains(&node_text(a, source).trim()))
+    {
+        return false;
+    }
+    let text = node_text(node, source).trim();
+    // A mock under a parameter's name: which patch it is of is not known.
+    let patched = state
+        .patched_symbols
+        .iter()
+        .any(|p| state.called_by_test.contains(p.as_str()));
+    let root = text.split(['.', '(', '[']).next().unwrap_or(text);
+    !patched && !state.called_by_test.contains(root)
+}
+
 /// Whether a `try` statement is the expected-exception idiom: its body ends
 /// in `pytest.fail(..)` or `self.fail(..)`, and it has an `except` clause.
 fn py_try_expects_raise(stmt: Node<'_>, source: &str, names: &super::py_names::Names) -> bool {
@@ -391,7 +509,7 @@ fn python_block<'a>(
                             imports
                                 .helpers
                                 .as_ref()
-                                .is_some_and(|h| h.is_asserting_call(node_text(f, source).trim()))
+                                .is_some_and(|h| h.asserts_at(node_text(f, source).trim(), expr))
                         });
                         if via_helper || python_library_assertion(expr, source, imports.names()) {
                             // An asserting helper, or a library's own
@@ -576,6 +694,7 @@ fn eval_py_step<'t>(
             work.extend(node.named_children(&mut w));
             ValueOrigin::LocalPure
         }
+        "attribute" if reads_calls_of_code(node, source, state) => ValueOrigin::ProductionDerived,
         "attribute" | "subscript" => {
             if let Some(obj) = node
                 .child_by_field_name("object")
@@ -677,7 +796,7 @@ pub(super) fn py_ignored_prod_call(
         && imports
             .helpers
             .as_ref()
-            .is_some_and(|h| h.returns_nothing(fn_txt))
+            .is_some_and(|h| h.nothing_at(fn_txt, node))
     {
         return None;
     }

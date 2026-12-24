@@ -361,7 +361,7 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.is_asserting_call(callee)
+    if !state.helpers.asserts_at(callee, call)
         && !state.names.is_suite_run(callee, first_arg)
         && !state.names.is_mock_check(callee, first_arg)
         && !crate::analyzer::go::is_library_check(callee, source)
@@ -568,7 +568,7 @@ pub(super) fn go_ignored_prod_symbol(
             .and_then(|a| a.named_child(0))
             .is_some_and(|a| a.kind() == "interpreted_string_literal")
     };
-    if helpers.returns_nothing(fn_txt)
+    if helpers.nothing_at(fn_txt, call)
         || fn_txt.contains(".EXPECT().")
         || fn_txt.contains(".On(\"")
         || (fn_txt.ends_with(".On") && names_a_method())

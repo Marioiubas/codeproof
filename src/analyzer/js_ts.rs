@@ -593,7 +593,7 @@ fn js_assertions_at<'t>(
         // a plain or `this.`-qualified name, or a module-qualified one
         // (`utils.shouldHaveBody`): a method of some other object is not.
         let is_helper_call = matches!(func.kind(), "identifier" | "member_expression")
-            && ctx.helpers.is_asserting_call(raw_fn_text);
+            && ctx.helpers.asserts_at(raw_fn_text, node);
         // Vitest's type tests (`add.test-d.ts`): the compiler checks these,
         // and at run time they do nothing.
         let is_type_check = (file.contains(".test-d.") || file.contains(".spec-d."))

@@ -75,12 +75,16 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    or an AngularJS digest waits for. `analyzer::guards` tells which `throw` of
    an assertion's error in a helper is a check, and `dataflow::library_types`
    which variables hold a value of the platform's own. Whether the runner runs a test at all is decided
-   in `analyzer::collected` (JUnit 5, pytest). The names a file imports for
+   in `analyzer::collected` (JUnit 5, pytest), with `analyzer::setup` for what
+   the `test_command` and the configuration files say about it. The names a file imports for
    assertions are resolved in `dataflow::py_names` and `dataflow::js_names`.
    `analyzer` also contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,
-   mock) for CP009, CP012 and CP013. Assertion helpers are resolved within
+   mock) for CP009, CP012 and CP013. A call of a helper is judged by the
+   definition it names: `dataflow::defs` reads what each file defines and
+   calls, by scope, and `dataflow::nearest` finds the nearest definition for
+   each call. What it cannot find is judged by name, within
    the file and across its package (`dataflow::helpers::package_scope`:
    a Go package's test files, a Rust `tests/` tree, a crate's `src` tree,
    a Java package's test classes, a Python directory's test modules and
@@ -122,9 +126,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   workers for the helpers it shares, then merges in path order: one union
   per package scope, and repository-wide return types (typed languages) and
   overridden Python methods, narrowed per file to the identifiers it
-  contains. Every analyzer merges these into the file's own helpers, so one
-  union per scope gives the same result as one merge per file without it,
-  at linear cost.
+  contains. What the functions of a scope come to is settled once
+  (`dataflow::shared`), and each file is given the part that its own names
+  lead to. In most languages thousands of files in one directory cost time in
+  proportion to their number; in Go and Ruby, where every file of a package or
+  suite sees all the others' names, the time grows with its square.
 - **Cache.** `analysis_cache` stores each file's analysis under a SHA-256
   key over its path, language and content, the digest of what it sees from
   the package index (and, for TS/JS, the repository's helper exports), the

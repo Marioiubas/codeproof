@@ -524,14 +524,19 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     }
     let f = n.child_by_field_name("function")?;
     let text = node_text(f, source);
+    // A chain too long to be written out at each of its links.
+    if text.len() > crate::dataflow::owners::LONGEST {
+        let name = node_text(f.child_by_field_name("name")?, source);
+        return Some(format!("….{}", name.split('<').next().unwrap_or(name)));
+    }
     let text = text.split('<').next().unwrap_or(text);
     Some(crate::dataflow::helpers::as_written(text))
 }
 
 /// Whether `n` calls a method of the project that checks nothing.
 pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
-    !h.hollow.is_empty()
-        && written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c) || h.starts_own_chain(&c))
+    (!h.hollow.is_empty() || h.verdict(n).is_some())
+        && written_callee(n, source).is_some_and(|c| h.hollow_at(&c, n) || h.starts_own_chain(&c))
 }
 
 fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {
@@ -683,13 +688,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .into_iter()
         .filter(|n| n.kind() == "method_declaration" && test_attribute(*n, source).is_none())
         .collect();
+    let locals: Vec<Node<'_>> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "local_function_statement")
+        .collect();
     let settings = FileHelpers {
         records_failures: h.records_failures,
         constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
     let reach = super::inert::Reach::new(
-        methods.iter().filter_map(|n| method_body(*n)).collect(),
+        (methods.iter().chain(&locals))
+            .filter_map(|n| method_body(*n))
+            .collect(),
         source,
         Family::CSharp,
         &settings,
@@ -699,13 +710,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         n.kind() == "method_declaration" && test_attribute(n, source).is_some()
     });
     h.owners = owners;
+    let mut judged = std::collections::BTreeMap::new();
+    // Known to the scopes alone: no other method can call one.
+    let local = |n: &Node<'_>| n.kind() == "local_function_statement";
+    let methods: Vec<Node<'_>> = methods.into_iter().chain(locals).collect();
     for n in methods {
         let name = method_name(n, source);
         let returns = n
             .child_by_field_name("returns")
+            .or_else(|| n.child_by_field_name("type").filter(|_| local(&n)))
             .map(|r| node_text(r, source).trim())
             .unwrap_or("");
-        if matches!(returns, "void" | "Task" | "ValueTask") {
+        if local(&n) {
+        } else if matches!(returns, "void" | "Task" | "ValueTask") {
             h.no_return.insert(name.clone());
         } else {
             h.returns_value.insert(name.clone());
@@ -731,17 +748,20 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             let checks = matches!(assertion_in(c, source, &memo), Assertion::Yes)
                 && crate::dataflow::helpers::checks_something(c, source, Family::CSharp);
             asserts |= throws || (!stub && checks);
+            s.throws_failure |= throws;
             if let Some(w) = written_callee(c, source) {
                 // A tautology is no way to fail.
                 if checks || crate::dataflow::helpers::checks_something(c, source, Family::CSharp) {
                     s.may_fail(&w, checks);
                 }
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
+                let args = c.child_by_field_name("arguments");
+                let args = crate::dataflow::defs::count_args(args, false);
+                s.calls.insert((w.clone(), args));
                 s.sites.insert(w);
             }
         }
         let owner = within.get(&n.id());
-        h.note_calls(owner, &name, &s);
         // One that calls its parameter runs what the test passed.
         let params = n
             .child_by_field_name("parameters")
@@ -749,10 +769,22 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let given = params
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .any(|w| callees.contains(w));
+        let returns_this = owner.is_some_and(|o| o == returns);
+        let leaves = given
+            || !matches!(returns, "void" | "Task" | "ValueTask" | "bool")
+                && crate::dataflow::helpers::leaves_something(&s, returns_this);
+        judged.insert(
+            body.start_byte(),
+            s.judged(body, source, leaves, |c| h.owners.imports(c)),
+        );
+        if local(&n) {
+            continue;
+        }
+        h.note_calls(owner, &name, &s);
         if given {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
         } else if !matches!(returns, "void" | "Task" | "ValueTask" | "bool") {
-            h.note_returned(&name, &s, owner.is_some_and(|o| o == returns));
+            h.note_returned(&name, &s, returns_this);
         }
         if asserts {
             h.asserting.insert(name);
@@ -763,5 +795,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     }
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h.library_values = crate::dataflow::library_types::values(root, source, Family::CSharp);
+    h.defs = crate::dataflow::defs::Defs::read(Family::CSharp, root, source, judged);
     h
 }

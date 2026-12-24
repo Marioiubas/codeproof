@@ -1587,14 +1587,8 @@ impl GoFileNames {
     ) -> std::rc::Rc<std::collections::BTreeSet<String>> {
         let read = || {
             let plain = format!("{}.Suite", self.suite_pkg.as_deref().unwrap_or("suite"));
-            let mut out = h.go_suites.clone();
-            for tm in &h.go_methods {
-                if let Some((ty, m)) = tm.split_once('.')
-                    && m.starts_with("Test")
-                {
-                    out.remove(ty);
-                }
-            }
+            let mut out: std::collections::BTreeSet<String> =
+                h.go_suites.difference(&h.go_tested).cloned().collect();
             for (_, outer) in h.go_embedded_in.iter().filter(|(t, _)| **t != plain) {
                 for ty in outer {
                     out.remove(ty);

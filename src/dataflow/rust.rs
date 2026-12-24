@@ -304,9 +304,9 @@ fn is_asserting_closure(value: Node<'_>, source: &str, state: &RustTestState<'_>
                 let m = name("macro");
                 m.starts_with("assert")
                     || m.starts_with("debug_assert")
-                    || state.helpers.asserting_macros.contains(m)
+                    || state.helpers.macro_asserts_at(m, n)
             }
-            "call_expression" => state.helpers.is_asserting_call(name("function")),
+            "call_expression" => state.helpers.asserts_at(name("function"), n),
             _ => false,
         };
         if found { Visit::Stop } else { Visit::Descend }
@@ -363,7 +363,7 @@ pub(super) fn handle_rust_expr_stmt<'a>(
     if expr.kind() == "call_expression"
         && let Some(func) = expr.child_by_field_name("function")
         && let name = node_text(func, source).trim()
-        && (state.checks.contains(name) || state.helpers.is_asserting_call(name))
+        && (state.checks.contains(name) || state.helpers.asserts_at(name, expr))
     {
         // A same-file helper that asserts (`assert_paths(&dir, ..)`), or a
         // closure of the test that does: an assertion whose relation to production values is unknown.
@@ -411,7 +411,7 @@ pub(super) fn collect_rust_assert_macro<'a>(
         return;
     };
     let name = node_text(macro_node, source).trim();
-    if state.helpers.asserting_macros.contains(name) {
+    if state.helpers.macro_asserts_at(name, node) {
         let mut ids = Vec::new();
         collect_rust_identifiers(node, source, &mut ids);
         state.asserted_identifiers.extend(ids);
@@ -639,7 +639,7 @@ pub(super) fn rust_ignored_call_symbol(
     }
     let func = cur.child_by_field_name("function")?;
     let fn_txt = node_text(func, source).trim();
-    if helpers.returns_nothing(fn_txt) {
+    if helpers.nothing_at(fn_txt, cur) {
         return None;
     }
     if fn_txt.starts_with("std::")

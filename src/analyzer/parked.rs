@@ -1456,6 +1456,8 @@ pub fn mark(
     let mut parked: BTreeSet<(usize, String)> = BTreeSet::new();
     let mut findings = Vec::new();
     let lines: Vec<&str> = source.lines().collect();
+    // What each class inherits from, asked once for all of its tests.
+    let mut ancestry: BTreeMap<usize, Vec<Step<'_>>> = BTreeMap::new();
     for (i, t) in out.tests.iter_mut().enumerate() {
         if t.skipped {
             continue;
@@ -1498,17 +1500,21 @@ pub fn mark(
             && !o.way.calls.is_empty()
         {
             let class = o.place.map(|p| &places[p]);
-            let line = class
-                .map(|p| match decided(p) {
-                    true => world.line_of(&p.name, &p.class),
-                    false => vec![(p.name.as_str(), None)],
-                })
-                .unwrap_or_default();
+            let line: &[Step<'_>] = match o.place {
+                Some(at) => ancestry.entry(at).or_insert_with(|| {
+                    let p = &places[at];
+                    match decided(p) {
+                        true => world.line_of(&p.name, &p.class),
+                        false => vec![(p.name.as_str(), None)],
+                    }
+                }),
+                None => &[],
+            };
             hook = o.way.calls.iter().find_map(|c| {
-                let Found::Way(way, depth) = world.find(c, &line, 0) else {
+                let Found::Way(way, depth) = world.find(c, line, 0) else {
                     return None;
                 };
-                let proof = world.parks(way, &line, depth)?;
+                let proof = world.parks(way, line, depth)?;
                 let mut through = (*proof.through).clone();
                 through.insert(c.name().to_string());
                 let hook = Hook {

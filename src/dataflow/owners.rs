@@ -18,7 +18,9 @@ const NO_TYPE: &str = "";
 const UNNAMED: &str = "?";
 /// The longest receiver that is read for its type: a chain is asked about at
 /// each of its links.
-pub(super) const LONGEST: usize = 1_024;
+pub(crate) const LONGEST: usize = 1_024;
+/// How far up what a type extends is followed.
+const ANCESTORS: usize = 64;
 /// Between the type a function is in and a callee in its body.
 const IN: char = '\u{1f}';
 
@@ -236,7 +238,13 @@ impl Owners {
             let rest = source.get(params.end_byte()..n.end_byte())?;
             let rest = rest.lines().next()?.trim_start();
             let named = rest.strip_prefix(':').or_else(|| rest.strip_prefix('='))?;
-            named.trim_start().split([' ', '=', '{']).next()
+            let named = named.trim_start().split([' ', '=', '{']).next()?;
+            // `fun prices() = flow { … }`
+            let start = named.split(['<', '(']).next().unwrap_or(named);
+            Some(match start {
+                "flow" | "flowOf" | "channelFlow" | "callbackFlow" => "Flow",
+                _ => named,
+            })
         };
         if let Some(t) = returned
             .or_else(kotlin)
@@ -370,6 +378,52 @@ impl Owners {
         }
     }
 
+    /// The part that a file with the words `used` can ask about: the types it
+    /// names and what those extend, those its functions return, and who
+    /// declares what it calls.
+    pub(super) fn seen_with(&self, used: &BTreeSet<&str>) -> Self {
+        // `only` asks whether there is one; more say no more.
+        const RETURNED: usize = 16;
+        let mut out = Self::default();
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for word in used {
+            if let Some((name, _)) = self.bases.get_key_value(*word) {
+                named.insert(name);
+            }
+            if self.starts.contains(*word) {
+                out.starts.insert(word.to_string());
+            }
+            if let Some(types) = self.returns.get(*word) {
+                let types = types.iter().take(RETURNED);
+                named.extend(types.clone().map(String::as_str));
+                out.returns
+                    .insert(word.to_string(), types.cloned().collect());
+            }
+        }
+        let types = self.above(named);
+        for t in &types {
+            if let Some(bases) = self.bases.get(*t) {
+                out.bases.insert(t.to_string(), bases.clone());
+            }
+        }
+        for word in used {
+            let Some(of) = self.of.get(*word) else {
+                continue;
+            };
+            let of = if of.len() < types.len() {
+                of.iter()
+                    .filter(|t| types.contains(t.as_str()))
+                    .cloned()
+                    .collect()
+            } else {
+                let of = types.iter().filter(|t| of.contains(**t));
+                of.map(|t| t.to_string()).collect()
+            };
+            out.of.insert(word.to_string(), of);
+        }
+        out
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.of.is_empty() && self.bases.is_empty() && self.returns.is_empty()
     }
@@ -412,9 +466,17 @@ impl Owners {
     }
 
     /// The function of the project that a way calls, if it is one.
-    pub(super) fn own_in<'a>(&self, way: &'a str) -> Option<&'a str> {
+    /// `above` keeps what each type extends, from one way to the next.
+    pub(super) fn own_in<'a, 'o>(
+        &'o self,
+        way: &'a str,
+        above: &mut BTreeMap<&'a str, BTreeSet<&'o str>>,
+    ) -> Option<&'a str>
+    where
+        'a: 'o,
+    {
         let (owner, callee) = way.split_once(IN)?;
-        let here = self.above([owner]);
+        let here = above.entry(owner).or_insert_with(|| self.above([owner]));
         self.own(callee, &|t| here.contains(t))
     }
 
@@ -436,6 +498,13 @@ impl Owners {
                 !is_library(from) && self.has(name, NO_TYPE)
             }
         })
+    }
+
+    /// The functions of the file, and the types they return.
+    pub(crate) fn returned(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.returns
+            .iter()
+            .flat_map(|(name, types)| types.iter().map(move |t| (name.as_str(), t.as_str())))
     }
 
     /// Whether some function called `name` starts a chain.
@@ -468,10 +537,17 @@ impl Owners {
     fn above<'a>(&'a self, types: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
         let mut open: Vec<&str> = types.into_iter().chain([NO_TYPE]).collect();
         let mut seen = BTreeSet::new();
-        while let Some(t) = open.pop() {
-            if seen.insert(t) {
-                open.extend(self.bases.get(t).into_iter().flatten().map(String::as_str));
+        for _ in 0..ANCESTORS {
+            let mut next = Vec::new();
+            for t in open {
+                if seen.insert(t) {
+                    next.extend(self.bases.get(t).into_iter().flatten().map(String::as_str));
+                }
             }
+            if next.is_empty() {
+                break;
+            }
+            open = next;
         }
         seen
     }
@@ -555,7 +631,7 @@ impl Owners {
 }
 
 /// The links of a chain, `a.b(c.d()).e`: each name, and whether it is called.
-fn links(text: &str) -> Vec<(&str, bool)> {
+pub(super) fn links(text: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
     let (mut from, mut name_end, mut depth) = (0, None, 0usize);
     let mut quote = None;

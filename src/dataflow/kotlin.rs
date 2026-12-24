@@ -75,8 +75,7 @@ pub fn analyze_kotlin_tests(
         // `@Test(expected = E::class)`; an assertion the flow did not follow.
         if t.checked_outside
             || has_unseen_assertion(t.body, &st.flow, &|d| {
-                cx.is_assertion(d)
-                    || written_callee(d, source).is_some_and(|c| h.is_asserting_call(&c))
+                cx.is_assertion(d) || written_callee(d, source).is_some_and(|c| h.asserts_at(&c, d))
             })
         {
             st.flow.ignored.clear();
@@ -145,9 +144,9 @@ struct St<'a> {
 impl St<'_> {
     /// A call to a function declared with no return value discards nothing.
     fn ignored_void(&mut self, h: &helpers::FileHelpers) {
-        self.flow.ignored.retain(|(_, sym, _)| {
+        self.flow.ignored.retain(|(call, sym, _)| {
             let base = sym.rsplit('.').next().unwrap_or(sym);
-            !h.returns_nothing(base)
+            !h.nothing_at(base, *call)
         });
     }
 }
@@ -1040,7 +1039,7 @@ impl<'a> Kt<'a> {
             return;
         }
         if let Some(callee) = written_callee(n, source)
-            && self.h.is_asserting_call(&callee)
+            && self.h.asserts_at(&callee, n)
         {
             self.record_unknown_assertion(n, st);
             return;
@@ -1107,7 +1106,7 @@ impl<'a> Kt<'a> {
             .into_iter()
             .any(|d| {
                 self.is_assertion(d)
-                    || written_callee(d, self.source).is_some_and(|c| self.h.is_asserting_call(&c))
+                    || written_callee(d, self.source).is_some_and(|c| self.h.asserts_at(&c, d))
             })
     }
 
