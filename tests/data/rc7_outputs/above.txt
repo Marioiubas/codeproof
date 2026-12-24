@@ -1,0 +1,374 @@
+=== js: a list above the test (node22, file)
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "one", n: 1 }, { name: "two", n: 2 }];
+// @req(R-1)
+test("doubles", async (t) => {
+  for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n + c.n));
+});
+// @req(R-2)
+test("checks", async (t) => {
+  assert.equal(pay(5), 10);
+  for (const c of cases) await t.test(`pays ${c.name}`, () => assert.equal(pay(c.n), c.n + c.n));
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="test"/>
+		<testcase name="two" time="0.1" classname="test"/>
+	</testsuite>
+	<testsuite name="checks" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="pays one" time="0.1" classname="test"/>
+		<testcase name="pays two" time="0.1" classname="test"/>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 7 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a list above the test (node24, file)
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "one", n: 1 }, { name: "two", n: 2 }];
+// @req(R-1)
+test("doubles", async (t) => {
+  for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n + c.n));
+});
+// @req(R-2)
+test("checks", async (t) => {
+  assert.equal(pay(5), 10);
+  for (const c of cases) await t.test(`pays ${c.name}`, () => assert.equal(pay(c.n), c.n + c.n));
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="doubles" file="/p/a.test.mjs"/>
+		<testcase name="two" time="0.1" classname="doubles" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testsuite name="checks" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="pays one" time="0.1" classname="checks" file="/p/a.test.mjs"/>
+		<testcase name="pays two" time="0.1" classname="checks" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="other" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 7 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a list of another file (node22, file)
+ran @R-1
+@@@ file cases.mjs
+export const rows = [
+  { name: "it's one", n: 1 }, // the first
+  { name: "two", n: -1.5 },
+];
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { rows as cases } from "./cases.mjs";
+// @req(R-1)
+test("doubles", async (t) => {
+  for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n + c.n));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="it's one" time="0.1" classname="test"/>
+		<testcase name="two" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a list of another file (node24, file)
+ran @R-1
+@@@ file cases.mjs
+export const rows = [
+  { name: "it's one", n: 1 }, // the first
+  { name: "two", n: -1.5 },
+];
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { rows as cases } from "./cases.mjs";
+// @req(R-1)
+test("doubles", async (t) => {
+  for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n + c.n));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="it's one" time="0.1" classname="doubles" file="/p/a.test.mjs"/>
+		<testcase name="two" time="0.1" classname="doubles" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a helper that makes the subtests (node24, file)
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+// @req(R-1)
+test("doubles", async (t) => {
+  await runAll(t, [{ title: "one", n: 1 }], (c) => assert.equal(pay(c.n), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="doubles" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a helper of another file that makes the subtests (node24, file)
+ran @R-1
+@@@ file helper.mjs
+export async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { runAll } from "./helper.mjs";
+// @req(R-1)
+test("doubles", async (t) => {
+  await runAll(t, [{ title: "one", n: 1 }], (c) => assert.equal(pay(c.n), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="doubles" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="one" time="0.1" classname="doubles" file="/p/helper.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a suite has the name of a test that never ran (node24, file)
+no @N-1
+@@@ file helper.mjs
+export async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+describe("refund", () => { it("full", () => assert.equal(pay(1), 2)); });
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { runAll } from "../helper.mjs";
+// @req(N-1)
+test("refund", async (t) => {
+  await runAll(t, [{ title: "full" }], () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="refund" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 1 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a subtest has the name of a test that never ran (node24, file)
+no @N-1
+@@@ file helper.mjs
+export async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { runAll } from "../helper.mjs";
+// @req(N-1)
+test("refund", async (t) => {
+  await runAll(t, [{ title: "full" }], () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="full" time="0.1" classname="orders.refund" file="/p/a.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: another file has a test of the name (node24, file)
+no @N-1
+no @N-2
+@@@ file helper.mjs
+export async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { runAll } from "./helper.mjs";
+// @req(N-2)
+test("refund", async (t) => {
+  await runAll(t, [{ title: "full" }], () => assert.equal(pay(1), 2));
+});
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { runAll } from "../helper.mjs";
+// @req(N-1)
+test("refund", async (t) => {
+  await runAll(t, [{ title: "full" }], () => assert.equal(pay(1), 2));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="refund" file="/p/helper.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: control: a computed title can be the name (node24, file)
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+async function runAll(t, rows, f) {
+  for (const r of rows) await t.test(r.title, () => f(r));
+}
+const name = process.env.NAME ?? "refund";
+test(name, async (t) => {
+  await t.test("full", () => assert.equal(pay(1), 2));
+});
+if (process.env.DB) {
+// @req(N-1)
+test("refund", async (t) => {
+  await runAll(t, [{ title: "full" }], () => assert.equal(pay(1), 2));
+});
+}
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="refund" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>

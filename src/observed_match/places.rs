@@ -7,7 +7,7 @@ use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -124,6 +124,22 @@ fn join(dir: &[&str], path: &str) -> Option<String> {
         }
     }
     Some(out.join("/"))
+}
+
+/// The paths that a script can mean by an import of `path`.
+pub(super) fn beside(file: &str, path: &str) -> Vec<String> {
+    let Some(at) = join(&dir_of(file), path) else {
+        return Vec::new();
+    };
+    let ends = ["ts", "tsx", "mts", "cts", "js", "mjs", "cjs", "jsx"];
+    let mut out = vec![at.clone()];
+    // TypeScript imports `./a.ts` as `./a.js`.
+    if let Some(stem) = at.strip_suffix("js") {
+        out.extend([format!("{stem}ts"), format!("{stem}tsx")]);
+    }
+    out.extend(ends.map(|e| format!("{at}.{e}")));
+    out.extend(ends.map(|e| format!("{at}/index.{e}")));
+    out
 }
 
 fn dir_of(file: &str) -> Vec<&str> {
@@ -536,6 +552,87 @@ fn helper_can_fail(texts: &Texts<'_>, dir: &str, name: &str) -> bool {
 /// Whether `t` asserts something outside its subtests. When they are all
 /// skipped, that is all it can have checked.
 pub(super) fn asserts_itself(texts: &Texts<'_>, t: &TestCase, lang: Option<Language>) -> bool {
+    let text = texts.get(&t.file);
+    asserts_outside(texts, &t.file, text.of(t), lang)
+}
+
+/// Whether one of the subtests of `t` with these names, by their letters,
+/// asserts something outside its own subtests. One with a computed name can
+/// have any of them.
+pub(super) fn subtest_asserts_itself(
+    texts: &Texts<'_>,
+    t: &TestCase,
+    lang: Option<Language>,
+    names: &HashSet<String>,
+) -> bool {
+    static CALL: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r#"\.(?:Run|test|it|describe)\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`$]*)`)?\s*([,+])?"#,
+        )
+    });
+    let script = match lang {
+        Some(Language::Go) => false,
+        Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => true,
+        _ => return false,
+    };
+    if names.is_empty() {
+        return false;
+    }
+    let text = texts.get(&t.file);
+    let body = text.of(t);
+    // Those in each other are looked at again.
+    let mut left = 16 * body.len();
+    for c in CALL.captures_iter(body) {
+        let at = c.get(0).expect("the whole match");
+        let title = c.get(1).or(c.get(2)).or(c.get(3));
+        let title = title.filter(|_| c.get(4).is_some_and(|m| m.as_str() == ","));
+        if title.is_some_and(|t| !names.contains(&super::subtests::letters(t.as_str()))) {
+            continue;
+        }
+        let call = call_at(&body[at.start()..]);
+        let Some(rest) = left.checked_sub(call.len()) else {
+            return false;
+        };
+        left = rest;
+        // What Go runs is its function alone.
+        let from = if script {
+            Some(0)
+        } else {
+            call.find("func")
+                .and_then(|f| Some(f + call[f..].find('{')?))
+        };
+        if from.is_some_and(|f| asserts_outside(texts, &t.file, &call[f..], lang)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The call that `text` begins with, to the bracket that ends it.
+fn call_at(text: &str) -> &str {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q || (c == '\n' && q != '`') => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' | '`' => quote = Some(c),
+                '(' => depth += 1,
+                ')' if depth <= 1 => return &text[..=i],
+                ')' => depth -= 1,
+                _ => {}
+            },
+        }
+    }
+    text
+}
+
+/// Whether the text of a test asserts something outside its subtests.
+fn asserts_outside(texts: &Texts<'_>, file: &str, body: &str, lang: Option<Language>) -> bool {
     static JS: LazyLock<Regex> = LazyLock::new(|| {
         regex(
             r"\b(?:assert|expect)\b\s*[.(]|\b(?:strictEqual|deepStrictEqual|deepEqual)\s*\(|\.assert\.\w+\s*\(|\bt\.(?:equal|equals|is|ok|same|true|false|throws|like|not|truthy|falsy)\s*\(",
@@ -546,15 +643,13 @@ pub(super) fn asserts_itself(texts: &Texts<'_>, t: &TestCase, lang: Option<Langu
             r"(?m)^\s*assert\b|\bself\.(?:assert\w+|fail)\s*\(|\bpytest\.(?:raises|fail|warns)\s*\(",
         )
     });
-    let text = texts.get(&t.file);
-    let body = text.of(t);
     match lang {
         Some(Language::Go) => {
             let own = without_calls(body, &[".Run"], false);
             let own = without_functions(&own, false);
             let own = GUARD.replace_all(&own, " ");
             HELPER.captures_iter(&own).any(|c| {
-                let dir = t.file.rsplit_once('/').map_or("", |(d, _)| d);
+                let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
                 helper_can_fail(texts, dir, &c[1])
             }) || GO.is_match(&own)
         }

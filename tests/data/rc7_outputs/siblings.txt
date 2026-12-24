@@ -1,0 +1,710 @@
+=== js: titles with signs, where some never ran (node24, tap)
+ran @R-1
+ran @R-2
+ran @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: can't lose
+    ok 1 - can't lose
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: adds [] twice
+    ok 2 - adds [] twice
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: asks "why" — once
+    ok 3 - asks "why" — once
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: pays now
+    ok 4 - pays now
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..4
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: titles with signs, where some never ran (node24, spec)
+traced @R-1
+traced @R-2
+traced @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ orders
+  ✔ can't lose (0.1ms)
+  ✔ adds [] twice (0.1ms)
+  ✔ asks "why" — once (0.1ms)
+  ✔ pays now (0.1ms)
+✔ orders (0.1ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: titles with signs, where some never ran (node24, ju)
+traced @R-1
+traced @R-2
+traced @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="4" failures="0" skipped="0">
+		<testcase name="can't lose" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="adds [] twice" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="asks &quot;why&quot; — once" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="pays now" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 5 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: titles with signs, where some never ran (node24, file)
+ran @R-1
+ran @R-2
+ran @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="4" failures="0" skipped="0">
+		<testcase name="can't lose" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="adds [] twice" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="asks &quot;why&quot; — once" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="pays now" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 5 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: titles with signs, where some never ran (node22, file)
+ran @R-1
+ran @R-2
+ran @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="4" failures="0" skipped="0">
+		<testcase name="can't lose" time="0.1" classname="test"/>
+		<testcase name="adds [] twice" time="0.1" classname="test"/>
+		<testcase name="asks &amp;quot;why&amp;quot; — once" time="0.1" classname="test"/>
+		<testcase name="pays now" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 5 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: titles with signs, where some never ran (node22, spec)
+traced @R-1
+traced @R-2
+traced @R-3
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("can't lose", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("adds [] twice", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test("asks \"why\" — once", () => assert.equal(pay(3), 6));
+  await t.test("pays now", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("doesn't charge twice", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("returns [] when empty", () => assert.equal(pay(1), 2));
+    // @req(N-3)
+    await t.test("says \"no\" twice", () => assert.equal(pay(1), 2));
+    // @req(N-4)
+    await t.test("refund — twice", () => assert.equal(pay(1), 2));
+    // @req(N-5)
+    await t.test("pays-now", () => assert.equal(pay(1), 2));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ orders
+  ✔ can't lose (0.1ms)
+  ✔ adds [] twice (0.1ms)
+  ✔ asks "why" — once (0.1ms)
+  ✔ pays now (0.1ms)
+✔ orders (0.1ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: in a subtest that skipped itself (node24, tap)
+no @N-1
+no @N-2
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!process.env.DB) return t.skip("no db");
+    // @req(N-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("→", () => assert.equal(pay(1), 2));
+  });
+  await t.test("near", async (t) => {
+    // @req(R-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: remote
+    ok 1 - remote # SKIP no db
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: near
+        # Subtest: doesn't charge
+        ok 1 - doesn't charge
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 2 - near
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..2
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 4
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0.1
+=== js: in a subtest that skipped itself (node24, spec)
+no @N-1
+no @N-2
+traced @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!process.env.DB) return t.skip("no db");
+    // @req(N-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("→", () => assert.equal(pay(1), 2));
+  });
+  await t.test("near", async (t) => {
+    // @req(R-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ orders
+  ﹣ remote (0.1ms) # no db
+  ▶ near
+    ✔ doesn't charge (0.1ms)
+  ✔ near (0.1ms)
+✔ orders (0.1ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: in a subtest that skipped itself (node24, ju)
+no @N-1
+no @N-2
+traced @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!process.env.DB) return t.skip("no db");
+    // @req(N-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("→", () => assert.equal(pay(1), 2));
+  });
+  await t.test("near", async (t) => {
+    // @req(R-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="remote" time="0.1" classname="orders" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="doesn't charge" time="0.1" classname="orders.near" file="/p/a.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: in a subtest that skipped itself (node24, file)
+no @N-1
+no @N-2
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!process.env.DB) return t.skip("no db");
+    // @req(N-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("→", () => assert.equal(pay(1), 2));
+  });
+  await t.test("near", async (t) => {
+    // @req(R-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="remote" time="0.1" classname="orders" file="/p/a.test.mjs">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="doesn't charge" time="0.1" classname="orders.near" file="/p/a.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: in a subtest that skipped itself (node22, file)
+no @N-1
+no @N-2
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!process.env.DB) return t.skip("no db");
+    // @req(N-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+    // @req(N-2)
+    await t.test("→", () => assert.equal(pay(1), 2));
+  });
+  await t.test("near", async (t) => {
+    // @req(R-1)
+    await t.test("doesn't charge", () => assert.equal(pay(1), 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="remote" time="0.1" classname="test">
+			<skipped type="skipped" message="no db"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="doesn't charge" time="0.1" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== go: names with signs, where some never ran
+ran @R-1
+ran @R-2
+no @N-1
+no @N-2
+no @N-3
+@@@ file go.mod
+module x
+
+go 1.21
+@@@ file p.go
+package x
+
+func Pay(n int) int { return n * 2 }
+@@@ file p_test.go
+package x
+
+import (
+	"os"
+	"testing"
+)
+
+func TestOrders(t *testing.T) {
+	// @req(R-1)
+	t.Run("can't [lose]", func(t *testing.T) {
+		if Pay(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	if os.Getenv("DB") != "" {
+		// @req(N-1)
+		t.Run("doesn't charge", func(t *testing.T) {
+			if Pay(1) != 2 {
+				t.Fatal("no")
+			}
+		})
+		// @req(N-2)
+		t.Run("returns [] when empty", func(t *testing.T) {
+			if Pay(1) != 2 {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+
+func TestRows(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		db   bool
+	}{
+		// @req(N-3)
+		{"say \"hi\"", true},
+		// @req(R-2)
+		{"say \"no\"", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.db && os.Getenv("DB") == "" {
+				t.Skip("no db")
+			}
+			if Pay(2) != 4 {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestOrders
+=== RUN   TestOrders/can't_[lose]
+--- PASS: TestOrders (0.00s)
+    --- PASS: TestOrders/can't_[lose] (0.00s)
+=== RUN   TestRows
+=== RUN   TestRows/say_"hi"
+    p_test.go:43: no db
+=== RUN   TestRows/say_"no"
+--- PASS: TestRows (0.00s)
+    --- SKIP: TestRows/say_"hi" (0.00s)
+    --- PASS: TestRows/say_"no" (0.00s)
+PASS
+ok  	x	(cached)
+=== py: names with signs, where some never ran (pytest)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file p.py
+def pay(n):
+    return n * 2
+@@@ file test_a.py
+import os
+from p import pay
+
+
+def test_orders(subtests):
+    # @req(R-1)
+    with subtests.test("can't [lose]"):
+        assert pay(3) == 6
+    if os.environ.get("DB"):
+        # @req(N-1)
+        with subtests.test("doesn't charge"):
+            assert pay(1) == 2
+        # @req(N-2)
+        with subtests.test("returns {} — twice"):
+            assert pay(1) == 2
+@@@ console
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_a.py::test_orders SUBPASSED[can't [lose]]                           [100%]
+test_a.py::test_orders PASSED                                            [100%]
+
+===================== 1 passed, 1 subtests passed in 0.01s =====================
+=== py: a subtest with brackets that is skipped (unittest)
+traced @R-1
+no @N-1
+@@@ file p.py
+def pay(n):
+    return n * 2
+@@@ file test_a.py
+import os
+import unittest
+from p import pay
+
+
+class TestOrders(unittest.TestCase):
+    def test_orders(self):
+        # @req(R-1)
+        with self.subTest("adds [] twice"):
+            self.assertEqual(pay(3), 6)
+        # @req(N-1)
+        with self.subTest("returns [] when empty"):
+            if not os.environ.get("DB"):
+                self.skipTest("no db")
+            self.assertEqual(pay(1), 2)
+@@@ console
+test_orders (test_a.TestOrders.test_orders) ... 
+  test_orders (test_a.TestOrders.test_orders) [returns [] when empty] ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.01s
+
+OK (skipped=1)

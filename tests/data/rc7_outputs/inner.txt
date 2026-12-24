@@ -1,0 +1,826 @@
+=== js: a subtest with subtests of its own (node24, tap)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: refund
+        # Subtest: full
+        ok 1 - full
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: half
+            # Subtest: paid
+            ok 1 - paid
+              ---
+              duration_ms: 0.1
+              type: 'test'
+              ...
+            1..1
+        ok 2 - half
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - refund
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 2 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..2
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: other
+    # Subtest: x
+    ok 1 - x
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - other
+  ---
+  duration_ms: 0.1
+  type: 'suite'
+  ...
+1..2
+# tests 8
+# suites 1
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0.1
+=== js: a subtest with subtests of its own (node24, spec)
+traced @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ orders
+  ▶ refund
+    ✔ full (0.1ms)
+    ▶ half
+      ✔ paid (0.1ms)
+    ✔ half (0.1ms)
+  ✔ refund (0.1ms)
+  ▶ remote
+    ﹣ db (0.1ms) # SKIP
+  ✔ remote (0.1ms)
+✔ orders (0.1ms)
+▶ other
+  ✔ x (0.1ms)
+✔ other (0.1ms)
+ℹ tests 8
+ℹ suites 1
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: a subtest with subtests of its own (node24, ju)
+traced @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="full" time="0.1" classname="orders.refund" file="/p/a.test.mjs"/>
+			<testsuite name="half" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="paid" time="0.1" classname="orders.refund.half" file="/p/a.test.mjs"/>
+			</testsuite>
+		</testsuite>
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="orders.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="other" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 8 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a subtest with subtests of its own (node24, file)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="full" time="0.1" classname="orders.refund" file="/p/a.test.mjs"/>
+			<testsuite name="half" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="paid" time="0.1" classname="orders.refund.half" file="/p/a.test.mjs"/>
+			</testsuite>
+		</testsuite>
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="orders.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="other" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 8 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a subtest with subtests of its own (node22, file)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="full" time="0.1" classname="test"/>
+			<testsuite name="half" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="paid" time="0.1" classname="test"/>
+			</testsuite>
+		</testsuite>
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 8 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a subtest with subtests of its own (node22, ju)
+traced @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("refund", async (t) => {
+    await t.test("full", () => assert.equal(pay(1), 2));
+    await t.test("half", async (t) => {
+      await t.test("paid", () => assert.equal(pay(2), 4));
+    });
+  });
+  // @req(N-1)
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+  if (process.env.DB) {
+    // @req(N-2)
+    await t.test("credit", async (t) => {
+      await t.test("full", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+describe("other", () => { it("x", () => assert.equal(pay(3), 6)); });
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="full" time="0.1" classname="test"/>
+			<testsuite name="half" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="paid" time="0.1" classname="test"/>
+			</testsuite>
+		</testsuite>
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="other" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="x" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 8 -->
+	<!-- suites 1 -->
+	<!-- pass 7 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a check beside a skipped subtest (node24, tap)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-1)
+test("credits", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-2)
+test("returns", async (t) => {
+  await t.test("far", { skip: !process.env.DB }, async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", () => assert.equal(pay(2), 4));
+  });
+  await t.test("near", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: refund
+        # Subtest: remote
+        ok 1 - remote # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - refund
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: refund
+        # Subtest: remote
+        ok 1 - remote # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - refund
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: returns
+    # Subtest: far
+    ok 1 - far # SKIP
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: near
+        # Subtest: remote
+        ok 1 - remote # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 2 - near
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..2
+ok 3 - returns
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..3
+# tests 10
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 4
+# todo 0
+# duration_ms 0.1
+=== js: a check beside a skipped subtest (node24, spec)
+traced @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-1)
+test("credits", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-2)
+test("returns", async (t) => {
+  await t.test("far", { skip: !process.env.DB }, async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", () => assert.equal(pay(2), 4));
+  });
+  await t.test("near", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+▶ orders
+  ▶ refund
+    ﹣ remote (0.1ms) # SKIP
+  ✔ refund (0.1ms)
+✔ orders (0.1ms)
+▶ credits
+  ▶ refund
+    ﹣ remote (0.1ms) # SKIP
+  ✔ refund (0.1ms)
+✔ credits (0.1ms)
+▶ returns
+  ﹣ far (0.1ms) # SKIP
+  ▶ near
+    ﹣ remote (0.1ms) # SKIP
+  ✔ near (0.1ms)
+✔ returns (0.1ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 4
+ℹ todo 0
+ℹ duration_ms 0.1
+=== js: a check beside a skipped subtest (node24, ju)
+traced @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-1)
+test("credits", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-2)
+test("returns", async (t) => {
+  await t.test("far", { skip: !process.env.DB }, async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", () => assert.equal(pay(2), 4));
+  });
+  await t.test("near", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="orders.refund" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="credits.refund" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="returns" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testcase name="far" time="0.1" classname="returns" file="/p/a.test.mjs">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="returns.near" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<!-- tests 10 -->
+	<!-- suites 0 -->
+	<!-- pass 6 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 4 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a check beside a skipped subtest (node24, file)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-1)
+test("credits", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-2)
+test("returns", async (t) => {
+  await t.test("far", { skip: !process.env.DB }, async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", () => assert.equal(pay(2), 4));
+  });
+  await t.test("near", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="orders.refund" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="credits.refund" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="returns" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testcase name="far" time="0.1" classname="returns" file="/p/a.test.mjs">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="returns.near" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<!-- tests 10 -->
+	<!-- suites 0 -->
+	<!-- pass 6 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 4 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a check beside a skipped subtest (node22, file)
+ran @R-1
+no @N-1
+no @N-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-1)
+test("credits", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+// @req(N-2)
+test("returns", async (t) => {
+  await t.test("far", { skip: !process.env.DB }, async (t) => {
+    assert.equal(pay(1), 2);
+    await t.test("remote", () => assert.equal(pay(2), 4));
+  });
+  await t.test("near", async (t) => {
+    await t.test("remote", { skip: !process.env.DB }, () => assert.equal(pay(2), 4));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="refund" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="returns" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testcase name="far" time="0.1" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="remote" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<!-- tests 10 -->
+	<!-- suites 0 -->
+	<!-- pass 6 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 4 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== go: a check beside a skipped subtest
+ran @R-1
+no @N-1
+@@@ file go.mod
+module x
+
+go 1.21
+@@@ file p.go
+package x
+
+func Pay(n int) int { return n * 2 }
+@@@ file p_test.go
+package x
+
+import (
+	"os"
+	"testing"
+)
+
+// @req(R-1)
+func TestOrders(t *testing.T) {
+	t.Run("refund", func(t *testing.T) {
+		if Pay(1) != 2 {
+			t.Fatal("no")
+		}
+		t.Run("remote", func(t *testing.T) {
+			if os.Getenv("DB") == "" {
+				t.Skip("no db")
+			}
+			if Pay(2) != 4 {
+				t.Fatal("no")
+			}
+		})
+	})
+}
+
+// @req(N-1)
+func TestCredits(t *testing.T) {
+	t.Run("refund", func(t *testing.T) {
+		t.Run("remote", func(t *testing.T) {
+			if os.Getenv("DB") == "" {
+				t.Skip("no db")
+			}
+			if Pay(2) != 4 {
+				t.Fatal("no")
+			}
+		})
+	})
+}
+@@@ console
+=== RUN   TestOrders
+=== RUN   TestOrders/refund
+=== RUN   TestOrders/refund/remote
+    p_test.go:16: no db
+--- PASS: TestOrders (0.00s)
+    --- PASS: TestOrders/refund (0.00s)
+        --- SKIP: TestOrders/refund/remote (0.00s)
+=== RUN   TestCredits
+=== RUN   TestCredits/refund
+=== RUN   TestCredits/refund/remote
+    p_test.go:30: no db
+--- PASS: TestCredits (0.00s)
+    --- PASS: TestCredits/refund (0.00s)
+        --- SKIP: TestCredits/refund/remote (0.00s)
+PASS
+ok  	x	(cached)

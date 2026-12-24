@@ -744,7 +744,15 @@ pub(super) fn literal(n: Node<'_>, source: &str) -> Option<String> {
     let text = bare;
     let quote = text.chars().next()?;
     let raw = quote == '`' && n.kind() == "raw_string_literal";
-    let text = text.trim_matches(quote);
+    // One quote, or three: `"say \"hi\""` ends in one of its own.
+    let three = [quote; 3].iter().collect::<String>();
+    let ends = if text.len() >= 6 && text.starts_with(&three) {
+        &three[..]
+    } else {
+        &three[..quote.len_utf8()]
+    };
+    let text = text.strip_prefix(ends)?;
+    let text = text.strip_suffix(ends).unwrap_or(text);
     if raw || !text.contains('\\') {
         return Some(text.to_string());
     }

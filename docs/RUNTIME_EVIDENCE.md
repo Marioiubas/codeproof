@@ -29,29 +29,39 @@ What a report counts for (1.0.0-rc.5):
 
 ## Which test a result is about (`1.0.0-rc.7`)
 
-A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title.
+A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title. The valid tests that are known to be refused all the same are listed below.
+
+A subtest did not run when the results name others of its test and not this one, whatever signs its name has, or when a subtest around it was skipped. One whose own subtests are listed did run. A test or subtest whose subtests were all skipped counts if it asserts something itself.
 
 A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
 
-- the source writes the values of the open part (a loop, `forEach`, `map` or `each` over a list of literals that nothing changes): one of these values fills it;
-- otherwise, the title is specific: its written parts have at least two words of three letters or more, and at least half of the letters of the result's name;
+- the source writes the values of the open part (a loop, `forEach`, `map` or `each` over a list of literals that nothing changes, in the same file or imported by name from a file of the project of up to 16 KB): one of these values fills it;
+- otherwise, the title is specific: its written parts have at least two telling words, of three letters or more, and at least half of the letters of the result's name;
 - otherwise, what would fill the open part is written somewhere in the project's test code or data.
+
+Words that any title can have, such as `should`, `when`, `with` or `can`, are not telling. What `Object.keys(…)` or a `.map(…)` over other data gives, a default export, a re-export and a JSON file count as values that the source does not write.
 
 So `` `returns ${code}` `` does not stand in the way of `returns nothing at all`.
 
 What is not seen, so that a test or subtest which did not run can still be credited:
 
-- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported from another module, when the title is not specific;
+- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported in another way than by name, when the title is not specific;
 - a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
 - a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`);
 - in the output of node's `spec` reporter, or JUnit XML on the console, a test that is not listed at all, or one that was skipped and has a line break in its title;
-- in TAP, a test that a name pattern left out, when a subtest of the same name passed;
+- a test outside any suite that a name pattern left out, when a subtest of the same name passed: in TAP and in a JUnit file. A test that the results name as skipped is not credited;
+- in the output of the `spec` reporter, a skip whose line a test's own output runs into, because it printed text without a line end, and results nested some 2,000 deep;
+- a test in `describe("x")`, when a subtest of the same name in a `test("x")` outside any suite passed: Node's results name both alike;
 - a class that JUnit 5 leaves out by a tag inside an annotation of the project's own.
 
 Valid tests that are not credited, or not matched:
 
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
-- a Minitest test in a module that the test class includes.
+- a Minitest test in a module that the test class includes;
+- in a JUnit file from Node 22, which names no files, a test whose subtests a helper makes with names that the test does not write; Node 24 names the file;
+- in a JUnit file from Node, `it("x")` in `describe("x")`, when that test has subtests;
+- with `pytest -v -s`, a test that prints text without a line end;
+- when a computed title of another file has values that are not written (`Object.keys`, say), a test whose name fits it in the way above.
 
 ## Diff Invalidation Rule (`CP014`)
 

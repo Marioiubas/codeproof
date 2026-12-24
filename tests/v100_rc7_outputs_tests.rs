@@ -517,6 +517,41 @@ fn a_loop_gives_a_title_only_the_values_it_has() {
     check(include_str!("data/rc7_outputs/lists.txt"), 10);
 }
 
+// A tagged subtest that never ran was verified when its name has a quote, a bracket or a dash, or when the subtest around it was skipped.
+// @req(CP-75)
+#[test]
+fn a_name_with_signs_is_missed_like_any_other() {
+    check(include_str!("data/rc7_outputs/siblings.txt"), 14);
+}
+
+// A subtest with subtests of its own did not run, and its own check did not count when they were skipped.
+// @req(CP-75)
+#[test]
+fn a_subtest_with_subtests_ran_with_them() {
+    check(include_str!("data/rc7_outputs/inner.txt"), 12);
+}
+
+// In node's JUnit file a test was never observed when a list above it, another file or a helper gives the names of its subtests.
+// @req(CP-75)
+#[test]
+fn subtests_can_have_their_names_from_outside_the_test() {
+    check(include_str!("data/rc7_outputs/above.txt"), 10);
+}
+
+// A skipped test was verified by a subtest of its name, node's tests were refused beside `pytest -v`, and a printed JUnit document counted for Python.
+// @req(CP-75)
+#[test]
+fn a_result_counts_for_its_own_runner_and_place() {
+    check(include_str!("data/rc7_outputs/apart.txt"), 21);
+}
+
+// `should return ${x}` over an imported list refused every title that begins so.
+// @req(CP-75)
+#[test]
+fn a_title_is_not_told_by_words_that_any_has() {
+    check(include_str!("data/rc7_outputs/imported.txt"), 5);
+}
+
 // A helper was not followed to the helpers that it calls, so its check was not found.
 // @req(CP-75)
 #[test]
@@ -904,6 +939,120 @@ fn what_is_computed_from_the_source_stays_small() {
     };
     let all: [&dyn Fn(usize) -> Case<'static>; 5] =
         [&doubled, &skips, &many_of_one, &groups, &heirs];
+    for case in all {
+        let few = took(300, case);
+        let many = took(2400, case);
+        let name = case(1).name;
+        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
+    }
+}
+
+// Lists above the tests and in other files, subtests known only by their own
+// subtests, and those in a skipped one are looked up, not searched for.
+// @req(CP-75)
+#[test]
+fn what_is_around_a_subtest_is_found_in_linear_time() {
+    const HEAD: &str = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\nimport { all } from \"./all.js\";\nimport { run } from \"./run.js\";\n\n";
+    let files = |source: String| {
+        vec![
+            ("a.js", "export const two = () => 2;\n".to_string()),
+            ("all.js", "export const all = [\"a\", \"b\"];\n".to_string()),
+            (
+                "run.js",
+                "export async function run(t, rows, f) {\n  for (const r of rows) await t.test(r.title, () => f(r));\n}\n"
+                    .to_string(),
+            ),
+            ("a.test.js", source),
+        ]
+    };
+    let document = |suites: String| {
+        vec![(
+            "out.xml",
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{suites}</testsuites>\n"
+            ),
+        )]
+    };
+    let one = |test: &str, name: &str, file: &str| {
+        format!(
+            "<testsuite name=\"{test}\" disabled=\"0\"><testcase name=\"{name}\" classname=\"{test}\" file=\"/p/{file}\"/></testsuite>\n"
+        )
+    };
+    let above = |n: usize| {
+        let (mut source, mut suites) = (HEAD.to_string(), String::new());
+        for i in 0..n {
+            source += &format!(
+                "const rows{i} = [\"x{i}\"];\n// @req(X-{i})\ntest(\"n{i}\", async (t) => {{\n  for (const r of rows{i}) await t.test(r, () => {{ assert.equal(two(), 2); }});\n  for (const r of all) await t.test(`${{r}} of {i}`, () => {{ assert.equal(two(), 2); }});\n}});\n"
+            );
+            suites += &one(&format!("n{i}"), &format!("x{i}"), "a.test.js");
+        }
+        Case {
+            name: "lists above",
+            tests: vec![("ran", "@X-0"), ("ran", "@X-1")],
+            files: files(source),
+            reports: document(suites),
+            ..Case::default()
+        }
+    };
+    let helper = |n: usize| {
+        let (mut source, mut suites) = (HEAD.to_string(), String::new());
+        for i in 0..n {
+            source += &format!(
+                "// @req(X-{i})\ntest(\"n{i}\", async (t) => {{\n  await run(t, [{{ title: \"x{i}\" }}], () => {{ assert.equal(two(), 2); }});\n}});\n"
+            );
+            suites += &one(&format!("n{i}"), &format!("x{i}"), "run.js");
+        }
+        Case {
+            name: "a helper",
+            tests: vec![("ran", "@X-0"), ("ran", "@X-1")],
+            files: files(source),
+            reports: document(suites),
+            ..Case::default()
+        }
+    };
+    let inner = |n: usize| {
+        let mut source = format!("{HEAD}test(\"all\", async (t) => {{\n");
+        let mut suites = one("z", "y", "z.test.js") + "<testsuite name=\"all\" disabled=\"0\">\n";
+        for i in 0..n {
+            source += &format!(
+                "  // @req(X-{i})\n  await t.test(\"can't {i}\", async (t) => {{\n    assert.equal(two(), 2);\n    await t.test(\"in\", {{ skip: off }}, () => {{ assert.equal(two(), 2); }});\n  }});\n"
+            );
+            if i != 1 {
+                suites += &format!(
+                    "<testsuite name=\"can&apos;t {i}\" disabled=\"0\"><testcase name=\"in\" classname=\"all.can&apos;t {i}\" file=\"/p/a.test.js\"><skipped/></testcase></testsuite>\n"
+                );
+            }
+        }
+        Case {
+            name: "subtests of subtests",
+            tests: vec![("ran", "@X-0"), ("no", "@X-1")],
+            files: files(source + "});\n"),
+            reports: document(suites + "</testsuite>\n"),
+            ..Case::default()
+        }
+    };
+    let skipped = |n: usize| {
+        let mut source = format!(
+            "{HEAD}test(\"all\", async (t) => {{\n  // @req(Y-1)\n  await t.test(\"near\", () => {{ assert.equal(two(), 2); }});\n  await t.test(\"far\", async (t) => {{\n    if (off) return t.skip();\n"
+        );
+        for i in 0..n {
+            source += &format!(
+                "    // @req(X-{i})\n    await t.test(\"n{i}\", () => {{ assert.equal(two(), 2); }});\n"
+            );
+        }
+        Case {
+            name: "in a skipped subtest",
+            tests: vec![("ran", "@Y-1"), ("no", "@X-0"), ("no", "@X-1")],
+            // Without the helper, whose subtests can have any title.
+            files: files(source + "  });\n});\n")
+                .into_iter()
+                .filter(|(path, _)| *path != "run.js")
+                .collect(),
+            console: "TAP version 13\n# Subtest: all\n    # Subtest: near\n    ok 1 - near\n    # Subtest: far\n    ok 2 - far # SKIP\n    1..2\nok 1 - all\n1..1\n".to_string(),
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 4] = [&above, &helper, &inner, &skipped];
     for case in all {
         let few = took(300, case);
         let many = took(2400, case);

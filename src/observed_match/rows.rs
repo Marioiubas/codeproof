@@ -131,6 +131,15 @@ impl<'a, 't> Rows<'a, 't> {
         }
     }
 
+    /// The lists of the variables that nothing changes.
+    pub fn whole_lists(&self) -> impl Iterator<Item = (&'t str, &'a [Token<'t>])> {
+        let whole = |(name, at): (&&'t str, &Option<usize>)| {
+            let at = (*at)?;
+            Some((*name, self.tokens.get(at..=self.pairs[at])?))
+        };
+        self.lists.iter().filter_map(whole)
+    }
+
     fn sign(&self, i: usize) -> Option<char> {
         match self.tokens.get(i) {
             Some(Token::Sign(c)) => Some(*c),
