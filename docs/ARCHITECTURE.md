@@ -55,8 +55,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    keeps the 100 innermost names around it, of 4000 bytes together, so that
    neither grows by the square. A tag that binds to no test is named by
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   A `codeproof:ignore` that stands near a finding and does not cover it is
+   named in the same way, and listed in `idle_suppressions`.
    Whether a set-up hook skips every test it applies to, in the file or one
-   it inherits from, is decided in `analyzer::parked`.
+   it inherits from, is decided in `analyzer::parked`. Only a name with one
+   definition that is always reached proves anything there: whatever may stand
+   for something else is left undecided, and not reported.
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
