@@ -92,7 +92,7 @@ are kept in `tests/data/rc7_outputs`.
 | O10 | low | Credentials in test names were redacted in some places only. | Fixed. |
 | O11 | low | RSpec's JUnit reports: computed titles and shared examples were not found. | Fixed. |
 | O12 | low | A result line glued to printed text was lost. | Fixed for Go and Cargo. |
-| O13 | low | Node's JUnit reports: a test with subtests was refused, and a failing `todo` was a failure. | Fixed. |
+| O13 | low | Node's JUnit reports: a test with subtests was refused, and a failing `todo` was a failure. | The `todo` is fixed. A test with subtests is still refused, and documented: node's TAP names it. |
 | O14 | low | Small things: a wrong schema version in a help text, an unsigned algorithm label, reports with fields that their digest does not cover. | Fixed; the README's Action example pins 0.39.0 until 1.0. |
 
 ### Static analysis: assertions
@@ -102,10 +102,10 @@ are kept in `tests/data/rc7_outputs`.
 | S1 | high | An emptied helper was credited when another file, class or function had one of the same name that asserts. | Fixed: a call is judged by the definition it names. |
 | S2 | high (low end) | A failing `expect` in an RxJS subscriber does not fail the test under Jest with jsdom. It was credited. | Fixed where the configuration shows jsdom. |
 | S3 | medium | Tests that no runner runs were credited: `async def` without a plugin, files that pytest does not look for, a Kotlin `@Nested` class that is not `inner`. | Fixed (CP002), where the test command shows the runner. |
-| S4 | medium | `assert send.called` beside a result was refused as testing the mock. | Fixed. |
-| S5 | medium | Page objects outside a test directory were not test code. | Fixed: known by what they import. |
+| S4 | medium | `assert send.called` beside a result was refused as testing the mock. | Fixed where it is read after a call into the code under test. |
+| S5 | medium | Page objects outside a test directory were not test code. | Fixed for JavaScript and TypeScript: known by the test runner they import. Other languages: by path, as in rc.6. |
 | S6 | medium | Spring's `MockRestServiceServer.verify()` was no assertion. | Fixed. |
-| S7 | medium | Refused: JavaScript helpers that throw, default exports under another name, `orElseThrow(AssertionError)`, context managers that assert. | Fixed. |
+| S7 | medium | Refused: JavaScript helpers that throw, default exports under another name, `orElseThrow(AssertionError)`, context managers that assert. | Fixed for default exports, for helpers whose name says that they check (`assert…`, `expect…`, `should…`) and for asserts in `__exit__`. The rest is documented. |
 | S8 | medium | Credited: chains that only describe (`assertThat(x).as("price")`), Kotlin flows without a terminal step. | Fixed. |
 | S9 | low | Further checks that cannot fail: `len(r) > -1`, `r in [r]`, a generator helper never run. | Fixed. |
 | S10 | low | A Python class with thousands of bases took minutes. | Bounded; still not linear in the number of bases. |
@@ -121,7 +121,7 @@ are kept in `tests/data/rc7_outputs`.
 | T3 | high (low end) | A set-up hook that always skips (`setUp`, `before`, a fixture, `SetupTest`) parked every test, and a requirement could still pass. | Fixed: each test it applies to is CP002, and the runner's own word on skips is read. |
 | T2 | medium | Many requirements over many tests on one line took memory by the square. New in rc.6. | Fixed: bounded. |
 | T4 | medium | Rust: results of several threads or tasks that are waited for and dropped kept their credit. | Fixed. |
-| T5 | medium | testify's `AssertExpectations` and its like were no assertions. | Fixed. |
+| T5 | medium | testify's `AssertExpectations` and its like were no assertions. | Fixed where the test itself sets the expectations. |
 | T6 | low | A `codeproof:ignore` behind code silenced the next line too, and prose that mentions one worked as one. | Fixed: `scan` names markers that cover nothing. |
 | T7 | low | `proptest!` bodies were not looked into. | Fixed. |
 | T8 | low | Go checks under conditions that never hold, on a `testing.T` made by hand, or in a suite without tests, were credited. | Fixed. |
@@ -130,7 +130,53 @@ are kept in `tests/data/rc7_outputs`.
 
 ## What the reviews of the fixes found
 
-The reviews are not finished (REVIEWS PENDING).
+Independent reviewers attacked the fixes in up to five rounds per area, each
+against rc.6 as the measure. Their severities use the same definitions.
+
+| Round | Execution, acceptance | Outputs | Tags, skips | Assertions |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2 high | 2 high | 0 high | 1 high |
+| 2 | 0 high | 1 high | 0 high | 2 high (both in rc.6 too) |
+| 3 | | 1 high | 0 high | 2 high |
+| 4 | | 2 high | 1 high | |
+| 5 | | 3 high | | 4 high |
+
+**The rounds did not run dry, and the cause was one kind of change:** rc.7 had
+begun to credit evidence that rc.6 refused, and each round found another way to
+earn that credit without a check, or for a test that did not run. After the
+last round these credits were withdrawn, not guarded once more. rc.6's answer
+is back for:
+
+- node's tests beside another runner that names its own, tests with subtests in
+  a JUnit file of node, and tests whose innermost subtests were all skipped;
+- a testify or gomock mock on which the test itself expects nothing, and checks
+  in the hook of a base suite;
+- Python asserts in constructors and `__enter__`; records of a mock that are
+  read before the code under test ran; containers that only the test's own
+  helpers filled;
+- JavaScript throws in functions whose name does not say that they check;
+- files known as test code only by what they import, except in JavaScript and
+  TypeScript, and only by a directory named `testing`;
+- `orElseThrow(AssertionError)`.
+
+So some valid tests are refused as they were in rc.6. [RULES.md](RULES.md) and
+[RUNTIME_EVIDENCE.md](RUNTIME_EVIDENCE.md) say what to write instead.
+
+The first fixes also refused valid tests: about 135 on 21 Python packages.
+That was corrected. On 26 published packages rc.7 reports 31 findings that rc.6
+does not, and 147 of rc.6's are gone; the gone ones were not read one by one.
+Seven of the new ones are on valid tests of sqlalchemy, whose test helpers call
+functions in a directory `testing`, or that carry very long decorators.
+
+**Closure.** The reviewer of the outputs repeated the cases of the last round and
+variants of them, with about 535 random projects, after the withdrawal. All are
+closed, and no requirement was found that rc.7 credits and rc.6 refuses although
+its test did not pass. Two valid cases that rc.6 credits are refused, and
+documented: an heir and its base in one file beside a class of that name in
+another, and, on node's console, a test with subtests whose name a skipped
+subtest of another test has.
+
+The same check of the assertions is not finished (REVIEWS PENDING).
 
 ## Known limitations
 
@@ -158,8 +204,14 @@ unless a finding above closes them. New or more exactly known:
   `traced`. Use `-v`, `-json` or a results file.
 - Node's spec reporter: a test that is not listed at all, or a skipped one
   with a line break in its title, stays `traced`.
-- In a JUnit file from Node, a test whose only subtests are made by a helper
-  in another file is not credited. TAP shows it.
+- In a JUnit file from Node, a test with subtests is not credited, nor is a tag
+  on one of them. TAP names it.
+- Node's `spec` and `junit` output beside another runner that names its tests
+  is no evidence. TAP, or a results file for each runner, is.
+- A test whose innermost subtests were all skipped is not credited for an
+  assertion in a subtest around them.
+- When two classes of one name in different files have a test, the pass of a
+  class that inherits it counts for neither.
 - A Go subtest made inside a helper that the tagged line calls is judged by
   the whole test.
 - Gradle classes that mix parameterised tests with `@RepeatedTest` or
@@ -177,11 +229,15 @@ unless a finding above closes them. New or more exactly known:
 - an `expect` in an RxJS subscriber where jsdom is set in another way (an Nx
   preset, Karma, the default of Jest before 27), or in a `tap` of an
   observable that is kept in a variable;
-- Rust join results of which only the number is read.
+- Rust join results of which only the number is read;
+- some one-line checks of libraries that hold whatever is given to them, such
+  as `be.Nonzero(t, 1)` or `td.Ignore()`, and a mock that only the test calls
+  in Go ([RULES.md](RULES.md) lists them).
 
-Still refused, though valid: a context manager whose base class's
-`__enter__` calls an override that asserts, and Rust helpers that take a type
-parameter. Set-up hooks that are not followed are listed under CP002 in
+Still refused, though valid: mocks whose expectations a helper or `SetupTest`
+sets, checks in a helper that is given the mock, asserts in `__enter__`,
+JavaScript methods that throw, containers that a fixture or a test client
+fills, and Rust helpers that take a type parameter. Set-up hooks that are not followed are listed under CP002 in
 [RULES.md](RULES.md).
 
 A file or package of unusual shape can still take time by the square: a class

@@ -2,7 +2,7 @@
 
 ## [1.0.0-rc.7] - 2026-12-24
 
-Sixth audit closure. The follow-up audit of rc.6, over the same four areas and with every finding re-checked by an independent verifier, confirmed 64 findings, 11 of them high. **rc.6 did not meet the first 1.0 criterion.** All 11 are fixed with regression tests; the others are fixed or documented ([docs/AUDIT_1.0_RC6.md](docs/AUDIT_1.0_RC6.md)). Independent reviewers then attacked the fixes (REVIEWS PENDING). rc.7 needs an audit of its own. The soak and the external review have not started.
+Sixth audit closure. The follow-up audit of rc.6, over the same four areas and with every finding re-checked by an independent verifier, confirmed 64 findings, 11 of them high. **rc.6 did not meet the first 1.0 criterion.** All 11 are fixed with regression tests; the others are fixed or documented ([docs/AUDIT_1.0_RC6.md](docs/AUDIT_1.0_RC6.md)). Independent reviewers then attacked the fixes in up to five rounds. Each round found new ways to earn a credit that rc.7 had added, so those credits were withdrawn: there, rc.6's answer stands, and some valid tests are refused as before. rc.7 needs an audit of its own. The soak and the external review have not started.
 
 ### Changed
 These are stricter than rc.6 and can change a verdict:
@@ -35,7 +35,7 @@ These are stricter than rc.6 and can change a verdict:
 - **High, acceptance:** tool calls that OpenTelemetry dropped (A1).
 - **High, outputs:** a pass inherited by another class (O1, for Java new in rc.6); Gradle's unnamed cases (O2); computed titles (O3); Go files that are never built (O4, new in rc.6).
 - **High, static:** an emptied helper credited for its namesake (S1); RxJS subscribers under jsdom (S2); a tag on a subtest that did not run (T1); set-up hooks that always skip (T3).
-- **Valid work that was refused:** testify suites run under another name and jest-junit suites with a test of one name (both new in rc.6), testify's `AssertExpectations`, Spring's `MockRestServiceServer`, JavaScript helpers that throw, page objects outside a test directory, `assert send.called`, assertions in context managers, the verifiers of Roslyn, RuboCop, testscript, analysistest and others, and Python tests with `@pytest.mark.usefixtures`, which were not seen as tests at all.
+- **Valid work that was refused:** testify suites run under another name and jest-junit suites with a test of one name (both new in rc.6), testify's `AssertExpectations` where the test itself writes `.On(…)`, Spring's `MockRestServiceServer`, JavaScript helpers that throw and are named `assert…`, `expect…` or `should…`, JavaScript page objects outside a test directory, `assert send.called` after a call into the code under test, assertions in a context manager's `__exit__`, the verifiers of Roslyn, RuboCop, testscript, analysistest and others, and Python tests with `@pytest.mark.usefixtures`, which were not seen as tests at all.
 - Requests to `http://allowed\@evil.test/` are out of scope for `allowed`. A link from one workspace member into another is a dependency. Mutation workers that clash over a port are checked again alone. Credentials in test names are redacted everywhere. The middle of an output above 1 MiB is read for whether tests ran.
 - **A results file written right after a full second began** could be refused as older than the run, about once in several hundred runs.
 - **Time and memory:** packages with thousands of Java or Kotlin files, Python classes with thousands of bases, and many requirements over many tests on one line no longer take time or memory by the square, or are bounded.
@@ -43,7 +43,7 @@ These are stricter than rc.6 and can change a verdict:
 ### Known defects
 - **The transparency log can be broken by a command that exits 0:** two writers that take over one stale lock at once, a writer that died before its newline, or a clock that was set back. Two gates that run at once can log an older policy layer after a newer one. All four were in rc.6 too and are planned for rc.8. How to notice and repair it: [docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused).
 
-Test suite growth: 1143 to TESTS PENDING tests, almost all of it regression tests for the six audits and the reviews of their fixes.
+Test suite growth: 731 to 1346 tests (+84.1%) in 84 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.6] - 2026-12-23
 

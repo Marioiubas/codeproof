@@ -1003,9 +1003,9 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Acceptance criteria.** Requirement CP-75 and [AUDIT_1.0_RC6.md](AUDIT_1.0_RC6.md): no confirmed high is left open.
 
 **Status: shipped.** Deviations:
-- **rc.6 did not meet criterion 1.** 64 findings were confirmed: 11 high, 26 medium and 27 low. 62 are fixed; A7 (`maximum` without `type`) and B6 (the output of `policy resolve` as a policy) are documented.
+- **rc.6 did not meet criterion 1.** 64 findings were confirmed: 11 high, 26 medium and 27 low. The others are fixed, some in part; A7 (`maximum` without `type`) and B6 (the output of `policy resolve` as a policy) are documented.
 - **The number of highs is 7, 11, 19, 17, 17, 11.** Ten of the eleven were in rc.5 already, where the last audit missed them. Another audit should be expected to find more.
-- **The reviews of the fixes** are not finished (REVIEWS PENDING).
+- **The reviews of the fixes** went on for up to five rounds and did not run dry: 21 high-severity defects, two of them in rc.6 as well. Most came from credits that rc.7 had added. Those were withdrawn, so rc.6's answer stands there.
 - **Valid tests were refused in the first round of fixes.** On 21 Python packages about 135 were. Rules that judge a call by its definition now fall back to the older answer wherever the definition is not certain.
 - **Formats:** acceptance decision 1.2.0, with optional fields only. Older decisions are read as before; an older CodeProof refuses a newer one, by version.
 - **Behaviour that is stricter than in rc.6** is listed under "Changed" in the changelog. The ones most likely to need action: a trailing `codeproof:ignore` covers its own line only, a tag on a subtest is about that subtest, and `remediation` in CI needs the history of the base.
