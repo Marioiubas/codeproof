@@ -234,16 +234,29 @@ pub fn path_matches_any(file_path: &str, patterns: &[String]) -> bool {
 /// or file. Exact names are tried first, so a name containing `.`, `/` or
 /// `*` ("parses a.b tokens") is never read as a path or glob.
 pub fn test_matches(tc: &TestCase, spec: &RequirementSpec) -> bool {
-    let tagged = |id: &str| {
-        tc.requirement_ids
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(id))
-    };
-    if tagged(&spec.id) {
-        return true;
-    }
+    is_tagged(tc, &spec.id) || spec.tests.iter().any(|p| is_tagged(tc, p)) || is_named(tc, spec)
+}
+
+fn is_tagged(tc: &TestCase, id: &str) -> bool {
+    tc.requirement_ids
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(id))
+}
+
+/// The ids by which `spec` has this test, when it is only by its tags.
+pub(crate) fn only_tags<'a>(tc: &TestCase, spec: &'a RequirementSpec) -> Option<Vec<&'a str>> {
+    let ids: Vec<&str> = std::iter::once(&spec.id)
+        .chain(&spec.tests)
+        .map(String::as_str)
+        .filter(|id| is_tagged(tc, id))
+        .collect();
+    (!ids.is_empty() && !is_named(tc, spec)).then_some(ids)
+}
+
+/// Whether `spec` names the test itself, or its file.
+fn is_named(tc: &TestCase, spec: &RequirementSpec) -> bool {
     spec.tests.iter().any(|pat| {
-        if tagged(pat) || tc.name == *pat || is_qualified_name(tc, pat) {
+        if tc.name == *pat || is_qualified_name(tc, pat) {
             true
         } else if pat.contains('*') || pat.contains('?') {
             glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))

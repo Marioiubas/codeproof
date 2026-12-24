@@ -1,0 +1,270 @@
+=== go: a guard that only logs asserts nothing
+no @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var docker = os.Getenv("DOCKER_URL")
+
+func check(t *testing.T, got int) {
+	t.Helper()
+	if got != 4 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func requireDocker(t *testing.T, v string) {
+	t.Helper()
+	t.Logf("%q", v)
+}
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	requireDocker(t, docker)
+	for _, n := range []string{"a", "b"} {
+		t.Run(n, func(t *testing.T) {
+			if docker == "" {
+				t.Skip("no docker")
+			}
+			check(t, Twice(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+    pay_test.go:24: ""
+=== RUN   TestCharge/a
+    pay_test.go:28: no docker
+=== RUN   TestCharge/b
+    pay_test.go:28: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/a (0.00s)
+    --- SKIP: TestCharge/b (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: one called verify
+no @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var docker = os.Getenv("DOCKER_URL")
+
+func check(t *testing.T, got int) {
+	t.Helper()
+	if got != 4 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func verifyEnv(t *testing.T, v string) {
+	t.Helper()
+	t.Logf("%q", v)
+}
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	verifyEnv(t, docker)
+	for _, n := range []string{"a", "b"} {
+		t.Run(n, func(t *testing.T) {
+			if docker == "" {
+				t.Skip("no docker")
+			}
+			check(t, Twice(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+    pay_test.go:24: ""
+=== RUN   TestCharge/a
+    pay_test.go:28: no docker
+=== RUN   TestCharge/b
+    pay_test.go:28: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/a (0.00s)
+    --- SKIP: TestCharge/b (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: one that only skips for an error
+no @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var docker = os.Getenv("DOCKER_URL")
+
+func check(t *testing.T, got int) {
+	t.Helper()
+	if got != 4 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func ensureEnv(t *testing.T, v string) {
+	if _, err := os.Stat("."); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	ensureEnv(t, docker)
+	for _, n := range []string{"a", "b"} {
+		t.Run(n, func(t *testing.T) {
+			if docker == "" {
+				t.Skip("no docker")
+			}
+			check(t, Twice(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a
+    pay_test.go:29: no docker
+=== RUN   TestCharge/b
+    pay_test.go:29: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/a (0.00s)
+    --- SKIP: TestCharge/b (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a helper that checks
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var docker = os.Getenv("DOCKER_URL")
+
+func check(t *testing.T, got int) {
+	t.Helper()
+	if got != 4 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	check(t, Twice(2))
+	for _, n := range []string{"a", "b"} {
+		t.Run(n, func(t *testing.T) {
+			if docker == "" {
+				t.Skip("no docker")
+			}
+			check(t, Twice(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a
+    pay_test.go:23: no docker
+=== RUN   TestCharge/b
+    pay_test.go:23: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/a (0.00s)
+    --- SKIP: TestCharge/b (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a helper that calls one
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var docker = os.Getenv("DOCKER_URL")
+
+func check(t *testing.T, got int) {
+	t.Helper()
+	if got != 4 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func checkTwice(t *testing.T, n int) { check(t, Twice(n)) }
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	checkTwice(t, 2)
+	for _, n := range []string{"a", "b"} {
+		t.Run(n, func(t *testing.T) {
+			if docker == "" {
+				t.Skip("no docker")
+			}
+			check(t, Twice(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a
+    pay_test.go:25: no docker
+=== RUN   TestCharge/b
+    pay_test.go:25: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/a (0.00s)
+    --- SKIP: TestCharge/b (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s

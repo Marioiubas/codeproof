@@ -1,0 +1,157 @@
+=== go: a test that prints without a line end
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	fmt.Print("working")
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+working--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: with one
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	fmt.Println("working")
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+working
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: what a test prints is not a result
+no @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if testing.Verbose() {
+		t.Skip("later")
+	}
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+
+// @req(Y-1)
+func TestPrints(t *testing.T) {
+	fmt.Println("expected --- PASS: TestCharge (0.00s) here")
+	if Twice(3) != 6 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+    pay_test.go:11: later
+--- SKIP: TestCharge (0.00s)
+=== RUN   TestPrints
+expected --- PASS: TestCharge (0.00s) here
+--- PASS: TestPrints (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== rust: a test that prints before its outcome
+ran @X-1
+ran @Y-1
+@@@ file Cargo.toml
+[package]
+name = "k"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+@@@ file src/lib.rs
+pub fn twice(a: i32) -> i32 {
+    a * 2
+}
+@@@ file tests/a.rs
+// @req(X-1)
+#[test]
+fn charges() {
+    println!("working");
+    print!("more");
+    assert_eq!(k::twice(2), 4);
+}
+
+// @req(Y-1)
+#[test]
+fn refunds() {
+    assert_eq!(k::twice(3), 6);
+}
+@@@ console
+   Compiling k v0.1.0 (/ci/work)
+    Finished `test` profile [unoptimized] target(s) in 0.00s
+     Running unittests src/lib.rs (/ci/tools/ct/debug/build/k/1e5c37b049c1d1b9/out/k-1e5c37b049c1d1b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/a.rs (/ci/tools/ct/debug/build/k/e8debca128909f96/out/a-e8debca128909f96)
+
+running 2 tests
+test charges ... working
+moreok
+test refunds ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests k
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -407,6 +407,43 @@ impl<'s> Tags<'s> {
         }
     }
 
+    /// The tags in the bodies of `tests`: the test, the row of the statement
+    /// each is about, and the requirements that the test has from no tag
+    /// above it.
+    pub(super) fn statements_inside(&self, tests: &[TestCase]) -> Vec<(usize, usize, Vec<String>)> {
+        let mut order: Vec<usize> = (0..tests.len()).collect();
+        order.sort_by_key(|&i| tests[i].line);
+        let mut above: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        let mut out = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        let mut next = 0;
+        for tag in &self.tags {
+            let line = tag.row + 1;
+            while let Some(&i) = order.get(next).filter(|&&i| tests[i].line <= line) {
+                open.push(i);
+                next += 1;
+            }
+            open.retain(|&i| tests[i].end_line >= line);
+            for &i in &open {
+                let (start, end) = (tests[i].line - 1, tests[i].end_line - 1);
+                if tag.row == start || !self.binds_inside(tag, start, end) {
+                    continue;
+                }
+                let whole = above.entry(i).or_insert_with(|| self.above(start));
+                let ids = tag.ids.iter().filter(|id| !whole.contains(id));
+                let ids: Vec<String> = ids.cloned().collect();
+                let row = match self.row(tag.row) {
+                    Row::Comment if !tag.trailing => self.blocks[tag.row].next,
+                    _ => tag.row,
+                };
+                if !ids.is_empty() {
+                    out.push((i, row, ids));
+                }
+            }
+        }
+        out
+    }
+
     /// The tags whose requirement no test of the file is about. In a
     /// production file only what stands in `test_rows` can be meant for one.
     fn unbound(

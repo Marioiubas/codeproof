@@ -18,6 +18,8 @@ pub mod python;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
+mod subtest_checks;
+pub(crate) mod subtests;
 mod tags;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
@@ -1736,13 +1738,7 @@ fn analyze_files(
             if let Err(e) = crate::deadline::check() {
                 return (Err(e), false);
             }
-            // The only file of a Go package is all of it.
-            let package = packages.for_file(file).or_else(|| {
-                (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
-                    in_package: true,
-                    ..Default::default()
-                })
-            });
+            let package = packages.for_file(file).or_else(|| go_package_of_one(file));
             let package = package.as_ref();
             let declared_test = declared_tests.contains(&file.rel_path);
             let key = cache.as_ref().map(|_| {
@@ -1808,6 +1804,51 @@ fn analyze_files(
             analyses.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Ok((analyses, stats))
+    })
+}
+
+/// The tags of `tests` that are about subtests. Only files with such a tag
+/// are analysed again, to see what their subtests check.
+pub(crate) fn subtest_tags(
+    files: &[ScannedFile],
+    tests: &[crate::model::TestCase],
+    config: &CodeProofConfig,
+) -> Vec<subtests::Focus> {
+    with_large_stack(|| {
+        subtests::read(files, tests, &|with| {
+            let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
+            let options = default_analysis_options();
+            let cache = options
+                .cache_dir
+                .as_deref()
+                .and_then(crate::analysis_cache::AnalysisCache::new);
+            let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+            if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
+                packages.set_packs(v);
+            }
+            if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
+                packages.set_markers(m);
+            }
+            let declared = declared_test_modules(files);
+            let places = par_map(with, options.jobs, |file| {
+                let package = packages.for_file(file).or_else(|| go_package_of_one(file));
+                let mut read = false;
+                let places = inert::credited_during(|| {
+                    let known = declared.contains(&file.rel_path);
+                    read = analyze_contained(file, &ts_helpers, package.as_ref(), known).is_ok();
+                });
+                read.then(|| (file.rel_path.clone(), places))
+            });
+            places.into_iter().flatten().collect()
+        })
+    })
+}
+
+/// The only file of a Go package is all of it.
+fn go_package_of_one(file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
+    (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
+        in_package: true,
+        ..Default::default()
     })
 }
 

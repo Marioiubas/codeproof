@@ -53,6 +53,7 @@ impl CommandExecution {
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
+            skips: crate::observed_match::read_skips(&self.stdout, &self.stderr),
         }
     }
 }

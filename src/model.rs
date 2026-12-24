@@ -634,6 +634,64 @@ pub struct TestRunSummary {
     /// (written before the run, unreadable, unrecognised).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_results: Vec<String>,
+    /// Skips in an output that does not name each test. Not in the report.
+    #[serde(skip)]
+    pub skips: RunSkips,
+}
+
+/// What an output says of skipped tests without naming those that passed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunSkips {
+    /// Those that it names.
+    pub named: Vec<SkipNote>,
+    /// The names of tests that it says passed, where it does.
+    pub passed: std::collections::BTreeSet<String>,
+    /// How many its summaries count, and how many summaries there are.
+    pub counted: usize,
+    pub summaries: usize,
+    /// A summary is of unittest, which counts a class or module whose set-up
+    /// skipped once.
+    pub by_unittest: bool,
+}
+
+/// A test that a runner says it skipped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkipNote {
+    pub module: String,
+    pub class: String,
+    pub name: String,
+    pub subtest: Option<String>,
+    pub file: String,
+    pub line: Option<usize>,
+}
+
+impl SkipNote {
+    /// `test_a (pkg.mod.TestA.test_a)`, before Python 3.11 `(pkg.mod.TestA)`.
+    ///
+    /// A module that raised SkipTest when it was loaded is reported as
+    /// `test_m (unittest.loader.ModuleSkipped.test_m)`: that is no other than
+    /// `setUpModule (test_m)`.
+    pub(crate) fn unittest(at: &str, name: &str, subtest: Option<String>) -> Self {
+        if at.starts_with("unittest.") && at.contains(".ModuleSkipped") {
+            return Self {
+                class: name.to_string(),
+                name: "setUpModule".to_string(),
+                ..Self::default()
+            };
+        }
+        let class = at
+            .strip_suffix(name)
+            .and_then(|c| c.strip_suffix('.'))
+            .unwrap_or(at);
+        let (module, class) = class.rsplit_once('.').unwrap_or(("", class));
+        Self {
+            module: module.to_string(),
+            class: class.to_string(),
+            name: name.to_string(),
+            subtest,
+            ..Self::default()
+        }
+    }
 }
 
 /// Individual test outcomes observed in test-runner output.
@@ -653,6 +711,17 @@ pub struct ObservedTests {
     /// stand in for each other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub located: Vec<LocatedResult>,
+    /// What only the run itself needs to know. It is not in the report.
+    #[serde(skip)]
+    pub hints: ResultHints,
+}
+
+/// What the results say beyond the outcome of each test.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultHints {
+    /// How many results `[1] …` one report has for a class, by the file and
+    /// the class that they name: the most of all reports.
+    pub first_cases: std::collections::BTreeMap<(String, Vec<String>), u32>,
 }
 
 /// One test result with where the runner says the test is.

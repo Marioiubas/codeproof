@@ -1,0 +1,374 @@
+=== js: a title from a function
+no @L-1
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+const title = (c) => `calc ${c} works`;
+for (const c of ["add", "sub"]) test(title(c), () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: calc sub works
+ok 2 - calc sub works
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a title from an imported function
+no @L-1
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file titles.js
+export function title(c) { return `calc ${c} works`; }
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { title } from "./titles.js";
+for (const c of ["add", "sub"]) test(title(c), () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: calc sub works
+ok 2 - calc sub works
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a title that is joined
+no @L-1
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+for (const c of ["add", "sub"]) test(["calc", c, "works"].join(" "), () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: calc sub works
+ok 2 - calc sub works
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: test under another name
+no @L-1
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { test as run } from "node:test";
+for (const op of ["add", "sub"]) run(`calc ${op} works`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: calc sub works
+ok 2 - calc sub works
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a helper with test under another name
+no @L-1
+@@@ file helper.js
+import { test as run } from "node:test";
+import assert from "node:assert/strict";
+export function spec(op) { run(`calc ${op} works`, () => { assert.equal(1 + op.length, 4); }); }
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { spec } from "./helper.js";
+spec("add"); spec("sub");
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: calc sub works
+ok 2 - calc sub works
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: control: both files ran under other titles
+ran @L-1
+@@@ file int.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(L-1)
+test("calc add works", () => { assert.equal(twice(2), 4); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+const title = (c) => `sum of ${c}`;
+for (const c of ["add", "sub"]) test(title(c), () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: calc add works
+ok 1 - calc add works
+  ---
+  type: 'test'
+  ...
+# Subtest: sum of add
+ok 2 - sum of add
+  ---
+  type: 'test'
+  ...
+# Subtest: sum of sub
+ok 3 - sum of sub
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: control: a list of requirements beside the tests
+ran @R-1
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(R-1)
+test("refunds a payment", () => { assert.equal(twice(2), 4); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+const rows = [{ name: "one", n: 1 }, { name: "two", n: 2 }];
+for (const r of rows) test(r.name, () => { assert.equal(twice(r.n), r.n + r.n); });
+@@@ file docs/requirements.md
+# Requirements
+
+- R-1: refunds a payment
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ console
+TAP version 13
+# Subtest: refunds a payment
+ok 1 - refunds a payment
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: titles from a file that a test reads
+no @R-1
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(R-1)
+test("refunds a payment", () => { assert.equal(twice(2), 4); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { readFileSync } from "node:fs";
+const rows = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
+
+for (const r of rows) test(r.name, () => { assert.equal(twice(r.n), r.n + r.n); });
+@@@ file docs/requirements.md
+# Requirements
+
+- R-1: refunds a payment
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file cases.json
+[{ "name": "refunds a payment", "n": 1 }]
+@@@ console
+TAP version 13
+# Subtest: refunds a payment
+ok 1 - refunds a payment
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: control: a file that no test reads
+ran @R-1
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+// @req(R-1)
+test("refunds a payment", () => { assert.equal(twice(2), 4); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+const rows = [{ name: "one", n: 1 }, { name: "two", n: 2 }];
+for (const r of rows) test(r.name, () => { assert.equal(twice(r.n), r.n + r.n); });
+@@@ file docs/requirements.md
+# Requirements
+
+- R-1: refunds a payment
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file cases.json
+[{ "name": "refunds a payment", "n": 1 }]
+@@@ console
+TAP version 13
+# Subtest: refunds a payment
+ok 1 - refunds a payment
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0

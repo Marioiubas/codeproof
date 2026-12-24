@@ -208,7 +208,7 @@ The list of `gate --changed-files` and the API's `changed_paths` and `changed_su
 - a changed `codeproof.toml` (`config_changed`): the current report was judged by a different bar;
 - weaker evidence: a suite that no longer passes, a gate that now fails or is undecided, missing mutation or coverage evidence, and since 1.0.0-rc.4 a requirement whose evidence level dropped (`tested` to `traced`) or that lost both tests and assertions, a mutation run without a score (unless a diff left nothing to mutate), and a project whose tests are no longer found.
 
-A comparison of reports with different scopes says so in a note and is no regression by itself: a current report limited by `--diff` against a full baseline, or a requirement whose assertions are now in fewer tests. Such a report says nothing about findings outside its diff, so those are not listed as resolved.
+A comparison of reports with different scopes says so in a note and is no regression by itself: a current report limited by `--diff` against a full baseline, or a requirement whose assertions are now in fewer tests. Since 1.0.0-rc.7 it also notes when fewer tests were found, or when line coverage is lower. Such a report says nothing about findings outside its diff, so those are not listed as resolved.
 
 Since 1.0.0-rc.5 a finding that only moved, to another line or file, is the same finding, and a rise in suppressed findings is noted.
 

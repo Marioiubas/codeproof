@@ -1,0 +1,261 @@
+=== go: a Run that is not a subtest
+ran @CLI-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"context"
+)
+
+func TestCLI(t *testing.T) {
+	a := &App{}
+	// @req(CLI-1)
+	err := a.Run(context.Background(), []string{"a", "b"})
+	if err != nil || a.out != 2 { t.Fatal("bad") }
+}
+@@@ console
+=== RUN   TestCLI
+--- PASS: TestCLI (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: a Run that is not a subtest, with a function
+ran @P-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"context"
+)
+
+func TestPool(t *testing.T) {
+	// @req(P-1)
+	Pool{}.Run(context.Background(), func(ctx context.Context) error {
+		if Twice(2) != 4 { t.Fatal("bad") }
+		return nil
+	})
+}
+@@@ console
+=== RUN   TestPool
+--- PASS: TestPool (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== js: a test() that is not a subtest
+ran @V-1
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+const rule = { test: (value, ctx) => twice(value) === ctx.want };
+const ctx = { want: 4 };
+test("accepts four", () => {
+  // @req(V-1)
+  const ok = rule.test(2, ctx);
+  assert.equal(ok, true);
+});
+test("other", () => { assert.equal(twice(1), 2); });
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ console
+TAP version 13
+# Subtest: accepts four
+ok 1 - accepts four
+  ---
+  type: 'test'
+  ...
+# Subtest: other
+ok 2 - other
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== go: a subtest that checks something beside its own
+ran @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"runtime"
+)
+
+func TestPay(t *testing.T) {
+	t.Run("charge", func(t *testing.T) { if Twice(3) != 6 { t.Fatal("bad") } })
+	// @req(R-1)
+	t.Run("refund", func(t *testing.T) {
+		if Twice(2) != 4 { t.Fatal("bad") }
+		t.Run("windows", func(t *testing.T) { if runtime.GOOS != "windows" { t.Skip("only windows") }; if Twice(1) != 2 { t.Fatal("bad") } })
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+=== RUN   TestPay/refund/windows
+    pay_test.go:13: only windows
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+        --- SKIP: TestPay/refund/windows (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: control: a subtest that only has others
+no @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"runtime"
+)
+
+func TestPay(t *testing.T) {
+	t.Run("charge", func(t *testing.T) { if Twice(3) != 6 { t.Fatal("bad") } })
+	// @req(R-1)
+	t.Run("refund", func(t *testing.T) {
+		t.Log("refunds")
+		t.Run("windows", func(t *testing.T) { if runtime.GOOS != "windows" { t.Skip("only windows") }; if Twice(1) != 2 { t.Fatal("bad") } })
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:12: refunds
+=== RUN   TestPay/refund/windows
+    pay_test.go:13: only windows
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+        --- SKIP: TestPay/refund/windows (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: other things with Run
+ran @A-1
+ran @A-2
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "errors"
+
+func Twice(a int) int { return 2 * a }
+
+func Err() error { return errors.New("x") }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+type cmd struct{ n int }
+
+func (c *cmd) Run() error { c.n = 2; return nil }
+
+type runner interface{ Run(name string, f func(n int) error) error }
+
+type r struct{}
+
+func (r) Run(name string, f func(n int) error) error { return f(2) }
+
+func TestA(t *testing.T) {
+	c := &cmd{}
+	// @req(A-1)
+	if err := c.Run(); err != nil || c.n != Twice(1) { t.Fatal("x") }
+	var x runner = r{}
+	// @req(A-2)
+	if err := x.Run("a", func(n int) error { if Twice(n) != 4 { return Err() }; return nil }); err != nil { t.Fatal(err) }
+	if Twice(1) != 2 { t.Fatal("x") }
+}
+@@@ console
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+PASS
+ok  	example.com/pay	0.00s

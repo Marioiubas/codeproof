@@ -1,0 +1,1025 @@
+=== go: one subtest with a local check
+ran @L-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	check := func(t *testing.T, got, want int) {
+		if got != want { t.Fatalf("got %d want %d", got, want) }
+	}
+	// @req(L-1)
+	t.Run("one", func(t *testing.T) { check(t, Twice(1), 2) })
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/one
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/one (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: local checks of every kind
+ran @L-1
+ran @L-2
+ran @L-3
+ran @L-4
+ran @L-5
+ran @L-6
+ran @L-7
+ran @L-8
+ran @L-9
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	check := func(t *testing.T, got, want int) {
+		t.Helper()
+		if got != want { t.Fatalf("got %d want %d", got, want) }
+	}
+	// @req(L-1)
+	t.Run("one", func(t *testing.T) { check(t, Twice(1), 2) })
+	// @req(L-2)
+	t.Run("two", func(t *testing.T) { check(t, Twice(2), 4) })
+	t.Run("own", func(t *testing.T) { if Twice(3) != 6 { t.Fatal("x") } })
+	fail := t.Errorf
+	// @req(L-3)
+	t.Run("three", func(t *testing.T) { if Twice(3) != 6 { fail("x") } })
+	type checker func(*testing.T, int)
+	is := func(want int) checker { return func(t *testing.T, got int) { if got != want { t.Fatal("x") } } }
+	// @req(L-4)
+	t.Run("four", func(t *testing.T) { is(8)(t, Twice(4)) })
+	run := func(in, want int) func(*testing.T) { return func(t *testing.T) { if Twice(in) != want { t.Fatal("x") } } }
+	// @req(L-5)
+	t.Run("five", run(5, 10))
+	cases := []struct{ name string; in int; ok func(*testing.T, int) }{
+		// @req(L-6)
+		{"six", 6, func(t *testing.T, got int) { if got != 12 { t.Fatal("x") } }},
+		// @req(L-7)
+		{"seven", 7, is(14)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.ok(t, Twice(c.in)) })
+	}
+	// @req(L-8)
+	t.Run("panics", func(t *testing.T) {
+		defer func() { if recover() == nil { t.Fatal("no panic") } }()
+		var p *int
+		_ = *p
+	})
+	// @req(L-9)
+	t.Run("deep", func(t *testing.T) {
+		t.Run("a", func(t *testing.T) { check(t, Twice(1), 2) })
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/one
+=== RUN   TestPay/two
+=== RUN   TestPay/own
+=== RUN   TestPay/three
+=== RUN   TestPay/four
+=== RUN   TestPay/five
+=== RUN   TestPay/six
+=== RUN   TestPay/seven
+=== RUN   TestPay/panics
+=== RUN   TestPay/deep
+=== RUN   TestPay/deep/a
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/one (0.00s)
+    --- PASS: TestPay/two (0.00s)
+    --- PASS: TestPay/own (0.00s)
+    --- PASS: TestPay/three (0.00s)
+    --- PASS: TestPay/four (0.00s)
+    --- PASS: TestPay/five (0.00s)
+    --- PASS: TestPay/six (0.00s)
+    --- PASS: TestPay/seven (0.00s)
+    --- PASS: TestPay/panics (0.00s)
+    --- PASS: TestPay/deep (0.00s)
+        --- PASS: TestPay/deep/a (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: a local function that only logs
+no @L-1
+no @L-2
+no @L-9
+ran @L-3
+ran @L-4
+ran @L-5
+ran @L-6
+ran @L-7
+ran @L-8
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	check := func(t *testing.T, got, want int) {
+		t.Helper()
+		t.Logf("got %d want %d", got, want)
+	}
+	// @req(L-1)
+	t.Run("one", func(t *testing.T) { check(t, Twice(1), 2) })
+	// @req(L-2)
+	t.Run("two", func(t *testing.T) { check(t, Twice(2), 4) })
+	t.Run("own", func(t *testing.T) { if Twice(3) != 6 { t.Fatal("x") } })
+	fail := t.Errorf
+	// @req(L-3)
+	t.Run("three", func(t *testing.T) { if Twice(3) != 6 { fail("x") } })
+	type checker func(*testing.T, int)
+	is := func(want int) checker { return func(t *testing.T, got int) { if got != want { t.Fatal("x") } } }
+	// @req(L-4)
+	t.Run("four", func(t *testing.T) { is(8)(t, Twice(4)) })
+	run := func(in, want int) func(*testing.T) { return func(t *testing.T) { if Twice(in) != want { t.Fatal("x") } } }
+	// @req(L-5)
+	t.Run("five", run(5, 10))
+	cases := []struct{ name string; in int; ok func(*testing.T, int) }{
+		// @req(L-6)
+		{"six", 6, func(t *testing.T, got int) { if got != 12 { t.Fatal("x") } }},
+		// @req(L-7)
+		{"seven", 7, is(14)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.ok(t, Twice(c.in)) })
+	}
+	// @req(L-8)
+	t.Run("panics", func(t *testing.T) {
+		defer func() { if recover() == nil { t.Fatal("no panic") } }()
+		var p *int
+		_ = *p
+	})
+	// @req(L-9)
+	t.Run("deep", func(t *testing.T) {
+		t.Run("a", func(t *testing.T) { check(t, Twice(1), 2) })
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/one
+    pay_test.go:13: got 2 want 2
+=== RUN   TestPay/two
+    pay_test.go:15: got 4 want 4
+=== RUN   TestPay/own
+=== RUN   TestPay/three
+=== RUN   TestPay/four
+=== RUN   TestPay/five
+=== RUN   TestPay/six
+=== RUN   TestPay/seven
+=== RUN   TestPay/panics
+=== RUN   TestPay/deep
+=== RUN   TestPay/deep/a
+    pay_test.go:44: got 2 want 2
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/one (0.00s)
+    --- PASS: TestPay/two (0.00s)
+    --- PASS: TestPay/own (0.00s)
+    --- PASS: TestPay/three (0.00s)
+    --- PASS: TestPay/four (0.00s)
+    --- PASS: TestPay/five (0.00s)
+    --- PASS: TestPay/six (0.00s)
+    --- PASS: TestPay/seven (0.00s)
+    --- PASS: TestPay/panics (0.00s)
+    --- PASS: TestPay/deep (0.00s)
+        --- PASS: TestPay/deep/a (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: a local function that only logs, by another
+no @L-1
+ran @L-3
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	check := func(t *testing.T, got, want int) {
+		t.Helper()
+		if got != want { t.Fatalf("got %d want %d", got, want) }
+	}
+	// @req(L-2)
+	t.Run("two", func(t *testing.T) { check(t, Twice(2), 4) })
+	t.Run("own", func(t *testing.T) { if Twice(3) != 6 { t.Fatal("x") } })
+	note := func(n int) { t.Log(n) }
+	show := func(t *testing.T, n int) { t.Helper(); note(n) }
+	fail := t.Errorf
+	// @req(L-1)
+	t.Run("one", func(t *testing.T) { show(t, Twice(1)) })
+	// @req(L-3)
+	t.Run("three", func(t *testing.T) { if Twice(3) != 6 { fail("x") } })
+	type checker func(*testing.T, int)
+	is := func(want int) checker { return func(t *testing.T, got int) { if got != want { t.Fatal("x") } } }
+	// @req(L-4)
+	t.Run("four", func(t *testing.T) { is(8)(t, Twice(4)) })
+	run := func(in, want int) func(*testing.T) { return func(t *testing.T) { if Twice(in) != want { t.Fatal("x") } } }
+	// @req(L-5)
+	t.Run("five", run(5, 10))
+	cases := []struct{ name string; in int; ok func(*testing.T, int) }{
+		// @req(L-6)
+		{"six", 6, func(t *testing.T, got int) { if got != 12 { t.Fatal("x") } }},
+		// @req(L-7)
+		{"seven", 7, is(14)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { c.ok(t, Twice(c.in)) })
+	}
+	// @req(L-8)
+	t.Run("panics", func(t *testing.T) {
+		defer func() { if recover() == nil { t.Fatal("no panic") } }()
+		var p *int
+		_ = *p
+	})
+	// @req(L-9)
+	t.Run("deep", func(t *testing.T) {
+		t.Run("a", func(t *testing.T) { check(t, Twice(1), 2) })
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/two
+=== RUN   TestPay/own
+=== RUN   TestPay/one
+=== NAME  TestPay
+    pay_test.go:15: 2
+=== RUN   TestPay/three
+=== RUN   TestPay/four
+=== RUN   TestPay/five
+=== RUN   TestPay/six
+=== RUN   TestPay/seven
+=== RUN   TestPay/panics
+=== RUN   TestPay/deep
+=== RUN   TestPay/deep/a
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/two (0.00s)
+    --- PASS: TestPay/own (0.00s)
+    --- PASS: TestPay/one (0.00s)
+    --- PASS: TestPay/three (0.00s)
+    --- PASS: TestPay/four (0.00s)
+    --- PASS: TestPay/five (0.00s)
+    --- PASS: TestPay/six (0.00s)
+    --- PASS: TestPay/seven (0.00s)
+    --- PASS: TestPay/panics (0.00s)
+    --- PASS: TestPay/deep (0.00s)
+        --- PASS: TestPay/deep/a (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== js: local checks of every kind
+ran @L-1
+ran @L-2
+ran @L-3
+ran @L-4
+ran @L-5
+ran @L-6
+ran @L-7
+ran @L-8
+ran @L-9
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+test("pay", async (t) => {
+  const check = (n, want) => assert.equal(twice(n), want);
+  function same(n) { assert.equal(twice(n), n + n); }
+  // @req(L-1)
+  await t.test("one", () => check(1, 2));
+  // @req(L-2)
+  await t.test("two", () => { same(2); });
+  await t.test("own", () => { assert.equal(twice(3), 6); });
+  // @req(L-3)
+  await t.test("three", async () => { await assert.rejects(async () => { throw new Error("x" + twice(3)); }, /x6/); });
+  // @req(L-4)
+  await t.test("four", (t) => { t.assert.equal(twice(4), 8); });
+  const cases = [
+    // @req(L-5)
+    { name: "five", n: 5, want: 10 },
+    { name: "six", n: 6, want: 12 },
+  ];
+  for (const c of cases) await t.test(c.name, () => check(c.n, c.want));
+  // @req(L-6)
+  await t.test("seven: a/b > c", () => { assert.equal(twice(7), 14); });
+  // @req(L-7)
+  await Promise.all([1, 2].map((n) => t.test(`p${n}`, () => { assert.equal(twice(n), n + n); })));
+  // @req(L-8)
+  await t.test("group", async (t) => { await t.test("in", () => { check(8, 16); }); });
+  // @req(L-9)
+  await t.test('it\'s "q" # 1', () => { assert.equal(twice(7), 14); });
+});
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: one
+    ok 1 - one
+      ---
+      type: 'test'
+      ...
+    # Subtest: two
+    ok 2 - two
+      ---
+      type: 'test'
+      ...
+    # Subtest: own
+    ok 3 - own
+      ---
+      type: 'test'
+      ...
+    # Subtest: three
+    ok 4 - three
+      ---
+      type: 'test'
+      ...
+    # Subtest: four
+    ok 5 - four
+      ---
+      type: 'test'
+      ...
+    # Subtest: five
+    ok 6 - five
+      ---
+      type: 'test'
+      ...
+    # Subtest: six
+    ok 7 - six
+      ---
+      type: 'test'
+      ...
+    # Subtest: seven: a/b > c
+    ok 8 - seven: a/b > c
+      ---
+      type: 'test'
+      ...
+    # Subtest: p1
+    ok 9 - p1
+      ---
+      type: 'test'
+      ...
+    # Subtest: p2
+    ok 10 - p2
+      ---
+      type: 'test'
+      ...
+    # Subtest: group
+        # Subtest: in
+        ok 1 - in
+          ---
+          type: 'test'
+          ...
+        1..1
+    ok 11 - group
+      ---
+      type: 'test'
+      ...
+    # Subtest: it's "q" \# 1
+    ok 12 - it's "q" \# 1
+      ---
+      type: 'test'
+      ...
+    1..12
+ok 1 - pay
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a local function that only prints
+no @L-1
+ran @L-2
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+test("pay", async (t) => {
+  const check = (n, want) => console.error(twice(n), want);
+  function same(n) { assert.equal(twice(n), n + n); }
+  // @req(L-1)
+  await t.test("one", () => check(1, 2));
+  // @req(L-2)
+  await t.test("two", () => { same(2); });
+  await t.test("own", () => { assert.equal(twice(3), 6); });
+  // @req(L-3)
+  await t.test("three", async () => { await assert.rejects(async () => { throw new Error("x" + twice(3)); }, /x6/); });
+  // @req(L-4)
+  await t.test("four", (t) => { t.assert.equal(twice(4), 8); });
+  const cases = [
+    // @req(L-5)
+    { name: "five", n: 5, want: 10 },
+    { name: "six", n: 6, want: 12 },
+  ];
+  for (const c of cases) await t.test(c.name, () => check(c.n, c.want));
+  // @req(L-6)
+  await t.test("seven: a/b > c", () => { assert.equal(twice(7), 14); });
+  // @req(L-7)
+  await Promise.all([1, 2].map((n) => t.test(`p${n}`, () => { assert.equal(twice(n), n + n); })));
+  // @req(L-8)
+  await t.test("group", async (t) => { await t.test("in", () => { check(8, 16); }); });
+  // @req(L-9)
+  await t.test('it\'s "q" # 1', () => { assert.equal(twice(7), 14); });
+});
+@@@ file package.json
+{"type": "module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ console
+TAP version 13
+# 2 2
+# 10 10
+# 12 12
+# 16 16
+# Subtest: pay
+    # Subtest: one
+    ok 1 - one
+      ---
+      type: 'test'
+      ...
+    # Subtest: two
+    ok 2 - two
+      ---
+      type: 'test'
+      ...
+    # Subtest: own
+    ok 3 - own
+      ---
+      type: 'test'
+      ...
+    # Subtest: three
+    ok 4 - three
+      ---
+      type: 'test'
+      ...
+    # Subtest: four
+    ok 5 - four
+      ---
+      type: 'test'
+      ...
+    # Subtest: five
+    ok 6 - five
+      ---
+      type: 'test'
+      ...
+    # Subtest: six
+    ok 7 - six
+      ---
+      type: 'test'
+      ...
+    # Subtest: seven: a/b > c
+    ok 8 - seven: a/b > c
+      ---
+      type: 'test'
+      ...
+    # Subtest: p1
+    ok 9 - p1
+      ---
+      type: 'test'
+      ...
+    # Subtest: p2
+    ok 10 - p2
+      ---
+      type: 'test'
+      ...
+    # Subtest: group
+        # Subtest: in
+        ok 1 - in
+          ---
+          type: 'test'
+          ...
+        1..1
+    ok 11 - group
+      ---
+      type: 'test'
+      ...
+    # Subtest: it's "q" \# 1
+    ok 12 - it's "q" \# 1
+      ---
+      type: 'test'
+      ...
+    1..12
+ok 1 - pay
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== python: local checks of every kind
+ran @L-1
+ran @L-2
+ran @L-3
+ran @L-4
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_s.py
+import pytest
+from store import twice
+
+
+def ok(a, b):
+    assert a == b
+
+
+def test_all(subtests):
+    def check(n, want):
+        assert twice(n) == want
+
+    # @req(L-1)
+    with subtests.test("one"):
+        check(1, 2)
+    # @req(L-2)
+    with subtests.test("two"):
+        ok(twice(2), 4)
+    with subtests.test("own"):
+        assert twice(3) == 6
+    # @req(L-3)
+    with subtests.test("three"), pytest.raises(TypeError):
+        twice(None)
+    # @req(L-4)
+    for name, n in {"four": 4, "five": 5}.items():
+        with subtests.test(name):
+            check(n, n + n)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[one]                                       [100%]
+test_s.py::test_all SUBPASSED[two]                                       [100%]
+test_s.py::test_all SUBPASSED[own]                                       [100%]
+test_s.py::test_all SUBPASSED[three]                                     [100%]
+test_s.py::test_all SUBPASSED[four]                                      [100%]
+test_s.py::test_all SUBPASSED[five]                                      [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+===================== 1 passed, 6 subtests passed in 0.00s =====================
+=== python: a local function that only prints
+no @L-1
+ran @L-2
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_s.py
+import pytest
+from store import twice
+
+
+def ok(a, b):
+    assert a == b
+
+
+def test_all(subtests):
+    def check(n, want):
+        print(twice(n), want)
+
+    # @req(L-1)
+    with subtests.test("one"):
+        check(1, 2)
+    # @req(L-2)
+    with subtests.test("two"):
+        ok(twice(2), 4)
+    with subtests.test("own"):
+        assert twice(3) == 6
+    # @req(L-3)
+    with subtests.test("three"), pytest.raises(TypeError):
+        twice(None)
+    # @req(L-4)
+    for name, n in {"four": 4, "five": 5}.items():
+        with subtests.test(name):
+            check(n, n + n)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[one]                                       [100%]
+test_s.py::test_all SUBPASSED[two]                                       [100%]
+test_s.py::test_all SUBPASSED[own]                                       [100%]
+test_s.py::test_all SUBPASSED[three]                                     [100%]
+test_s.py::test_all SUBPASSED[four]                                      [100%]
+test_s.py::test_all SUBPASSED[five]                                      [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+===================== 1 passed, 6 subtests passed in 0.00s =====================
+=== go: checks by generic helpers and methods
+ran @A-1
+ran @A-2
+ran @A-3
+ran @A-4
+ran @A-5
+ran @A-6
+ran @A-7
+ran @A-8
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "errors"
+
+func Twice(a int) int { return 2 * a }
+
+func Err() error { return errors.New("x") }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+type h struct{ t *testing.T }
+
+func (h h) eq(a, b int) { h.t.Helper(); if a != b { h.t.Fatal("x") } }
+
+func same[T comparable](t *testing.T, a, b T) { t.Helper(); if a != b { t.Fatal("x") } }
+
+func must(err error) { if err != nil { panic(err) } }
+
+func TestA(t *testing.T) {
+	// @req(A-1)
+	t.Run("one", func(t *testing.T) { h{t}.eq(Twice(1), 2) })
+	// @req(A-2)
+	t.Run("two", func(t *testing.T) { same(t, Twice(1), 2) })
+	// @req(A-3)
+	t.Run("three", func(t *testing.T) { hh := h{t: t}; hh.eq(Twice(2), 4) })
+	// @req(A-4)
+	t.Run("four", func(t *testing.T) { t.Parallel(); same[int](t, Twice(1), 2) })
+	t.Run("own", func(t *testing.T) { if Twice(1) != 2 { t.Fatal("x") } })
+	// @req(A-5)
+	t.Run("five", func(t *testing.T) { func() { if Twice(1) != 2 { t.Error("x") } }() })
+	// @req(A-6)
+	t.Run("six", func(t *testing.T) { defer check(t)(); _ = Twice(3) })
+	// @req(A-7)
+	t.Run("seven", testSeven)
+	// @req(A-8)
+	t.Run("eight", (&h{t}).sub)
+}
+
+func (h *h) sub(t *testing.T) { if Twice(1) != 2 { t.Fatal("x") } }
+
+func testSeven(t *testing.T) { if Twice(1) != 2 { t.Fatal("x") } }
+
+func check(t *testing.T) func() { return func() { if Twice(1) != 2 { t.Fatal("x") } } }
+@@@ console
+=== RUN   TestA
+=== RUN   TestA/one
+=== RUN   TestA/two
+=== RUN   TestA/three
+=== RUN   TestA/four
+=== PAUSE TestA/four
+=== RUN   TestA/own
+=== RUN   TestA/five
+=== RUN   TestA/six
+=== RUN   TestA/seven
+=== RUN   TestA/eight
+=== CONT  TestA/four
+--- PASS: TestA (0.00s)
+    --- PASS: TestA/one (0.00s)
+    --- PASS: TestA/two (0.00s)
+    --- PASS: TestA/three (0.00s)
+    --- PASS: TestA/own (0.00s)
+    --- PASS: TestA/five (0.00s)
+    --- PASS: TestA/six (0.00s)
+    --- PASS: TestA/seven (0.00s)
+    --- PASS: TestA/eight (0.00s)
+    --- PASS: TestA/four (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== js: checks of many forms
+ran @L-1
+ran @L-2
+ran @L-3
+ran @L-4
+ran @L-5
+ran @L-6
+ran @L-7
+ran @L-8
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file package.json
+{"type":"module"}
+@@@ file help.js
+import assert from "node:assert/strict";
+export const ok = (a, b) => assert.equal(a, b);
+export class Page { constructor(n) { this.n = n; } shows(m) { assert.equal(this.n, m); } }
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert, { equal } from "node:assert/strict";
+import { ok, Page } from "./help.js";
+import { twice } from "./pay.js";
+test("pay", async (t) => {
+  await t.test("own", () => { assert.equal(twice(3), 6); });
+  // @req(L-1)
+  await t.test("one", () => { ok(twice(1), 2); });
+  // @req(L-2)
+  await t.test("two", () => { new Page(twice(1)).shows(2); });
+  // @req(L-3)
+  await t.test("three", () => { equal(twice(1), 2); });
+  // @req(L-4)
+  await t.test("four", { timeout: 1000 }, async () => { if (twice(1) !== 2) throw new Error("x"); });
+  const run = (n) => () => { assert.equal(twice(n), n + n); };
+  // @req(L-5)
+  await t.test("five", run(5));
+  // @req(L-6)
+  await t.test("six", (t, done) => { assert.equal(twice(1), 2); done(); });
+  for (const [name, fn] of Object.entries({
+    // @req(L-7)
+    seven: () => assert.equal(twice(7), 14),
+    eight: () => assert.equal(twice(8), 16),
+  })) await t.test(name, fn);
+});
+const re = /a/;
+test("regex", () => {
+  // @req(L-8)
+  const yes = re.test("abc");
+  assert.equal(yes, true);
+});
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: own
+    ok 1 - own
+      ---
+      type: 'test'
+      ...
+    # Subtest: one
+    ok 2 - one
+      ---
+      type: 'test'
+      ...
+    # Subtest: two
+    ok 3 - two
+      ---
+      type: 'test'
+      ...
+    # Subtest: three
+    ok 4 - three
+      ---
+      type: 'test'
+      ...
+    # Subtest: four
+    ok 5 - four
+      ---
+      type: 'test'
+      ...
+    # Subtest: five
+    ok 6 - five
+      ---
+      type: 'test'
+      ...
+    # Subtest: six
+    ok 7 - six
+      ---
+      type: 'test'
+      ...
+    # Subtest: seven
+    ok 8 - seven
+      ---
+      type: 'test'
+      ...
+    # Subtest: eight
+    ok 9 - eight
+      ---
+      type: 'test'
+      ...
+    1..9
+ok 1 - pay
+  ---
+  type: 'test'
+  ...
+# Subtest: regex
+ok 2 - regex
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 11
+# suites 0
+# pass 11
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== python: checks of many forms
+ran @L-1
+ran @L-2
+ran @L-3
+ran @L-4
+ran @L-5
+ran @L-6
+ran @L-7
+ran @L-8
+ran @L-9
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file helpers.py
+def ok(a, b):
+    assert a == b
+
+
+class Page:
+    def __init__(self, n):
+        self.n = n
+
+    def shows(self, m):
+        assert self.n == m
+@@@ file test_s.py
+import unittest
+
+import pytest
+
+from helpers import Page, ok
+from store import twice
+
+
+def test_all(subtests):
+    with subtests.test("own"):
+        assert twice(3) == 6
+    # @req(L-1)
+    with subtests.test("one"):
+        ok(twice(1), 2)
+    # @req(L-2)
+    with subtests.test("two"):
+        Page(twice(1)).shows(2)
+    # @req(L-3)
+    with subtests.test("three"):
+        with pytest.raises(TypeError):
+            twice(None)
+    # @req(L-4)
+    with subtests.test("four"):
+        if twice(1) != 2:
+            pytest.fail("x")
+    # @req(L-5)
+    for n in (1, 2):
+        with subtests.test(f"n {n}"):
+            assert twice(n) == n + n
+    # @req(L-6)
+    for n in (1, 2):
+        with subtests.test(n=n):
+            assert twice(n) == n + n
+
+
+class TestU(unittest.TestCase):
+    def same(self, a, b):
+        self.assertEqual(a, b)
+
+    def test_u(self):
+        eq = self.assertEqual
+        # @req(L-7)
+        with self.subTest("u"):
+            self.same(twice(1), 2)
+        # @req(L-8)
+        with self.subTest("v"):
+            eq(twice(1), 2)
+        # @req(L-9)
+        with self.subTest(case=("a", 1)):
+            self.assertEqual(twice(1), 2)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::test_all SUBPASSED[own]                                       [ 50%]
+test_s.py::test_all SUBPASSED[one]                                       [ 50%]
+test_s.py::test_all SUBPASSED[two]                                       [ 50%]
+test_s.py::test_all SUBPASSED[three]                                     [ 50%]
+test_s.py::test_all SUBPASSED[four]                                      [ 50%]
+test_s.py::test_all SUBPASSED[n 1]                                       [ 50%]
+test_s.py::test_all SUBPASSED[n 2]                                       [ 50%]
+test_s.py::test_all SUBPASSED(n=1)                                       [ 50%]
+test_s.py::test_all SUBPASSED(n=2)                                       [ 50%]
+test_s.py::test_all PASSED                                               [ 50%]
+test_s.py::TestU::test_u
+test_s.py::TestU::test_u PASSED                                          [100%]
+
+==================== 2 passed, 12 subtests passed in 0.00s =====================
+=== python: the tested function raises, the subtest checks nothing
+no @L-1
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError("x")
+    return 2 * a
+@@@ file test_s.py
+from store import twice
+
+
+def test_all(subtests):
+    with subtests.test("own"):
+        assert twice(3) == 6
+    # @req(L-1)
+    with subtests.test("one"):
+        print(twice(1))
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[own]                                       [100%]
+test_s.py::test_all SUBPASSED[one]                                       [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================

@@ -1,0 +1,2709 @@
+=== python: a subtest that was skipped
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test("refund"):
+        if charge(1):
+            pytest.skip("later")
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBSKIPPED[refund] (later)                    [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+=============== 1 passed, 1 skipped, 1 subtests passed in 0.00s ================
+=== python: control: that ran
+ran @PAY-1
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test("refund"):
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBPASSED[refund]                             [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================
+=== python: a subtest that only prints
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test("refund"):
+        print(refund(5))
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBPASSED[refund]                             [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================
+=== python: a subtest with a keyword
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test(msg="refund", n=5):
+        if charge(1):
+            pytest.skip("later")
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBSKIPPED[refund] (n=5) (later)              [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+=============== 1 passed, 1 skipped, 1 subtests passed in 0.00s ================
+=== python: a subtest with parameters alone
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test(n=5):
+        if charge(1):
+            pytest.skip("later")
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBSKIPPED(n=5) (later)                       [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+=============== 1 passed, 1 skipped, 1 subtests passed in 0.00s ================
+=== python: control: with parameters alone
+ran @PAY-1
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test(n=5):
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[charge]                             [100%]
+test_pay.py::test_payments SUBPASSED(n=5)                                [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================
+=== python: subTest of unittest, by pytest -rA
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            if "DB" not in os.environ:
+                self.skipTest("no db")
+            self.assertEqual(refund(5), 5)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 1 item
+
+test_pay.py .                                                            [100%]
+
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED test_pay.py::TestPay::test_payments
+============================== 1 passed in 0.00s ===============================
+=== python: control: subTest that ran, by pytest -rA
+ran @PAY-1
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            self.assertEqual(refund(5), 5)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 1 item
+
+test_pay.py .                                                            [100%]
+
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED test_pay.py::TestPay::test_payments
+============================== 1 passed in 0.00s ===============================
+=== python: control: subTest that ran, by pytest -v
+ran @PAY-1
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            self.assertEqual(refund(5), 5)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::TestPay::test_payments
+test_pay.py::TestPay::test_payments PASSED                               [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================
+=== python: subTest that only prints
+ran @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            print(refund(5))
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 1 item
+
+test_pay.py .                                                            [100%]
+
+==================================== PASSES ====================================
+____________________________ TestPay.test_payments _____________________________
+----------------------------- Captured stdout call -----------------------------
+5
+=========================== short test summary info ============================
+PASSED test_pay.py::TestPay::test_payments
+============================== 1 passed in 0.00s ===============================
+=== python: subTest by unittest -v
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            if "DB" not in os.environ:
+                self.skipTest("no db")
+            self.assertEqual(refund(5), 5)
+@@@ console
+test_payments (test_pay.TestPay.test_payments) ...
+  test_payments (test_pay.TestPay.test_payments) [refund] ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: control: subTest by unittest -v
+traced @PAY-1
+traced @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            self.assertEqual(refund(5), 5)
+@@@ console
+test_payments (test_pay.TestPay.test_payments) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK
+=== python: subTest that only prints, by unittest
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(PAY-1)
+    def test_payments(self):
+        with self.subTest("charge"):
+            self.assertEqual(charge(5), 5)
+
+        # @req(PAY-2)
+        with self.subTest("refund"):
+            print(refund(5))
+@@@ console
+5
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK
+=== python: control: a loop of subtests
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+from pay import refund
+
+
+def test_payments(subtests):
+    # @req(PAY-2)
+    for n in range(3):
+        with subtests.test("refund", n=n):
+            assert refund(n) == n
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[refund] (n=0)                       [100%]
+test_pay.py::test_payments SUBPASSED[refund] (n=1)                       [100%]
+test_pay.py::test_payments SUBPASSED[refund] (n=2)                       [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+===================== 1 passed, 3 subtests passed in 0.00s =====================
+=== python: control: a loop, and one of them was skipped
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import refund
+
+
+def test_payments(subtests):
+    for n in range(3):
+        # @req(PAY-2)
+        with subtests.test(f"refund {n}"):
+            if n == 1:
+                pytest.skip("not here")
+            assert refund(n) == n
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBPASSED[refund 0]                           [100%]
+test_pay.py::test_payments SUBSKIPPED[refund 1] (not here)               [100%]
+test_pay.py::test_payments SUBPASSED[refund 2]                           [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+=============== 1 passed, 1 skipped, 2 subtests passed in 0.00s ================
+=== python: control: an assertion beside a subtest that was skipped
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+def test_payments(subtests):
+    with subtests.test("charge"):
+        if charge(1):
+            pytest.skip("later")
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_pay.py::test_payments SUBSKIPPED[charge] (later)                    [100%]
+test_pay.py::test_payments PASSED                                        [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: xunit with subtests
+no @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test("refund"):
+        if charge(1):
+            pytest.skip("later")
+        assert refund(5) == 5
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="3" time="0"><testcase classname="test_pay" name="test_payments" time="0"><skipped type="pytest.skip" message="later">/ci/work/test_pay.py:14: later</skipped></testcase></testsuite></testsuites>
+=== python: control: xunit with subtests
+ran @PAY-1
+ran @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_payments(subtests):
+    with subtests.test("charge"):
+        assert charge(5) == 5
+
+    # @req(PAY-2)
+    with subtests.test("refund"):
+        assert refund(5) == 5
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="3" time="0"><testcase classname="test_pay" name="test_payments" time="0" /></testsuite></testsuites>
+=== go: a tag above a subtest that was skipped
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+    pay_test.go:16: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: that ran
+ran @PAY-1
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a subtest that only logs
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		t.Logf("refund %d", Twice(3))
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+    pay_test.go:15: refund 6
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: an empty subtest
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: the tag behind the call
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	t.Run("refund", func(t *testing.T) { // @req(PAY-2)
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+    pay_test.go:15: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: the tag in the closure
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	t.Run("refund", func(t *testing.T) {
+		// @req(PAY-2)
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+    pay_test.go:16: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: the tag on the first line of the body
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	t.Run("charge", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/refund
+    pay_test.go:9: later
+=== RUN   TestPayments/charge
+--- PASS: TestPayments (0.00s)
+    --- SKIP: TestPayments/refund (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: the row of a table whose case was skipped
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   int
+		skip bool
+	}{
+		{"charge", 2, false},
+		// @req(PAY-2)
+		{"refund all", 3, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip {
+				t.Skip("later")
+			}
+			if Twice(c.in) != 2*c.in {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund_all
+    pay_test.go:17: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund_all (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: whose case ran
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   int
+		skip bool
+	}{
+		{"charge", 2, false},
+		// @req(PAY-2)
+		{"refund all", 3, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip {
+				t.Skip("later")
+			}
+			if Twice(c.in) != 2*c.in {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund_all
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/refund_all (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a table in a variable
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   int
+		skip bool
+	}{
+		{"charge", 2, false},
+		// @req(PAY-2)
+		{"refund all", 3, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip {
+				t.Skip("later")
+			}
+			if Twice(c.in) != 2*c.in {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund_all
+    pay_test.go:18: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund_all (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: of it
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   int
+		skip bool
+	}{
+		{"charge", 2, false},
+		// @req(PAY-2)
+		{"refund all", 3, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip {
+				t.Skip("later")
+			}
+			if Twice(c.in) != 2*c.in {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund_all
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/refund_all (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a subtest in a group
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+		t.Run("other", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+		})
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/group
+=== RUN   TestPayments/group/refund
+    pay_test.go:10: later
+=== RUN   TestPayments/group/other
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/group (0.00s)
+        --- SKIP: TestPayments/group/refund (0.00s)
+        --- PASS: TestPayments/group/other (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a group whose subtests were all skipped
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("group", func(t *testing.T) {
+		t.Run("a", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+		})
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/group
+=== RUN   TestPayments/group/a
+    pay_test.go:17: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- PASS: TestPayments/group (0.00s)
+        --- SKIP: TestPayments/group/a (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a subtest behind a condition that did not hold
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	if !testing.Verbose() {
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: an assertion beside a subtest that was skipped
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	got := Twice(2)
+
+	// @req(PAY-2)
+	if got != 4 {
+		t.Fatal("no")
+	}
+	t.Run("optional", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/optional
+    pay_test.go:14: later
+--- PASS: TestPayments (0.00s)
+    --- SKIP: TestPayments/optional (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a loop with names from a table
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   int
+	}{{"a b", 1}, {"c/d", 2}}
+	// @req(PAY-2)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if Twice(c.in) != 2*c.in {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/a_b
+=== RUN   TestPayments/c/d
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/a_b (0.00s)
+    --- PASS: TestPayments/c/d (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a computed name
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestPayments(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		// @req(PAY-2)
+		t.Run(fmt.Sprintf("n=%d", i), func(t *testing.T) {
+			if Twice(i) != 2*i {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/n=0
+=== RUN   TestPayments/n=1
+=== RUN   TestPayments/n=2
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/n=0 (0.00s)
+    --- PASS: TestPayments/n=1 (0.00s)
+    --- PASS: TestPayments/n=2 (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a computed name, and one of them was skipped
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestPayments(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		// @req(PAY-2)
+		t.Run(fmt.Sprintf("n=%d", i), func(t *testing.T) {
+			if i == 1 {
+				t.Skip("not here")
+			}
+			if Twice(i) != 2*i {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/n=0
+=== RUN   TestPayments/n=1
+    pay_test.go:13: not here
+=== RUN   TestPayments/n=2
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/n=0 (0.00s)
+    --- SKIP: TestPayments/n=1 (0.00s)
+    --- PASS: TestPayments/n=2 (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: a computed name, and all of them were skipped
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestPayments(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		// @req(PAY-2)
+		t.Run(fmt.Sprintf("n=%d", i), func(t *testing.T) {
+			if i < 9 {
+				t.Skip("not here")
+			}
+			if Twice(i) != 2*i {
+				t.Fatal("no")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/n=0
+    pay_test.go:13: not here
+=== RUN   TestPayments/n=1
+    pay_test.go:13: not here
+=== RUN   TestPayments/n=2
+    pay_test.go:13: not here
+--- PASS: TestPayments (0.00s)
+    --- SKIP: TestPayments/n=0 (0.00s)
+    --- SKIP: TestPayments/n=1 (0.00s)
+    --- SKIP: TestPayments/n=2 (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: names that Go writes in another way
+ran @PAY-2
+ran @PAY-3
+ran @PAY-4
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	// @req(PAY-2)
+	t.Run("a b", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	// @req(PAY-3)
+	t.Run("a b", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	// @req(PAY-4)
+	t.Run("", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	t.Run("c", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/a_b
+=== RUN   TestPayments/a_b#01
+=== RUN   TestPayments/#00
+=== RUN   TestPayments/c
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/a_b (0.00s)
+    --- PASS: TestPayments/a_b#01 (0.00s)
+    --- PASS: TestPayments/#00 (0.00s)
+    --- PASS: TestPayments/c (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: two with one name, and one of them was skipped
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestPayments(t *testing.T) {
+	// @req(PAY-2)
+	t.Run("a", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	t.Run("a", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/a
+    pay_test.go:9: later
+=== RUN   TestPayments/a#01
+--- PASS: TestPayments (0.00s)
+    --- SKIP: TestPayments/a (0.00s)
+    --- PASS: TestPayments/a#01 (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a helper checks
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func check(t *testing.T, n int) {
+	t.Helper()
+	if Twice(n) != 2*n {
+		t.Fatal("no")
+	}
+}
+
+func TestPayments(t *testing.T) {
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) { check(t, 2) })
+	t.Run("group", func(t *testing.T) {
+		t.Run("in", func(t *testing.T) { check(t, 3) })
+	})
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/refund
+=== RUN   TestPayments/group
+=== RUN   TestPayments/group/in
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/refund (0.00s)
+    --- PASS: TestPayments/group (0.00s)
+        --- PASS: TestPayments/group/in (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: the tag above the test is about all of it
+ran @PAY-1
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1, PAY-2)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+	if Twice(4) != 8 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestPayments
+=== RUN   TestPayments/charge
+=== RUN   TestPayments/refund
+    pay_test.go:16: later
+--- PASS: TestPayments (0.00s)
+    --- PASS: TestPayments/charge (0.00s)
+    --- SKIP: TestPayments/refund (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== js: control: a subtest that ran (tap)
+ran @PAY-1
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => { assert.equal(refund(5), 5); });
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a subtest that skipped itself (tap)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", (t) => {
+    if (!process.env.DB) return t.skip("later");
+    assert.equal(refund(5), 5);
+  });
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund # SKIP later
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: a subtest with a skip option (tap)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", { skip: !process.env.DB }, () => { assert.equal(refund(5), 5); });
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund # SKIP
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: a subtest that only logs (tap)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => { console.error(refund(5)); });
+});
+@@@ console
+TAP version 13
+# 5
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: an empty subtest (tap)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => {});
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: control: a loop of subtests (tap)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: refund 1
+    ok 1 - refund 1
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund 2
+    ok 2 - refund 2
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: control: a loop, one of them skipped (tap)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      if (n === 1) return t.skip("later");
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: refund 1
+    ok 1 - refund 1 # SKIP later
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund 2
+    ok 2 - refund 2
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: a loop, all of them skipped (tap)
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      if (n > 0) return t.skip("later");
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: refund 1
+    ok 1 - refund 1 # SKIP later
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund 2
+    ok 2 - refund 2 # SKIP later
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 0
+# duration_ms 0
+=== js: control: an assertion beside a skipped subtest (tap)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  await t.test("charge", { skip: !process.env.DB }, () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  assert.equal(refund(5), 5);
+});
+@@@ console
+TAP version 13
+# Subtest: payments
+    # Subtest: charge
+    ok 1 - charge # SKIP
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - payments
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: control: a subtest that ran (junit)
+ran @PAY-1
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => { assert.equal(refund(5), 5); });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="charge" time="0" classname="test"/>
+		<testcase name="refund" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a subtest that skipped itself (junit)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", (t) => {
+    if (!process.env.DB) return t.skip("later");
+    assert.equal(refund(5), 5);
+  });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="charge" time="0" classname="test"/>
+		<testcase name="refund" time="0" classname="test">
+			<skipped type="skipped" message="later"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a subtest with a skip option (junit)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", { skip: !process.env.DB }, () => { assert.equal(refund(5), 5); });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="charge" time="0" classname="test"/>
+		<testcase name="refund" time="0" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a subtest that only logs (junit)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => { console.error(refund(5)); });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="charge" time="0" classname="test"/>
+		<testcase name="refund" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: an empty subtest (junit)
+ran @PAY-1
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+// @req(PAY-1)
+test("payments", async (t) => {
+  await t.test("charge", () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  await t.test("refund", () => {});
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="charge" time="0" classname="test"/>
+		<testcase name="refund" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: a loop of subtests (junit)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="refund 1" time="0" classname="test"/>
+		<testcase name="refund 2" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: a loop, one of them skipped (junit)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      if (n === 1) return t.skip("later");
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="refund 1" time="0" classname="test">
+			<skipped type="skipped" message="later"/>
+		</testcase>
+		<testcase name="refund 2" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a loop, all of them skipped (junit)
+no @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  // @req(PAY-2)
+  for (const n of [1, 2]) {
+    await t.test(`refund ${n}`, (t) => {
+      if (n > 0) return t.skip("later");
+      assert.equal(refund(n), n);
+    });
+  }
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testcase name="refund 1" time="0" classname="test">
+			<skipped type="skipped" message="later"/>
+		</testcase>
+		<testcase name="refund 2" time="0" classname="test">
+			<skipped type="skipped" message="later"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 2 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: an assertion beside a skipped subtest (junit)
+ran @PAY-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const charge = (n) => n;
+export const refund = (n) => n;
+@@@ file test/pay.test.js
+import test from "node:test";
+import assert from "node:assert/strict";
+import { charge, refund } from "../pay.js";
+
+test("payments", async (t) => {
+  await t.test("charge", { skip: !process.env.DB }, () => { assert.equal(charge(5), 5); });
+
+  // @req(PAY-2)
+  assert.equal(refund(5), 5);
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testcase name="charge" time="0" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== java: a dynamic test that was skipped
+ran @PAY-1
+no @PAY-2
+@@@ file src/test/java/shop/Pay.java
+package shop;
+
+class Pay {
+  int charge(int n) { return n; }
+  int refund(int n) { return n; }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+
+import java.util.stream.*;
+import org.junit.jupiter.api.*;
+
+class PayTest {
+  // @req(PAY-1)
+  @TestFactory Stream<DynamicTest> payments() {
+    return Stream.of(
+        dynamicTest("charge", () -> assertEquals(5, new Pay().charge(5))),
+        // @req(PAY-2)
+        dynamicTest("refund", () -> {
+          assumeTrue(System.getenv("DATABASE_URL") != null);
+          assertEquals(5, new Pay().refund(5));
+        }));
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.PayTest" time="0" tests="2" errors="0" skipped="1" failures="0">
+  <testcase name="payments()[1]" classname="shop.PayTest" time="0"/>
+  <testcase name="payments()[2]" classname="shop.PayTest" time="0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:71)
+	at shop.PayTest.lambda$payments$1(PayTest.java:17)
+	at java.base/java.util.Optional.ifPresent(Optional.java:178)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+]]></skipped>
+  </testcase>
+</testsuite>
+=== java: control: that ran
+ran @PAY-1
+ran @PAY-2
+@@@ file src/test/java/shop/Pay.java
+package shop;
+
+class Pay {
+  int charge(int n) { return n; }
+  int refund(int n) { return n; }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+
+import java.util.stream.*;
+import org.junit.jupiter.api.*;
+
+class PayTest {
+  // @req(PAY-1)
+  @TestFactory Stream<DynamicTest> payments() {
+    return Stream.of(
+        dynamicTest("charge", () -> assertEquals(5, new Pay().charge(5))),
+        // @req(PAY-2)
+        dynamicTest("refund", () -> {
+          assertEquals(5, new Pay().refund(5));
+        }));
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.PayTest" time="0" tests="2" errors="0" skipped="0" failures="0">
+  <testcase name="payments()[1]" classname="shop.PayTest" time="0"/>
+  <testcase name="payments()[2]" classname="shop.PayTest" time="0"/>
+</testsuite>
+=== java: a dynamic test that only prints
+ran @PAY-1
+no @PAY-2
+@@@ file src/test/java/shop/Pay.java
+package shop;
+
+class Pay {
+  int charge(int n) { return n; }
+  int refund(int n) { return n; }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+
+import java.util.stream.*;
+import org.junit.jupiter.api.*;
+
+class PayTest {
+  // @req(PAY-1)
+  @TestFactory Stream<DynamicTest> payments() {
+    return Stream.of(
+        dynamicTest("charge", () -> assertEquals(5, new Pay().charge(5))),
+        // @req(PAY-2)
+        dynamicTest("refund", () -> {
+          System.out.println(new Pay().refund(5));
+        }));
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.PayTest" time="0" tests="2" errors="0" skipped="0" failures="0">
+  <testcase name="payments()[1]" classname="shop.PayTest" time="0"/>
+  <testcase name="payments()[2]" classname="shop.PayTest" time="0">
+    </testcase>
+</testsuite>
+=== go: go-junit-report: a tag above a subtest that was skipped
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if testing.Verbose() {
+			t.Skip("later")
+		}
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3" skipped="1">
+	<testsuite name="ex.com/p/pay" tests="3" failures="0" errors="0" skipped="1" time="0">
+		<testcase name="TestPayments" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/charge" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/refund" classname="ex.com/p/pay" time="0">
+			<skipped message="Skipped"><![CDATA[    pay_test.go:16: later]]></skipped>
+		</testcase>
+	</testsuite>
+</testsuites>
+=== go: go-junit-report: control: that ran
+ran @PAY-1
+ran @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		if Twice(3) != 6 {
+			t.Fatal("no")
+		}
+	})
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3">
+	<testsuite name="ex.com/p/pay" tests="3" failures="0" errors="0" time="0">
+		<testcase name="TestPayments" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/charge" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/refund" classname="ex.com/p/pay" time="0"></testcase>
+	</testsuite>
+</testsuites>
+=== go: go-junit-report: a subtest that only logs
+ran @PAY-1
+no @PAY-2
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(PAY-1)
+func TestPayments(t *testing.T) {
+	t.Run("charge", func(t *testing.T) {
+		if Twice(2) != 4 {
+			t.Fatal("no")
+		}
+	})
+
+	// @req(PAY-2)
+	t.Run("refund", func(t *testing.T) {
+		t.Logf("refund %d", Twice(3))
+	})
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3">
+	<testsuite name="ex.com/p/pay" tests="3" failures="0" errors="0" time="0">
+		<testcase name="TestPayments" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/charge" classname="ex.com/p/pay" time="0"></testcase>
+		<testcase name="TestPayments/refund" classname="ex.com/p/pay" time="0">
+			</testcase>
+	</testsuite>
+</testsuites>
