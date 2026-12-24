@@ -7697,5 +7697,939 @@
     "skipped_test:test_a.py:12"
    ]
   }
+ },
+ "review4": {
+  "py_deco_unknown": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import with_store\n@with_store(5)\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_unknown_bare": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import with_store\n@with_store\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_patch": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom unittest.mock import patch\n@patch.object(T, \"make\", lambda s: 5)\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_param": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom parameterized import parameterized_class\n@parameterized_class([{\"make\": f}])\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_two": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport pytest\nfrom lib import with_store\n@pytest.mark.slow\n@with_store(5)\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_mark": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport pytest\n@pytest.mark.slow\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_mark_call": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport pytest\n@pytest.mark.flaky(reruns=2)\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_mark_from": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom pytest import mark\n@mark.slow\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_skipif": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport unittest, sys\n@unittest.skipIf(sys.platform == \"win32\", \"x\")\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_skipif_from": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom unittest import skipUnless\n@skipUnless(True, \"x\")\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_django": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom django.test import override_settings\n@override_settings(A=1)\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_deco_own_tag": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import tag\n@tag(\"x\")\nclass Q(T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_kw": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T, store=5): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_kw_meta": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T, metaclass=Stores): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_kw_abc": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport abc\nclass Q(T, metaclass=abc.ABCMeta): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_splat": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nBASES = (T,)\nclass Q(*BASES): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_splat_make": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nBASES = (T,)\nclass Q(*BASES):\n    def make(self): return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_call": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import mk\nclass Q(mk(T)): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_call_var": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import mk\nBase = mk(T)\nclass Q(Base): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cond": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import X\nBase = X if X else T\nclass Q(Base):\n    def make(self): return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_ifelse": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nimport sys\nif sys.version_info > (3,):\n    B = T\nelse:\n    B = object\nclass Q(B):\n    def make(self): return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_list_only": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom test_x import U\nSUITES = [T, U]\n",
+    "test_x.py": "import unittest\nfrom pay import charge\n\nclass U(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:test_pay.py:11",
+    "skipped_test:test_x.py:11"
+   ]
+  },
+  "py_import": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    from helpers import make\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_import_as": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    from helpers import mem_store as make\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_import_other": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    import os\n    from helpers import other\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_cls": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        cls.make = lambda self: 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_init": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    def __init__(self, *a):\n        super().__init__(*a)\n        self.make = lambda: 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cls_tuple": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        cls.x, cls.make = build()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cls_name": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        Q.make = build()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cls_setattr": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        setattr(cls, \"make\", build())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cls_setattr_any": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        for n in NAMES:\n            setattr(cls, n, build())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_cls_other": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    @classmethod\n    def setUpClass(cls):\n        cls.other = build()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_other_obj": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    def helper(self, box):\n        box.make = build()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_cls_mixin": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass M:\n    @classmethod\n    def setUpClass(cls):\n        cls.make = build()\nclass Q(M, T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_deco_mixin": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import with_store\n@with_store\nclass M:\n    pass\nclass Q(M, T): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_set_base": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nT.make = lambda self: 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_set_base_mod": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "import test_pay\ntest_pay.T.make = build()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_set_base_attr": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nsetattr(T, \"make\", build())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_set_base_other": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nT.other = build()\nT.make_it = 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  },
+  "py_grand": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import with_store\nclass P(T): pass\n@with_store\nclass Q(P): pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_own_tests": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nfrom lib import with_store\n@with_store(5)\nclass Q(T):\n    def test_b(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_base_param": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nfrom parameterized import parameterized_class\n@parameterized_class([{\"make\": f}])\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_base_mark": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nimport pytest\n@pytest.mark.slow\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:13"
+   ]
+  },
+  "py_base_direct": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nfrom lib import deco\n@deco\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.skipTest(\"x\")\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:13"
+   ]
+  },
+  "py_base_abc": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nfrom abc import ABCMeta\nclass T(unittest.TestCase, metaclass=ABCMeta):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:12"
+   ]
+  },
+  "py_type_var": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\nBASES = (T,)\nQ = type(\"Q\", BASES, {\"make\": lambda s: 5})\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fn_alias": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\ndef test_a(store):\n    assert charge(store) == 5\n",
+    "test_mem.py": "import pytest\nimport compliance\n@pytest.fixture\ndef store():\n    return 5\n\ntest_a = compliance.test_a\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fn_alias_other": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\ndef test_a(store):\n    assert charge(store) == 5\n",
+    "test_mem.py": "import pytest\nimport compliance\n@pytest.fixture\ndef store():\n    return 5\n\nother = compliance.helper\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:compliance.py:8"
+   ]
+  },
+  "rb_macro": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  uses_store :memory\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_macro_bare": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  uses_memory_store\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_heredoc": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  class_eval <<~R\n    def make; 5; end\n  R\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_macro_if": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  uses_store :memory if ENV[\"X\"]\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_install": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  Store.install(self)\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_known": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  extend Forwardable\n  attr_reader :other\n  private\n  parallelize_me!\n  make_my_diffs_pretty!\n  X = build(5)\n  LIST = [one, two].freeze\n  teardown do\n    cleanup\n    drop_all 5\n  end\n  test 'b' do\n    assert_equal 5, charge(5)\n    other 5\n  end\n  %w[a b].each do |n|\n    define_method(\"test_#{n}\") { assert n }\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:mem_test.rb:14",
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_define_any": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  %w[make].each { |n| define_method(n) { 5 } }\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_define_in": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  %w[ma].each { |n| define_method(\"#{n}ke\") { 5 } }\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_include_known": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule M\n  def other; 5; end\nend\nclass Q < PayTest\n  include M\n  extend M\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_include_unknown": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  include Mem\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_extend_unknown": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\n  extend Mem\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_include_hook": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule M\n  def self.included(b)\n    b.define_method(:make) { 5 }\n  end\n  def other; 5; end\nend\nclass Q < PayTest\n  include M\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_concern": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule M\n  extend ActiveSupport::Concern\n  included do\n    define_method(:make) { 5 }\n  end\nend\nclass Q < PayTest\n  include M\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_reopen": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\nclass Q\n  def make; 5; end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_reopen_far": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\n",
+    "test/q_more.rb": "class Q\n  def make; 5; end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_reopen_other": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\n",
+    "test/q_more.rb": "class Q\n  def other; 5; end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_reopen_unrelated": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\n",
+    "test/q_more.rb": "class Z\n  def make; 5; end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_ceval": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\nQ.class_eval do\n  def make; 5; end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_send": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\nQ.send(:define_method, :make) { 5 }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_send_other": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\nQ.send(:define_method, :other) { 5 }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_inc_out": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\nQ.include(Mem)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_inc_out_known": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule M\n  def other; 5; end\nend\nclass Q < PayTest\nend\nQ.include(M)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_inc_out_makes": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule M\n  def make; 5; end\nend\nclass Q < PayTest\nend\nQ.prepend(M)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_ceval_base": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nPayTest.class_eval do\n  def make; 5; end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_ceval_else": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nOther.class_eval do\n  def make; 5; end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_cond": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nBase = defined?(X) ? X : PayTest\nclass Q < Base\n  def make; 5; end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_plain": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nclass Q < PayTest\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_mod_reopen": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n",
+    "test/mem_test.rb": "require_relative 'pay_test'\nmodule A\nend\nmodule A\n  class Z; end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:11"
+   ]
+  },
+  "rb_own_macro": {
+   "files": {
+    "test/pay_test.rb": "require 'minitest/autorun'\nclass PayTest < Minitest::Test\n  fixtures :all\n  uses_db\n\n  def setup\n    make\n  end\n\n  def make\n    skip 'x'\n  end\n\n  def test_a\n    assert_equal 5, charge(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_test.rb:14"
+   ]
+  },
+  "cs_partial": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : PayTests {\n  }\n}\n",
+    "tests/Q2.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q {\n    protected override void Make() { }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_partial_iface": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : PayTests {\n  }\n}\n",
+    "tests/Q2.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : IStore {\n    protected override void Make() { }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_partial_one": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : PayTests {\n  }\n}\nusing NUnit.Framework;\nnamespace A {\n  public partial class Q {\n    protected override void Make() { }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_partial_none": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : PayTests {\n  }\n}\n",
+    "tests/Q2.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q {\n    int n = 5;\n    void Other() { }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:P.cs:6"
+   ]
+  },
+  "cs_partial_ns": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  public partial class Q : PayTests {\n  }\n}\n",
+    "tests/Q2.cs": "using NUnit.Framework;\nnamespace Z {\n  public partial class Q {\n    protected override void Make() { }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:P.cs:6"
+   ]
+  },
+  "cs_partial_base": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public partial class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:P.cs:6"
+   ]
+  },
+  "cs_attr": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture, Category(\"x\"), Custom(5)] public class Q : PayTests {\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:P.cs:6"
+   ]
+  },
+  "cs_galias": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/G.cs": "global using Base = A.PayTests;\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace B {\n  public class Q : Base {\n    protected override void Make() { }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_galias_empty": {
+   "files": {
+    "tests/P.cs": "using NUnit.Framework;\nnamespace A {\n  [TestFixture] public class PayTests {\n    [SetUp] public void Up() { Make(); }\n    protected virtual void Make() { Assert.Ignore(\"x\"); }\n    [Test] public void C() { Assert.AreEqual(5, Pay.Charge(5)); }\n  }\n}\n",
+    "tests/G.cs": "global using Base = A.PayTests;\n",
+    "tests/Q.cs": "using NUnit.Framework;\nnamespace B {\n  public class Q : Base {\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:P.cs:6"
+   ]
+  },
+  "java_annotated": {
+   "files": {
+    "src/test/java/a/PTest.java": "package a;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PTest {\n  @BeforeEach void up() { make(); }\n  protected void make() { Assumptions.abort(\"x\"); }\n  @Test void c() { assertEquals(5, charge(5)); }\n}\n",
+    "src/test/java/a/QTest.java": "package a;\n@Tag(\"x\") @ExtendWith(Mem.class)\nclass QTest extends PTest { }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:PTest.java:7"
+   ]
+  },
+  "py_alias_try": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "try:\n    from test_pay import T as Base\nexcept ImportError:\n    Base = object\nclass Q(Base):\n    def make(self): return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_getattribute": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import T\nclass Q(T):\n    def __getattribute__(self, name):\n        return five if name == \"make\" else super().__getattribute__(name)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_plain_import": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_pay.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def make(self):\n        self.skipTest(\"x\")\n\n    def setUp(self):\n        self.store = self.make()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from test_pay import *\nclass Q(T): pass\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_pay.py:11"
+   ]
+  }
  }
 }

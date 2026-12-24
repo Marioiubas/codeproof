@@ -190,6 +190,16 @@ pub struct Class {
     pub methods: Named,
     /// Go: the files that declare the type.
     pub declared: BTreeSet<u64>,
+    /// What else may put a method in the place of one that it has or
+    /// inherits: the names its code assigns (`cls.make = …`), and `*` where
+    /// they do not show (a decorator, a macro). Ruby: also each module that
+    /// it extends, as a path behind a `+`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub alters: BTreeSet<String>,
+    /// Ruby and C#: it may be one of several parts, of which another names
+    /// the base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part: bool,
 }
 
 impl Class {
@@ -557,6 +567,34 @@ impl<'a> World<'a> {
         None
     }
 
+    /// Whether one of the classes in `line` may put something else in the
+    /// place of what led to a proof: a method, or the `hook` of the class at
+    /// that depth.
+    fn altered(
+        &self,
+        line: &[Step<'a>],
+        hook: Option<(&str, usize)>,
+        through: &BTreeSet<String>,
+    ) -> bool {
+        // A decorator comes after the class's own methods, a macro before.
+        let after = self.language == Language::Python;
+        let has = |s: &Step<'_>, n: &str| s.1.is_some_and(|c| c.methods.has(n));
+        line.iter().enumerate().any(|(k, (_, class))| {
+            let Some(alters) = class.map(|c| &c.alters).filter(|a| !a.is_empty()) else {
+                return false;
+            };
+            let any = alters.contains(ANYTHING);
+            hook.is_some_and(|(n, depth)| alters.contains(n) || (any && k < depth))
+                || through.iter().any(|n| {
+                    alters.contains(n)
+                        || any
+                            && hook.is_none_or(|(h, _)| h != n)
+                            && (line.iter().position(|s| has(s, n)))
+                                .is_some_and(|at| k < at || (after && k == at))
+                })
+        })
+    }
+
     /// The hook that skips every test of a class.
     fn hooks_park(&self, name: &'a str, class: &'a Class) -> Option<Hook> {
         let line = self.line_of(name, class);
@@ -588,6 +626,9 @@ impl<'a> World<'a> {
                 let Some(mut proof) = self.parks(way, &line, depth) else {
                     continue;
                 };
+                if self.altered(&line, Some((m, depth)), &proof.through) {
+                    continue;
+                }
                 let mut through = (*proof.through).clone();
                 through.insert(m.clone());
                 proof.through = through.into();
@@ -673,11 +714,15 @@ fn mixes(family: &str) -> bool {
     matches!(family, "python" | "ruby" | "go")
 }
 
-/// The classes that inherit from each, by the path they give it.
-fn below<'a>(classes: impl Iterator<Item = (usize, &'a Class)>) -> BTreeMap<&'a str, Vec<usize>> {
+/// The classes that inherit from each, by the path they give it, and the
+/// parts that a class may have.
+fn below<'a>(
+    classes: impl Iterator<Item = (usize, &'a str, &'a Class)>,
+) -> BTreeMap<&'a str, Vec<usize>> {
     let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, class) in classes {
-        for b in &class.bases {
+    for (i, name, class) in classes {
+        let own = class.part.then(|| whole(name));
+        for b in class.bases.iter().map(String::as_str).chain(own) {
             let heirs = out.entry(b).or_default();
             if heirs.last() != Some(&i) {
                 heirs.push(i);
@@ -687,6 +732,11 @@ fn below<'a>(classes: impl Iterator<Item = (usize, &'a Class)>) -> BTreeMap<&'a 
     out
 }
 
+/// The name of a class of which `name` is one of several declarations.
+fn whole(name: &str) -> &str {
+    name.split_once('#').map_or(name, |(n, _)| n)
+}
+
 /// The classes that inherit from the one called `name`, or may: where a base
 /// leads is not always known, and then its last name is all there is. No
 /// more than are looked at.
@@ -694,15 +744,18 @@ fn heirs<'a>(
     below: &'a BTreeMap<&str, Vec<usize>>,
     name: &str,
 ) -> impl Iterator<Item = usize> + use<'a> {
+    let name = whole(name);
     let unknown = below.get(format!("?:{}", bare(name)).as_str());
     let all = below.get(name).into_iter().chain(unknown).flatten();
     all.copied().take(MAX_HEIRS + 1)
 }
 
 /// What the heirs of the class called `name`, and what else they are made
-/// of, define: `None` when one is made of something unknown.
+/// of, define: `None` when one is made of something unknown. `me` is its own
+/// place in `list`.
 fn redefined(
     name: &str,
+    me: Option<usize>,
     list: &[(&str, &Class)],
     below: &BTreeMap<&str, Vec<usize>>,
     of: &dyn Fn(&str) -> Option<usize>,
@@ -711,7 +764,8 @@ fn redefined(
     let mut out = BTreeSet::new();
     // What the class itself is made of is no news to its heirs.
     let mut known: BTreeSet<&str> = BTreeSet::new();
-    let mut up: Vec<&str> = of(name)
+    let mut up: Vec<&str> = me
+        .or_else(|| of(name))
         .iter()
         .flat_map(|&i| list[i].1.bases.iter().map(String::as_str))
         .collect();
@@ -726,6 +780,7 @@ fn redefined(
     // Each with whether it is an heir, or only what one is made of as well.
     let mut seen: BTreeSet<(usize, bool)> = BTreeSet::new();
     let mut next: Vec<(usize, bool)> = heirs(below, name).map(|i| (i, true)).collect();
+    next.retain(|(i, _)| Some(*i) != me);
     while let Some((i, heir)) = next.pop() {
         if !seen.insert((i, heir)) {
             continue;
@@ -734,10 +789,15 @@ fn redefined(
             return None;
         }
         let (own, class) = list[i];
+        if class.alters.contains(ANYTHING) {
+            return None;
+        }
+        out.extend(class.alters.iter().cloned());
         out.extend(class.methods.plain.iter().cloned());
         out.extend(class.methods.ways.keys().cloned());
         if heir {
-            next.extend(heirs(below, own).map(|i| (i, true)));
+            let more = heirs(below, own).filter(|i| Some(*i) != me);
+            next.extend(more.map(|i| (i, true)));
         }
         // `class Mem(MemMixin, BackendTests)`.
         for b in &class.bases {
@@ -887,8 +947,8 @@ impl Parked {
             .filter_map(|(n, c)| Some((n.as_str(), c.as_ref()?)))
             .collect();
         let of = |b: &str| list.binary_search_by_key(&b, |(n, _)| n).ok();
-        let below = below(list.iter().enumerate().map(|(i, (_, c))| (i, *c)));
-        redefined(path, &list, &below, &of, true)
+        let below = below(list.iter().enumerate().map(|(i, (n, c))| (i, *n, *c)));
+        redefined(path, None, &list, &below, &of, true)
     }
 
     /// The last names of all that skips, or may by what it calls.
@@ -970,8 +1030,9 @@ impl Parked {
         let mut empty = BTreeSet::new();
         self.classes.retain(|n, c| {
             let kept = named
-                || c.as_ref()
-                    .is_none_or(|c| !c.methods.is_empty() || !c.bases.is_empty());
+                || c.as_ref().is_none_or(|c| {
+                    !(c.methods.is_empty() && c.bases.is_empty() && c.alters.is_empty())
+                });
             if !kept && language == Language::Python {
                 empty.insert(n.clone());
             }
@@ -1274,7 +1335,7 @@ impl Repository {
             }
             let list: Vec<(&str, &Class)> =
                 all.list.iter().map(|(n, _, c)| (n.as_str(), c)).collect();
-            let below = below(list.iter().enumerate().map(|(i, (_, c))| (i, *c)));
+            let below = below(list.iter().enumerate().map(|(i, (n, c))| (i, *n, *c)));
             let of = |b: &str| all.by_name.get(b).copied().flatten();
             for (at, (_, path, _)) in files.iter().enumerate().filter(|(_, f)| f.0 == *family) {
                 let mut out = Parked {
@@ -1287,14 +1348,22 @@ impl Repository {
                 all.gather(&mut out, lists.get(&at).map_or(&[][..], |l| l));
                 for &i in lists.get(&at).into_iter().flatten() {
                     let name = list[i].0;
-                    if heirs(&below, name).next().is_some() {
+                    if heirs(&below, name).any(|h| h != i) {
                         // As the file itself names it.
-                        let own = match name.split_once(':') {
+                        let own = match whole(name).split_once(':') {
                             Some((_, n)) if *family == "python" => format!(":{n}"),
-                            _ => name.to_string(),
+                            _ => whole(name).to_string(),
                         };
+                        let mixes = mixes(family);
+                        let what = redefined(name, Some(i), &list, &below, &of, mixes);
+                        // The file may have several parts of it.
                         out.heirs
-                            .insert(own, redefined(name, &list, &below, &of, mixes(family)));
+                            .entry(own)
+                            .and_modify(|all| match (&mut *all, &what) {
+                                (Some(all), Some(what)) => all.extend(what.iter().cloned()),
+                                _ => *all = None,
+                            })
+                            .or_insert(what);
                     }
                 }
                 if !out.leads.is_empty() || !out.classes.is_empty() || !out.heirs.is_empty() {
@@ -1533,6 +1602,13 @@ impl Family {
                 };
             }
             class.methods.retain(skip);
+            // A module that is known adds none of its methods to the tests.
+            let unknown = |p: &str| self.resolve(family, at, p, skip).is_none();
+            let mut extends = class.alters.iter().filter_map(|a| a.strip_prefix('+'));
+            if extends.any(unknown) {
+                class.alters.insert(ANYTHING.to_string());
+            }
+            class.alters.retain(|n| skip.contains(n));
             for way in class.methods.ways.values_mut() {
                 self.settle_way(family, at, way, skip);
             }
@@ -1540,7 +1616,8 @@ impl Family {
         self.list = list;
         // A class that skips, what inherits from one, and what else that is
         // made of.
-        let below = below(self.list.iter().enumerate().map(|(i, (_, _, c))| (i, c)));
+        let list = self.list.iter().enumerate();
+        let below = below(list.map(|(i, (n, _, c))| (i, n.as_str(), c)));
         let mut keep: BTreeSet<usize> = BTreeSet::new();
         let mut next: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
@@ -1731,12 +1808,18 @@ impl Read {
                 ask(way);
             }
             let one = p.certain && !classes.contains_key(&p.name);
-            if !one && !p.class.bases.is_empty() {
-                // It inherits all the same.
+            // Of several, each inherits all the same.
+            let says = |c: &Class| c.part || !c.bases.is_empty();
+            if !one && says(&p.class) {
                 let name = format!("{}#{}", p.name, p.rows.0);
                 classes.insert(name, Some(p.class.clone()));
             }
-            classes.insert(p.name, one.then_some(p.class));
+            let first = format!("{}#", p.name);
+            if let Some(Some(class)) = classes.insert(p.name, one.then_some(p.class))
+                && says(&class)
+            {
+                classes.insert(first, Some(class));
+            }
         }
         for (name, class) in self.made {
             let one = !classes.contains_key(&name);
@@ -1958,6 +2041,9 @@ pub fn mark(
                 let proof = world.parks(way, line, depth)?;
                 let mut through = (*proof.through).clone();
                 through.insert(c.key());
+                if world.altered(line, None, &through) {
+                    return None;
+                }
                 let hook = Hook {
                     name: shown(c.name()).to_string(),
                     line: None,
