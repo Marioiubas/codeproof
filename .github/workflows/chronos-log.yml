@@ -21,14 +21,19 @@ defaults:
     shell: bash
 
 env:
-  RUNS: 3
+  # The campaign: rust/campaigns/codeproof-1.0.0-rc.5-log.json in Chronos, committed there before these runs. It names
+  # this harness commit and this binary, and no other run counts.
+  RUNS: 10
+  HARNESS: 654e7106b619d03f7aa72a42bcee5cbb89a047b0
+  BINARY_SHA256: ddb009e0f78ba6d06973dc8cb364730520b2313f2f57cec1ee380c95fc73f777
+  ARCHIVE_SHA256: a2526b71e9e36a1b160c58c2749b23721a1c09f03fa3227cc0ba7faf106a39ed
   # 30 days by default, 90 for a milestone.
   RETENTION_DAYS: 90
 
 jobs:
   harness:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       # The branch itself, with its history: observations name the last commit that changed the harness.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -43,6 +48,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y strace
       - name: Build the pinned commit
         run: tests/chronos-log/build.sh "$RUNNER_TEMP/build"
+      # Before the first run: a run of anything else would be refused afterwards.
+      - name: Check that this is what the campaign names
+        run: |
+          [ "$(git log -1 --format=%H -- tests/chronos-log)" = "$HARNESS" ]
+          grep -F "\"binary_sha256\": \"$BINARY_SHA256\"" "$RUNNER_TEMP/build/build.json"
+          grep -F "\"archive_sha256\": \"$ARCHIVE_SHA256\"" "$RUNNER_TEMP/build/build.json"
       - name: Check the harness
         run: |
           mkdir "$RUNNER_TEMP/results"
@@ -51,7 +62,7 @@ jobs:
       # Fails if a run did not happen as its scenario says. All of them run first.
       - name: Run the scenarios
         run: |
-          python3 tests/chronos-log/harness.py "$RUNNER_TEMP/build" "$RUNNER_TEMP/results/runs" --runs "$RUNS" --jobs 3 \
+          python3 tests/chronos-log/harness.py "$RUNNER_TEMP/build" "$RUNNER_TEMP/results/runs" --untried --runs "$RUNS" --jobs 3 \
             | tee "$RUNNER_TEMP/runs.txt"
       - name: Collect the results
         if: always()
