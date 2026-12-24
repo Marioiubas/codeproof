@@ -868,10 +868,14 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
     let old = f.p("old.jsonl");
     assert_eq!(f.gate(&["--log", s(&old)]).0, Some(0));
     let kept = std::fs::read(&old).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("old.jsonl", f.p("to-old")).unwrap();
     for (n, (log, out)) in [
         ("old.jsonl", "x0/../old.jsonl"),
         ("x1/../old.jsonl", "old.jsonl"),
         ("old.jsonl", "x2/../old.jsonl.lock"),
+        #[cfg(unix)]
+        ("x3/../to-old", "x3/../old.jsonl.lock"),
     ]
     .into_iter()
     .enumerate()
@@ -924,6 +928,28 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
         assert_eq!(code, Some(2), "{e}");
         assert!(std::fs::read(&log).unwrap() == before, "{out}");
     }
+}
+
+// @req(CP-61)
+#[test]
+fn gates_that_make_one_directory_at_once_all_decide() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for round in 0..6 {
+        std::thread::scope(|s_| {
+            for n in 0..6 {
+                let (log, f) = (f.p("audit.jsonl"), &f);
+                let out = f.p(&format!("art{round}/a/b/c/d{n}.json"));
+                s_.spawn(move || {
+                    let (code, _, e) = f.gate(&["--log", s(&log), "--decision-out", s(&out)]);
+                    assert_eq!(code, Some(0), "{e}");
+                    assert!(std::fs::metadata(&out).unwrap().len() > 0);
+                });
+            }
+        });
+    }
+    assert_eq!(translog::read(&f.p("audit.jsonl")).unwrap().len(), 36);
 }
 
 // Every signature in the log was checked, by a program started for each.

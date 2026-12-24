@@ -193,10 +193,13 @@ fn lock_file(log: &Path) -> PathBuf {
 /// where nothing is yet, a file is made for the question and removed.
 /// Directories that `out` needs are made, and stay.
 pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
-    let mut files = links_from(log);
-    files.push(log.to_path_buf());
-    files.extend(files.clone().iter().map(|name| lock_file(name)));
-    let taken = |p: &Path| files.iter().any(|f| same_name(f, p) || same_file(f, p));
+    let taken = |p: &Path| {
+        // Anew each time: links can be followed once directories are there.
+        let mut files = links_from(log);
+        files.push(log.to_path_buf());
+        files.extend(files.clone().iter().map(|name| lock_file(name)));
+        files.iter().any(|f| same_name(f, p) || same_file(f, p))
+    };
     if taken(out) {
         return Ok(true);
     }
@@ -206,7 +209,11 @@ pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
         if dir.as_os_str().is_empty() || dir.exists() {
             continue;
         }
-        std::fs::create_dir(dir)?;
+        match std::fs::create_dir(dir) {
+            // Another gate was faster.
+            Err(_) if dir.is_dir() => continue,
+            made => made?,
+        }
         if taken(dir) {
             std::fs::remove_dir(dir)?;
             return Ok(true);
@@ -224,9 +231,14 @@ pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
     }
     let end = links.last().map_or(out, |p| p.as_path());
     match OpenOptions::new().write(true).create_new(true).open(end) {
-        Ok(_) => {
+        Ok(file) => {
             let answer = taken(end);
-            std::fs::remove_file(end)?;
+            // Not what another gate has put in its place meanwhile.
+            let empty = std::fs::symlink_metadata(end).is_ok_and(|m| m.len() == 0);
+            if empty && is_at(end, &file) {
+                drop(file);
+                std::fs::remove_file(end)?;
+            }
             Ok(answer)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(taken(end)),

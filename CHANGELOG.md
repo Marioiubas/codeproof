@@ -8,7 +8,7 @@ The transparency log under failures. `audit append` and `gate --log` no longer r
 - **An append or a gate whose clock is behind the log's last entry** waits for a small difference (up to `CODEPROOF_LOG_LOCK_WAIT_SECS`, 30 s, in all) and refuses a larger one (exit 2) before it writes. Before, it exited 0 and left the log invalid.
 - **`gate` checks revoked keys and policy-layer serials again when it logs its decision.** When another gate has logged a newer layer meanwhile, the older one is refused (exit 2).
 - **`gate --decision-out` is written after the log.** With `--log`, the file is emptied before the decision is logged and removed when that fails, so a decision that could not be logged is not handed out, nor is that of an earlier run in its place. (A gate that fails before it has decided leaves the file as it was, as before.) A file that cannot be written is refused before anything is logged.
-- **`gate` refuses a `--decision-out` that is the log or its lock file** (exit 2), by whatever name. The decision replaced it. To find out, the gate makes the directory of `--decision-out`, and for a moment an empty file there, before it decides.
+- **`gate` refuses a `--decision-out` that is the log or its lock file** (exit 2), by whatever name. The decision replaced it. To find out, the gate makes the directory of `--decision-out`, and for a moment an empty file there, before it decides. Give gates that run at the same time different `--decision-out` files: with one file for two, a gate that fails can remove the file of the other. The log keeps both decisions.
 - **`gate` refuses a log that was cut or exchanged while it ran** (exit 2).
 - **The operating system holds the log's lock** and releases it when the writer ends, however it ends. `<log>.lock` is still there while a writer works, so older releases on the same log wait for it. The log must be on a file system that supports file locks. A link or a pipe at that path is refused. Writers that reach one log by several names (a link, a hard link, a file mounted on its own into a container on the same host) wait for each other now; for the last two on Linux and macOS only, and not on SMB file systems. Releases up to 1.0.0-rc.7 wait only for those that use the same name. `flock audit.jsonl codeproof …` holds the log against CodeProof itself: use another file.
 
@@ -28,7 +28,7 @@ The transparency log under failures. `audit append` and `gate --log` no longer r
 - **A writer killed halfway through writing its entry** leaves a log that every command refuses until the incomplete last line is removed by hand: [docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused).
 - **An interrupt while a remote job is being submitted** (`--sandbox remote`) can leave the job running on the worker: CodeProof does not know its id yet. Found by reading the code, not reproduced.
 
-Test suite growth: 731 to 1377 tests (+88.4%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
+Test suite growth: 731 to 1378 tests (+88.5%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.7] - 2026-12-24
 
