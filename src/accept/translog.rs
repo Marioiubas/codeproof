@@ -91,8 +91,16 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
     let again = std::fs::metadata(path).is_ok_and(|m| m.is_file());
     let start = std::time::Instant::now();
     let (mut held, mut since) = (0, start);
+    let mut before = None;
     loop {
         let bytes = read_bytes(path)?;
+        // Not a log that grows: `/dev/stdin` of macOS goes on where the last
+        // read ended.
+        if bytes.len() < held
+            && let Some(e) = before.take()
+        {
+            return Err(e);
+        }
         if bytes.len() != held {
             (held, since) = (bytes.len(), std::time::Instant::now());
         }
@@ -102,8 +110,26 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
         if whole || entries.is_ok() || given_up {
             return entries;
         }
+        before = entries.err();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// An error if the directory of the log is not there: appending makes none.
+#[doc(hidden)]
+pub fn directory_of(path: &Path) -> Result<()> {
+    super::log_lock::directory(path)
+        .map(|_| ())
+        .with_context(|| format!("Failed to open {}", path.display()))
+}
+
+/// Whether `other` is the log at `path` or one of its lock files, by any
+/// name, there or not yet. The directories of both must be there.
+#[doc(hidden)]
+pub fn is_file_of(path: &Path, other: &Path) -> bool {
+    super::log_lock::files(path)
+        .iter()
+        .any(|f| super::log_lock::same_place(f, other))
 }
 
 /// The bytes of the log; none if it is not there yet.

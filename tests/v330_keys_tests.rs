@@ -863,6 +863,42 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
             assert!(e.contains("name one file"), "{e}");
         }
     }
+    // Neither the log nor any lock is touched when only a directory that the
+    // gate has to make shows that they are one.
+    let old = f.p("old.jsonl");
+    assert_eq!(f.gate(&["--log", s(&old)]).0, Some(0));
+    let kept = std::fs::read(&old).unwrap();
+    for (n, (log, out)) in [
+        ("old.jsonl", "x0/../old.jsonl"),
+        ("x1/../old.jsonl", "old.jsonl"),
+        ("old.jsonl", "x2/../old.jsonl.lock"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lock = f.p("old.jsonl.lock");
+        std::fs::write(&lock, "1 elsewhere\n").unwrap();
+        // Joined as text: these paths must reach the gate as they are.
+        let at = |p: &str| format!("{}/{p}", s(f.dir.path()));
+        let (code, _, e) = f.gate(&["--log", &at(log), "--decision-out", &at(out)]);
+        assert_eq!(code, Some(2), "{n}: {e}");
+        assert!(std::fs::read(&old).unwrap() == kept, "{n}: {e}");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "1 elsewhere\n");
+        std::fs::remove_file(&lock).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        // The lock of the name behind a link, and a link to a lock.
+        std::fs::create_dir(f.p("ln")).unwrap();
+        std::os::unix::fs::symlink("../old.jsonl", f.p("ln/a.jsonl")).unwrap();
+        std::os::unix::fs::symlink("old.jsonl.lock", f.p("to-lock")).unwrap();
+        for (log, out) in [("ln/a.jsonl", "old.jsonl.lock"), ("old.jsonl", "to-lock")] {
+            let (code, _, e) = f.gate(&["--log", s(&f.p(log)), "--decision-out", s(&f.p(out))]);
+            assert_eq!(code, Some(2), "{e}");
+            assert!(e.contains("name one file"), "{e}");
+            assert!(!f.p("old.jsonl.lock").exists());
+        }
+    }
     // The log itself, before and after there is one, by another spelling.
     std::fs::create_dir(f.p("sub")).unwrap();
     let same = f.p("sub/../audit.jsonl");

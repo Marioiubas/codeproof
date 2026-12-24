@@ -95,9 +95,7 @@ impl Lock {
 
 impl Name {
     fn acquire(log: &Path, me: &Me, patience: &Patience) -> Result<Self> {
-        let mut path = log.as_os_str().to_owned();
-        path.push(".lock");
-        let path = PathBuf::from(path);
+        let path = lock_file(log);
         // Since when this very file has named nobody.
         let mut unnamed: Option<(SystemTime, Instant)> = None;
         let mut denied: Option<Instant> = None;
@@ -184,6 +182,54 @@ fn links_from(log: &Path) -> Vec<PathBuf> {
     names
 }
 
+fn lock_file(log: &Path) -> PathBuf {
+    let mut path = log.as_os_str().to_owned();
+    path.push(".lock");
+    PathBuf::from(path)
+}
+
+/// The log under each of its names, with their lock files.
+pub(super) fn files(log: &Path) -> Vec<PathBuf> {
+    let mut names = links_from(log);
+    names.push(log.to_path_buf());
+    let locks: Vec<_> = names.iter().map(|n| lock_file(n)).collect();
+    names.extend(locks);
+    names
+}
+
+/// The directory that a path is in.
+pub(super) fn directory(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    std::fs::canonicalize(dir.unwrap_or(Path::new(".")))
+}
+
+/// Whether two paths name one file, there or not yet: by itself, or where the
+/// links at them lead.
+pub(super) fn same_place(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+    }
+    // A file system may not tell upper from lower case, and before both are
+    // there nothing says so.
+    let places = |p: &Path| -> Vec<(PathBuf, String)> {
+        let mut names = links_from(p);
+        names.push(p.to_path_buf());
+        names
+            .iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_string_lossy().to_lowercase();
+                Some((directory(p).ok()?, name))
+            })
+            .collect()
+    };
+    let b = places(b);
+    places(a).iter().any(|p| b.contains(p))
+}
+
 fn not_allowed(e: &anyhow::Error) -> bool {
     e.downcast_ref::<std::io::Error>().is_some_and(|e| {
         matches!(
@@ -214,7 +260,23 @@ fn locks_logs(log: &Path) -> bool {
         // smbfs, cifs, smb2
         !matches!(kind, 0x517B | 0xFF53_4D42 | 0xFE53_4D42)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(log.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: as above.
+        let kind = unsafe {
+            let mut fs = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+            if libc::statfs(path.as_ptr(), fs.as_mut_ptr()) != 0 {
+                return false;
+            }
+            fs.assume_init().f_fstypename
+        };
+        !kind.iter().map(|c| *c as u8).take(5).eq(*b"smbfs")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = log;
         cfg!(unix)

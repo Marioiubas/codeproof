@@ -371,39 +371,15 @@ fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>
 
 /// Refuses a `--decision-out` that would replace the log or its lock.
 fn refuse_log_as_output(a: &GateArgs) -> Result<()> {
-    let (Some(log), Some(out)) = (&a.log, &a.decision_out) else {
-        return Ok(());
-    };
-    let mut lock = log.clone().into_os_string();
-    lock.push(".lock");
-    if same_place(log, out) || same_place(Path::new(&lock), out) {
+    if let (Some(log), Some(out)) = (&a.log, &a.decision_out)
+        && translog::is_file_of(log, out)
+    {
         anyhow::bail!(
-            "--decision-out and --log name one file ({}): the decision would replace the log",
+            "--decision-out and --log name one file ({}): the decision would replace the log or its lock",
             log.display()
         );
     }
     Ok(())
-}
-
-/// Whether two paths name one file, there or not yet.
-fn same_place(a: &Path, b: &Path) -> bool {
-    let resolve = |p: &Path| {
-        fs::canonicalize(p).or_else(|_| {
-            let parent = p.parent().filter(|d| !d.as_os_str().is_empty());
-            let dir = fs::canonicalize(parent.unwrap_or(Path::new(".")))?;
-            Ok::<_, std::io::Error>(dir.join(p.file_name().unwrap_or_default()))
-        })
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b))
-            && (a.dev(), a.ino()) == (b.dev(), b.ino())
-        {
-            return true;
-        }
-    }
-    matches!((resolve(a), resolve(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
@@ -656,17 +632,15 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             .as_deref()
             .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
         if let Some(p) = out {
-            write_file(p, "")?;
-            // Only now can that be told of a file, or a directory, that was
-            // not there before.
-            if let Err(e) = refuse_log_as_output(&a) {
-                for made in [p, log.as_path()] {
-                    if fs::symlink_metadata(made).is_ok_and(|m| m.is_file() && m.len() == 0) {
-                        let _ = fs::remove_file(made);
-                    }
-                }
-                return Err(e);
+            // Paths can be compared once their directories are there. Nothing
+            // is written before that.
+            codeproof::output::refuse_planted_links(p)?;
+            if let Some(dir) = p.parent() {
+                fs::create_dir_all(dir)?;
             }
+            translog::directory_of(log)?;
+            refuse_log_as_output(&a)?;
+            write_file(p, "")?;
         }
         let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {
             // Another gate may have logged a newer layer, or a revocation,
