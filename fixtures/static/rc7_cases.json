@@ -7899,5 +7899,366 @@
    ],
    "tests": 2
   }
+ },
+ "what_only_asks_for_arguments": {
+  "options": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(**options):\n    assert options, \"give me something\"\n    return Order(**options)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not none of them": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(n, *more):\n    assert not more\n    return Order(n)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "how many": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts: int, **options):\n    assert len(parts) < 3 and (parts or options)\n    return Order(*parts, **options)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "through another": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef against(where, *queries):\n    assert queries, \"no queries sent!\"\n    return [q for q in queries if where]\n\n\ndef make(n):\n    against(\"oracle\", \"a\")\n    return Order(n)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    order = make(n=1)\n    order.total()\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "what is in them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts == (2,)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "each of them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert all(parts)\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "one of them-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts[0]\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "another parameter-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(part, **options):\n    assert part, options\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "and something else-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    assert parts\n    assert Order(2).total() == 4\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(1)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "given another value-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(*parts):\n    parts = load(*parts)\n    assert parts\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make(1)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "filled-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef make(**found):\n    found.update({n: n for n in load(1)})\n    assert found\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import make\n\n\ndef test_total():\n    make()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "named for it-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "tests/__init__.py": "",
+    "src/orders.py": "class Order:\n    def __init__(self, n=0):\n        self.n = n\n\n    def total(self):\n        return self.n * 2\n\n\ndef load(*names):\n    return [n for n in names if n]\n",
+    "tests/factories.py": "from src.orders import Order, load\n\n\ndef assert_any(*found):\n    assert found\n",
+    "tests/test_orders.py": "from src.orders import load\nfrom tests.factories import assert_any\n\n\ndef test_total():\n    assert_any(*load(2))\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "an_optional_that_is_never_empty": {
+  "of": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.of(3).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:Optional.of(3).orElseThrow"
+   ],
+   "tests": 1
+  },
+  "of a literal or nothing": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.ofNullable(3).orElseThrow(() -> new AssertionError(\"none\"));\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:finds",
+    "ignored_production_return:Optional.ofNullable(3).orElseThrow"
+   ],
+   "tests": 1
+  },
+  "of what was found-CONTROL": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    Optional.ofNullable(new Orders().find(3).orElse(null)).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "found-CONTROL": {
+   "files": {
+    "src/main/java/p/Orders.java": "package p;\n\nimport java.util.Optional;\n\npublic class Orders {\n  public Optional<Integer> find(int id) {\n    return id > 0 ? Optional.of(id) : Optional.empty();\n  }\n}\n",
+    "src/test/java/p/OrdersTest.java": "package p;\n\nimport java.util.Optional;\nimport org.junit.jupiter.api.Test;\n\nclass OrdersTest {\n  @Test\n  void finds() {\n    new Orders().find(3).orElseThrow(AssertionError::new);\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "subtests_that_all_skip": {
+  "one": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test():\n        pytest.skip(\"later\")\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "in a loop": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    for a in (1, 2):\n        with subtests.test(a=a):\n            pytest.skip(\"later\")\n            assert total(a, 2) == a + 2\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "one of two-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test(\"a\"):\n        pytest.skip(\"later\")\n    with subtests.test(\"b\"):\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "checked after it-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with subtests.test(\"a\"):\n        pytest.skip(\"later\")\n    assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "under a condition-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    for a in (1, 2):\n        with subtests.test(a=a):\n            if a == 2:\n                pytest.skip(\"later\")\n            assert total(a, 2) == a + 2\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "something else that is entered-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_total(subtests):\n    with pytest.raises(pytest.skip.Exception):\n        pytest.skip(\"later\")\n        assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "unittest": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def test_total(self):\n        want = 3\n        for a in (1, 2):\n            with self.subTest(a=a):\n                self.skipTest(\"later\")\n                self.assertEqual(total(a, 2), want)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def test_total(self):\n        with self.subTest():\n            self.park()\n            self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "by a helper, then checked-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def test_total(self):\n        with self.subTest():\n            self.park()\n        self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a helper with a subtest-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\nclass PricesTest(unittest.TestCase):\n    def part(self):\n        with self.subTest():\n            self.skipTest(\"later\")\n\n    def test_total(self):\n        self.part()\n        self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "filled_by_what_it_is_given_to": {
+  "dictionary": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {}\n    load(\"a\", cache)\n    assert cache\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by name, in another": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {}\n    share(\"a\", into={\"x\": cache})\n    assert cache\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in a function": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    seen = []\n\n    def go():\n        collect(\"a\", [seen])\n\n    go()\n    assert seen\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "only looked at-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {\"a\": 1}\n    print(len(cache))\n    assert cache\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "given to nothing-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    cache = {\"a\": 1}\n    other = {}\n    load(\"a\", other)\n    assert cache\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load",
+    "ignored_production_return:load"
+   ],
+   "tests": 1
+  },
+  "a number-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef share(query, into):\n    load(query, into[\"x\"])\n\n\ndef collect(query, into):\n    into[0].append(query)\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import unittest\n\nimport pytest\n\nfrom src.prices import collect, load, share, total\n\n\ndef test_load():\n    size = 3\n    load(size, {})\n    assert size == 3\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  }
  }
 }

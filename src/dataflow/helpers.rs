@@ -3228,6 +3228,11 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let (mut by_itself, mut named) = (false, BTreeSet::new());
                 let mut callees = BTreeSet::new();
                 let mut sites = BTreeSet::new();
+                let gathered = match way_to_fail(&name) {
+                    // `assert_any(*found)` is there to look at them.
+                    Some(_) => BTreeSet::new(),
+                    None => python_gathered(n, body, source),
+                };
                 let mut inner = vec![body];
                 while let Some(c) = inner.pop() {
                     match c.kind() {
@@ -3235,6 +3240,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // (`assert v == v`) checks something.
                         "assert_statement" => {
                             if checks_something(c, source, super::assertion::Family::Python)
+                                && !python_asks_for_arguments(c, &gathered, source)
                                 && reach.counts(c)
                             {
                                 asserts = true;
@@ -3323,6 +3329,91 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     note_receivers(&mut h, root, source);
     h.defs = Defs::read(super::assertion::Family::Python, root, source, judged);
     h
+}
+
+/// The parameters of a Python function that gather arguments (`*queries`,
+/// `**options`), without those it gives another value.
+fn python_gathered<'t>(function: Node<'_>, body: Node<'_>, source: &'t str) -> BTreeSet<&'t str> {
+    let mut gathered = BTreeSet::new();
+    let Some(params) = function.child_by_field_name("parameters") else {
+        return gathered;
+    };
+    let mut w = params.walk();
+    for p in params.named_children(&mut w) {
+        // `*queries: str` has the pattern inside.
+        let p = match p.kind() {
+            "typed_parameter" => p.named_child(0).unwrap_or(p),
+            _ => p,
+        };
+        if matches!(p.kind(), "list_splat_pattern" | "dictionary_splat_pattern")
+            && let Some(name) = p.named_child(0)
+        {
+            gathered.insert(node_text(name, source).trim());
+        }
+    }
+    if gathered.is_empty() {
+        return gathered;
+    }
+    crate::walk::preorder(body, |n, _| {
+        let changed = match n.kind() {
+            "function_definition" => return crate::walk::Visit::Skip,
+            "assignment" | "augmented_assignment" | "for_statement" => {
+                n.child_by_field_name("left")
+            }
+            "named_expression" => n.child_by_field_name("name"),
+            // `options.update(load())`.
+            "attribute"
+                if n.child_by_field_name("attribute")
+                    .is_some_and(|a| matches!(node_text(a, source), "update" | "setdefault")) =>
+            {
+                n.child_by_field_name("object")
+            }
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            crate::walk::preorder(changed, |c, _| {
+                if c.kind() == "identifier" {
+                    gathered.remove(node_text(c, source).trim());
+                }
+                crate::walk::Visit::Descend
+            });
+        }
+        crate::walk::Visit::Descend
+    });
+    gathered
+}
+
+/// Whether a Python `assert` only asks that arguments were given (`assert
+/// queries`, `assert len(queries) == 2`): that is about the call as it is
+/// written, not about what is tested.
+fn python_asks_for_arguments(assert: Node<'_>, gathered: &BTreeSet<&str>, source: &str) -> bool {
+    let Some(condition) = assert.named_child(0).filter(|_| !gathered.is_empty()) else {
+        return false;
+    };
+    let mut asks = false;
+    let mut next = vec![condition];
+    while let Some(n) = next.pop() {
+        match n.kind() {
+            "identifier" if gathered.contains(node_text(n, source).trim()) => asks = true,
+            "integer" => {}
+            "call"
+                if n.child_by_field_name("function")
+                    .is_some_and(|f| node_text(f, source).trim() == "len") =>
+            {
+                next.extend(n.child_by_field_name("arguments"));
+            }
+            "not_operator"
+            | "boolean_operator"
+            | "comparison_operator"
+            | "argument_list"
+            | "parenthesized_expression" => {
+                let mut w = n.walk();
+                next.extend(n.named_children(&mut w));
+            }
+            _ => return false,
+        }
+    }
+    asks
 }
 
 /// Whether a Python function defines one that catches a failed assertion and

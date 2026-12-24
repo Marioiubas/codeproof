@@ -195,6 +195,7 @@ pub(super) fn analyze_python_test_body<'a>(
 
     let mut escaped = BTreeSet::new();
     collect_py_escaped(body, source, false, &mut escaped);
+    collect_py_handed_over(body, source, &mut escaped);
     let mut state = PyTestState {
         escaped,
         env: BTreeMap::new(),
@@ -1014,6 +1015,92 @@ pub(super) fn collect_py_escaped(
                 ),
         )
     });
+}
+
+/// Collects the lists, dictionaries and sets of a test that it hands to
+/// something: `cache = {}; run(query, cache)` may leave something in it.
+fn collect_py_handed_over(body: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    // Those that only look at what they are given, or make another of it.
+    const LOOK: &[&str] = &[
+        "len",
+        "str",
+        "repr",
+        "print",
+        "sorted",
+        "sum",
+        "min",
+        "max",
+        "any",
+        "all",
+        "isinstance",
+        "type",
+        "id",
+        "enumerate",
+        "zip",
+        "map",
+        "filter",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "frozenset",
+        "bool",
+        "copy",
+        "deepcopy",
+    ];
+    let mut holders: BTreeSet<&str> = BTreeSet::new();
+    let mut handed: BTreeSet<&str> = BTreeSet::new();
+    crate::walk::preorder(body, |n, _| {
+        match n.kind() {
+            "assignment" => {
+                let right = n.child_by_field_name("right").map_or("", |r| r.kind());
+                let holds = matches!(
+                    right,
+                    "dictionary"
+                        | "list"
+                        | "set"
+                        | "list_comprehension"
+                        | "dictionary_comprehension"
+                );
+                let left = n.child_by_field_name("left").filter(|_| holds);
+                if let Some(l) = left.filter(|l| l.kind() == "identifier") {
+                    holders.insert(node_text(l, source).trim());
+                }
+            }
+            "call" => {
+                let callee = n.child_by_field_name("function");
+                let callee = callee.map_or("", |f| node_text(f, source).trim());
+                let name = callee.rsplit('.').next().unwrap_or(callee);
+                // `other.extend(items)` leaves `items` as they are.
+                let looks = LOOK.contains(&name)
+                    || PY_MUTATING_METHODS.contains(&name)
+                    || name.to_ascii_lowercase().contains("assert");
+                let mut open: Vec<Node<'_>> = n
+                    .child_by_field_name("arguments")
+                    .filter(|_| !looks)
+                    .into_iter()
+                    .collect();
+                while let Some(a) = open.pop() {
+                    match a.kind() {
+                        "identifier" => {
+                            handed.insert(node_text(a, source).trim());
+                        }
+                        "keyword_argument" | "pair" => {
+                            open.extend(a.child_by_field_name("value"));
+                        }
+                        "argument_list" | "dictionary" | "list" | "tuple" | "set" => {
+                            let mut w = a.walk();
+                            open.extend(a.named_children(&mut w));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Visit::Descend
+    });
+    out.extend(holders.intersection(&handed).map(|n| n.to_string()));
 }
 
 /// The distinct identifiers under `node`, in document order.

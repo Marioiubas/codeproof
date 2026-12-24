@@ -1423,6 +1423,9 @@ struct Own {
     group: usize,
     way: Way,
     given: Given,
+    /// Python: where one of its subtests skips, when all that it does is in
+    /// subtests that do.
+    parts: Option<usize>,
 }
 
 /// All that is read of a file.
@@ -1683,18 +1686,26 @@ pub fn mark(
             });
             called = hook.is_some();
         }
-        let Some(hook) = hook else { continue };
+        // By itself, in every subtest it has.
+        let parts = own_test.and_then(|o| o.parts);
+        let why = match (&hook, parts) {
+            (Some(hook), _) => {
+                let at = hook
+                    .line
+                    .map(|l| format!(" (line {l})"))
+                    .unwrap_or_default();
+                let what = if called {
+                    "it calls or asks for"
+                } else {
+                    "its set-up,"
+                };
+                format!("{what} `{}`{at}, always skips", hook.name)
+            }
+            (None, Some(line)) => format!("all its subtests always skip (line {line})"),
+            (None, None) => continue,
+        };
         t.skipped = true;
         parked.insert((t.line, t.name.clone()));
-        let at = hook
-            .line
-            .map(|l| format!(" (line {l})"))
-            .unwrap_or_default();
-        let what = if called {
-            "it calls or asks for"
-        } else {
-            "its set-up,"
-        };
         let (line, name) = (t.line, &t.name);
         let mut finding = super::make_finding(
             FindingKind::SkippedTest,
@@ -1702,10 +1713,7 @@ pub fn mark(
             file,
             root,
             name,
-            format!(
-                "Test `{name}` never runs: {what} `{}`{at}, always skips",
-                hook.name
-            ),
+            format!("Test `{name}` never runs: {why}"),
             source,
         );
         finding.line = line;

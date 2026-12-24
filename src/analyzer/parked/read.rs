@@ -1626,6 +1626,46 @@ impl Reader<'_> {
         })
     }
 
+    /// What a Python test does whose every step is in subtests (`with
+    /// self.subTest(…)`, `with subtests.test(…)`) that skip. Its other
+    /// statements only prepare them: one that is a call may check something.
+    fn only_skipped_parts(&self, body: Node<'_>, name: &str) -> Option<Way> {
+        let mut parts = Vec::new();
+        let mut next = vec![body];
+        while let Some(n) = next.pop() {
+            match n.kind() {
+                "block" => {
+                    let mut w = n.walk();
+                    next.extend(n.named_children(&mut w));
+                }
+                "for_statement" if n.child_by_field_name("alternative").is_none() => {
+                    next.extend(n.child_by_field_name("body"));
+                }
+                "with_statement" => {
+                    let part = n.child_by_field_name("body")?;
+                    let head = self.source.get(n.start_byte()..part.start_byte())?;
+                    let callee = head.trim_start_matches("with").split('(').next()?.trim();
+                    let one = matches!(callee, "self.subTest" | "subtests.test");
+                    if !one || head.contains("),") {
+                        return None;
+                    }
+                    parts.push(part);
+                }
+                "expression_statement"
+                    if n.named_child(0)
+                        .is_some_and(|c| matches!(c.kind(), "string" | "assignment")) => {}
+                "comment" | "pass_statement" | "import_statement" | "import_from_statement" => {}
+                _ => return None,
+            }
+        }
+        let mut ways: Vec<Way> = parts.iter().map(|p| self.way(*p, &[], name)).collect();
+        // Which helper skips is known later, and for one of them only.
+        if ways.len() > 1 && ways.iter().any(|w| w.skips.is_none()) {
+            return None;
+        }
+        ways.pop()
+    }
+
     fn python_function(&self, n: Node<'_>, at: At<'_>, out: &mut Read) {
         let Some(body) = n.child_by_field_name("body") else {
             return;
@@ -1634,6 +1674,14 @@ impl Reader<'_> {
         let asked = self.asked(at.decorated);
         let mut way = self.way(body, &[], name);
         let test = name.starts_with("test");
+        let mut parts = None;
+        if test
+            && way.skips.is_none()
+            && let Some(part) = self.only_skipped_parts(body, name)
+        {
+            parts = part.skips;
+            way.calls.extend(part.calls);
+        }
         if test || asked.fixture.is_some() {
             // They run before its own first line.
             let mut calls = match asked.patched || asked.strange {
@@ -1652,6 +1700,7 @@ impl Reader<'_> {
                 group: 0,
                 way: way.clone(),
                 given: asked.given,
+                parts,
             });
         }
         let coroutine = self.text(n).starts_with("async");
@@ -1930,6 +1979,7 @@ impl Reader<'_> {
                     group: 0,
                     way: way.clone(),
                     given: Some(BTreeSet::new()),
+                    parts: None,
                 });
                 let methods = &mut out.places[p].class.methods;
                 match sure {
@@ -2000,6 +2050,7 @@ impl Reader<'_> {
                                     group: at.group,
                                     way: way.clone(),
                                     given: Some(BTreeSet::new()),
+                                    parts: None,
                                 });
                             }
                             let methods = &mut out.places[p].class.methods;
@@ -2176,6 +2227,7 @@ impl Reader<'_> {
                         group: at.group,
                         way: self.way(b, &[], ""),
                         given: Some(BTreeSet::new()),
+                        parts: None,
                     });
                 }
                 return None;

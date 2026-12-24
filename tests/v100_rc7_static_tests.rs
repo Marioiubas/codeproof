@@ -539,6 +539,60 @@ fn what_is_given_and_reassigned_is_found_in_linear_time() {
     });
 }
 
+// A factory that asks for arguments (`assert queries`, of `*queries`) made every
+// test that calls it one that checks something.
+// @req(CP-75)
+#[test]
+fn asking_for_arguments_is_no_check() {
+    cases("what_only_asks_for_arguments", 12);
+}
+
+// `Optional.of(3).orElseThrow(AssertionError::new)` cannot fail.
+// @req(CP-75)
+#[test]
+fn an_optional_that_is_never_empty_checks_nothing() {
+    cases("an_optional_that_is_never_empty", 4);
+}
+
+// A test whose only subtests skip passes, and was taken for one that checks.
+// @req(CP-75)
+#[test]
+fn a_test_of_which_every_subtest_skips_is_skipped() {
+    cases("subtests_that_all_skip", 10);
+}
+
+// `cache = {}; load("a", cache); assert cache` was said to check a constant.
+// @req(CP-75)
+#[test]
+fn what_is_handed_over_may_come_back_filled() {
+    cases("filled_by_what_it_is_given_to", 6);
+}
+
+// What a test hands over, its subtests and the parameters that gather
+// arguments are read once for each function.
+// @req(CP-75)
+#[test]
+fn subtests_and_gathered_arguments_are_read_in_linear_time() {
+    scales("python, subtests", 400, |repo, n| {
+        let mut text = String::from("import pytest\n\n\n");
+        for i in 0..n - 1 {
+            let _ = write!(
+                text,
+                "def m{i}(*a{i}, **k{i}):\n    assert a{i}\n    return f(a{i}, k{i})\n\n\n\
+                 def test_{i}(subtests):\n    x{i} = {{}}\n    with subtests.test():\n        pytest.skip('x')\n        m{i}(x{i})\n\n\n"
+            );
+        }
+        text.push_str("def test_long(subtests):\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "    y{i} = []\n    with subtests.test():\n        g(y{i}, [y{i}])\n        pytest.skip('x')\n"
+            );
+        }
+        repo.write("tests/test_a.py", &text);
+    });
+}
+
 // A Go suite was one only if it embedded testify's own: the tests of
 // `type OrderSuite struct{ BaseSuite }` were not read at all, nor was the
 // set-up it has from there. What it inherits counts under the suites that
