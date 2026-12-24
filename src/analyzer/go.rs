@@ -103,7 +103,8 @@ fn walk(
                     });
                     // `func (s *PaySuite) SetupTest() { s.T().Skip() }`.
                     if why.is_none()
-                        && let Some(hook) = suite_type.and_then(|t| h.parked.class_parks(t))
+                        && let Some(hook) =
+                            suite_type.and_then(|t| go_names.parked(h)?.class_parks(t))
                     {
                         let at = hook
                             .line

@@ -562,8 +562,10 @@ impl<'s> Reader<'s> {
                 (class, _) if self.defined.contains(class) => false,
                 ("Assert", "Ignore" | "Inconclusive" | "Skip") => true,
                 ("Assert", "SkipWhen") | ("Skip", "If") => arg(0) == Some("true"),
-                ("Assert", "SkipUnless") | ("Skip", "IfNot") | ("Assume", "That") => {
-                    arg(0) == Some("false")
+                ("Assert", "SkipUnless") | ("Skip", "IfNot") => arg(0) == Some("false"),
+                // The second may be what is expected: `That(false, Is.False)`.
+                ("Assume", "That") => {
+                    arg(0) == Some("false") && arg(1).is_none_or(|a| a.starts_with(['"', '$', '@']))
                 }
                 _ => false,
             },
@@ -580,7 +582,14 @@ impl<'s> Reader<'s> {
                             && call.args.len() == 1
                             && matches!(call.args[0].kind(), "string" | "template_string"))
                 }
-                (on, "skip") => handles.iter().any(|h| h == on),
+                // Vitest's takes a condition too: `ctx.skip(isWindows, "why")`.
+                (on, "skip") => {
+                    handles.iter().any(|h| h == on)
+                        && call.args.first().is_none_or(|a| {
+                            matches!(a.kind(), "string" | "template_string")
+                                || self.text(*a) == "true"
+                        })
+                }
                 _ => false,
             },
             Language::Go => {
@@ -711,7 +720,8 @@ impl<'s> Reader<'s> {
                 true
             }
             // What a lock is around, or a context manager that is known to
-            // let all through: `raises(…)` and `suppress(…)` do not.
+            // let all through: `raises(…)`, `suppress(…)` and `subTest(…)` do
+            // not.
             "with_statement" | "using_statement" | "lock_statement" | "synchronized_statement"
                 if self.lets_through(n) =>
             {
@@ -763,7 +773,6 @@ impl<'s> Reader<'s> {
             && matches!(
                 callee.rsplit('.').next().unwrap_or(callee),
                 "open"
-                    | "subTest"
                     | "patch"
                     | "object"
                     | "dict"
@@ -848,7 +857,8 @@ impl<'s> Reader<'s> {
             .cloned()
             .collect();
         let handles = &handles[..];
-        // Ruby: the names of methods that are called on something.
+        // Ruby: the names of methods that are called on something. And what
+        // an `assert` says when it fails.
         let mut methods: BTreeSet<usize> = BTreeSet::new();
         let mut way = Way::default();
         let mut next = vec![body];
@@ -885,6 +895,12 @@ impl<'s> Reader<'s> {
                     && let Some(m) = c.child_by_field_name("method")
                 {
                     methods.insert(m.id());
+                }
+                if c.kind() == "assert_statement" {
+                    let mut w = c.walk();
+                    let parts = c.named_children(&mut w);
+                    let said = parts.filter(|p| !p.kind().contains("comment")).nth(1);
+                    methods.extend(said.map(|m| m.id()));
                 }
                 if methods.contains(&c.id()) {
                     return Visit::Skip;
@@ -1179,6 +1195,12 @@ pub(super) fn read_file(language: Language, root: Node<'_>, source: &str) -> Rea
 pub fn read(language: Language, root: Node<'_>, source: &str) -> Parked {
     let mut parked = read_file(language, root, source).shared();
     parked.prune(language);
+    if language == Language::Go && !parked.is_empty() && decl::go_is_external(root, source) {
+        parked = Parked {
+            external: Some(Box::new(parked)),
+            ..Parked::default()
+        };
+    }
     // Only the tests of a file ask for anything.
     if !["Test", "test", "Fact", "Theory", "it", "Spec"]
         .iter()
@@ -1187,6 +1209,26 @@ pub fn read(language: Language, root: Node<'_>, source: &str) -> Parked {
         parked.asks.clear();
     }
     parked
+}
+
+/// Whether the text of a file has a part of a word that `Reader::skips` or
+/// `Reader::raises_skip` knows, or an `around` hook, which skips by what it
+/// leaves out.
+pub fn may_skip(source: &str) -> bool {
+    [
+        "kip",
+        "omit",
+        "pend",
+        "ending",
+        "ssum",
+        "bort",
+        "gnore",
+        "nconclusive",
+        "fixme",
+        "around",
+    ]
+    .iter()
+    .any(|w| source.contains(w))
 }
 
 /// The helpers that the body of a Go test hands its `handles`, whatever
@@ -1291,6 +1333,7 @@ fn group(rows: (usize, usize), outer: Option<usize>, shared: Option<String>) -> 
         hooks: Vec::new(),
         shared,
         includes: Vec::new(),
+        modules: Vec::new(),
     }
 }
 
@@ -2105,6 +2148,9 @@ impl Reader<'_> {
                     }
                     // Its methods come before the class's own.
                     place.certain &= m == "include";
+                } else {
+                    let modules = args.iter().map(|a| self.ruby_path(*a, &[]));
+                    out.groups[at.group].modules.extend(modules);
                 }
             }
             "include_context" | "include_examples" => {

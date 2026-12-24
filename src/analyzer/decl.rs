@@ -1441,9 +1441,24 @@ fn chained_assert_method(compact: &str) -> Option<&str> {
     None
 }
 
+/// Whether a Go file is of `package p_test`, which imports `p` as any other
+/// package does though its files stand beside those of `p`.
+pub fn go_is_external(root: Node<'_>, source: &str) -> bool {
+    let mut w = root.walk();
+    let clause = root
+        .named_children(&mut w)
+        .find(|c| c.kind() == "package_clause");
+    clause.is_some_and(|c| {
+        let mut w = c.walk();
+        c.named_children(&mut w)
+            .any(|id| id.kind() == "package_identifier" && node_text(id, source).ends_with("_test"))
+    })
+}
+
 /// What [`GoTestNames`] needs from the whole file and package, read once
 /// per file rather than once per test function.
 pub struct GoFileNames {
+    external: bool,
     suite_pkg: Option<String>,
     suite_methods: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
     checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
@@ -1551,6 +1566,7 @@ fn go_type_name(compact: &str) -> &str {
 impl GoFileNames {
     pub fn new(root: Node<'_>, source: &str) -> Self {
         Self {
+            external: go_is_external(root, source),
             suite_pkg: go_testify_suite_alias(root, source),
             suite_methods: std::cell::OnceCell::new(),
             checks: std::cell::OnceCell::new(),
@@ -1610,7 +1626,16 @@ impl GoFileNames {
         &self,
         h: &crate::dataflow::helpers::FileHelpers,
     ) -> &std::collections::BTreeSet<String> {
-        self.parking.get_or_init(|| h.parked.parking())
+        self.parking
+            .get_or_init(|| self.parked(h).map(|p| p.parking()).unwrap_or_default())
+    }
+
+    /// The hooks and helpers of the package that the file is of.
+    pub fn parked<'h>(
+        &self,
+        h: &'h crate::dataflow::helpers::FileHelpers,
+    ) -> Option<&'h crate::analyzer::parked::Parked> {
+        h.parked.of_package(self.external)
     }
 
     /// The names of the test function `func`: a testify suite method when

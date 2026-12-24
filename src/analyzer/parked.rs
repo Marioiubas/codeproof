@@ -177,6 +177,14 @@ pub struct Class {
     pub declared: BTreeSet<u64>,
 }
 
+impl Class {
+    /// Whether it has a `skip` of its own: a hook skips by that word, in a
+    /// class or group that includes this one.
+    fn has_own_word(&self) -> bool {
+        WORDS.iter().any(|w| self.methods.plain.contains(*w))
+    }
+}
+
 /// The hooks and helpers of a file that other files' tests may run.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Parked {
@@ -195,6 +203,13 @@ pub struct Parked {
     /// by the name of that one: `None` when that is not known.
     #[serde(default)]
     heirs: BTreeMap<String, Option<BTreeSet<String>>>,
+    /// Python: the names in the file that some class inherits from.
+    #[serde(default)]
+    inherited: BTreeSet<String>,
+    /// Go: the same of `package p_test`, whose files stand beside those of
+    /// `p` and see none of its functions by their bare names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<Box<Parked>>,
 }
 
 /// One of the classes a test's class is made of. No class: it is not known.
@@ -207,6 +222,8 @@ struct Proof {
     line: usize,
     /// The names that led there: another definition of one is another end.
     through: Rc<BTreeSet<String>>,
+    /// Whether one of them is a method that the class of the test has.
+    member: bool,
 }
 
 /// What a name leads to.
@@ -425,10 +442,12 @@ impl<'a> World<'a> {
             return holds(way).then(|| Proof {
                 line: way.skips.unwrap_or(0),
                 through: way.word.iter().cloned().collect::<BTreeSet<_>>().into(),
+                member: false,
             });
         }
         let mut next: Vec<(&To, usize)> = way.calls.iter().map(|c| (c, depth)).collect();
         let mut seen: BTreeSet<(&To, usize)> = BTreeSet::new();
+        let mut member = false;
         while let Some((call, depth)) = next.pop() {
             if !seen.insert((call, depth)) {
                 continue;
@@ -439,6 +458,7 @@ impl<'a> World<'a> {
             let Found::Way(way, depth) = self.find(call, line, depth) else {
                 continue;
             };
+            member |= depth != usize::MAX;
             if holds(way) {
                 let mut through: BTreeSet<String> =
                     seen.iter().map(|(c, _)| c.name().to_string()).collect();
@@ -446,6 +466,7 @@ impl<'a> World<'a> {
                 return Some(Proof {
                     line: 0,
                     through: through.into(),
+                    member,
                 });
             }
             if way.skips.is_none() {
@@ -497,6 +518,7 @@ impl<'a> World<'a> {
                     // Another class may be in another file.
                     line: (proof.line > 0 && depth == 0).then_some(proof.line),
                     through: proof.through,
+                    member: proof.member,
                 });
             }
         }
@@ -507,6 +529,11 @@ impl<'a> World<'a> {
     /// `hook` another end: its tests run there too, and are no dead code.
     fn revived(&self, name: &str, hook: &Hook) -> bool {
         let known = self.rest.unwrap_or(self.own);
+        if hook.is_open()
+            && (known.heirs.contains_key(name) || known.inherited.contains(bare(name)))
+        {
+            return true;
+        }
         match known.heirs.get(name) {
             Some(Some(names)) => hook.through.iter().any(|n| names.contains(n)),
             Some(None) => true,
@@ -527,6 +554,16 @@ pub struct Hook {
     pub name: String,
     pub line: Option<usize>,
     through: Rc<BTreeSet<String>>,
+    member: bool,
+}
+
+impl Hook {
+    /// Whether what it does is for a class that inherits the test to say: a
+    /// base suite asks for a `store` that each heir, its module or the
+    /// nearest `conftest.py` provides.
+    fn is_open(&self) -> bool {
+        self.member || self.through.iter().any(|n| n.starts_with(FIXTURE))
+    }
 }
 
 /// Whether the classes a class is made of may each have a method of the same
@@ -606,7 +643,10 @@ fn redefined(
 
 impl Parked {
     pub fn is_empty(&self) -> bool {
-        self.classes.is_empty() && self.functions.is_empty() && self.always.is_empty()
+        self.classes.is_empty()
+            && self.functions.is_empty()
+            && self.always.is_empty()
+            && self.external.is_none()
     }
 
     /// Takes all for undecided: what a file defines that only some builds
@@ -621,6 +661,9 @@ impl Parked {
         {
             let ways = std::mem::take(&mut named.ways);
             named.plain.extend(ways.into_keys());
+        }
+        if let Some(other) = &mut self.external {
+            other.undecided();
         }
     }
 
@@ -641,7 +684,7 @@ impl Parked {
                 own.methods.extend(&class.methods);
                 own.declared.extend(&class.declared);
             }
-            // `p` and `p_test` may each have a type of the name.
+            // Two files for different builds may each have it.
             let two = own.as_ref().is_some_and(|c| c.declared.len() > 1);
             if two || class.is_none() {
                 *own = None;
@@ -649,6 +692,17 @@ impl Parked {
         }
         self.functions.extend(&other.functions);
         self.always.extend(other.always.iter().cloned());
+        if let Some(other) = &other.external {
+            self.external.get_or_insert_default().extend(other);
+        }
+    }
+
+    /// Go: what the files of `package p`, or those of `p_test`, may call.
+    pub fn of_package(&self, external: bool) -> Option<&Parked> {
+        match external {
+            true => self.external.as_deref(),
+            false => Some(self),
+        }
     }
 
     /// Go: the functions that always skip the test they are given.
@@ -681,13 +735,19 @@ impl Parked {
             .filter_map(|(n, c)| Some((n.as_str(), c.as_ref()?)))
             .collect();
         let of = |b: &str| list.binary_search_by_key(&b, |(n, _)| n).ok();
-        let names = redefined(
-            name,
-            &list,
-            &below(list.iter().enumerate().map(|(i, (_, c))| (i, *c))),
-            &of,
-            true,
-        )?;
+        let below = below(list.iter().enumerate().map(|(i, (_, c))| (i, *c)));
+        if hook.is_open() && below.contains_key(name.as_str()) {
+            return None;
+        }
+        // What `p_test` makes of a suite of `p` is not looked at.
+        let outside = self.external.iter().flat_map(|e| e.classes.values());
+        if outside
+            .flatten()
+            .any(|c| c.bases.iter().any(|b| bare(b) == name))
+        {
+            return None;
+        }
+        let names = redefined(name, &list, &below, &of, true)?;
         (!hook.through.iter().any(|n| names.contains(n))).then_some(hook)
     }
 
@@ -799,6 +859,10 @@ pub struct Repository {
     files: Vec<(&'static str, String, BTreeSet<String>)>,
     /// What a file sees of the others.
     seen: BTreeMap<String, Parked>,
+    /// Python: whether some fixture of a module may skip, and then the last
+    /// names of all classes that one inherits from.
+    fixtures: bool,
+    inherited: BTreeSet<String>,
 }
 
 /// The name of a Python file as a module, with its directories.
@@ -866,6 +930,8 @@ impl Repository {
         let python = language == Language::Python;
         if python {
             self.modules.insert(module_of(rel_path).to_string());
+            let mut ways = parked.functions.ways.keys();
+            self.fixtures |= ways.any(|n| n.starts_with(FIXTURE));
         }
         if language == Language::Go || (parked.is_empty() && parked.asks.is_empty()) {
             return;
@@ -920,6 +986,14 @@ impl Repository {
 
     /// Finds what each path leads to, and leaves only what may skip a test.
     pub fn settle(&mut self) {
+        // A module's fixture is not among the functions that others call, and
+        // a class that skips nothing itself is dropped below.
+        if self.fixtures
+            && let Some(python) = self.families.get("python")
+        {
+            let bases = python.list.iter().flat_map(|(_, _, c)| &c.bases);
+            self.inherited = bases.map(|b| bare(b).to_string()).collect();
+        }
         let mut ways: Vec<(&String, &Way)> = Vec::new();
         for all in self.families.values() {
             ways.extend(all.list.iter().flat_map(|(_, _, c)| &c.methods.ways));
@@ -929,8 +1003,12 @@ impl Repository {
             ways.extend(&c.functions.ways);
         }
         let mut skip = Parked::spread(ways.into_iter());
-        if skip.is_empty() {
-            *self = Self::default();
+        let mut lists = self.families.values().flat_map(|all| &all.list);
+        if skip.is_empty() && !lists.any(|(_, _, c)| c.has_own_word()) {
+            *self = Self {
+                inherited: std::mem::take(&mut self.inherited),
+                ..Self::default()
+            };
             return;
         }
         // A class may have a method that is called as a skip is.
@@ -1025,11 +1103,14 @@ impl Repository {
     /// `names` are the words in it.
     pub fn seen_by(&self, language: Language, rel_path: &str, source: &str) -> Parked {
         let mut out = self.seen.get(rel_path).cloned().unwrap_or_default();
-        if language != Language::Python || self.conftests.is_empty() {
+        if language != Language::Python || (self.conftests.is_empty() && self.inherited.is_empty())
+        {
             return out;
         }
-        // The nearest `conftest.py` has the last word on a fixture.
         let words = super::identifier_tokens(source);
+        let inherited = words.iter().filter(|w| self.inherited.contains(**w));
+        out.inherited = inherited.map(|w| w.to_string()).collect();
+        // The nearest `conftest.py` has the last word on a fixture.
         let mut near: Vec<&Parked> = Vec::new();
         let mut dir = rel_path;
         while near.len() < MAX_BASES {
@@ -1153,7 +1234,10 @@ impl Family {
         let below = below(self.list.iter().enumerate().map(|(i, (_, _, c))| (i, c)));
         let mut keep: BTreeSet<usize> = BTreeSet::new();
         let mut next: Vec<usize> = (0..self.list.len())
-            .filter(|&i| !self.list[i].2.methods.ways.is_empty())
+            .filter(|&i| {
+                let class = &self.list[i].2;
+                !class.methods.ways.is_empty() || class.has_own_word()
+            })
             .collect();
         while let Some(i) = next.pop() {
             if keep.insert(i) {
@@ -1272,6 +1356,7 @@ struct Place {
 type Given = Option<BTreeSet<String>>;
 
 /// A `describe` block, or the file.
+#[derive(Clone)]
 struct Group {
     rows: (usize, usize),
     outer: Option<usize>,
@@ -1280,6 +1365,8 @@ struct Group {
     /// The name others include it by, and those it includes.
     shared: Option<String>,
     includes: Vec<String>,
+    /// The modules whose methods it has, as paths.
+    modules: Vec<String>,
 }
 
 /// A function that may be a test.
@@ -1331,6 +1418,9 @@ impl Read {
         for c in classes.values().flatten() {
             asks.extend(c.bases.iter().cloned());
         }
+        for g in self.groups {
+            asks.extend(g.modules);
+        }
         Parked {
             classes,
             functions: self.functions,
@@ -1354,9 +1444,13 @@ pub fn mark(
     if matches!(language, Language::Go | Language::Rust) || out.tests.iter().all(|t| t.skipped) {
         return;
     }
+    // Most files have no word that skips a test, and are told of none.
+    if package.is_none_or(Parked::is_empty) && !read::may_skip(source) {
+        return;
+    }
     let mut read = read::read_file(language, root, source);
     let tests = std::mem::take(&mut read.tests);
-    let groups = std::mem::take(&mut read.groups);
+    let groups = read.groups.clone();
     let mut whole = read.given.clone();
     // Each class by its own place in the file; its bases by their names, in
     // the file first.
@@ -1409,7 +1503,8 @@ pub fn mark(
             (!world.revived(&p.name, &hook)).then_some(hook)
         })
         .collect();
-    let by_group = groups_park(&groups, &world);
+    let words = own_words(&groups, &world);
+    let by_group = groups_park(&groups, &words, &world);
     // A fixture of the class comes before one of the file or of a
     // `conftest.py` that has its name.
     let nearer: Vec<BTreeSet<&str>> = places
@@ -1440,6 +1535,7 @@ pub fn mark(
             name: shown(name).trim_start_matches(':').to_string(),
             line: (proof.line > 0 && here).then_some(proof.line),
             through: through.into(),
+            member: proof.member,
         })
     });
     let spans: Vec<(usize, usize)> = places.iter().map(|p| p.rows).collect();
@@ -1478,13 +1574,21 @@ pub fn mark(
                     || around.into_iter().any(|p| given(&places[p].given))
                     || own_test.is_none_or(|o| given(&o.given)))
         };
-        let mut hook = whole_file.clone().filter(stands).filter(|h| {
+        // An heir of a class around the test has the one inside it as well.
+        let revived = |hook: &Hook| {
+            hook.is_open()
+                && std::iter::successors(innermost[i], |&p| places[p].inside)
+                    .take(MAX_BASES)
+                    .any(|p| world.revived(&places[p].name, hook))
+        };
+        let holds = |hook: &Hook| stands(hook) && !revived(hook);
+        let mut hook = whole_file.clone().filter(holds).filter(|h| {
             innermost[i].is_none_or(|p| !h.through.iter().any(|n| nearer[p].contains(n.as_str())))
         });
         // `@Nested`: the hooks of the class around it run as well.
         let mut place = innermost[i];
         while let (None, Some(p)) = (&hook, place) {
-            hook = by_place[p].clone().filter(stands);
+            hook = by_place[p].clone().filter(holds);
             place = places[p].outer;
         }
         if hook.is_none() {
@@ -1515,8 +1619,11 @@ pub fn mark(
                     name: shown(c.name()).to_string(),
                     line: None,
                     through: through.into(),
+                    member: proof.member || depth != usize::MAX,
                 };
-                (stands(&hook) && !class.is_some_and(|p| world.revived(&p.name, &hook)))
+                let hidden = in_group[i]
+                    .is_some_and(|g| hook.through.iter().any(|n| words[g].contains(n.as_str())));
+                (holds(&hook) && !hidden && !class.is_some_and(|p| world.revived(&p.name, &hook)))
                     .then_some(hook)
             });
             called = hook.is_some();
@@ -1562,8 +1669,29 @@ pub fn mark(
     out.findings.extend(findings);
 }
 
+/// The words of a framework that the modules each group includes, or one
+/// around it does, have methods of.
+fn own_words(groups: &[Group], world: &World<'_>) -> Vec<BTreeSet<&'static str>> {
+    let mut out: Vec<BTreeSet<&'static str>> = Vec::with_capacity(groups.len());
+    for g in groups {
+        let mut words = g.outer.map(|o| out[o].clone()).unwrap_or_default();
+        for m in &g.modules {
+            let Some(class) = world.class(m) else {
+                continue;
+            };
+            for (_, c) in world.line_of(m, class) {
+                let has = |w: &&&str| c.is_some_and(|c| c.methods.has(w));
+                words.extend(WORDS.iter().filter(has));
+            }
+        }
+        out.push(words);
+    }
+    out
+}
+
 /// The hook that skips the tests of each group, its own or one around it.
-fn groups_park(groups: &[Group], world: &World<'_>) -> Vec<Option<Hook>> {
+/// `words` are the ones each has a method of.
+fn groups_park(groups: &[Group], words: &[BTreeSet<&str>], world: &World<'_>) -> Vec<Option<Hook>> {
     let known: BTreeSet<&str> = groups.iter().filter_map(|g| g.shared.as_deref()).collect();
     // A context of another file may define the word a hook skips by.
     let mut strange: Vec<bool> = Vec::with_capacity(groups.len());
@@ -1574,10 +1702,14 @@ fn groups_park(groups: &[Group], world: &World<'_>) -> Vec<Option<Hook>> {
     let own = |i: usize, g: &Group| {
         g.hooks.iter().find_map(|(name, line, way)| {
             let proof = world.parks(way, &[], usize::MAX)?;
+            if proof.through.iter().any(|n| words[i].contains(n.as_str())) {
+                return None;
+            }
             (!strange[i] || proof.through.iter().all(|n| n == "skip")).then(|| Hook {
                 name: name.clone(),
                 line: Some(*line),
                 through: proof.through,
+                member: proof.member,
             })
         })
     };
