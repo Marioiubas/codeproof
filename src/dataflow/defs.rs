@@ -31,6 +31,9 @@ pub(crate) struct Judged {
     pub calls: BTreeSet<(String, u8)>,
     /// Python: it catches what a function it wraps raises, and goes on.
     pub swallows: bool,
+    /// Rust: it gives back a `Result` or an `Option`, by which the caller
+    /// may fail (`check(a, b).unwrap()`).
+    pub leaves: bool,
 }
 
 impl Judged {

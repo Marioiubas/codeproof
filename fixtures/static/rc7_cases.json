@@ -7898,6 +7898,29 @@
     "assertionless_test:total"
    ],
    "tests": 2
+  },
+  "rust, a result": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "fn check(a: i32, b: i32) -> Result<(), String> {\n    if a == b { Ok(()) } else { Err(\"no\".into()) }\n}\n\n#[test]\nfn total() {\n    check(shop::total(1, 2), 3).unwrap();\n}\n",
+    "tests/sums.rs": "struct Sums;\n\nimpl Sums {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n\n#[test]\nfn sum() {\n    Sums.check(shop::total(2, 2), 4);\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "rust, a result-CONTROL": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/prices.rs": "fn check(a: i32, b: i32) -> i32 {\n    if a == b { 1 } else { 2 }\n}\n\n#[test]\nfn total() {\n    check(shop::total(1, 2), 3).to_string();\n}\n",
+    "tests/sums.rs": "struct Sums;\n\nimpl Sums {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n\n#[test]\nfn sum() {\n    Sums.check(shop::total(2, 2), 4);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:total",
+    "ignored_production_return:check(shop::total(1, 2), 3).to_string"
+   ],
+   "tests": 2
   }
  },
  "what_only_asks_for_arguments": {

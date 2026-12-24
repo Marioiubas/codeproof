@@ -1955,7 +1955,7 @@ pub(crate) fn verdicts<'a>(
         let mut r = Reached {
             asserts: j.asserts || j.named.iter().any(|c| other(&c)),
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
-            open: given_calls.contains(&d),
+            open: j.leaves || given_calls.contains(&d),
             ..Reached::default()
         };
         for h in &def.hands {

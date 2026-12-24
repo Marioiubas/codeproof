@@ -2134,7 +2134,11 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                     named: found.named,
                                     ways: Some(found.ways.clone()),
                                     calls: found.calls,
-                                    swallows: false,
+                                    leaves: n.child_by_field_name("return_type").is_some_and(|t| {
+                                        let t = node_text(t, source);
+                                        t.contains("Result") || t.contains("Option")
+                                    }),
+                                    ..Judged::default()
                                 },
                             );
                             h.note_ways(&name, found.ways);

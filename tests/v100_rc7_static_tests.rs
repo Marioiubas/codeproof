@@ -504,7 +504,7 @@ fn what_makes_a_definition_uncertain_is_found_in_linear_time() {
 // @req(CP-75)
 #[test]
 fn what_may_be_another_function_is_judged_by_its_name() {
-    cases("what_may_be_another_function", 117);
+    cases("what_may_be_another_function", 119);
 }
 
 // What a file gives another value, and what calls something it was given, is
