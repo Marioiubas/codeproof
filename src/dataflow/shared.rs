@@ -102,7 +102,6 @@ macro_rules! by_name {
             f(&mut $h.methods),
             f(&mut $h.checkers),
             f(&mut $h.go_methods),
-            f(&mut $h.go_suite_checks),
             f(&mut $h.go_assigned),
             f(&mut $h.go_checks),
             f(&mut $h.macros_dropping),

@@ -34,7 +34,27 @@ pub(crate) struct Judged {
     /// Rust: it gives back a `Result` or an `Option`, by which the caller
     /// may fail (`check(a, b).unwrap()`).
     pub leaves: bool,
+    /// Go: it asserts if its type has one of these methods of a testify suite
+    /// (`.Equal` for `s.Equal(3, n)`), or if one of these fields of it holds
+    /// an assertion object of testify's (`req` for `s.req.Equal(3, n)`).
+    pub suite: BTreeSet<String>,
+    /// Go: the functions it names without calling them, what it gives them
+    /// to, and at which place there.
+    pub gives: BTreeSet<Given>,
+    /// Python: all it asserts is that it was given arguments (`assert found`,
+    /// of `*found`). That is about the call as it is written, except where
+    /// they are spread from something else: `has_rows(*load())`.
+    pub counts: bool,
+    /// Python: what it calls with arguments spread like that.
+    pub spreads: BTreeSet<String>,
 }
+
+/// Go: the type of testify's assertion objects.
+pub(crate) const ASSERTER: &str = "testify.Assertions";
+
+/// `s.check` in `s.each(3, s.check)`: the function, `s.each`, and 1. Without
+/// a callee for what is given to no call.
+pub(crate) type Given = (String, String, u8);
 
 impl Judged {
     /// For the languages where a name earns nothing: what is not known to
@@ -97,6 +117,8 @@ pub(crate) struct Scope {
     /// metaclass, `__init_subclass__`, `included do`, a constructor that
     /// returns something else.
     pub hooked: bool,
+    /// Go: it embeds testify's suite.
+    pub suite: bool,
 }
 
 /// A parameter that nothing is known of. Before a type, one of Python's that
@@ -141,6 +163,8 @@ pub(crate) struct Def {
     /// Kotlin: the receiver of the function it takes, `Robot` in `f:
     /// Robot.() -> Unit`.
     pub gives: String,
+    /// Go: which of its parameters it calls, or has a subtest call.
+    pub runs: BTreeSet<u8>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -153,8 +177,32 @@ pub(crate) struct Call {
     pub alone: bool,
     /// Python: what a `with` enters.
     pub entered: bool,
+    /// Python: see [`spreads`].
+    pub spreads: bool,
     /// The functions it is given; [`LAMBDA`] for one written there.
     pub hands: Vec<String>,
+}
+
+/// Whether a Python call is given as many arguments as something holds that is
+/// not written there: `two(*rows())`, `complete(**fields)`.
+pub(crate) fn spreads(call: Node<'_>) -> bool {
+    let mut next: Vec<Node<'_>> = call.child_by_field_name("arguments").into_iter().collect();
+    while let Some(n) = next.pop() {
+        let mut w = n.walk();
+        for c in n.named_children(&mut w) {
+            if !matches!(c.kind(), "list_splat" | "dictionary_splat") {
+                continue;
+            }
+            match c.named_child(0) {
+                // `*[a, *b]`
+                Some(v) if matches!(v.kind(), "list" | "tuple" | "set" | "dictionary") => {
+                    next.push(v);
+                }
+                _ => return true,
+            }
+        }
+    }
+    false
 }
 
 /// A function that is written where it is handed over.
@@ -167,6 +215,9 @@ pub struct Defs {
     pub(crate) scopes: Vec<Scope>,
     pub(crate) defs: Vec<Def>,
     pub(crate) calls: Vec<Call>,
+    /// Go: functions that are named without calling them: where, in which
+    /// scope, and what they are given to.
+    pub(crate) values: Vec<((u32, u32), u32, Given)>,
     /// JavaScript: what the module exports, where that is not a function of
     /// the file under its own name.
     pub(crate) exports: BTreeMap<String, Vec<u32>>,
@@ -238,6 +289,15 @@ fn made_of(value: &str) -> &str {
     value.split('(').next().unwrap_or(value)
 }
 
+/// Whether a Go node names a function, or may: `testA`, `s.testA`.
+pub(crate) fn is_go_value(v: Node<'_>) -> bool {
+    v.kind() == "identifier"
+        // A method value.
+        || (v.kind() == "selector_expression"
+            && v.child_by_field_name("operand")
+                .is_some_and(|o| o.kind() == "identifier"))
+}
+
 /// The last name in a path: `check` in `page.check`.
 fn last_word(text: &str) -> &str {
     text.rsplit(['.', ':', '/']).next().unwrap_or(text)
@@ -296,6 +356,10 @@ struct At {
     declared: bool,
 }
 
+/// A parameter of a Go function: that one, if it has a name, and the places it
+/// stands for (`fs ...func()`).
+type GoParam = (Option<u32>, std::ops::Range<u8>);
+
 struct Reader<'s> {
     d: Defs,
     source: &'s str,
@@ -314,6 +378,12 @@ struct Reader<'s> {
     constructors: BTreeSet<u32>,
     /// Up to where [`Defs::unread`] is filled.
     unread_to: usize,
+    /// Go: the parameters of the function each scope is of, and what goes
+    /// through one of them (`for _, f := range fs`).
+    params: BTreeMap<u32, Vec<(String, GoParam)>>,
+    /// Go: what the file calls testify's suite, and its assertion objects.
+    suite: Option<String>,
+    asserters: Vec<String>,
 }
 
 /// What a decorator, an annotation or an attribute is called: `gen.coroutine`
@@ -513,6 +583,15 @@ impl Defs {
             blurred: BTreeSet::new(),
             constructors: BTreeSet::new(),
             unread_to: 0,
+            params: BTreeMap::new(),
+            suite: (family == Family::Go)
+                .then(|| crate::analyzer::decl::go_testify_suite_alias(root, source))
+                .flatten()
+                .map(|pkg| format!("{pkg}.Suite")),
+            asserters: match family {
+                Family::Go => crate::analyzer::decl::go_asserter_types(root, source),
+                _ => Vec::new(),
+            },
         };
         let start = At {
             scope: 0,
@@ -564,6 +643,7 @@ impl Defs {
         let keep = |name: &String| !variables.contains(name);
         d.calls.iter_mut().for_each(|c| c.hands.retain(keep));
         d.defs.iter_mut().for_each(|f| f.hands.retain(keep));
+        d.values.retain(|(_, _, (name, ..))| keep(name));
         // A lambda calls what is called in it.
         for c in &d.calls {
             if let Some(def) = derived.get(&c.scope)
@@ -1076,6 +1156,7 @@ impl<'s> Reader<'s> {
             scope: at.scope,
             alone: at.alone,
             entered: at.entered,
+            spreads: self.family == Family::Python && spreads(n),
             hands,
         });
     }
@@ -2548,9 +2629,13 @@ impl<'s> Reader<'s> {
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                 }
+                self.go_params(n, inner);
                 down.scope = inner;
             }
-            "func_literal" => down.scope = self.open(Kind::Function, "", at.scope, Vec::new()),
+            "func_literal" => {
+                down.scope = self.open(Kind::Function, "", at.scope, Vec::new());
+                self.go_params(n, down.scope);
+            }
             "type_alias" => {
                 let t = self.type_in(at.scope, self.field(n, "name"));
                 self.d.scopes[t as usize].bases = vec![bare(self.field(n, "type"))];
@@ -2573,7 +2658,13 @@ impl<'s> Reader<'s> {
                             .children_by_field_name("name", &mut w)
                             .map(|c| self.text(c))
                             .collect();
+                        // By one name, whatever the file calls the package.
+                        let asserter = self.asserters.contains(&ty);
+                        let ty = if asserter { ASSERTER.to_string() } else { ty };
                         if names.is_empty() {
+                            if asserter {
+                                self.variable(t, "Assertions", shown(&ty));
+                            }
                             bases.push(ty);
                             continue;
                         }
@@ -2582,6 +2673,8 @@ impl<'s> Reader<'s> {
                         }
                     }
                 }
+                let suite = self.suite.as_ref().is_some_and(|s| bases.contains(s));
+                self.d.scopes[t as usize].suite |= suite;
                 self.d.scopes[t as usize].bases = bases;
                 down.scope = t;
             }
@@ -2613,6 +2706,14 @@ impl<'s> Reader<'s> {
             }
             "range_clause" | "receive_statement" => {
                 self.unknown(at.scope, n.child_by_field_name("left"));
+                // `for _, f := range fs`
+                let each = n.child_by_field_name("left").and_then(|l| l.named_child(1));
+                if let Some(each) = each
+                    && let Some(of) = self.go_param(self.field(n, "right"), at.scope)
+                {
+                    let name = self.text(each).to_string();
+                    self.params.entry(at.scope).or_default().push((name, of));
+                }
             }
             "type_switch_statement" => self.unknown(at.scope, n.child_by_field_name("alias")),
             "var_spec" | "parameter_declaration" => {
@@ -2635,11 +2736,81 @@ impl<'s> Reader<'s> {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
+                self.go_runs(callee.as_deref().unwrap_or_default(), at.scope);
+                if let Some(args) = args {
+                    self.go_values(args, callee.as_deref().unwrap_or_default(), at.scope);
+                }
                 self.call(n, callee, ANY, self.handed(args, false), at);
             }
+            "literal_element" => self.go_values(n, "", at.scope),
             _ => {}
         }
         Some(down)
+    }
+
+    /// Notes the parameters of a Go function, whose body has the scope `of`.
+    fn go_params(&mut self, function: Node<'_>, of: u32) {
+        let Some(list) = function.child_by_field_name("parameters") else {
+            return;
+        };
+        let of_def = self.body_of.get(&of).copied();
+        let mut all = Vec::new();
+        let mut w = list.walk();
+        for p in list.named_children(&mut w) {
+            let mut w = p.walk();
+            for name in p.children_by_field_name("name", &mut w) {
+                let at = all.len().min(ANY as usize - 1) as u8;
+                // `fs ...func()`: this one and all that follow.
+                let to = match p.kind() {
+                    "variadic_parameter_declaration" => ANY,
+                    _ => at + 1,
+                };
+                all.push((self.text(name).to_string(), (of_def, at..to)));
+            }
+        }
+        self.params.insert(of, all);
+    }
+
+    /// The parameter that `name` is, seen from `scope`.
+    fn go_param(&self, name: &str, scope: u32) -> Option<GoParam> {
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            let mut own = self.params.get(&at).into_iter().flatten().rev();
+            if let Some((_, param)) = own.find(|(p, _)| p == name) {
+                return Some(param.clone());
+            }
+            if at == 0 || self.d.scopes[at as usize].vars.contains_key(name) {
+                return None;
+            }
+            at = self.d.scopes[at as usize].parent;
+        }
+        None
+    }
+
+    /// Notes that `name` is called, if it is a parameter.
+    fn go_runs(&mut self, name: &str, scope: u32) {
+        if let Some((Some(d), places)) = self.go_param(name, scope) {
+            self.d.defs[d as usize].runs.extend(places);
+        }
+    }
+
+    /// Notes what `n`, the arguments of a call or an element of a literal,
+    /// names without calling it.
+    fn go_values(&mut self, n: Node<'_>, to: &str, scope: u32) {
+        let mut w = n.walk();
+        let given = n.named_children(&mut w).filter(|c| c.kind() != "comment");
+        for (i, v) in given.enumerate().take(ANY as usize) {
+            if !is_go_value(v) || to.is_empty() && v.kind() == "identifier" {
+                continue;
+            }
+            // `t.Run("a", f)` calls the `f` that a function was given.
+            if to.ends_with(".Run") {
+                self.go_runs(self.text(v), scope);
+            }
+            let span = (v.start_byte() as u32, v.end_byte() as u32);
+            let given = (as_written(self.text(v)), to.to_string(), i as u8);
+            self.d.values.push((span, scope, given));
+        }
     }
 
     fn rust(&mut self, n: Node<'_>, at: &At, mut down: At) -> Option<At> {

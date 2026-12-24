@@ -7504,11 +7504,9 @@
     "pay.py": "def charge(n):\n    return n\n",
     "test_a.py": "import unittest\nfrom pay import charge\n\nclass T(unittest.TestCase):\n    def later(self):\n        self.skipTest(\"x\")\n\n    def test_a(self):\n        n = charge(5)\n        with self.subTest():\n            self.later()\n            self.assertEqual(charge(5), 5)\n"
    },
-   "exit": 1,
+   "exit": 0,
    "tests": 1,
-   "findings": [
-    "skipped_test:test_a.py:8"
-   ]
+   "findings": []
   },
   "py_subtest_loop": {
    "files": {

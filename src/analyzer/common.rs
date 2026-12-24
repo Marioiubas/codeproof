@@ -303,8 +303,7 @@ impl CallSummary {
             },
             ways: Some(ways),
             calls: self.calls.clone(),
-            swallows: false,
-            leaves: false,
+            ..Default::default()
         }
     }
 

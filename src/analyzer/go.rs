@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::go_tables::Runs;
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
@@ -84,7 +85,10 @@ fn walk(
                         // `s.T().Skip()`.
                         receivers.push(format!("{r}.T()"));
                     }
-                    let parking = go_names.parking(h);
+                    let parking = &Parking {
+                        functions: go_names.parking(h),
+                        suite: go_names.parked(h).zip(suite_type),
+                    };
                     let mut why = has_go_skip_call(body, source, &receivers, parking).map(|by| {
                         match by {
                             Skip::Itself => format!("Go test `{fn_name}` invokes t.Skip"),
@@ -157,8 +161,13 @@ fn walk(
                         ));
                     }
                     let names = go_names.of(node, source, suite_receiver.clone(), h);
-                    assertions =
-                        count_go_assertions(body, source, file, &fn_name, h, &names, &idle, out);
+                    assertions = count_go_assertions(
+                        body, source, file, &fn_name, h, &names, &idle, parking, out,
+                    );
+                    // What it does to a mock is checked when it is over.
+                    if assertions == 0 && names.checked_after && calls_something(body) {
+                        assertions = 1;
+                    }
                     // Nothing is checked beside what is skipped.
                     skipped |= !idle.is_empty() && assertions == 0;
                 }
@@ -325,6 +334,20 @@ fn go_test_handles(func: Node<'_>, source: &str) -> Vec<String> {
     names
 }
 
+/// The names in a Go function of a test that is certain to be run by `go test`:
+/// what it is given as one, its suite's `s.T()`, and other names for those.
+pub(super) fn go_real_handles(func: Node<'_>, source: &str) -> Vec<String> {
+    let mut names = super::decl::go_testing_names(func, source);
+    if let Some(r) = func
+        .child_by_field_name("receiver")
+        .and_then(|r| r.named_child(0)?.child_by_field_name("name"))
+    {
+        names.push(format!("{}.T()", node_text(r, source).trim()));
+    }
+    collect_go_handles(func, source, &mut names);
+    names
+}
+
 /// The names a test fails through: its handles, what another library makes
 /// of one (`c := qt.New(t)`), and a suite's receiver.
 pub(crate) fn failing_handles(func: Node<'_>, source: &str) -> Vec<String> {
@@ -442,12 +465,30 @@ fn subtest_body<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
         .child_by_field_name("body")
 }
 
+/// The helpers that skip whatever they are given, and a suite with its own.
+struct Parking<'h> {
+    functions: &'h std::collections::BTreeSet<String>,
+    suite: Option<(&'h super::parked::Parked, &'h str)>,
+}
+
+impl Parking<'_> {
+    /// Whether this always skips: a function, or `.need` of the suite.
+    fn has(&self, name: &str) -> bool {
+        match name.strip_prefix('.') {
+            Some(method) => {
+                (self.suite).is_some_and(|(all, suite)| all.method_parks(suite, method))
+            }
+            None => self.functions.contains(name),
+        }
+    }
+}
+
 /// The bodies of the subtests that always skip. Their siblings still run.
 fn skipped_subtests(
     body: Node<'_>,
     source: &str,
     receivers: &[String],
-    parking: &std::collections::BTreeSet<String>,
+    parking: &Parking<'_>,
 ) -> Vec<(usize, usize)> {
     let mut skipped = Vec::new();
     preorder(body, |node, _| {
@@ -492,7 +533,7 @@ fn has_go_skip_call(
     body: Node<'_>,
     source: &str,
     receivers: &[String],
-    parking: &std::collections::BTreeSet<String>,
+    parking: &Parking<'_>,
 ) -> Option<Skip> {
     let mut found = None;
     preorder(body, |node, _| {
@@ -513,11 +554,11 @@ fn has_go_skip_call(
         }
         Visit::Descend
     });
-    if found.is_none() && !parking.is_empty() {
+    if found.is_none() && (parking.suite.is_some() || !parking.functions.is_empty()) {
         found = super::parked::go_way(body, source, receivers)
             .into_iter()
-            .find(|name| parking.contains(name))
-            .map(Skip::Helper);
+            .find(|name| parking.has(name))
+            .map(|name| Skip::Helper(name.trim_start_matches('.').to_string()));
     }
     found
 }
@@ -532,6 +573,7 @@ fn count_go_assertions(
     h: &FileHelpers,
     names: &super::decl::GoTestNames,
     skipped: &[(usize, usize)],
+    parking: &Parking<'_>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -564,13 +606,31 @@ fn count_go_assertions(
         ) + tables
             .values(node, &live)
             .into_iter()
-            .map(|f| node_text(f, source))
-            .filter(|f| !own.contains(f) && h.is_asserting_value(f))
+            .filter(|(f, runs)| {
+                let name = node_text(*f, source);
+                // `s.Run("a", s.need)`
+                let of_suite = names
+                    .suites
+                    .iter()
+                    .find_map(|s| name.strip_prefix(s.as_str()));
+                !of_suite.is_some_and(|m| m.starts_with('.') && parking.has(m))
+                    && !own.contains(name)
+                    && h.asserts_as_value(name, *f, *runs == Ok(Runs::Yes))
+            })
             .count();
         count += inert.credit(node, here);
         Visit::Descend
     });
     count
+}
+
+fn calls_something(body: Node<'_>) -> bool {
+    let mut found = false;
+    preorder(body, |n, _| {
+        found |= n.kind() == "call_expression";
+        if found { Visit::Skip } else { Visit::Descend }
+    });
+    found
 }
 
 /// The names a test body declares itself: a closure `check := func…` there
