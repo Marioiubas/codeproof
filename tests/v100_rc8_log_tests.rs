@@ -121,7 +121,7 @@ fn an_append_with_a_clock_far_behind_the_last_entry_changes_nothing() {
 #[test]
 fn a_clock_slightly_behind_is_waited_for_under_the_lock() {
     let log = Log::new(1);
-    let last = Timestamp::now() + SignedDuration::from_secs(4);
+    let last = Timestamp::now() + SignedDuration::from_secs(8);
     log.add_at(last);
     let mut all = log.bytes();
     all.push(b'\n');
@@ -189,6 +189,36 @@ fn a_reader_waits_for_a_line_that_is_being_written() {
         });
         assert_eq!(translog::read(&log.path).unwrap().len(), 3);
     });
+}
+
+// A caller that takes the error for a record not logged would log it twice.
+// @req(CP-60)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_entry_is_reported_as_logged_when_nobody_can_be_told() {
+    let log = Log::new(1);
+    let full = || std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut c = log.audit(1);
+    c.stdout(full().unwrap()).stderr(full().unwrap());
+    assert_eq!(c.status().unwrap().code(), Some(0));
+    assert_eq!(log.valid(), 2);
+}
+
+// A release up to 1.0.0-rc.7 reads its lock file before it removes it. When
+// a waiting writer had the file for itself just then, the file stayed.
+// @req(CP-61)
+#[cfg(windows)]
+#[test]
+fn a_waiting_writer_leaves_the_file_of_an_older_one_readable() {
+    let log = Log::new(1);
+    let old = "1 here 2026-01-01T00:00:00Z -\n";
+    std::fs::write(log.lock(), old).unwrap();
+    let mut waiting = log.audit(3).spawn().unwrap();
+    while waiting.try_wait().unwrap().is_none() {
+        assert_eq!(std::fs::read_to_string(log.lock()).unwrap(), old);
+    }
+    assert_eq!(waiting.wait().unwrap().code(), Some(2));
+    std::fs::remove_file(log.lock()).unwrap();
 }
 
 #[cfg(unix)]
@@ -329,6 +359,50 @@ mod unix {
         assert_eq!(log.valid(), 2);
     }
 
+    // The two seconds are those of one file. Another one that is empty may
+    // be that of an older writer, which is about to write its name.
+    // @req(CP-61)
+    #[test]
+    fn a_new_unnamed_lock_is_given_its_own_time() {
+        let log = Log::new(1);
+        std::fs::write(log.lock(), "").unwrap();
+        let writer = log.audit(3).stderr(std::process::Stdio::piped()).spawn();
+        std::thread::sleep(Duration::from_millis(1400));
+        let new = log.dir.path().join("new");
+        std::fs::write(&new, "").unwrap();
+        std::fs::rename(&new, log.lock()).unwrap();
+        std::thread::sleep(Duration::from_millis(1300));
+        let living = old_lock(std::process::id());
+        std::fs::write(log.lock(), &living).unwrap();
+        let o = writer.unwrap().wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert_eq!(log.valid(), 1);
+        assert_eq!(std::fs::read_to_string(log.lock()).unwrap(), living);
+    }
+
+    // A dead writer's name that stays in the file would let older releases
+    // take the lock over from this writer.
+    // @req(CP-61)
+    #[test]
+    fn a_lock_file_that_can_be_neither_written_nor_removed_is_held() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: only asks for the user.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // nothing is forbidden to root
+        }
+        let log = Log::new(1);
+        std::fs::write(log.lock(), old_lock(dead_pid())).unwrap();
+        let mode = |p: &std::path::Path, m| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(&log.lock(), 0o444);
+        mode(log.dir.path(), 0o555);
+        let o = log.audit(0).output().unwrap();
+        mode(log.dir.path(), 0o755);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert_eq!(log.valid(), 1);
+    }
+
     // A lock file that another user left can be locked and removed, not
     // written.
     // @req(CP-61)
@@ -370,15 +444,59 @@ mod unix {
     // @req(CP-61)
     #[test]
     fn a_link_to_the_log_shares_its_lock() {
-        let mut log = Log::new(1);
-        std::fs::write(log.lock(), old_lock(std::process::id())).unwrap();
-        let link = log.dir.path().join("link.jsonl");
-        std::os::unix::fs::symlink(&log.path, &link).unwrap();
-        log.path = link;
-        assert_eq!(log.audit(0).status().unwrap().code(), Some(2));
-        std::fs::remove_file(log.lock()).unwrap();
+        // The log is there, or only the link to it.
+        for there in [1, 0] {
+            let mut log = Log::new(there);
+            let dir = log.dir.path().to_path_buf();
+            std::fs::create_dir(dir.join("links")).unwrap();
+            log.path = dir.join("links/a.jsonl");
+            std::os::unix::fs::symlink("../b.jsonl", &log.path).unwrap();
+            std::os::unix::fs::symlink("audit.jsonl", dir.join("b.jsonl")).unwrap();
+            // Older releases that are given the same link lock its name.
+            for lock in [log.lock(), dir.join("links/a.jsonl.lock")] {
+                std::fs::write(&lock, old_lock(std::process::id())).unwrap();
+                assert_eq!(log.audit(0).status().unwrap().code(), Some(2));
+                std::fs::remove_file(&lock).unwrap();
+            }
+            assert_eq!(log.audit(0).status().unwrap().code(), Some(0));
+            assert_eq!(log.valid(), there + 1);
+            assert_eq!(std::fs::read_dir(dir.join("links")).unwrap().count(), 1);
+            assert!(!log.lock().exists());
+        }
+    }
+
+    // A hard link, or a file that is mounted on its own into a container.
+    // @req(CP-61)
+    #[test]
+    fn a_log_with_two_names_is_locked_itself() {
+        let log = Log::new(1);
+        let other = log.dir.path().join("other.jsonl");
+        std::fs::hard_link(&log.path, &other).unwrap();
+        let held = File::open(&other).unwrap();
+        held.lock().unwrap();
+        let o = log.audit(0).output().unwrap();
+        assert_eq!(o.status.code(), Some(2));
+        assert!(stderr(&o).contains("by another name"), "{}", stderr(&o));
+        drop(held);
         assert_eq!(log.audit(0).status().unwrap().code(), Some(0));
         assert_eq!(log.valid(), 2);
+    }
+
+    // A link in a checkout must not choose which lock file is removed.
+    // @req(CP-61)
+    #[test]
+    fn a_link_in_a_checkout_touches_no_lock() {
+        let outside = Log::new(1);
+        let mut log = Log::new(0);
+        std::fs::create_dir(log.dir.path().join(".git")).unwrap();
+        std::os::unix::fs::symlink(&outside.path, &log.path).unwrap();
+        std::fs::write(outside.lock(), old_lock(dead_pid())).unwrap();
+        let o = log.audit(0).output().unwrap();
+        assert_eq!(o.status.code(), Some(2));
+        assert!(stderr(&o).contains("symbolic link"), "{}", stderr(&o));
+        assert!(outside.lock().exists());
+        log.path = outside.path.clone();
+        assert_eq!(log.valid(), 1);
     }
 
     // The disk is full in the middle of an entry.

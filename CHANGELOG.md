@@ -7,8 +7,10 @@ The transparency log under failures. `audit append` and `gate --log` no longer r
 ### Changed
 - **An append or a gate whose clock is behind the log's last entry** waits for a small difference (up to `CODEPROOF_LOG_LOCK_WAIT_SECS`, 30 s, in all) and refuses a larger one (exit 2) before it writes. Before, it exited 0 and left the log invalid.
 - **`gate` checks revoked keys and policy-layer serials again when it logs its decision.** When another gate has logged a newer layer meanwhile, the older one is refused (exit 2).
-- **`gate --decision-out` is written after the log.** A decision that could not be logged is no longer handed out as a file.
-- **The operating system holds the log's lock** and releases it when the writer ends, however it ends. `<log>.lock` is still there while a writer works, so older releases on the same log wait for it. The log must be on a file system that supports file locks. A link or a pipe at that path is refused, and writers that reach the log through a link share its lock.
+- **`gate --decision-out` is written after the log.** With `--log`, the file is emptied before the decision is logged and removed when that fails, so it never holds a decision that is not in the log, nor that of an earlier run. A file that cannot be written is refused before anything is logged.
+- **`gate` refuses `--decision-out` and `--log` that name one file** (exit 2). The decision replaced the log.
+- **`gate` refuses a log that was cut or exchanged while it ran** (exit 2).
+- **The operating system holds the log's lock** and releases it when the writer ends, however it ends. `<log>.lock` is still there while a writer works, so older releases on the same log wait for it. The log must be on a file system that supports file locks. A link or a pipe at that path is refused. Writers that reach one log by several names (a link, a hard link, a file mounted on its own into a container on the same host) wait for each other now; for the last two on Linux and macOS only.
 
 ### Fixed
 - **Two writers could take over one dead lock at once** and both write the same entry. Both exited 0.
@@ -16,13 +18,16 @@ The transparency log under failures. `audit append` and `gate --log` no longer r
 - **An entry that is written in part** (a full disk) is taken back, and the command exits 2. It stayed in the log, and every later command refused it.
 - **A lock file that names no writer** (its writer died before it had) no longer stops every writer until somebody removes it.
 - **A reader that meets another writer in the middle of a line** waits for the rest instead of refusing the log.
-- **An interrupt (Ctrl-C) right after the test command had started** could end CodeProof and leave the command running.
+- **`audit append` whose output cannot be written** (a closed pipe) exited 2 although the record was logged.
+- **`gate --log` checked the signature of every decision in the log.** It checks only those that can raise the serial of a layer.
+- **An interrupt (Ctrl-C) right after the test command had started,** or while a `command:` signer ran, could end CodeProof and leave that program running.
 
 ### Known defects
 - **While a release up to 1.0.0-rc.7 writes to the same log,** two writers can still take over one dead lock at once, because the older one does it without the system's lock. Update all writers of a log.
 - **A writer killed halfway through writing its entry** leaves a log that every command refuses until the incomplete last line is removed by hand: [docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused).
+- **An interrupt while a remote job is being submitted** (`--sandbox remote`) can leave the job running on the worker: CodeProof does not know its id yet. Found by reading the code, not reproduced.
 
-Test suite growth: 731 to 1364 tests (+86.6%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
+Test suite growth: 731 to 1372 tests (+87.7%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.7] - 2026-12-24
 

@@ -208,7 +208,7 @@ Integrity holds only up to the last checkpoint stored out of the writer's reach.
 
 Writers on one host are serialised by a lock of the operating system on `audit.jsonl.lock`, which is there while a writer works. The log needs a file system that supports file locks. Do not put it on a network filesystem shared by several hosts. Instead, send decisions to one writer.
 
-The gate checks revoked keys and the serials of its policy layers again under this lock. If another gate has logged a newer layer meanwhile, it exits 2, logs nothing and writes no `--decision-out`: run it again with the newer layer.
+The gate checks revoked keys and the serials of its policy layers again under this lock. If another gate has logged a newer layer meanwhile, it exits 2, logs nothing and leaves no `--decision-out`: run it again with the newer layer. The same goes for a log that was cut or exchanged since the gate read it.
 
 ## Key revocation
 
@@ -317,7 +317,7 @@ Up to 1.0.0-rc.7 the last three can follow a command that exited 0. Update every
 
 The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits two seconds first.
 
-Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, or with other content, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone.
+Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, with other content, or that this user may neither write nor remove, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone.
 
 ## Fleet view
 

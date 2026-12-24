@@ -85,23 +85,35 @@ fn record_format_supported(e: &Entry) -> std::result::Result<(), String> {
 
 /// Reads every entry; a line that does not parse is an error naming it.
 pub fn read(path: &Path) -> Result<Vec<Entry>> {
-    // A writer may be in the middle of its last line: a reader has no lock.
-    for _ in 0..10 {
-        let whole = !path.exists() || matches!(std::fs::read(path)?.last(), None | Some(b'\n'));
-        if whole {
-            break;
+    // A writer may be in the middle of the last line: a reader has no lock.
+    // Nobody is when the log has not changed for a second.
+    let start = std::time::Instant::now();
+    let (mut held, mut since) = (0, start);
+    loop {
+        let bytes = read_bytes(path)?;
+        if bytes.len() != held {
+            (held, since) = (bytes.len(), std::time::Instant::now());
+        }
+        let whole = matches!(bytes.last(), None | Some(b'\n'));
+        let entries = to_text(bytes, path).and_then(|text| parse(&text, path));
+        let given_up = since.elapsed().as_secs() >= 1 || start.elapsed().as_secs() >= 30;
+        if whole || entries.is_ok() || given_up {
+            return entries;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    parse(&read_text(path)?, path)
 }
 
-/// The text of the log; none if it is not there yet.
-fn read_text(path: &Path) -> Result<String> {
+/// The bytes of the log; none if it is not there yet.
+fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     if !path.exists() {
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
-    std::fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))
+    std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))
+}
+
+fn to_text(bytes: Vec<u8>, path: &Path) -> Result<String> {
+    String::from_utf8(bytes).with_context(|| format!("Failed to read {}", path.display()))
 }
 
 /// Parses the text of a log read from `path` (named in errors only).
@@ -136,6 +148,7 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
 
 /// [`append`], if `allowed` accepts the entries the log holds by then. No
 /// other writer can add one between that check and this entry.
+#[doc(hidden)]
 pub fn append_if(
     path: &Path,
     kind: &str,
@@ -160,9 +173,11 @@ pub fn append_if(
             }
         }
     }
+    // Before a lock file is made, or removed, where a link leads.
+    crate::output::refuse_planted_append(path)?;
     let patience = Patience::new();
     let _lock = Lock::acquire(path, &patience)?;
-    let text = read_text(path)?;
+    let text = to_text(read_bytes(path)?, path)?;
     let entries = parse(&text, path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
@@ -177,7 +192,6 @@ pub fn append_if(
             }
         }
     }
-    allowed(&entries)?;
     let (seq, prev) = match entries.last() {
         Some(e) => (e.seq + 1, e.hash.clone()),
         None => (0, GENESIS.to_string()),
@@ -196,6 +210,7 @@ pub fn append_if(
         prev,
         hash,
     };
+    allowed(&entries)?;
     let mut line = serde_json::to_string(&e)?;
     line.push('\n');
     // The last writer died before its newline. Its entry is whole.
@@ -488,26 +503,32 @@ pub fn layer_serials(
     entries: &[Entry],
     trusted: impl Fn(&str) -> bool,
 ) -> std::collections::BTreeMap<(String, String), u64> {
-    let mut out = std::collections::BTreeMap::new();
+    let mut out: std::collections::BTreeMap<(String, String), u64> = Default::default();
     for e in entries.iter().filter(|e| e.kind == "decision") {
-        if !trusted(&e.record) {
-            continue;
-        }
         let r: Value = serde_json::from_str(&e.record).unwrap_or(Value::Null);
         let Some(ls) = r.pointer("/policy/layers").and_then(Value::as_array) else {
             continue;
         };
+        let mut higher = Vec::new();
         for l in ls {
             if let (Some(n), Some(k), Some(s)) = (
                 l.get("name").and_then(Value::as_str),
                 l.get("key_id").and_then(Value::as_str),
                 l.get("serial").and_then(Value::as_u64),
             ) {
-                let m = out
-                    .entry((n.to_string(), k.to_ascii_lowercase()))
-                    .or_insert(s);
-                *m = (*m).max(s);
+                let layer = (n.to_string(), k.to_ascii_lowercase());
+                if out.get(&layer).is_none_or(|m| *m < s) {
+                    higher.push((layer, s));
+                }
             }
+        }
+        // Checking a signature is slow: only where it makes a difference.
+        if higher.is_empty() || !trusted(&e.record) {
+            continue;
+        }
+        for (layer, s) in higher {
+            let m = out.entry(layer).or_insert(s);
+            *m = (*m).max(s);
         }
     }
     out

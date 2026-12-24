@@ -76,21 +76,28 @@ fn write(path: &Path, content: &[u8]) -> Result<()> {
 /// Opens `path` to add to its end, creating it. In the repository, a link
 /// at `path` is refused: what is there already cannot be replaced.
 pub fn open_append(path: &Path) -> Result<std::fs::File> {
-    refuse_planted_links(path)?;
+    refuse_planted_append(path)?;
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);
     if is_in_checkout(path) {
-        if is_link(path) {
-            anyhow::bail!(
-                "{} is a symbolic link inside the repository and is not followed; pass the real file",
-                path.display()
-            );
-        }
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
     }
     opts.open(path)
         .with_context(|| format!("Failed to open {}", path.display()))
+}
+
+/// Refuses to append where a link in the repository leads, as
+/// [`open_append`] does.
+pub(crate) fn refuse_planted_append(path: &Path) -> Result<()> {
+    refuse_planted_links(path)?;
+    if is_in_checkout(path) && is_link(path) {
+        anyhow::bail!(
+            "{} is a symbolic link inside the repository and is not followed; pass the real file",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn is_link(path: &Path) -> bool {

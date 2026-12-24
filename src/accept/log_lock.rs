@@ -7,10 +7,10 @@
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a file that names no writer, or that cannot be opened, is given
 /// to become one that can be judged.
@@ -46,6 +46,14 @@ impl Patience {
 /// An exclusive lock on a log, so two writers cannot both link to the same
 /// head and fork the chain. Released when dropped.
 pub(super) struct Lock {
+    /// Under another name (a hard link, a file mounted on its own) the log
+    /// has another lock file, so it is locked itself, too.
+    _log: Option<File>,
+    _names: Vec<Name>,
+}
+
+/// The lock file of one name of the log.
+struct Name {
     path: PathBuf,
     file: LockFile,
 }
@@ -58,49 +66,58 @@ struct LockFile {
 
 impl Lock {
     pub(super) fn acquire(log: &Path, patience: &Patience) -> Result<Self> {
-        let path = lock_path(log);
         let me = Me::new();
-        let mut unsettled: Option<Instant> = None;
+        // Writers that reach one log through a link and by its own name must
+        // meet. So must older releases, which go by the name they are given.
+        // Always the link first, or two writers could wait for each other.
+        let real = real_path(log);
+        let mut names = Vec::new();
+        if real != log {
+            names.push(Name::acquire(log, &me, patience)?);
+        }
+        names.push(Name::acquire(&real, &me, patience)?);
+        Ok(Self {
+            _log: lock_itself(log, patience)?,
+            _names: names,
+        })
+    }
+}
+
+impl Name {
+    fn acquire(log: &Path, me: &Me, patience: &Patience) -> Result<Self> {
+        let mut path = log.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        // Since when this very file has named nobody.
+        let mut unnamed: Option<(SystemTime, Instant)> = None;
+        let mut denied: Option<Instant> = None;
         loop {
-            let holder = match try_open(&path, &me) {
-                Ok(Some(file)) => match judge(&path, file, &me)? {
+            let empty_since = std::fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.len() == 0)
+                .and_then(|m| m.modified().ok());
+            unnamed = match (empty_since, unnamed) {
+                (Some(now), Some((then, since))) if now == then => Some((then, since)),
+                (Some(now), _) => Some((now, Instant::now())),
+                (None, _) => None,
+            };
+            let settled = unnamed.is_some_and(|(_, since)| since.elapsed() > SETTLE);
+            let holder = match try_open(&path, me) {
+                Ok(Some(file)) => match judge(&path, file, me, settled)? {
                     Found::Free(file) => return Ok(Self { path, file }),
                     Found::Again => continue,
-                    Found::Unnamed(file) => {
-                        if unsettled.get_or_insert_with(Instant::now).elapsed() > SETTLE {
-                            match claim(&path, file, &me) {
-                                Some(file) => return Ok(Self { path, file }),
-                                None => continue,
-                            }
-                        }
-                        String::new()
-                    }
-                    Found::Held(holder) => {
-                        unsettled = None;
-                        holder
-                    }
+                    Found::Held(holder) => holder,
                 },
                 // Another writer has it, or has just removed it.
-                Ok(None) => match std::fs::read_to_string(&path) {
-                    // Others that wait lock a file that names nobody, too,
-                    // to look at it: that settles nothing.
-                    Ok(text) if text.is_empty() => text,
-                    Ok(text) => {
-                        unsettled = None;
-                        text
-                    }
-                    Err(e) => {
-                        if e.kind() == ErrorKind::NotFound {
-                            unsettled = None;
-                        }
-                        String::new()
-                    }
-                },
+                Ok(None) => {
+                    denied = None;
+                    std::fs::read_to_string(&path).unwrap_or_default()
+                }
                 // Windows says this of a file that is being removed, too.
                 Err(e)
                     if cfg!(windows)
                         && e.kind() == ErrorKind::PermissionDenied
-                        && unsettled.get_or_insert_with(Instant::now).elapsed() < SETTLE =>
+                        && denied.get_or_insert_with(Instant::now).elapsed() < SETTLE =>
                 {
                     String::new()
                 }
@@ -119,7 +136,7 @@ impl Lock {
     }
 }
 
-impl Drop for Lock {
+impl Drop for Name {
     fn drop(&mut self) {
         // Still locked: whoever opened this file meanwhile sees, once it has
         // the lock, that the file is no longer the one at the path.
@@ -129,18 +146,47 @@ impl Drop for Lock {
     }
 }
 
-/// `<log>.lock`. Writers that reach one log through a link and by its own
-/// name must meet at the same lock.
-fn lock_path(log: &Path) -> PathBuf {
-    let linked = std::fs::symlink_metadata(log).is_ok_and(|m| m.file_type().is_symlink());
-    let real = if linked {
-        std::fs::canonicalize(log).unwrap_or_else(|_| log.to_path_buf())
-    } else {
-        log.to_path_buf()
-    };
-    let mut name = real.into_os_string();
-    name.push(".lock");
-    PathBuf::from(name)
+/// Where a log that is a link leads, also when nothing is there yet.
+fn real_path(log: &Path) -> PathBuf {
+    let mut path = log.to_path_buf();
+    // As many as Linux follows; the log itself cannot be opened after more.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&path) else {
+            break;
+        };
+        path = match path.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    path
+}
+
+/// Locks the log, if it is there. On Windows such a lock would keep readers
+/// out, and none is taken.
+fn lock_itself(log: &Path, patience: &Patience) -> Result<Option<File>> {
+    if !cfg!(unix) || !std::fs::metadata(log).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let file = OpenOptions::new()
+        .append(true)
+        .open(log)
+        .with_context(|| format!("Failed to open {}", log.display()))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if patience.left().is_zero() => {
+                bail!(
+                    "{} is locked by another writer, which reaches it by another name",
+                    log.display()
+                )
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(PAUSE),
+            Err(TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("cannot lock {}", log.display()));
+            }
+        }
+    }
 }
 
 enum Found {
@@ -148,18 +194,18 @@ enum Found {
     Free(LockFile),
     /// The file was replaced or removed meanwhile.
     Again,
-    /// Locked, but the file names nobody: a release up to 1.0.0-rc.7 is
-    /// about to write its name, or a writer died before it had.
-    Unnamed(LockFile),
-    /// Held by a writer that takes no lock of the system.
+    /// Held by a writer that takes no lock of the system, as far as the file
+    /// tells.
     Held(String),
 }
 
 /// Opens the lock file, or makes it, and locks it. `None` if another writer
 /// holds it.
 fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
+    let mut made = false;
     let (file, writable) = match options().write(true).create_new(true).open(path) {
         Ok(mut f) => {
+            made = true;
             let _ = f.write_all(me.line.as_bytes());
             (f, true)
         }
@@ -173,6 +219,14 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
                 _ => {}
+            }
+            // An older writer reads its file before it removes it, and leaves
+            // it for good when it cannot: do not open that for this one alone.
+            if cfg!(windows)
+                && std::fs::read_to_string(path)
+                    .is_ok_and(|text| !text.is_empty() && !text.contains(BY_SYSTEM))
+            {
+                return Ok(None);
             }
             let opened = match options().write(true).open(path) {
                 // Left behind by another user: enough to lock it.
@@ -192,13 +246,21 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
     };
     match system_lock(&file) {
         Ok(()) => Ok(Some(LockFile { file, writable })),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => {
+            // No lock of the system can be had here, by nobody.
+            if made {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(e)
+        }
     }
 }
 
-/// Whether the lock file that this process has just locked is free.
-fn judge(path: &Path, mut lock: LockFile, me: &Me) -> Result<Found> {
+/// Whether the lock file that this process has just locked is free. One that
+/// is empty is once that has `settled`: a release up to 1.0.0-rc.7 is about
+/// to write its name, or a writer died before it had.
+fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Found> {
     let file = &mut lock.file;
     if !is_at(path, file) {
         return Ok(Found::Again);
@@ -212,8 +274,12 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me) -> Result<Found> {
     if text == me.line {
         return Ok(Found::Free(lock));
     }
-    if text.trim().is_empty() {
-        return Ok(Found::Unnamed(lock));
+    if text.is_empty() {
+        return Ok(if settled {
+            claim(path, lock, me, text)
+        } else {
+            Found::Held(text)
+        });
     }
     let words: Vec<&str> = text.split_whitespace().collect();
     let [pid, host, _, namespace, rest @ ..] = &words[..] else {
@@ -239,22 +305,28 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me) -> Result<Found> {
             me.host
         );
     }
-    Ok(claim(path, lock, me).map_or(Found::Again, Found::Free))
+    Ok(claim(path, lock, me, text))
 }
 
-/// Puts this writer's name into a lock file it has locked. One that it may
-/// not write is removed instead, to be made anew.
-fn claim(path: &Path, mut lock: LockFile, me: &Me) -> Option<LockFile> {
-    if !lock.writable {
-        return std::fs::remove_file(path).is_err().then_some(lock);
-    }
-    // Only older releases need the name: the lock holds without it.
+/// Puts this writer's name into a lock file that it has locked and that says
+/// `text`. One that it may not write is removed, to be made anew.
+fn claim(path: &Path, mut lock: LockFile, me: &Me, text: String) -> Found {
     let f = &mut lock.file;
-    let _ = f
-        .set_len(0)
-        .and_then(|()| f.rewind())
-        .and_then(|()| f.write_all(me.line.as_bytes()));
-    Some(lock)
+    if !lock.writable {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Found::Again,
+            // For older releases an empty file is held, and one that names a
+            // writer that is gone is free.
+            Err(_) if text.is_empty() => Found::Free(lock),
+            Err(_) => Found::Held(text),
+        };
+    }
+    if f.set_len(0).is_err() {
+        return Found::Held(text);
+    }
+    // Without a name it is held for them just as well.
+    let _ = f.rewind().and_then(|()| f.write_all(me.line.as_bytes()));
+    Found::Free(lock)
 }
 
 /// This writer, as the lock file names it.
@@ -347,7 +419,7 @@ fn in_use(e: &std::io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(32)
 }
 
-fn system_lock(file: &File) -> std::result::Result<(), std::fs::TryLockError> {
+fn system_lock(file: &File) -> std::result::Result<(), TryLockError> {
     #[cfg(unix)]
     return file.try_lock();
     #[cfg(not(unix))]

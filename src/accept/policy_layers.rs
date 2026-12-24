@@ -283,6 +283,7 @@ fn refuse_below(name: &str, serial: Option<u64>, floor: u64) -> Result<()> {
 
 /// Refuses `layers` if one is older than the log's highest `serials` for it
 /// ([`super::translog::layer_serials`]).
+#[doc(hidden)]
 pub fn refuse_older(
     layers: &[LayerRef],
     serials: &std::collections::BTreeMap<(String, String), u64>,

@@ -772,14 +772,23 @@ fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
         ]);
         assert_eq!(code, Some(0), "{e}");
     };
+    let removed: Meanwhile = &|| std::fs::remove_file(&log).unwrap();
+    let exchanged: Meanwhile = &|| {
+        std::fs::remove_file(&log).unwrap();
+        for _ in 0..3 {
+            assert_eq!(gate(&v2, &[]).0, Some(0));
+        }
+    };
     let team = ["--approver-key", s(&f.team.1)];
     for (l, extra, meanwhile, why) in [
-        (&v1, &[][..], newer, "serial 1, older than 2"),
+        (&v2, &[][..], removed, "cut or exchanged"),
+        (&v2, &[], exchanged, "cut or exchanged"),
+        (&v1, &[], newer, "serial 1, older than 2"),
         (&v2, &[], newer, ""),
         (&v2, &team, revoked, "was revoked at entry"),
     ] {
         let _ = std::fs::remove_file(&log);
-        let _ = std::fs::remove_file(&out);
+        assert_eq!(gate(&v1, &["--decision-out", s(&out)]).0, Some(0));
         let pipe = f.p("pipe.toml");
         let _ = std::fs::remove_file(&pipe);
         assert!(
@@ -789,7 +798,7 @@ fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
                 .unwrap()
                 .success()
         );
-        let gate = Command::new(bin())
+        let second = Command::new(bin())
             .args(["gate", "--policy", s(&pipe), "--repo"])
             .arg(f.dir.path())
             .args(["--report", s(&f.report)])
@@ -803,21 +812,125 @@ fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
         // Opens once the gate opens it to read.
         let mut w = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
         meanwhile();
-        let held = translog::read(&log).unwrap().len();
+        let held = std::fs::read(&log).unwrap_or_default();
         std::io::Write::write_all(&mut w, &content).unwrap();
         drop(w);
-        let o = gate.wait_with_output().unwrap();
+        let o = second.wait_with_output().unwrap();
         let e = String::from_utf8_lossy(&o.stderr);
-        let logged = translog::read(&log).unwrap().len() - held;
+        let now = std::fs::read(&log).unwrap_or_default();
         if why.is_empty() {
-            assert_eq!((o.status.code(), logged), (Some(0), 1), "{e}");
-            assert!(out.exists());
+            assert_eq!(o.status.code(), Some(0), "{e}");
+            let written = std::fs::read_to_string(&out).unwrap();
+            let last = translog::read(&log).unwrap().pop().unwrap();
+            assert_eq!(last.record.trim(), written.trim());
+            assert!(now.len() > held.len());
         } else {
-            assert_eq!((o.status.code(), logged), (Some(2), 0), "{e}");
+            assert_eq!(o.status.code(), Some(2), "{e}");
+            assert!(now == held, "{e}");
             assert!(e.contains(why), "{e}");
-            // Nobody gets a decision that is not in the log.
+            // Neither this decision, which is not in the log, nor the one
+            // that an earlier run had written there.
             assert!(!out.exists() && o.stdout.is_empty());
         }
+    }
+}
+
+// @req(CP-61)
+#[test]
+fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let log = f.p("audit.jsonl");
+    let gate = |out: &Path| f.gate(&["--log", s(&log), "--decision-out", s(out)]);
+    // The log itself, before and after there is one, by another spelling.
+    std::fs::create_dir(f.p("sub")).unwrap();
+    let same = f.p("sub/../audit.jsonl");
+    let (code, _, e) = gate(&same);
+    assert_eq!(code, Some(2), "{e}");
+    assert!(!log.exists() && e.contains("name one file"), "{e}");
+    assert_eq!(gate(&f.p("d.json")).0, Some(0));
+    let before = std::fs::read(&log).unwrap();
+    assert_eq!(gate(&same).0, Some(2));
+    assert!(std::fs::read(&log).unwrap() == before);
+    // Below a file, where nothing can be made, and a directory.
+    for out in ["d.json/x.json", "sub"] {
+        let (code, _, e) = gate(&f.p(out));
+        assert_eq!(code, Some(2), "{e}");
+        assert!(std::fs::read(&log).unwrap() == before, "{out}");
+    }
+}
+
+// Every signature in the log was checked, by a program started for each.
+// @req(CP-61)
+#[test]
+fn a_signature_is_checked_only_where_it_can_raise_a_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    for serial in [1, 1, 1, 3, 2, 3, 3, 4] {
+        let d = json!({"policy": {"layers": [{"name": "org", "key_id": "AB", "serial": serial}]}});
+        translog::append(&log, "decision", d.to_string().as_bytes()).unwrap();
+    }
+    translog::append(&log, "decision", b"{}").unwrap();
+    let entries = translog::read(&log).unwrap();
+    let checked = std::cell::RefCell::new(Vec::new());
+    let floors = translog::layer_serials(&entries, |record| {
+        let v: Value = serde_json::from_str(record).unwrap();
+        let serial = v["policy"]["layers"][0]["serial"].as_u64().unwrap();
+        checked.borrow_mut().push(serial);
+        serial != 4
+    });
+    assert_eq!(floors[&("org".to_string(), "ab".to_string())], 3);
+    assert_eq!(*checked.borrow(), [1, 3, 4]);
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn an_interrupted_gate_stops_its_signer() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(f) = fixture() else {
+        return;
+    };
+    let (signer, pid) = (f.p("slow.sh"), f.p("pid"));
+    std::fs::write(
+        &signer,
+        format!(
+            "#!/bin/sh\nsleep 50 &\necho $! > {0}.tmp\nmv {0}.tmp {0}\nwait\n",
+            s(&pid)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut gate = Command::new(bin())
+        .args(["gate", "--policy", s(&f.repo_policy), "--report"])
+        .args([s(&f.report), "--repo", s(f.dir.path()), "--sign-key"])
+        .arg(format!("command:{}", s(&signer)))
+        .spawn()
+        .unwrap();
+    let gone = |pid: i32| {
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        !there
+            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.contains(") Z "))
+    };
+    let start = std::time::Instant::now();
+    while !pid.exists() {
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sleeper: i32 = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: a signal to the process this test started.
+    unsafe { libc::kill(gate.id() as i32, libc::SIGTERM) };
+    gate.wait().unwrap();
+    while !gone(sleeper) {
+        assert!(start.elapsed().as_secs() < 40, "the signer goes on");
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
