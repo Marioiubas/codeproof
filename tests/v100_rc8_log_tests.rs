@@ -1,0 +1,440 @@
+//! v1.0.0-rc.8: the transparency log under failures. A command that
+//! reports success never leaves a log that does not verify.
+
+use codeproof::accept::{evidence::sha256_hex, translog};
+use jiff::{SignedDuration, Timestamp};
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+struct Log {
+    dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+fn record(n: usize) -> Vec<u8> {
+    format!("{{\"n\":{n}}}").into_bytes()
+}
+
+impl Log {
+    /// A log of `n` entries, and a record to append.
+    fn new(n: usize) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(dir.path().join("r.json"), record(99)).unwrap();
+        for i in 0..n {
+            translog::append(&path, "policy", &record(i)).unwrap();
+        }
+        Self { dir, path }
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.dir.path().join("audit.jsonl.lock")
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        std::fs::read(&self.path).unwrap()
+    }
+
+    fn audit(&self, wait: u32) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+        c.args(["audit", "append"])
+            .arg(&self.path)
+            .args(["--kind", "policy"])
+            .arg(self.dir.path().join("r.json"))
+            .env("HOSTNAME", "here")
+            .env("CODEPROOF_LOG_LOCK_WAIT_SECS", wait.to_string());
+        c
+    }
+
+    /// Entries, if the log verifies.
+    fn valid(&self) -> usize {
+        let v = translog::verify(&self.path, None).unwrap();
+        assert!(v.valid, "{:?}", v.reason);
+        assert_eq!(self.bytes().last(), Some(&b'\n'));
+        v.entries
+    }
+
+    /// Adds an intact entry appended at `at`, without its newline.
+    fn add_at(&self, at: Timestamp) {
+        let last = translog::read(&self.path).unwrap().pop().unwrap();
+        let mut e = last.clone();
+        (e.seq, e.prev, e.appended_at) = (last.seq + 1, last.hash, at);
+        e.hash = sha256_hex(
+            format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n",
+                translog::SCHEMA,
+                e.seq,
+                e.prev,
+                e.kind,
+                e.record_sha256,
+                e.appended_at
+            )
+            .as_bytes(),
+        );
+        let mut all = self.bytes();
+        all.extend(serde_json::to_string(&e).unwrap().into_bytes());
+        std::fs::write(&self.path, all).unwrap();
+    }
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+// @req(CP-60)
+#[test]
+fn an_append_after_a_missing_newline_starts_a_line_of_its_own() {
+    let log = Log::new(2);
+    let before = log.bytes();
+    std::fs::write(&log.path, &before[..before.len() - 1]).unwrap();
+    assert_eq!(
+        translog::append(&log.path, "policy", &record(2))
+            .unwrap()
+            .seq,
+        2
+    );
+    assert_eq!(log.valid(), 3);
+    assert!(log.bytes().starts_with(&before));
+}
+
+// @req(CP-60)
+#[test]
+fn an_append_with_a_clock_far_behind_the_last_entry_changes_nothing() {
+    let log = Log::new(1);
+    log.add_at(Timestamp::now() + SignedDuration::from_hours(24 * 365));
+    let before = log.bytes();
+    let o = log.audit(1).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stderr(&o).contains("but the last entry was appended at"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(log.bytes(), before);
+    assert!(!log.lock().exists());
+}
+
+// While it waits for the clock the writer has the lock: its file is what
+// releases up to 1.0.0-rc.7 expect, and its name can be made by nobody else.
+// @req(CP-60)
+#[test]
+fn a_clock_slightly_behind_is_waited_for_under_the_lock() {
+    let log = Log::new(1);
+    let last = Timestamp::now() + SignedDuration::from_secs(4);
+    log.add_at(last);
+    let mut all = log.bytes();
+    all.push(b'\n');
+    std::fs::write(&log.path, &all).unwrap();
+    let child = log.audit(30).spawn().unwrap();
+    while !log.lock().exists() && Timestamp::now() < last {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if cfg!(unix) {
+        std::thread::sleep(Duration::from_millis(50));
+        let text = std::fs::read_to_string(log.lock()).unwrap();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(words[..2], [child.id().to_string().as_str(), "here"]);
+        assert!(words[2].parse::<Timestamp>().is_ok(), "{text}");
+    }
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(log.lock());
+    assert!(made.is_err());
+    let second = log.audit(0).output().unwrap();
+    assert_eq!(second.status.code(), Some(2));
+    assert!(stderr(&second).contains("locked by another writer"));
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(translog::read(&log.path).unwrap()[2].appended_at >= last);
+    assert_eq!(log.valid(), 3);
+    assert!(!log.lock().exists());
+}
+
+// @req(CP-61)
+#[test]
+fn many_writers_at_once_lose_no_entry() {
+    let log = Log::new(0);
+    let each = 15;
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for n in 0..each {
+                    translog::append(&log.path, "policy", &record(n)).unwrap();
+                    translog::read(&log.path).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(log.valid(), 8 * each);
+    assert!(!log.lock().exists());
+}
+
+// @req(CP-60)
+#[test]
+fn a_reader_waits_for_a_line_that_is_being_written() {
+    let log = Log::new(3);
+    let whole = log.bytes();
+    let (begun, rest) = whole.split_at(whole.len() - 40);
+    std::fs::write(&log.path, begun).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(40));
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&log.path)
+                .unwrap();
+            std::io::Write::write_all(&mut f, rest).unwrap();
+        });
+        assert_eq!(translog::read(&log.path).unwrap().len(), 3);
+    });
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::fs::File;
+    use std::os::unix::process::CommandExt;
+
+    fn dead_pid() -> u32 {
+        let mut c = Command::new("true").spawn().unwrap();
+        c.wait().unwrap();
+        c.id()
+    }
+
+    fn namespace() -> String {
+        std::fs::read_link("/proc/self/ns/pid").map_or("-".into(), |p| p.display().to_string())
+    }
+
+    /// What a writer of a release up to 1.0.0-rc.7 puts into the file.
+    fn old_lock(pid: u32) -> String {
+        format!("{pid} here 2026-01-01T00:00:00Z {}\n", namespace())
+    }
+
+    // Two writers found one lock whose writer was gone. One removed the lock
+    // that the other had just taken, and both wrote the same entry.
+    // @req(CP-61)
+    #[test]
+    fn many_writers_that_find_one_dead_lock_all_log_their_entry() {
+        let dead = old_lock(dead_pid());
+        for round in 0..12 {
+            let log = Log::new(1);
+            std::fs::write(log.lock(), &dead).unwrap();
+            let writers: Vec<_> = (0..8)
+                .map(|_| {
+                    let mut c = log.audit(30);
+                    c.stdout(std::process::Stdio::null());
+                    c.stderr(std::process::Stdio::null());
+                    c.spawn().unwrap()
+                })
+                .collect();
+            for mut w in writers {
+                assert!(w.wait().unwrap().success(), "round {round}");
+            }
+            assert_eq!(log.valid(), 9, "round {round}");
+        }
+    }
+
+    // @req(CP-61)
+    #[test]
+    fn a_dead_lock_that_another_writer_is_taking_over_is_left_to_it() {
+        let log = Log::new(1);
+        std::fs::write(log.lock(), old_lock(dead_pid())).unwrap();
+        let other = File::open(log.lock()).unwrap();
+        other.lock().unwrap();
+        let before = log.bytes();
+        let o = log.audit(1).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert_eq!(log.bytes(), before);
+        assert!(log.lock().exists());
+        drop(other);
+        assert_eq!(log.audit(1).status().unwrap().code(), Some(0));
+        assert_eq!(log.valid(), 2);
+    }
+
+    // The writer waits at a file that its holder removes, and somebody else
+    // makes a new one: the lock on the old file is worth nothing then.
+    // @req(CP-61)
+    #[test]
+    fn a_lock_on_a_file_that_was_replaced_does_not_count() {
+        let log = Log::new(1);
+        std::fs::write(log.lock(), "x\n").unwrap();
+        let first = File::open(log.lock()).unwrap();
+        first.lock().unwrap();
+        let writer = log.audit(2).stderr(std::process::Stdio::piped()).spawn();
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::remove_file(log.lock()).unwrap();
+        std::fs::write(log.lock(), old_lock(std::process::id())).unwrap();
+        drop(first);
+        let o = writer.unwrap().wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert_eq!(log.valid(), 1);
+        assert_eq!(
+            std::fs::read_to_string(log.lock()).unwrap(),
+            old_lock(std::process::id())
+        );
+    }
+
+    // A killed writer: the system has released its lock, whatever its pid
+    // is now. A file that names nobody is given two seconds.
+    // @req(CP-61)
+    #[test]
+    fn what_a_killed_writer_leaves_stops_nobody() {
+        let log = Log::new(1);
+        let mine = old_lock(std::process::id());
+        let new = format!("{} os-lock ThreadId(1)\n", mine.trim());
+        for (n, (text, takes)) in [
+            (new.as_str(), true),
+            ("", true),
+            (mine.as_str(), false),
+            ("something else\n", false),
+            (&new.replace(" here ", " elsewhere "), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(log.lock(), text).unwrap();
+            let entries = log.valid();
+            let o = log.audit(if takes { 20 } else { 0 }).output().unwrap();
+            assert_eq!(o.status.success(), takes, "{n}: {}", stderr(&o));
+            assert_eq!(log.valid(), entries + usize::from(takes), "{n}");
+            assert_eq!(log.lock().exists(), !takes, "{n}");
+            if !takes {
+                assert_eq!(std::fs::read_to_string(log.lock()).unwrap(), text);
+            }
+        }
+    }
+
+    // Those that waited locked the file by turns, and each began its two
+    // seconds again when it saw another one's lock.
+    // @req(CP-61)
+    #[test]
+    fn writers_that_wait_at_an_unnamed_lock_do_not_hold_each_other_up() {
+        let log = Log::new(1);
+        std::fs::write(log.lock(), "").unwrap();
+        let writers: Vec<_> = (0..12).map(|_| log.audit(15).spawn().unwrap()).collect();
+        for mut w in writers {
+            assert!(w.wait().unwrap().success());
+        }
+        assert_eq!(log.valid(), 13);
+    }
+
+    // A lock file that another user left can be locked and removed, not
+    // written.
+    // @req(CP-61)
+    #[test]
+    fn a_lock_file_that_may_not_be_written_is_made_anew() {
+        use std::os::unix::fs::PermissionsExt;
+        let log = Log::new(1);
+        std::fs::write(log.lock(), old_lock(dead_pid())).unwrap();
+        std::fs::set_permissions(log.lock(), std::fs::Permissions::from_mode(0o444)).unwrap();
+        let o = log.audit(5).output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(log.valid(), 2);
+        assert!(!log.lock().exists());
+    }
+
+    // @req(CP-61)
+    #[test]
+    fn a_link_or_a_pipe_in_place_of_the_lock_is_refused() {
+        let log = Log::new(1);
+        let target = log.dir.path().join("target");
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, log.lock()).unwrap();
+        let o = log.audit(1).output().unwrap();
+        assert_eq!(o.status.code(), Some(2));
+        assert!(stderr(&o).contains("not a regular file"), "{}", stderr(&o));
+        assert_eq!(std::fs::read(&target).unwrap(), b"");
+        std::fs::remove_file(log.lock()).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(log.lock())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(log.audit(1).status().unwrap().code(), Some(2));
+        assert_eq!(log.valid(), 1);
+    }
+
+    // @req(CP-61)
+    #[test]
+    fn a_link_to_the_log_shares_its_lock() {
+        let mut log = Log::new(1);
+        std::fs::write(log.lock(), old_lock(std::process::id())).unwrap();
+        let link = log.dir.path().join("link.jsonl");
+        std::os::unix::fs::symlink(&log.path, &link).unwrap();
+        log.path = link;
+        assert_eq!(log.audit(0).status().unwrap().code(), Some(2));
+        std::fs::remove_file(log.lock()).unwrap();
+        assert_eq!(log.audit(0).status().unwrap().code(), Some(0));
+        assert_eq!(log.valid(), 2);
+    }
+
+    // The disk is full in the middle of an entry.
+    // @req(CP-60)
+    #[test]
+    fn an_entry_that_is_written_in_part_is_taken_back() {
+        let log = Log::new(2);
+        let before = log.bytes();
+        let limit = before.len() as u64 + 100;
+        let mut c = log.audit(1);
+        // SAFETY: both calls are async-signal-safe and touch nothing shared.
+        unsafe {
+            c.pre_exec(move || {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let r = libc::rlimit {
+                    rlim_cur: limit as libc::rlim_t,
+                    rlim_max: limit as libc::rlim_t,
+                };
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &r) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        let o = c.output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(stderr(&o).contains("was not logged"), "{}", stderr(&o));
+        assert_eq!(log.bytes(), before);
+        assert_eq!(log.audit(1).status().unwrap().code(), Some(0));
+        assert_eq!(log.valid(), 3);
+    }
+
+    // CodeProof started the test command and registered it afterwards. An
+    // interrupt in between ended CodeProof and left the command running.
+    // @req(CP-66)
+    #[test]
+    fn a_command_is_known_to_the_cleanup_as_soon_as_it_runs() {
+        use codeproof::interrupt::{Cleanup, registered, spawn_group};
+        let mut c = Command::new("true");
+        c.process_group(0);
+        // The command exists from here on; `spawn` returns after this.
+        // SAFETY: `usleep` touches no shared state.
+        unsafe {
+            c.pre_exec(|| {
+                libc::usleep(400_000);
+                Ok(())
+            });
+        }
+        let start = std::thread::spawn(move || spawn_group(&mut c).unwrap());
+        std::thread::sleep(Duration::from_millis(150));
+        let seen = registered();
+        let (mut child, registration) = start.join().unwrap();
+        assert_eq!(seen, [Cleanup::ProcessGroup(child.id() as i32)]);
+        child.wait().unwrap();
+        drop(registration);
+        assert!(registered().is_empty());
+    }
+
+    // @req(CP-61)
+    #[test]
+    fn a_directory_that_is_not_there_is_an_error_at_once() {
+        let start = std::time::Instant::now();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing/log.jsonl");
+        assert!(translog::append(&missing, "policy", b"{}").is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+}

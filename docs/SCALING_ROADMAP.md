@@ -1024,7 +1024,16 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 
 **Source.** Tests of rc.5 with injected failures, written and reported by an AI assistant and not reviewed independently ([codeproof#63](https://github.com/Marioiubas/codeproof/pull/63#issuecomment-8028481669)). Three of the five results were reproduced on the code of rc.7; the causes of the other two were confirmed in the source.
 
-**Status: planned.**
+**Status: shipped.**
+
+**What shipped, and deviations from the plan**
+- The operating system holds the lock. The lock file stays, and is removed after each write, so that older releases on the same log keep waiting for it.
+- A clock that is slightly behind the last entry is waited for, a larger difference refused. An entry never gets a time that the clock did not show.
+- A complete last line without its newline is kept, and the next entry starts a new line. An incomplete one is refused as before: there is no repair command.
+- Also fixed: entries written in part, readers that meet a half-written line, a lock file that names nobody, and an interrupt between the start of the test command and its registration.
+- `--decision-out` is written after the log.
+- **Residual:** the race of the takeover stays while a release up to rc.7 writes to the same log.
+- **Follow-up audit of rc.7 and rc.8, soak and external review:** not started.
 
 ### 1.0 criterion → version
 

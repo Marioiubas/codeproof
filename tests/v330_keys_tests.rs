@@ -721,6 +721,106 @@ fn an_older_policy_layer_is_refused_once_a_newer_one_is_logged() {
     assert!(d["policy"]["layers"][0].get("serial").is_none(), "{d}");
 }
 
+// The gate read the log, another one logged a newer layer or a revocation,
+// and the gate logged its decision after that. It reads its policy from a
+// pipe here, which happens in between.
+// @req(CP-61)
+#[cfg(unix)]
+#[test]
+fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let v1 = layer(f.dir.path(), "org1.toml", "org", Some(1), &f.org.0);
+    let v2 = layer(f.dir.path(), "org2.toml", "org", Some(2), &f.org.0);
+    let (log, out) = (f.p("audit.jsonl"), f.p("d.json"));
+    let content = std::fs::read(&f.repo_policy).unwrap();
+    let args = |l: &Path| -> Vec<String> {
+        [
+            "--base-policy",
+            s(l),
+            "--layer-key",
+            s(&f.org.1),
+            "--log",
+            s(&log),
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    let gate = |l: &Path, extra: &[&str]| {
+        let all = args(l);
+        f.gate(&[&all.iter().map(String::as_str).collect::<Vec<_>>(), extra].concat())
+    };
+    let revoke = f.p("rev.json");
+    std::fs::write(
+        &revoke,
+        json!({"revoked_key_ids": [id(&f.team.1)]}).to_string(),
+    )
+    .unwrap();
+    // What the second gate is given, what happens meanwhile, and why the
+    // second gate is refused, if it is.
+    type Meanwhile<'a> = &'a dyn Fn();
+    let newer: Meanwhile = &|| assert_eq!(gate(&v2, &[]).0, Some(0));
+    let revoked: Meanwhile = &|| {
+        let (code, _, e) = run(&[
+            "audit",
+            "append",
+            s(&log),
+            "--kind",
+            "revocation",
+            s(&revoke),
+        ]);
+        assert_eq!(code, Some(0), "{e}");
+    };
+    let team = ["--approver-key", s(&f.team.1)];
+    for (l, extra, meanwhile, why) in [
+        (&v1, &[][..], newer, "serial 1, older than 2"),
+        (&v2, &[], newer, ""),
+        (&v2, &team, revoked, "was revoked at entry"),
+    ] {
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&out);
+        let pipe = f.p("pipe.toml");
+        let _ = std::fs::remove_file(&pipe);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let gate = Command::new(bin())
+            .args(["gate", "--policy", s(&pipe), "--repo"])
+            .arg(f.dir.path())
+            .args(["--report", s(&f.report)])
+            .args(["--decision-out", s(&out)])
+            .args(args(l))
+            .args(extra)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Opens once the gate opens it to read.
+        let mut w = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+        meanwhile();
+        let held = translog::read(&log).unwrap().len();
+        std::io::Write::write_all(&mut w, &content).unwrap();
+        drop(w);
+        let o = gate.wait_with_output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        let logged = translog::read(&log).unwrap().len() - held;
+        if why.is_empty() {
+            assert_eq!((o.status.code(), logged), (Some(0), 1), "{e}");
+            assert!(out.exists());
+        } else {
+            assert_eq!((o.status.code(), logged), (Some(2), 0), "{e}");
+            assert!(e.contains(why), "{e}");
+            // Nobody gets a decision that is not in the log.
+            assert!(!out.exists() && o.stdout.is_empty());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- revocation
 
 // @req(CP-61)

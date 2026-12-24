@@ -22,6 +22,7 @@
 //! (time, kind, outcome, subject, policy digest, entry hash) for a SIEM.
 
 use crate::accept::evidence::sha256_hex;
+use crate::accept::log_lock::{Lock, Patience};
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -84,12 +85,23 @@ fn record_format_supported(e: &Entry) -> std::result::Result<(), String> {
 
 /// Reads every entry; a line that does not parse is an error naming it.
 pub fn read(path: &Path) -> Result<Vec<Entry>> {
-    if !path.exists() {
-        return Ok(Vec::new());
+    // A writer may be in the middle of its last line: a reader has no lock.
+    for _ in 0..10 {
+        let whole = !path.exists() || matches!(std::fs::read(path)?.last(), None | Some(b'\n'));
+        if whole {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
-    parse(&text, path)
+    parse(&read_text(path)?, path)
+}
+
+/// The text of the log; none if it is not there yet.
+fn read_text(path: &Path) -> Result<String> {
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    std::fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))
 }
 
 /// Parses the text of a log read from `path` (named in errors only).
@@ -116,8 +128,20 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<Entry>> {
 
 /// Appends one record. The record must be JSON; it is stored as given,
 /// and its digest is that of `bytes` exactly. The previous entries are
-/// verified first: nothing is appended to a broken chain.
+/// verified first: nothing is appended to a broken chain. An error means
+/// that the record is not in the log.
 pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
+    append_if(path, kind, bytes, |_| Ok(()))
+}
+
+/// [`append`], if `allowed` accepts the entries the log holds by then. No
+/// other writer can add one between that check and this entry.
+pub fn append_if(
+    path: &Path,
+    kind: &str,
+    bytes: &[u8],
+    allowed: impl FnOnce(&[Entry]) -> Result<()>,
+) -> Result<Entry> {
     if !KINDS.contains(&kind) {
         bail!("log kind must be one of {KINDS:?}, not {kind:?}");
     }
@@ -136,8 +160,10 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
             }
         }
     }
-    let _lock = Lock::acquire(path)?;
-    let entries = read(path)?;
+    let patience = Patience::new();
+    let _lock = Lock::acquire(path, &patience)?;
+    let text = read_text(path)?;
+    let entries = parse(&text, path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
     }
@@ -151,11 +177,13 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
             }
         }
     }
+    allowed(&entries)?;
     let (seq, prev) = match entries.last() {
         Some(e) => (e.seq + 1, e.hash.clone()),
         None => (0, GENESIS.to_string()),
     };
-    let appended_at = Timestamp::now();
+    let appended_at = time_after(entries.last(), &patience)
+        .with_context(|| format!("refusing to append to {}", path.display()))?;
     let record_sha256 = sha256_hex(bytes);
     let hash = entry_hash(seq, &prev, kind, &record_sha256, &appended_at);
     let e = Entry {
@@ -168,141 +196,53 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
         prev,
         hash,
     };
-    let mut f = crate::output::open_append(path)?;
-    writeln!(f, "{}", serde_json::to_string(&e)?)?;
-    f.sync_all()?;
+    let mut line = serde_json::to_string(&e)?;
+    line.push('\n');
+    // The last writer died before its newline. Its entry is whole.
+    if !text.is_empty() && !text.ends_with('\n') {
+        line.insert(0, '\n');
+    }
+    write_line(path, text.len() as u64, &line)
+        .with_context(|| format!("the record was not logged in {}", path.display()))?;
     Ok(e)
 }
 
-/// An exclusive lock on `<log>.lock`, so two writers cannot both link
-/// to the same head and fork the chain. Created with `create_new`, holding
-/// the writer's pid, host and start time (v0.33). A lock is taken over only
-/// when it names this host and its process is gone; a lock from another
-/// host, or from a live process however slow, is never broken, so a slow
-/// writer cannot lose its lock to a second one.
-struct Lock(std::path::PathBuf, String);
-
-fn host_name() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|h| h.trim().to_string())
-        })
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "unknown-host".into())
-}
-
-/// This process's PID namespace (Linux), so a pid is compared only with
-/// pids from the same namespace: containers can share a host name.
-fn pid_namespace() -> String {
-    std::fs::read_link("/proc/self/ns/pid")
-        .map(|p| p.to_string_lossy().replace(char::is_whitespace, ""))
-        .unwrap_or_else(|_| "-".into())
-}
-
-/// Whether process `pid` on this host is gone. Unknown counts as alive.
-fn process_gone(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // Signal 0 checks existence without sending anything.
-        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
-}
-
-/// How long a writer waits for a held lock: 30 s, or
-/// `CODEPROOF_LOG_LOCK_WAIT_SECS` (0 to 3600).
-fn lock_wait() -> std::time::Duration {
-    let secs = std::env::var("CODEPROOF_LOG_LOCK_WAIT_SECS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(30, |v| v.min(3600));
-    std::time::Duration::from_secs(secs)
-}
-
-impl Lock {
-    fn acquire(log: &Path) -> Result<Self> {
-        let mut name = log.as_os_str().to_owned();
-        name.push(".lock");
-        let path = std::path::PathBuf::from(name);
-        let host = host_name();
-        let ns = pid_namespace();
-        let me = format!(
-            "{} {} {} {}\n",
-            std::process::id(),
-            host,
-            Timestamp::now(),
-            ns
-        );
-        let start = std::time::Instant::now();
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut f) => {
-                    let _ = f.write_all(me.as_bytes());
-                    let _ = f.sync_all();
-                    return Ok(Self(path, me));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
-                    let mut parts = holder.split_whitespace();
-                    let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
-                    let their_host = parts.next().unwrap_or_default();
-                    let _their_time = parts.next();
-                    let their_ns = parts.next().unwrap_or_default();
-                    if let Some(pid) = pid
-                        && their_host == host
-                        && (ns != "-" || !cfg!(target_os = "linux"))
-                        && their_ns == ns
-                        && pid != std::process::id()
-                        && process_gone(pid)
-                    {
-                        // Remove only the lock we read: if another writer
-                        // replaced it meanwhile, leave theirs alone.
-                        if std::fs::read_to_string(&path).unwrap_or_default() == holder {
-                            eprintln!(
-                                "taking over {}: its writer (pid {pid} on {host}) is gone",
-                                path.display()
-                            );
-                            let _ = std::fs::remove_file(&path);
-                        }
-                        continue;
-                    }
-                    if start.elapsed() > lock_wait() {
-                        bail!(
-                            "{} is locked by another writer ({}); if that writer is gone and was on another host, remove {} by hand",
-                            log.display(),
-                            crate::term::sanitize(holder.trim()),
-                            path.display()
-                        );
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                Err(e) => {
-                    return Err(e).with_context(|| format!("cannot lock {}", log.display()));
-                }
-            }
+/// The time of the next entry, which must not be earlier than the `last`
+/// one's. A clock that is slightly behind is waited for.
+fn time_after(last: Option<&Entry>, patience: &Patience) -> Result<Timestamp> {
+    loop {
+        let now = Timestamp::now();
+        let Some(last) = last.map(|e| e.appended_at).filter(|t| *t > now) else {
+            return Ok(now);
+        };
+        let behind = std::time::Duration::try_from(last.duration_since(now)).unwrap_or_default();
+        if behind > patience.left() {
+            bail!(
+                "the clock says {now}, but the last entry was appended at {last}: correct the clock, or, if that entry's time is wrong, see \"A log that is refused\" in docs/OPERATIONS.md"
+            );
         }
+        std::thread::sleep(behind.min(std::time::Duration::from_millis(100)));
     }
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Remove only our own lock: never one another writer holds now.
-        if std::fs::read_to_string(&self.0).is_ok_and(|t| t == self.1) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+/// Adds `line` to a log of `held` bytes, all of it or, on an error, nothing.
+fn write_line(path: &Path, held: u64, line: &str) -> Result<()> {
+    let mut f = crate::output::open_append(path)?;
+    if f.metadata()?.len() != held {
+        bail!("another program changed the log meanwhile");
+    }
+    let written = f.write_all(line.as_bytes()).and_then(|()| f.sync_all());
+    let Err(e) = written else { return Ok(()) };
+    // A file opened to append may not be cut on Windows.
+    let undone = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_len(held).and_then(|()| f.sync_all()));
+    match undone {
+        Ok(()) => Err(e.into()),
+        Err(u) => Err(anyhow::Error::new(e).context(format!(
+            "what was written of the entry could not be taken back ({u}): cut the file to {held} bytes"
+        ))),
     }
 }
 

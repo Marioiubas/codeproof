@@ -430,14 +430,21 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             );
         }
     }
-    if let Some(log) = &a.log
-        && log.exists()
-    {
-        let entries = translog::read(log)?;
-        if let Err(why) = translog::verify_entries(&entries) {
-            anyhow::bail!("{} does not verify: {why}", log.display());
+    // Floors come only from decisions this gate's own key signed, so a
+    // record anyone could append cannot raise them. Without a signing key,
+    // every logged decision counts.
+    let own_key = match (&a.log, &a.sign_key) {
+        (Some(_), Some(k)) => {
+            let pem = codeproof::signer::SignerRef::parse(k)?.public_key_pem()?;
+            let mut f = tempfile::NamedTempFile::new()?;
+            std::io::Write::write_all(&mut f, &pem)?;
+            Some(f)
         }
-        let in_log = translog::revocations(&entries);
+        _ => None,
+    };
+    // The floors in these entries, if they revoke no key of this run.
+    let floors = |log: &Path, entries: &[translog::Entry]| -> Result<_> {
+        let in_log = translog::revocations(entries);
         for (what, k) in &configured {
             let id = keys::key_id(k)?;
             if let Some(at) = in_log.get(&id) {
@@ -448,25 +455,22 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 );
             }
         }
-        // Floors come only from decisions this gate's own key signed, so
-        // a record anyone could append cannot raise them. Without a
-        // signing key, every logged decision counts.
-        let own_key = match &a.sign_key {
-            Some(k) => {
-                let pem = codeproof::signer::SignerRef::parse(k)?.public_key_pem()?;
-                let mut f = tempfile::NamedTempFile::new()?;
-                std::io::Write::write_all(&mut f, &pem)?;
-                Some(f)
-            }
-            None => None,
-        };
-        logged_serial = translog::layer_serials(&entries, |record| match &own_key {
+        Ok(translog::layer_serials(entries, |record| match &own_key {
             None => true,
             Some(f) => codeproof::schemas::read_signed::<Decision>("decision", record.as_bytes())
                 .ok()
                 .and_then(|d| d.verify(Some(f.path())).ok())
                 .unwrap_or(false),
-        });
+        }))
+    };
+    if let Some(log) = &a.log
+        && log.exists()
+    {
+        let entries = translog::read(log)?;
+        if let Err(why) = translog::verify_entries(&entries) {
+            anyhow::bail!("{} does not verify: {why}", log.display());
+        }
+        logged_serial = floors(log, &entries)?;
     }
     let mut min_serial: std::collections::BTreeMap<String, u64> = Default::default();
     for (n, v) in &a.min_layer_versions {
@@ -594,17 +598,22 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         decision.sign(key)?;
     }
     let json = serde_json::to_string_pretty(&decision)?;
-    if let Some(out) = &a.decision_out {
-        write_or_print(&format!("{json}\n"), Some(out))?;
-    }
     if let Some(log) = &a.log {
-        let e = translog::append(log, "decision", json.as_bytes())?;
+        // Another gate may have logged a newer layer, or a revocation, since
+        // this one read the log.
+        let e = translog::append_if(log, "decision", json.as_bytes(), |entries| {
+            policy_layers::refuse_older(&decision.policy.layers, &floors(log, entries)?)
+        })?;
         note!(
             "logged decision as entry {} of {} ({})",
             e.seq,
             log.display(),
             e.hash
         );
+    }
+    // After the log: a decision that could not be logged is not handed out.
+    if let Some(out) = &a.decision_out {
+        write_or_print(&format!("{json}\n"), Some(out))?;
     }
     match a.format {
         GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),

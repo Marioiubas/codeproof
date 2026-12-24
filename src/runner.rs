@@ -261,12 +261,12 @@ pub(crate) fn run_command_leaving_out(
     // The deadline, and the reported duration, run from the spawn: copying
     // or staging a workspace before it must not count as the command's time.
     let spawned_at = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("Failed to spawn test command: {command}"))?;
     #[cfg(unix)]
-    let _group_registration =
-        crate::interrupt::register(crate::interrupt::Cleanup::ProcessGroup(child.id() as i32));
+    let spawned = crate::interrupt::spawn_group(&mut cmd);
+    #[cfg(not(unix))]
+    let spawned = cmd.spawn().map(|child| (child, ()));
+    let (mut child, _group_registration) =
+        spawned.with_context(|| format!("Failed to spawn test command: {command}"))?;
     // The Windows counterpart of the process group: every process the
     // command starts joins this job, and the whole job is killed below.
     #[cfg(windows)]

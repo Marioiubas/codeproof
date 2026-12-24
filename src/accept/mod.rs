@@ -15,6 +15,7 @@ pub mod import;
 pub mod infra;
 pub mod intelos;
 pub mod keys;
+mod log_lock;
 pub mod manifests;
 pub mod monitor;
 pub mod pack;
