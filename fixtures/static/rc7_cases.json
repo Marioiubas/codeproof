@@ -5876,5 +5876,627 @@
    "findings": [],
    "tests": 2
   }
+ },
+ "jsdom_by_configuration": {
+  "script --config": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node --config-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command --config": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node --config-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script -c": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest -c jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node -c-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest -c jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command -c": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest -c config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node -c-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest -c config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script --config=": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config=jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script node --config=-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config=jest.unit.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.unit.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command --config=": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config=config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command node --config=-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config=config/jest.js\"\n",
+    "config/jest.js": "module.exports = { testEnvironment: \"node\" };\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command, not found-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config ../jest.js\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command, in json": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config '{\\\"testEnvironment\\\":\\\"jsdom\\\"}'\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script of a script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"jest\", \"e2e\": \"mocha e2e\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "script of a script, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"jest -c n.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "n.js": "module.exports = { testEnvironment: \"node\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "script of a script, mocha-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run unit\", \"unit\": \"mocha\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "family of scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"run-p check:*\", \"check:unit\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:ci\": \"jest --ci --config=jest.config.js\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts, one of them node": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:api\": \"jest --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "two scripts, either-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"test:api\": \"jest --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"make test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "command names the script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"mocha\", \"unit\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"yarn unit\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command names Jest": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"mocha\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "command names mocha-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx mocha\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project of the file": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/api/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "project of others-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/ui/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "both projects-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project whose files are not understood-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\n  { displayName: \"ui\", testEnvironment: \"jsdom\", testMatch: [\"<rootDir>/test/**/*.test.js\"] },\n  { displayName: \"api\", testMatch: [\"**/?(*.)test.js\"] },\n] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project that does not inherit-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\", projects: [{ testMatch: [\"**/*.test.js\"] }] };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "project by file": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\"<rootDir>/jest.ui.js\"] };\n",
+    "jest.ui.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "project by file, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { projects: [\"<rootDir>/jest.ui.js\"] };\n",
+    "jest.ui.js": "module.exports = { testEnvironment: \"node\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "constant": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const env = \"jsdom\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "constant, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const env = \"node\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "set twice-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "let env = \"jsdom\";\nif (process.env.CI) env = \"node\";\n\nmodule.exports = { testEnvironment: env };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "assigned": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const c = {};\nc.testEnvironment = \"jsdom\";\nmodule.exports = c;\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "assigned, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "const c = {};\nc.testEnvironment = \"node\";\nmodule.exports = c;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "environment of its own-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"./jsdom-that-fails.js\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset craco": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset craco, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset rewired": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-app-rewired test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset rewired, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-app-rewired test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-scripts test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset scripts, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"react-scripts test --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "preset vue": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"vue-cli-service test:unit\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "preset vue, node-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"vue-cli-service test:unit --env=node\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "craco that is configured-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"craco test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "craco.config.js": "module.exports = { jest: { configure: { testEnvironment: \"node\" } } };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "vue preset": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { preset: \"@vue/cli-plugin-unit-jest\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "angular devkit": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"ng test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "angular.json": "{\"projects\":{\"a\":{\"architect\":{\"test\":{\"builder\":\"@angular-devkit/build-angular:jest\"}}}}}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "angular karma-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"ng test\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "angular.json": "{\"projects\":{\"a\":{\"architect\":{\"test\":{\"builder\":\"@angular-devkit/build-angular:karma\"}}}}}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "left behind, vitest-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {\"unit\": \"vitest run\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm run unit\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "left behind, by its dependencies-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"make check\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "vitest beside it": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"vitest\": \"2\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\", \"bench\": \"vitest bench\"}}",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npm test\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  }
  }
 }
