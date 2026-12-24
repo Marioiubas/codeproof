@@ -179,7 +179,7 @@ pub(crate) fn count_assertions(
             Assertion::No => {}
         }
         if let Some(callee) = call_name(n)
-            && h.is_asserting_call(&callee)
+            && h.asserts_at(&callee, n)
         {
             count += inert.credit(n, 1);
             continue;
@@ -249,6 +249,12 @@ pub(crate) struct CallSummary {
     pub sites: std::collections::BTreeSet<String>,
     /// How it might fail a test: see `FileHelpers::fails_by`.
     pub ways: std::collections::BTreeSet<String>,
+    /// The sites, with how many arguments each is given.
+    pub calls: std::collections::BTreeSet<(String, u8)>,
+    /// The sites that are assertions, going by their name.
+    pub named: std::collections::BTreeSet<String>,
+    /// It asserts by something other than a call.
+    pub asserts_itself: bool,
 }
 
 impl CallSummary {
@@ -260,12 +266,44 @@ impl CallSummary {
 
     /// It calls `callee`, which is an assertion when `asserts`.
     pub fn may_fail(&mut self, callee: &str, asserts: bool) {
+        if asserts {
+            self.named.insert(callee.to_string());
+        }
         match crate::dataflow::helpers::way_to_fail(callee) {
             Some(way) => {
                 self.ways.insert(way);
             }
             None if asserts => self.fails(),
             None => {}
+        }
+    }
+
+    /// What it does, for [`crate::dataflow::defs`]. It has a `body`, may
+    /// leave its caller something to check (`leaves`), and `imports` says
+    /// which names come from another file.
+    pub fn judged(
+        &self,
+        body: Node<'_>,
+        source: &str,
+        leaves: bool,
+        imports: impl Fn(&str) -> bool,
+    ) -> crate::dataflow::defs::Judged {
+        let stub = super::guards::is_stub(body, source);
+        let mut ways = self.ways.clone();
+        ways.extend(self.sites.iter().filter(|s| imports(s)).cloned());
+        if leaves {
+            ways.insert(crate::dataflow::helpers::BY_ITSELF.to_string());
+        }
+        crate::dataflow::defs::Judged {
+            asserts: self.throws_failure || (self.asserts_itself && !stub),
+            named: if stub {
+                Default::default()
+            } else {
+                self.named.clone()
+            },
+            ways: Some(ways),
+            calls: self.calls.clone(),
+            ..Default::default()
         }
     }
 
@@ -294,6 +332,9 @@ impl CallSummary {
         self.callees.extend(inner.callees.iter().cloned());
         self.sites.extend(inner.sites.iter().cloned());
         self.ways.extend(inner.ways.iter().cloned());
+        self.calls.extend(inner.calls.iter().cloned());
+        self.named.extend(inner.named.iter().cloned());
+        self.asserts_itself |= inner.asserts_itself;
     }
 }
 

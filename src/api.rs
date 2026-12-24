@@ -28,12 +28,53 @@ use std::path::PathBuf;
 pub const API_VERSION: &str = "1";
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "Envelope")]
 pub struct ApiRequest {
-    #[serde(default)]
     pub id: Value,
     pub method: String,
-    #[serde(default)]
     pub params: Value,
+}
+
+/// A request as it is written. A field that is not known is refused, as in
+/// `params`: `strict` beside them was ignored, and the gate then decided
+/// with less protection than was asked for (1.0.0-rc.6 audit).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    #[serde(default)]
+    id: Value,
+    method: String,
+    #[serde(default)]
+    params: Value,
+    /// Clients for JSON-RPC send their version with every request.
+    #[serde(default)]
+    #[allow(dead_code)]
+    jsonrpc: Option<serde::de::IgnoredAny>,
+    /// Every response carries it, so a client may send it back.
+    #[serde(default)]
+    #[allow(dead_code)]
+    api_version: Option<serde::de::IgnoredAny>,
+}
+
+impl From<Envelope> for ApiRequest {
+    fn from(e: Envelope) -> Self {
+        Self {
+            id: e.id,
+            method: e.method,
+            params: e.params,
+        }
+    }
+}
+
+/// Parses a request, or says what is wrong with it.
+pub(crate) fn parse_request(text: &[u8]) -> std::result::Result<ApiRequest, String> {
+    serde_json::from_slice(text).map_err(|e| {
+        if e.is_data() {
+            format!("invalid request: {e} (what a method takes goes into `params`)")
+        } else {
+            format!("request is not valid JSON: {e}")
+        }
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,6 +308,20 @@ fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
 }
 
 fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
+    // Read as the CLI reads a list of changed files, before anything is
+    // looked up in it.
+    let top = p
+        .repo_root
+        .as_deref()
+        .map(|r| gate::repo_toplevel(r).unwrap_or(r.into()));
+    if !p.changed_submodules.is_empty() {
+        p.changed_submodules = gate::listed_changes(top.as_deref(), &p.changed_submodules)?.paths;
+    }
+    if let Some(listed) = &p.changed_paths {
+        let listed = gate::listed_changes(top.as_deref(), listed)?;
+        p.changed_paths = Some(listed.paths);
+        p.changed_submodules.extend(listed.trees);
+    }
     // A key that the change touches is not one to judge it with.
     let trust = crate::accept::trust::TrustFiles::new(
         p.repo_root.as_deref(),
@@ -291,13 +346,22 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         None => None,
     };
     let policy_repo_path = protected_policy_path(&p)?;
-    gate::decide(
+    let unused = match (&top, &p.changed_paths) {
+        (Some(top), Some(changed)) => {
+            gate::protects_nothing_note(&policy.policy.protect, top, changed)
+        }
+        _ => None,
+    };
+    let mut decision = gate::decide(
         &policy,
         &reports,
         &GateOptions {
             expected_policy_digest: p.policy_digest,
             changed_paths: p.changed_paths,
             changed_paths_from: None,
+            changed_paths_base: None,
+            changed_paths_head: None,
+            changed_paths_parents: vec![],
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,
@@ -307,7 +371,13 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             unbound,
             strict: p.strict,
         },
-    )
+    )?;
+    if unused.is_some() {
+        decision.warnings.extend(unused);
+        // The digest covers the warnings too.
+        decision.seal()?;
+    }
+    Ok(decision)
 }
 
 pub fn read_approval(path: &std::path::Path) -> Result<Approval> {
@@ -324,16 +394,19 @@ pub fn serve<R: BufRead, W: Write>(input: R, mut output: W, cfg: &ApiConfig) -> 
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let resp = match serde_json::from_slice::<ApiRequest>(&line) {
+        let resp = match parse_request(&line) {
             Ok(req) => handle(&req, cfg),
-            Err(e) => ApiResponse {
-                id: Value::Null,
+            Err(message) => ApiResponse {
+                id: serde_json::from_slice(&line)
+                    .ok()
+                    .and_then(|v: Value| v.get("id").cloned())
+                    .unwrap_or_default(),
                 api_version: API_VERSION,
                 ok: false,
                 result: None,
                 error: Some(ApiError {
                     code: "invalid_request",
-                    message: format!("request is not valid JSON: {e}"),
+                    message,
                 }),
             },
         };

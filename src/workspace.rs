@@ -9,7 +9,9 @@
 //!
 //! `verify --affected <base>` verifies only the members a change affects:
 //! those with a changed file under them, and, through `depends_on`, every
-//! member that depends on one of those, transitively.
+//! member that depends on one of those, transitively. A symbolic link that
+//! git tracks is such a dependency by itself, or, outside every member, one
+//! of all: see [`linked_members`].
 //!
 //! Nothing outside the members is verified, so source files outside every
 //! member (with `--affected`: changed source files outside every member,
@@ -94,31 +96,26 @@ fn is_documentation(path: &str) -> bool {
 /// Refuses a root configuration that says how the root itself is verified:
 /// that would apply to nothing, as each member has its own. What is written
 /// there counts, not what is found out (a test command, from the files).
+/// Only `name` and `exclude`, which says what the search for files outside
+/// every member passes over, are used beside `[workspace]`.
 pub fn check_root_config(path: &Path) -> Result<()> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
     let root: toml::Table = toml::from_str(&text)?;
     let project = root.get("project").and_then(|p| p.as_table());
-    let in_project = [
-        "test_command",
-        "coverage_command",
-        "coverage_path",
-        "results",
-    ]
-    .into_iter()
-    .filter(|k| project.is_some_and(|p| p.contains_key(*k)))
-    .map(|k| format!("`[project] {k}`"));
-    let tables = [
-        "thresholds",
-        "requirements",
-        "contracts",
-        "contract_config",
-        "framework_pack",
-    ]
-    .into_iter()
-    .filter(|k| root.contains_key(*k))
-    .map(|k| format!("`{k}`"));
-    let unused: Vec<String> = in_project.chain(tables).collect();
+    let in_project = project
+        .into_iter()
+        .flat_map(|p| p.keys())
+        .filter(|k| !matches!(k.as_str(), "name" | "exclude"))
+        .map(|k| format!("`[project] {k}`"));
+    let tables = root
+        .keys()
+        .filter(|k| !matches!(k.as_str(), "workspace" | "project"))
+        .map(|k| format!("`{k}`"));
+    let unused: Vec<String> = in_project
+        .chain(tables)
+        .map(|k| crate::term::sanitize(&k))
+        .collect();
     if unused.is_empty() {
         return Ok(());
     }
@@ -193,8 +190,140 @@ pub fn validate(root: &Path, ws: &WorkspaceConfig) -> Result<()> {
 /// Members affected by `changed` paths (relative to the workspace root),
 /// with the reason each one is affected.
 pub fn affected_members(ws: &WorkspaceConfig, changed: &[String]) -> BTreeMap<String, String> {
+    affected_from(ws, changed, BTreeMap::new())
+}
+
+/// The members with a link that leads to one of the `changed` files, or
+/// through one, and the reason: `a/rates.json -> ../b/rates.json` reads what
+/// is `b`'s, whether or not `depends_on` says so (1.0.0-rc.6 audit). A link
+/// to a directory reads all that is in it, further links included.
+///
+/// And one such link that is in no member, if there is one: any of them can
+/// read it there.
+fn linked_members(
+    root: &Path,
+    ws: &WorkspaceConfig,
+    changed: &[String],
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let (mut out, mut unowned) = (BTreeMap::new(), None);
+    let links = crate::git::tracked_links(root).context("could not list the links git tracks")?;
+    // One that the change adds is not tracked yet, perhaps.
+    let added = changed.iter().map(std::path::PathBuf::from);
+    let links: BTreeSet<String> = links
+        .into_iter()
+        .chain(added)
+        .filter(|p| std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_symlink()))
+        .map(|p| crate::paths::to_slash(&p))
+        .collect();
+    if links.is_empty() {
+        return Ok((out, unowned));
+    }
+    let only_documentation = changed.iter().all(|c| is_documentation(c));
+    let top = crate::paths::canonicalize(root)?;
+    // By each path that a link leads to or through, the links that do.
+    let mut leading: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    let changes: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
+    let mut found: Vec<(&String, String)> = Vec::new();
+    for link in &links {
+        for path in leads_to(&top, link) {
+            // A changed directory is a submodule.
+            if let Some(c) = above(&path).find(|p| changes.contains(p)) {
+                found.push((link, c.to_string()));
+            }
+            leading.entry(path).or_default().push(link);
+        }
+    }
+    // Each path is taken once: its links are all found by then.
+    let mut below = |path: &str| -> Vec<&String> {
+        let at = above(path).chain([""]);
+        at.filter_map(|p| leading.remove(p)).flatten().collect()
+    };
+    for c in changed {
+        found.extend(below(c).into_iter().map(|l| (l, c.clone())));
+    }
+    // And the links that lead to a place with one of those.
+    let mut seen: BTreeSet<&String> = BTreeSet::new();
+    let members: BTreeSet<&str> = ws.members.iter().map(|m| m.trim_end_matches('/')).collect();
+    while let Some((link, to)) = found.pop() {
+        if !seen.insert(link) {
+            continue;
+        }
+        if let Some(m) = above(link).find(|p| members.contains(p)) {
+            out.entry(m.to_string()).or_insert_with(|| {
+                let (link, to) = (crate::term::sanitize(link), crate::term::sanitize(&to));
+                format!("the link {link} leads to a change: {to}")
+            });
+        } else if !only_documentation && !is_documentation(link) {
+            unowned.get_or_insert_with(|| link.clone());
+        }
+        found.extend(below(link).into_iter().map(|l| (l, to.clone())));
+    }
+    Ok((out, unowned))
+}
+
+/// `a/b/c`, then `a/b`, then `a`.
+fn above(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(dir, _)| dir))
+}
+
+/// Where a link below `top` leads: every other link on the way, and the path
+/// at the end, whether or not it is there. Nothing beyond `top`, or where it
+/// goes round in circles.
+fn leads_to(top: &Path, link: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at: Vec<String> = Vec::new();
+    let mut left: Vec<String> = link.rsplit('/').map(str::to_string).collect();
+    let mut followed = 0;
+    while let Some(name) = left.pop() {
+        match name.as_str() {
+            "" | "." => continue,
+            ".." => {
+                if at.pop().is_none() {
+                    return out;
+                }
+                continue;
+            }
+            _ => at.push(name),
+        }
+        let path = at.join("/");
+        let Ok(target) = std::fs::read_link(top.join(&path)) else {
+            continue;
+        };
+        followed += 1;
+        if followed > 40 {
+            return out;
+        }
+        if path != link {
+            out.push(path);
+        }
+        let target = if target.is_absolute() {
+            let Ok(inside) = target.strip_prefix(top) else {
+                return out;
+            };
+            at.clear();
+            inside.to_path_buf()
+        } else {
+            at.pop();
+            target
+        };
+        left.extend(
+            crate::paths::to_slash(&target)
+                .rsplit('/')
+                .map(str::to_string),
+        );
+    }
+    out.push(at.join("/"));
+    out
+}
+
+/// [`affected_members`], starting from those already known to be.
+fn affected_from(
+    ws: &WorkspaceConfig,
+    changed: &[String],
+    known: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let norm = |m: &str| m.trim_end_matches('/').to_string();
-    let mut affected: BTreeMap<String, String> = BTreeMap::new();
+    let mut affected = known;
     for m in &ws.members {
         let prefix = format!("{}/", norm(m));
         if let Some(f) = changed.iter().find(|f| f.starts_with(&prefix)) {
@@ -248,12 +377,14 @@ pub fn verify_workspace(
                 .cloned()
                 .collect();
             let outside = crate::git_diff::changed_files_outside(root, base)?;
+            let (linked, unowned_link) = linked_members(root, ws, &changed)?;
             let shared = changed
                 .iter()
                 .filter(|f| !owned_by_member(ws, f) && !unowned.contains(f))
                 .chain(&outside)
-                .find(|f| !is_documentation(f));
-            let mut affected = affected_members(ws, &changed);
+                .find(|f| !is_documentation(f))
+                .or(unowned_link.as_ref());
+            let mut affected = affected_from(ws, &changed, linked);
             if let Some(f) = shared {
                 for m in &ws.members {
                     affected
@@ -354,6 +485,14 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
             crate::term::md_text(base),
             report.changed_files
         ));
+        // Else a base that is the change itself looks like any other pass.
+        if report.members.iter().all(|m| m.verdict.is_none()) {
+            out.push_str(if report.changed_files == 0 {
+                "Nothing was verified: nothing differs from this base. Is it the commit the change started from?\n"
+            } else {
+                "Nothing was verified: the change affects no member.\n"
+            });
+        }
     }
     out.push_str("\n| Member | Verdict | Tests | Findings | Requirements | Not analysed | Why |\n");
     out.push_str("|---|---|---:|---:|---:|---:|---|\n");

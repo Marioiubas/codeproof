@@ -111,6 +111,13 @@ jobs:
             exit "$code"
           fi
 
+      - name: Build the test suite that the self-verify run executes
+        # So that `test_timeout_secs` limits the tests and not the compiler.
+        # `verify` gives its test command a clean environment: without
+        # CARGO_INCREMENTAL, which the cache action sets, cargo would build
+        # everything again.
+        run: env -u CARGO_INCREMENTAL cargo test --locked --no-run
+
       - name: Self-verify CodeProof with CodeProof
         # The report's "Test Suite" line carries how long verify's own test
         # run took; it goes to the job summary so its growth is visible.
@@ -412,6 +419,12 @@ jobs:
           mode: verify
           fail-on: inconclusive
           comment: "false"
+
+      - name: Show the failing tests of that run
+        # The step above says only `verdict: FAIL`.
+        if: failure()
+        run: |
+          python3 -c 'import json, os; r = json.load(open(os.environ["RUNNER_TEMP"] + "/codeproof/report.json", encoding="utf-8")); t = r.get("test_run") or {}; print(r["verdict"], r.get("threshold_failures"), r.get("inconclusive_gates"), t.get("exit_code"), t.get("duration_ms")); print([q["id"] for q in r["requirements"] if q["status"] != "verified"]); print(ascii(t.get("stdout_tail", "")).replace("\\n", "\n")); print(ascii(t.get("stderr_tail", "")).replace("\\n", "\n"))' || true
 
   corpus:
     name: real-repository corpus

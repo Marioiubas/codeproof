@@ -1,0 +1,379 @@
+=== python: a doctest that is skipped is counted too
+traced @A-1
+traced @A-2
+@@@ file conv.py
+def fetch(url):
+    """Fetch.
+
+    >>> fetch("https://example.com")  # doctest: +SKIP
+    b"x"
+    """
+    return b"x"
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import sys
+import pytest
+from store import twice
+
+# @req(A-1)
+def test_symlinks():
+    if sys.platform == "win32":
+        pytest.skip("no symlinks")
+    assert twice(2) == 4
+
+# @req(A-2)
+def test_other():
+    assert twice(3) == 6
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collected 3 items
+
+conv.py s                                                                [ 33%]
+test_a.py ..                                                             [100%]
+
+========================= 2 passed, 1 skipped in 0.00s =========================
+=== python: the same with -q
+traced @A-1
+traced @A-2
+@@@ file conv.py
+def fetch(url):
+    """Fetch.
+
+    >>> fetch("https://example.com")  # doctest: +SKIP
+    b"x"
+    """
+    return b"x"
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import sys
+import pytest
+from store import twice
+
+# @req(A-1)
+def test_symlinks():
+    if sys.platform == "win32":
+        pytest.skip("no symlinks")
+    assert twice(2) == 4
+
+# @req(A-2)
+def test_other():
+    assert twice(3) == 6
+@@@ console
+s..                                                                      [100%]
+2 passed, 1 skipped in 0.00s
+=== python: a doctest in a document
+traced @A-1
+traced @A-2
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import sys
+import pytest
+from store import twice
+
+# @req(A-1)
+def test_symlinks():
+    if sys.platform == "win32":
+        pytest.skip("no symlinks")
+    assert twice(2) == 4
+
+# @req(A-2)
+def test_other():
+    assert twice(3) == 6
+@@@ file guide.rst
+Guide
+=====
+
+>>> fetch("a")  # doctest: +SKIP
+1
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collected 3 items
+
+guide.rst s                                                              [ 33%]
+test_a.py ..                                                             [100%]
+
+========================= 2 passed, 1 skipped in 0.00s =========================
+=== python: control: a doctest that ran beside the test that was skipped
+no @A-1
+traced @A-2
+@@@ file conv.py
+def fetch(url):
+    """Fetch.
+
+    >>> 1 + 1
+    2
+    """
+    return b"x"
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import sys
+import pytest
+from store import twice
+
+# @req(A-1)
+def test_symlinks():
+    if sys.platform == "linux":
+        pytest.skip("no symlinks")
+    assert twice(2) == 4
+
+# @req(A-2)
+def test_other():
+    assert twice(3) == 6
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collected 3 items
+
+conv.py .                                                                [ 33%]
+test_a.py s.                                                             [100%]
+
+========================= 2 passed, 1 skipped in 0.00s =========================
+=== python: a class that has the tests from another is skipped
+traced @OK-1
+no @P-1
+no @P-2
+@@@ file contract_test.py
+from store import twice
+
+class TestContract:
+    # @req(P-1)
+    def test_saves(self):
+        self.assertEqual(twice(3), 6)
+
+    # @req(P-2)
+    def test_loads(self):
+        self.assertEqual(twice(4), 8)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os, unittest
+import contract_test
+
+class TestPg(contract_test.TestContract, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("PG"):
+            raise unittest.SkipTest("no pg")
+@@@ console
+test_ok (test_ok.TestOk.test_ok) ... ok
+setUpClass (test_pg.TestPg) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: the same by a decorator
+traced @OK-1
+no @P-1
+no @P-2
+@@@ file contract_test.py
+from store import twice
+
+class TestContract:
+    # @req(P-1)
+    def test_saves(self):
+        self.assertEqual(twice(3), 6)
+
+    # @req(P-2)
+    def test_loads(self):
+        self.assertEqual(twice(4), 8)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os, unittest
+import contract_test
+
+@unittest.skipUnless(os.environ.get("PG"), "no pg")
+class TestPg(contract_test.TestContract, unittest.TestCase):
+    pass
+@@@ console
+test_ok (test_ok.TestOk.test_ok) ... ok
+test_loads (test_pg.TestPg.test_loads) ... skipped 'no pg'
+test_saves (test_pg.TestPg.test_saves) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.00s
+
+OK (skipped=2)
+=== python: the same in one file
+traced @OK-1
+no @P-1
+no @P-2
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+from store import twice
+
+class TestContract:
+    # @req(P-1)
+    def test_saves(self):
+        self.assertEqual(twice(3), 6)
+
+    # @req(P-2)
+    def test_loads(self):
+        self.assertEqual(twice(4), 8)
+import os, unittest
+
+class TestPg(TestContract, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("PG"):
+            raise unittest.SkipTest("no pg")
+@@@ console
+test_ok (test_ok.TestOk.test_ok) ... ok
+setUpClass (test_pg.TestPg) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: control: another class ran the same tests
+traced @OK-1
+traced @P-1
+traced @P-2
+@@@ file contract_test.py
+from store import twice
+
+class TestContract:
+    # @req(P-1)
+    def test_saves(self):
+        self.assertEqual(twice(3), 6)
+
+    # @req(P-2)
+    def test_loads(self):
+        self.assertEqual(twice(4), 8)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os, unittest
+import contract_test
+
+class TestPg(contract_test.TestContract, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("PG"):
+            raise unittest.SkipTest("no pg")
+@@@ file test_mem.py
+import unittest
+import contract_test
+
+
+class TestMem(contract_test.TestContract, unittest.TestCase):
+    pass
+@@@ console
+test_loads (test_mem.TestMem.test_loads) ... ok
+test_saves (test_mem.TestMem.test_saves) ... ok
+test_ok (test_ok.TestOk.test_ok) ... ok
+setUpClass (test_pg.TestPg) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.00s
+
+OK (skipped=1)
+=== python: the skipped class has one of the tests itself
+traced @OK-1
+no @P-1
+traced @P-2
+@@@ file contract_test.py
+from store import twice
+
+class TestContract:
+    # @req(P-1)
+    def test_saves(self):
+        self.assertEqual(twice(3), 6)
+
+    # @req(P-2)
+    def test_loads(self):
+        self.assertEqual(twice(4), 8)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os, unittest
+import contract_test
+
+@unittest.skipUnless(os.environ.get("PG"), "no pg")
+class TestPg(contract_test.TestContract, unittest.TestCase):
+    def test_loads(self):
+        self.assertEqual(1, 1)
+@@@ console
+test_ok (test_ok.TestOk.test_ok) ... ok
+test_loads (test_pg.TestPg.test_loads) ... skipped 'no pg'
+test_saves (test_pg.TestPg.test_saves) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.00s
+
+OK (skipped=2)

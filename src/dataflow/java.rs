@@ -4,21 +4,22 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_java_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::java_file_helpers(root, source).with_package(None);
+    analyze_java_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_java_dataflow`] with the helpers of the file's package (see
+/// [`analyze_java_dataflow`] with the helpers the file sees, its
+/// own and those of its package (see
 /// [`helpers::package_scope`]): assertion helpers from sibling test
 /// classes, and the repository's `void` methods, whose calls discard
 /// nothing.
-pub fn analyze_java_dataflow_with_package(
+pub fn analyze_java_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    resolved: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let resolved = helpers::java_file_helpers(root, source).with_package(package);
     let mut asserting = resolved.clone();
     collect_java_assertion_helpers(root, source, &mut asserting.asserting);
     let void_methods: BTreeSet<String> = resolved
@@ -89,9 +90,9 @@ pub(super) fn is_java_assertion_call(
             let on_checker = (name.starts_with("verify") || name.starts_with("expect"))
                 && c.child_by_field_name("object").is_some_and(|o| {
                     let o = node_text(o, source).trim();
-                    helpers
-                        .checkers
-                        .contains(o.strip_prefix("this.").unwrap_or(o))
+                    let o = o.strip_prefix("this.").unwrap_or(o);
+                    helpers.checkers.contains(o)
+                        || helpers.checkers.contains(&format!("{o}.{name}"))
                 });
             // BDDMockito's `then(mock).should().call()` and AssertJ's
             // `then(x).isEqualTo(y)`: not `then(x)` alone.
@@ -109,7 +110,8 @@ pub(super) fn is_java_assertion_call(
             // The project's own, with nothing in its body that checks; and
             // what starts a chain of only such.
             let receiver = c.child_by_field_name("object");
-            if helpers.may_be_own(name)
+            let verdict = helpers.verdict(c);
+            if (verdict.is_some() || helpers.may_be_own(name))
                 && receiver.is_none_or(|o| o.byte_range().len() <= super::owners::LONGEST)
             {
                 let written = match receiver {
@@ -118,8 +120,7 @@ pub(super) fn is_java_assertion_call(
                     }
                     None => name.to_string(),
                 };
-                if helpers.is_hollow_call(&written) || !linked && helpers.starts_own_chain(&written)
-                {
+                if helpers.hollow_at(&written, c) || !linked && helpers.starts_own_chain(&written) {
                     cur = receiver;
                     continue;
                 }
@@ -133,7 +134,9 @@ pub(super) fn is_java_assertion_call(
                 || name == "fail"
                 || ((name.starts_with("verify") || name.starts_with("expect"))
                     && receiver_is_library)
-                || (helpers.asserting.contains(name)
+                || verdict.is_some_and(|v| v.asserts)
+                || (verdict.is_none()
+                    && helpers.asserting.contains(name)
                     && c.child_by_field_name("object").is_none_or(|o| {
                         helpers.reaches(&format!("{}.{name}", node_text(o, source).trim()))
                     }))
@@ -501,9 +504,13 @@ pub(super) fn analyze_java_test_body<'a>(
         return;
     }
     // A `void` method returns nothing to discard.
-    state.ignored_calls.retain(|(_, sym, _)| {
+    state.ignored_calls.retain(|(call, sym, _)| {
         let base = sym.rsplit('.').next().unwrap_or(sym);
-        !void_methods.contains(base)
+        let call = call.named_child(0).unwrap_or(*call);
+        match helpers.verdict(call) {
+            Some(_) => !helpers.nothing_at(base, call),
+            None => !void_methods.contains(base),
+        }
     });
 
     let mut emitted_disconnected = false;

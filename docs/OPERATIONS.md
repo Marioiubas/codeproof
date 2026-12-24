@@ -31,7 +31,7 @@ Secure defaults (re-audited in 0.39):
 - **Listening.** The server listens on loopback unless `--allow-remote` is given. A non-loopback listener also needs a token (or tenants) and `--root`.
 - **`--allow-exec`.** It lets requests run the repository's test, mutation and contract commands. It needs a token (or tenants) on every listener, loopback included, because any local user can reach a loopback port.
 - **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail. `params` must be an object (1.0.0-rc.4).
-- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`.
+- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`. Both lists take paths from the top of the repository, as git prints them (1.0.0-rc.7). Empty and `.` segments are dropped (`golden//x`, `./golden/x`), and a directory stands for everything below it; write one that is no longer there with a `/` at the end. An absolute path, one with `..`, one that names the repository itself (`.`) and a line in another format are refused.
 - **Keys.** `codeproof keygen` creates private keys owner-only and never overwrites one. A signing key file that other users can write is refused.
 
 ### Capacity
@@ -45,6 +45,7 @@ Secure defaults (re-audited in 0.39):
 
 - A connection must deliver its whole request within 30 seconds of connecting, however slowly it sends bytes.
 - Bodies are capped at 1 MiB and headers at 16 KiB.
+- A field beside `id`, `method` and `params` that is not known is refused (`jsonrpc` and `api_version` are allowed): `strict` belongs in `params`, and beside them it did nothing (1.0.0-rc.7). The MCP server refuses unknown arguments of a tool, and those of a wrong type, in the same way.
 - Analysis runs on the worker pool, never on the connection threads. A burst therefore cannot start unbounded work, and a slow client holds only a small reader thread.
 - Behind a load balancer, every client arrives from the balancer's address. Set `--per-ip` to at least `--max-connections` there, and enforce per-client limits at the balancer.
 
@@ -163,7 +164,7 @@ codeproof gate --base-policy org.toml --base-policy team.toml \
   A layer that leaves a setting out never resets it.
 - **`[protect]` paths.** They are the union of every layer's paths. Version 1 approvals are accepted only if every layer accepts them.
 
-`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy.
+`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy. Gate with `--base-policy` rather than with that output: when a base layer sets both `multiplicity` and `require_all_checks_pass`, a single file cannot tell its rules from those of a lower layer, whose bounds would then count as the correction. The command warns about it (1.0.0-rc.7).
 
 ## Transparency log
 
@@ -296,6 +297,21 @@ codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --
 
 `cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once. A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
 
+### A log that is refused
+
+`gate --log` and `audit append` refuse a log that does not verify. Keep a copy of the file before you change it, and stop every writer first. Verify against your latest checkpoint afterwards.
+
+| Message | Likely cause | Repair |
+|---|---|---|
+| `not a log entry: EOF while parsing …` on the last line | A writer died halfway through its entry. It had not reported success. | Remove that incomplete last line, and nothing else |
+| `not a log entry: trailing characters …` | A writer died before the newline, and the next entry was written on the same line | Put a newline between the two entries, before the second `{"schema":` |
+| `appended before the entry it follows` on the last entry | The clock was set back, or was ahead when the entry before was written | Correct the clock. Remove the last entry if it is the only one with this message, and append its record again once the clock is past the entry before it. Not possible for an entry that a checkpoint covers |
+| `does not link to the entry before it`, or a wrong sequence number | Two writers took over one stale lock at once, or the log was edited | Treat it as edited until you know better. Start a new log, and keep the old one with its checkpoints |
+
+Up to 1.0.0-rc.7 the last three can follow a command that exited 0. To notice it early, run `codeproof audit verify-log` after each append or gate. A last line without its newline still passes `verify-log`: check for it with `tail -c 1 audit.jsonl | wc -l`, which prints `1` when the newline is there.
+
+When a writer has died, start one writer alone before the others, so that only one takes over its lock.
+
 ### Lock takeover
 
 The lock file holds the writer's pid, host, start time and PID namespace. Another writer takes it over only when the holder ran on the same host, in the same PID namespace, and its process has exited, and says so on stderr. A writer removes the lock on exit only if it still holds it. A lock from a live process, from another host, or that cannot be read is never broken: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops and names the holder.
@@ -320,6 +336,7 @@ codeproof fleet report --repos repos.txt --format markdown
 - A repository whose reports are all unanchored shows `NO ANCHORED REPORT` and counts as inconclusive.
 - `fleet report --format json` matches `integrations/backstage/fleet-report.schema.json`; the Backstage plugin in `integrations/backstage` renders it.
 - The summary also shows the pass rate and its change since the previous report.
+- It names what the latest report is about (`subject`, 1.0.0-rc.7), and lists the directories whose reports of one kind are about more than one subject. A latest report that was most likely stored in the wrong place is named, and a pass of it counts as inconclusive: the same file is also in the directory it belongs to (two directories with that one report and no other say nothing of each other), or all reports before it are about one other thing and another listed repository is the one about this, or two directories are named after each other's subjects. Several models or datasets in one directory, or several services of a monorepo, are no sign of that. *Limit:* a directory with nothing but a report that was written for another repository, and is not in that one's directory, shows only in the subject.
 - A repository with no readable report counts as inconclusive, not as passing.
 - Unreadable files are listed per repository, not silently dropped.
 
@@ -330,7 +347,7 @@ codeproof fleet report --repos repos.txt --format markdown
 | GitHub Actions | `uses: Marioiubas/codeproof@v0.39.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
-| Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4) |
+| Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4). `base` is a branch, a full ref or, best, a commit id. The hook asks the server which commit has exactly that name and fetches that commit; `refs/remotes/origin/X` is the server's branch `X`. A ref of another remote (`refs/remotes/upstream/X`), and any other ref that the clone has beside branches and tags, is taken from the clone alone: a step or hook before must have fetched it. A name that the server has as a branch and as a tag at different commits stops the step (1.0.0-rc.7). If only a tag has the name, it is that tag, as with `v1.2.0`: to insist on a branch, write `refs/heads/X` |
 | pre-commit | `.pre-commit-hooks.yaml`, hook `codeproof-scan` |
 | Editors | `codeproof lsp`: a language server over stdio that publishes scan findings as diagnostics on open, save and change. Edits in a burst are scanned once the editor is quiet for 200 ms (`CODEPROOF_LSP_DEBOUNCE_MS`, at most 5000); a malformed frame is answered with a JSON-RPC parse error (-32700) and the session continues |
 

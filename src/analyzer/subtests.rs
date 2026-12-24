@@ -1,0 +1,893 @@
+//! Which subtests a tag in the body of a test is about.
+//!
+//! One test function can run several subtests (`t.Run`, `t.test`, `subTest`,
+//! `dynamicTest`), and a tag on one of them is not about the others: that the
+//! test passed does not say that this one ran. The names are read here, as
+//! far as the source writes them; [`crate::observed_match`] looks for them in
+//! the results.
+
+use super::inert::{Span, callee, named};
+use super::subtest_checks::{self as checks, Code, Helpers};
+use super::tags::Tags;
+use super::{ScannedFile, node_text};
+use crate::language::Language;
+use crate::model::TestCase;
+use crate::walk::{Visit, preorder};
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock};
+use tree_sitter::Node;
+
+/// A requirement that a tag in the body of a test gives to its subtests.
+#[derive(Debug, Clone)]
+pub(crate) struct Focus {
+    /// The test, by its place in the list.
+    pub test: usize,
+    pub id: String,
+    /// The subtests that the tag can be about: one of them has to have run.
+    pub of: Arc<[Subtest]>,
+    /// What the table row says that the tag stands on.
+    pub row: Row,
+    /// The names of all the subtests of the test that the source writes.
+    pub written: Arc<Vec<Path>>,
+}
+
+/// The name of a subtest below those of the subtests around it, `None` where
+/// that is computed.
+pub(crate) type Path = Vec<Option<String>>;
+
+/// What the row of a table says of the name of its subtest.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Row {
+    /// It is this one.
+    Named(Arc<str>),
+    /// A subtest with one of these names is the row's: no other row has the
+    /// string, and no other table of the test gives names. That there is
+    /// none says nothing.
+    Has(Arc<[String]>),
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Subtest {
+    pub line: usize,
+    pub path: Path,
+    /// Its place among the subtests that the test returns, when each is
+    /// written once: JUnit reports `payments()[2]`.
+    pub nth: Option<usize>,
+    /// Whether it can check something, `None` when its body is elsewhere.
+    pub checks: Option<bool>,
+    /// It has subtests of its own, and surely checks nothing outside them.
+    pub only_holds: bool,
+    /// The source can skip it when it runs.
+    pub may_skip: bool,
+}
+
+/// How a subtest gets its name where it is not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Named<'s> {
+    /// `c.name`, `c["name"]`
+    Field(&'s str),
+    /// `name`
+    Variable(&'s str),
+}
+
+/// The same with the text around it: `"pay: " + c.name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct By<'s> {
+    named: Named<'s>,
+    before: String,
+    after: String,
+}
+
+/// A subtest as the syntax gives it.
+struct Found<'s> {
+    row: usize,
+    /// The rows and bytes of the whole call or block.
+    end_row: usize,
+    span: Span,
+    name: Option<String>,
+    by: Option<By<'s>>,
+    has_body: bool,
+    /// The one around it, by its place in the list.
+    parent: Option<usize>,
+}
+
+/// A tag, before it is known what its subtests check.
+struct Mark {
+    test: usize,
+    ids: Vec<String>,
+    of: Vec<(usize, Subtest)>,
+    row: Row,
+    written: Arc<Vec<Path>>,
+    /// The bytes of the test.
+    span: Span,
+}
+
+/// The tags of a file, and what is needed to judge their subtests.
+#[derive(Default)]
+struct Marked<'s> {
+    marks: Vec<Mark>,
+    /// The bytes of each subtest of the file, and of those in it.
+    spans: Vec<(Span, Vec<Span>)>,
+    code: Code<'s>,
+}
+
+/// The tags of `files` that are about subtests of `tests`. `credited` gives
+/// the places in a file whose assertions count for its tests.
+pub(crate) fn read(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    credited: &dyn Fn(&[&ScannedFile]) -> Places,
+) -> Vec<Focus> {
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, t) in tests.iter().enumerate() {
+        if !t.requirement_ids.is_empty() && !t.skipped {
+            by_file.entry(t.file.as_str()).or_default().push(i);
+        }
+    }
+    let open: Vec<(&ScannedFile, &Vec<usize>)> = files
+        .iter()
+        .filter(|f| has_subtests(f.language, &f.source))
+        .filter_map(|f| Some((f, by_file.get(f.rel_path.as_str())?)))
+        .collect();
+    let jobs = super::default_analysis_options().jobs;
+    let found = super::par_map(&open, jobs, |(f, of)| of_file(f, tests, of));
+    let with: Vec<&ScannedFile> = open
+        .iter()
+        .zip(&found)
+        .filter(|(_, found)| !found.marks.is_empty())
+        .map(|((f, _), _)| *f)
+        .collect();
+    if with.is_empty() {
+        return Vec::new();
+    }
+    let credited = credited(&with);
+    let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
+    let mut out = Vec::new();
+    for ((f, _), mut found) in open.iter().zip(found) {
+        if !helpers.iter().any(|(l, _)| *l == f.language) {
+            helpers.push((f.language, Helpers::new(f.language, files)));
+        }
+        let helpers = helpers.iter().find(|(l, _)| *l == f.language);
+        // Where nothing is known, nothing is held against them.
+        if let Some(((_, helpers), places)) = helpers.zip(credited.get(&f.rel_path)) {
+            judge(&mut found, places, helpers);
+        }
+        for m in found.marks {
+            let of: Arc<[Subtest]> = m.of.into_iter().map(|(_, s)| s).collect();
+            out.extend(m.ids.into_iter().map(|id| Focus {
+                test: m.test,
+                id,
+                of: of.clone(),
+                row: m.row.clone(),
+                written: m.written.clone(),
+            }));
+        }
+    }
+    out
+}
+
+/// Finds out which subtests surely check nothing. `places` are the credited
+/// assertions of the file.
+fn judge(found: &mut Marked<'_>, places: &[Span], helpers: &Helpers<'_>) {
+    let mut starts: Vec<usize> = places.iter().map(|p| p.0).collect();
+    starts.sort_unstable();
+    let count = |(from, to): Span| {
+        starts.partition_point(|s| *s < to) - starts.partition_point(|s| *s < from)
+    };
+    let credited = |at: Span| count(at) > 0;
+    // Several tags can be about one subtest.
+    let mut known: HashMap<usize, (bool, bool)> = HashMap::new();
+    for m in &mut found.marks {
+        for (i, s) in &mut m.of {
+            let (span, inner) = &found.spans[*i];
+            let (nothing, holds) = *known.entry(*i).or_insert_with(|| {
+                let may = |without: &[Span]| {
+                    let code = &found.code;
+                    code.may_check(*span, without, m.span, helpers, &credited)
+                };
+                let all = count(*span);
+                let within: usize = inner.iter().copied().map(count).sum();
+                (
+                    all == 0 && !may(&[]),
+                    !inner.is_empty() && all == within && !may(inner),
+                )
+            });
+            s.checks = s.checks.map(|_| !nothing);
+            s.only_holds = holds;
+        }
+    }
+}
+
+/// Whether a file can have subtests: a look at its text, before it is parsed.
+fn has_subtests(language: Language, source: &str) -> bool {
+    let any = |words: &[&str]| words.iter().any(|w| source.contains(w));
+    match language {
+        Language::Go => any(&[".Run("]),
+        Language::JavaScript | Language::TypeScript | Language::Tsx => any(&[".test("]),
+        Language::Python => any(&[".subTest(", "subtests.test("]),
+        Language::Java | Language::Kotlin => any(&["dynamicTest"]),
+        _ => false,
+    }
+}
+
+/// Spans of each file.
+type Places = BTreeMap<String, Vec<Span>>;
+
+/// The subtests of one test: their places, and what several tags share.
+struct OfTest {
+    all: std::ops::Range<usize>,
+    paths: Vec<Path>,
+    written: Arc<Vec<Path>>,
+    /// Each is written once: not in a loop, or in a stream that is mapped.
+    once: bool,
+}
+
+/// The tags of one file.
+fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) -> Marked<'s> {
+    let source = file.source.as_str();
+    let mut out = Marked::default();
+    let Ok(tree) = super::parse_guarded(file.language, source) else {
+        return out;
+    };
+    let root = tree.root_node();
+    let tags = Tags::new(file.language, root, source);
+    let own: Vec<TestCase> = of_tests.iter().map(|&i| tests[i].clone()).collect();
+    let marks = tags.statements_inside(&own);
+    if marks.is_empty() {
+        return out;
+    }
+    let rows: BTreeSet<usize> = marks.iter().map(|(_, row, _)| *row).collect();
+    let (subtests, nodes, code) = scan(file.language, root, source, &rows);
+    out.code = code;
+    let mut inner: Vec<Vec<Span>> = vec![Vec::new(); subtests.len()];
+    for s in &subtests {
+        if let Some(p) = s.parent {
+            inner[p].push(s.span);
+        }
+    }
+    let lines: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let start_of = |row: usize| lines.get(row).copied().unwrap_or(source.len());
+    let mut known: HashMap<usize, OfTest> = HashMap::new();
+    let mut tables: HashMap<(usize, Option<usize>), Table> = HashMap::new();
+    for (t, row, ids) in marks {
+        let test = &own[t];
+        let (first, last) = (test.line - 1, test.end_line.max(test.line) - 1);
+        let mine = known
+            .entry(t)
+            .or_insert_with(|| of_test(&subtests, first, last));
+        if mine.all.is_empty() {
+            continue;
+        }
+        let node = nodes.get(&row).copied();
+        let at = Asked {
+            subtests: &subtests,
+            all: mine.all.clone(),
+            code: &out.code,
+            source,
+        };
+        let Some((chosen, row)) = at.about(row, node, &mut tables) else {
+            continue;
+        };
+        let of = chosen.iter().map(|&i| {
+            let s = &subtests[i];
+            let subtest = Subtest {
+                line: s.row + 1,
+                path: mine.paths[i - mine.all.start].clone(),
+                nth: mine.once.then(|| i - mine.all.start),
+                checks: s.has_body.then_some(true),
+                only_holds: false,
+                may_skip: can_skip(&source[s.span.0..s.span.1]),
+            };
+            (i, subtest)
+        });
+        out.marks.push(Mark {
+            test: of_tests[t],
+            ids,
+            of: of.collect(),
+            row,
+            written: mine.written.clone(),
+            span: (start_of(first), start_of(last + 1)),
+        });
+    }
+    out.spans = subtests.iter().map(|s| s.span).zip(inner).collect();
+    out
+}
+
+fn of_test(subtests: &[Found<'_>], first: usize, last: usize) -> OfTest {
+    let from = subtests.partition_point(|s| s.row < first);
+    let to = subtests.partition_point(|s| s.row <= last);
+    let all = from..to.max(from);
+    let mut paths: Vec<Path> = Vec::with_capacity(all.len());
+    for i in all.clone() {
+        let above = subtests[i].parent.filter(|p| all.contains(p));
+        let mut path = above.map_or_else(Vec::new, |p| paths[p - from].clone());
+        path.push(subtests[i].name.clone());
+        paths.push(path);
+    }
+    let named = |p: &&Path| p.iter().all(Option::is_some);
+    OfTest {
+        once: paths.iter().all(|p| p.len() == 1 && p[0].is_some()),
+        written: Arc::new(paths.iter().filter(named).cloned().collect()),
+        all,
+        paths,
+    }
+}
+
+/// The subtests that are made from a table, and how often each string is in
+/// it: none when others of the test have a computed name too.
+struct Table {
+    made: Vec<usize>,
+    strings: HashMap<String, usize>,
+}
+
+/// What a tag of one test can be about.
+struct Asked<'a, 's> {
+    subtests: &'a [Found<'s>],
+    all: std::ops::Range<usize>,
+    code: &'a Code<'s>,
+    source: &'s str,
+}
+
+impl Asked<'_, '_> {
+    /// Which of the subtests a tag is about whose statement is on `row`, and
+    /// what the table row says that it is. `None` for the whole test.
+    fn about(
+        &self,
+        row: usize,
+        node: Option<Node<'_>>,
+        tables: &mut HashMap<(usize, Option<usize>), Table>,
+    ) -> Option<(Vec<usize>, Row)> {
+        let subtests = self.subtests;
+        let place = |at: usize| at.clamp(self.all.start, self.all.end);
+        // The one it stands on, or in.
+        let before = place(subtests.partition_point(|s| s.row <= row));
+        let mut around = before.checked_sub(1).filter(|i| self.all.contains(i));
+        while let Some(i) = around.filter(|&i| subtests[i].end_row < row) {
+            around = subtests[i].parent.filter(|p| self.all.contains(p));
+        }
+        let within = |i: &usize| around.is_none() || subtests[*i].parent == around;
+        let on = place(subtests.partition_point(|s| s.row < row))..before;
+        if !on.is_empty() {
+            // The outermost: `t.Run("a", …)` with others on its line.
+            let first = subtests[on.start].parent;
+            let on = on.filter(|&i| subtests[i].parent == first);
+            return Some((on.collect(), Row::Unknown));
+        }
+        // A statement that runs some: a loop, a block.
+        if let Some(n) = node {
+            let (from, to) = (n.start_byte(), n.end_byte());
+            let held = place(subtests.partition_point(|s| s.span.0 < from))
+                ..place(subtests.partition_point(|s| s.span.0 < to));
+            let held: Vec<usize> = held.filter(within).collect();
+            if !held.is_empty() {
+                return Some((held, Row::Unknown));
+            }
+            // A row of the table that they are made from.
+            if let Some(table) = table_around(n) {
+                let Table { made, strings } = tables
+                    .entry((table.id(), around))
+                    .or_insert_with(|| self.made_from(table, n, &within));
+                if !made.is_empty() {
+                    let by = subtests[made[0]].by.as_ref();
+                    let same = made.iter().all(|&i| subtests[i].by.as_ref() == by);
+                    let at = subtests[made[0]].span.0;
+                    let name = by.filter(|_| same).and_then(|by| {
+                        let code = self.code;
+                        let name = code.name_in_row(n, table, by.named, at, self.source)?;
+                        Some(format!("{}{name}{}", by.before, by.after).into())
+                    });
+                    // Another string of the row can be that of any subtest.
+                    let has = || {
+                        let mut all = strings_in(n, self.source);
+                        all.retain(|s| strings.get(s) == Some(&1));
+                        Row::Has(all.into())
+                    };
+                    return Some((made.clone(), name.map_or_else(has, Row::Named)));
+                }
+            }
+        }
+        around.map(|i| (vec![i], Row::Unknown))
+    }
+
+    /// The subtests with computed names that are made from `table`.
+    fn made_from(&self, table: Node<'_>, row: Node<'_>, within: &dyn Fn(&usize) -> bool) -> Table {
+        let named_by = table_name(table, self.source);
+        let from_table = |i: &usize| {
+            let s = &self.subtests[*i];
+            s.name.is_none()
+                && statement_around(row, s.span, self.source).is_some_and(|before| {
+                    before.0 <= table.start_byte() && table.end_byte() <= s.span.0
+                        || named_by.is_some_and(|v| has_word(&self.source[before.0..before.1], v))
+                })
+        };
+        let all = self.all.clone();
+        let made: Vec<usize> = all.clone().filter(within).filter(from_table).collect();
+        let mut strings: HashMap<String, usize> = HashMap::new();
+        let computed = all.filter(|&i| self.subtests[i].name.is_none()).count();
+        if !made.is_empty() && computed == made.len() {
+            for s in strings_in(table, self.source) {
+                *strings.entry(s).or_default() += 1;
+            }
+        }
+        Table { made, strings }
+    }
+}
+
+/// The subtests of a file in document order, what begins on each of `rows`
+/// (the outermost node that is no block), and the calls of the file.
+fn scan<'t, 's>(
+    language: Language,
+    root: Node<'t>,
+    source: &'s str,
+    rows: &BTreeSet<usize>,
+) -> (Vec<Found<'s>>, BTreeMap<usize, Node<'t>>, Code<'s>) {
+    let mut subtests: Vec<Found<'s>> = Vec::new();
+    let mut nodes: BTreeMap<usize, Node<'t>> = BTreeMap::new();
+    let mut code = Code::default();
+    let mut open: Vec<usize> = Vec::new();
+    preorder(root, |n, _| {
+        let kind = n.kind();
+        if kind.contains("comment") {
+            return Visit::Skip;
+        }
+        let row = n.start_position().row;
+        let block = kind.contains("block")
+            || matches!(
+                kind,
+                "statement_list" | "program" | "source_file" | "module" | "statements"
+            );
+        if !block && n.is_named() && rows.contains(&row) {
+            nodes.entry(row).or_insert(n);
+        }
+        code.note(language, n, source);
+        if let Some((title, has_body)) = subtest(language, n, source, &code) {
+            while open
+                .last()
+                .is_some_and(|&i| subtests[i].span.1 <= n.start_byte())
+            {
+                open.pop();
+            }
+            let by = title.as_ref().err().cloned().flatten();
+            subtests.push(Found {
+                row,
+                end_row: n.end_position().row,
+                span: (n.start_byte(), n.end_byte()),
+                name: title.ok(),
+                by,
+                has_body,
+                parent: open.last().copied(),
+            });
+            open.push(subtests.len() - 1);
+        }
+        Visit::Descend
+    });
+    code.finish();
+    (subtests, nodes, code)
+}
+
+/// The name of a subtest, or how it is computed.
+type Title<'s> = Result<String, Option<By<'s>>>;
+
+fn title<'s>(n: Node<'_>, source: &'s str) -> Title<'s> {
+    literal(n, source).ok_or_else(|| {
+        let (inner, before, after) = without_text(n, source);
+        let named = named_by(inner, source)?;
+        Some(By {
+            named,
+            before,
+            after,
+        })
+    })
+}
+
+/// What stands between the texts of `"pay: " + c.name`, `` `pay: ${name}` ``
+/// or `f"pay: {name}"`, and those.
+fn without_text<'t>(n: Node<'t>, source: &str) -> (Node<'t>, String, String) {
+    let (mut n, mut before, mut after) = (n, String::new(), String::new());
+    for _ in 0..4 {
+        let parts = named(n);
+        match (n.kind(), &parts[..]) {
+            ("binary_expression" | "binary_operator", [left, right])
+                if source
+                    .get(left.end_byte()..right.start_byte())
+                    .map(str::trim)
+                    == Some("+") =>
+            {
+                if let Some(text) = literal(*left, source) {
+                    before.push_str(&text);
+                    n = *right;
+                } else if let Some(text) = literal(*right, source) {
+                    after.insert_str(0, &text);
+                    n = *left;
+                } else {
+                    break;
+                }
+            }
+            ("template_string" | "string", _) => {
+                let is_open =
+                    |c: &&Node<'_>| matches!(c.kind(), "template_substitution" | "interpolation");
+                let mut open = parts.iter().filter(is_open);
+                let (Some(one), None) = (open.next(), open.next()) else {
+                    break;
+                };
+                let text = node_text(n, source);
+                let from = one.start_byte() - n.start_byte();
+                let to = one.end_byte() - n.start_byte();
+                let start = text[..from].trim_start_matches(|c: char| c.is_ascii_alphabetic());
+                let quotes = ["\"\"\"", "'''", "\"", "'", "`"];
+                let quote = quotes.into_iter().find(|q| start.starts_with(q));
+                let inside = named(*one);
+                let (Some(quote), [inner], false) = (quote, &inside[..], text.contains('\\'))
+                else {
+                    break;
+                };
+                before.push_str(&start[quote.len()..]);
+                after.insert_str(0, text[to..].strip_suffix(quote).unwrap_or_default());
+                n = *inner;
+            }
+            _ => break,
+        }
+    }
+    (n, before, after)
+}
+
+/// The field or variable that `n` is.
+fn named_by<'s>(n: Node<'_>, source: &'s str) -> Option<Named<'s>> {
+    // `c.name`, not `c.of.name`.
+    let plain = |n: &Node<'_>| n.named_child(0).is_some_and(|o| o.kind() == "identifier");
+    let last = |field: &str| {
+        let name = n.child_by_field_name(field).filter(|_| plain(&n))?;
+        Some(super::inert::tail(name, source))
+    };
+    match n.kind() {
+        "identifier" => Some(Named::Variable(super::inert::tail(n, source))),
+        "selector_expression" => last("field").map(Named::Field),
+        "member_expression" => last("property").map(Named::Field),
+        "attribute" => last("attribute").map(Named::Field),
+        "subscript" | "subscript_expression" | "index_expression" if plain(&n) => {
+            let key = n
+                .child_by_field_name("subscript")
+                .or_else(|| n.child_by_field_name("index"))?;
+            literal(key, source)?;
+            let key = super::inert::tail(key, source);
+            Some(Named::Field(key.trim_matches(['"', '\''])))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `n` runs a subtest: its name, and whether its body is here. Many
+/// things have a method `Run` or `test`: only what is surely the handle of a
+/// test, or is given a function that takes one, runs a subtest.
+fn subtest<'s>(
+    language: Language,
+    n: Node<'_>,
+    source: &'s str,
+    code: &Code<'s>,
+) -> Option<(Title<'s>, bool)> {
+    if language == Language::Python {
+        return python_subtest(n, source);
+    }
+    if !matches!(n.kind(), "call_expression" | "method_invocation") {
+        return None;
+    }
+    let f = callee(n)?;
+    let called = if n.kind() == "method_invocation" {
+        node_text(n.child_by_field_name("name")?, source)
+    } else {
+        super::inert::tail(f, source)
+    };
+    let (object, method) = called.rsplit_once('.').unwrap_or(("", called));
+    let args = n.child_by_field_name("arguments").or_else(|| {
+        // Kotlin: `dynamicTest("a") { … }`.
+        named(n).into_iter().find(|c| {
+            matches!(
+                c.kind(),
+                "value_arguments" | "call_suffix" | "annotated_lambda"
+            ) || c.kind() == "call_expression"
+        })
+    })?;
+    let given = named(args);
+    let is_function = |a: &Node<'_>| {
+        matches!(
+            a.kind(),
+            "func_literal"
+                | "arrow_function"
+                | "function_expression"
+                | "function"
+                | "lambda_expression"
+                | "lambda_literal"
+        )
+    };
+    match language {
+        Language::Go if method == "Run" && !object.is_empty() && given.len() == 2 => {
+            let body = is_function(&given[1]);
+            let parameters = given[1].child_by_field_name("parameters").map(named);
+            let handle = |p: &Node<'_>| checks::is_handle(*p, source);
+            let of_test = code.handles.contains(object)
+                || object.ends_with(".T()")
+                || parameters.as_ref().is_some_and(|p| p.iter().any(handle));
+            // `s.Run("a", func() {…})` of testify.
+            let of_suite = code.suites.contains(object) && parameters.is_some_and(|p| p.is_empty());
+            (of_test || of_suite).then(|| (title(given[0], source).map(|s| go_name(&s)), body))
+        }
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+            if method == "test" && !object.is_empty() =>
+        {
+            // `/a/.test(text)` takes no function.
+            let body = given.iter().any(is_function);
+            let first = given.first().filter(|_| given.len() > 1 || body)?;
+            let named = !is_function(first);
+            let handed = matches!(given.last()?.kind(), "identifier" | "member_expression");
+            let of_test = code.handles.contains(object);
+            (body && (of_test || code.parameters.contains(object)) || of_test && handed && named)
+                .then(|| {
+                    let title = if named {
+                        title(*first, source)
+                    } else {
+                        Err(None)
+                    };
+                    (title, body)
+                })
+        }
+        Language::Java if method == "dynamicTest" => Some((
+            title(*given.first()?, source),
+            given.iter().any(is_function),
+        )),
+        Language::Kotlin if method == "dynamicTest" => {
+            let mut first = args;
+            while !matches!(first.kind(), "string_literal" | "line_string_literal") {
+                first = named(first).into_iter().next()?;
+            }
+            Some((title(first, source), true))
+        }
+        _ => None,
+    }
+}
+
+/// `with self.subTest("a"):`, `with subtests.test(msg="a", i=1):`.
+fn python_subtest<'s>(n: Node<'_>, source: &'s str) -> Option<(Title<'s>, bool)> {
+    if n.kind() != "with_statement" {
+        return None;
+    }
+    let clause = named(n).into_iter().find(|c| c.kind() == "with_clause")?;
+    let call = named(clause).into_iter().find_map(|item| {
+        let value = item.child_by_field_name("value").unwrap_or(item);
+        let call = match value.kind() {
+            "as_pattern" => value.named_child(0)?,
+            _ => value,
+        };
+        let f = call.child_by_field_name("function")?;
+        let called = super::inert::tail(f, source);
+        (called.ends_with(".subTest") || called.ends_with("subtests.test")).then_some(call)
+    })?;
+    let args = named(call.child_by_field_name("arguments")?);
+    let message = args.iter().find_map(|a| match keyword(a, source) {
+        None => Some(*a),
+        Some(("msg", value)) => Some(value),
+        Some(_) => None,
+    });
+    let name = match message {
+        Some(m) => title(m, source),
+        // `(i=1, db='x')`.
+        None => args
+            .iter()
+            .map(|a| {
+                let (key, value) = keyword(a, source)?;
+                let value = match value.kind() {
+                    "string" => format!("'{}'", literal(value, source)?),
+                    "integer" | "true" | "false" | "none" => node_text(value, source).to_string(),
+                    _ => return None,
+                };
+                Some(format!("{key}={value}"))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|all| all.join(", "))
+            .ok_or(None),
+    };
+    // Where one ends that has a bracket too many, the output does not show.
+    let name = name.and_then(|n| if balanced(&n) { Ok(n) } else { Err(None) });
+    Some((
+        name.map(|n| n.replace(['[', ']'], " ").trim().to_string()),
+        true,
+    ))
+}
+
+fn balanced(name: &str) -> bool {
+    let mut depth = [0i32; 2];
+    name.chars().all(|c| {
+        match c {
+            '[' => depth[0] += 1,
+            ']' => depth[0] -= 1,
+            '(' => depth[1] += 1,
+            ')' => depth[1] -= 1,
+            _ => {}
+        }
+        depth.iter().all(|d| *d >= 0)
+    }) && depth == [0; 2]
+}
+
+/// `name=value` among the arguments of a call.
+fn keyword<'t, 's>(a: &Node<'t>, source: &'s str) -> Option<(&'s str, Node<'t>)> {
+    let key = a.child_by_field_name("name")?;
+    Some((node_text(key, source), a.child_by_field_name("value")?))
+}
+
+/// The string that `n` is, when it is nothing else.
+pub(super) fn literal(n: Node<'_>, source: &str) -> Option<String> {
+    if !matches!(
+        n.kind(),
+        "interpreted_string_literal"
+            | "raw_string_literal"
+            | "string"
+            | "string_literal"
+            | "line_string_literal"
+            | "template_string"
+    ) || named(n)
+        .iter()
+        .any(|c| c.kind().contains("substitution") || c.kind().contains("interpolat"))
+    {
+        return None;
+    }
+    let text = node_text(n, source);
+    // Python's `f"…"` and `r"…"`.
+    let bare = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    if text[..text.len() - bare.len()].contains(['b', 'B']) {
+        // `b"…"` is written as `b'…'`.
+        return None;
+    }
+    let text = bare;
+    let quote = text.chars().next()?;
+    let raw = quote == '`' && n.kind() == "raw_string_literal";
+    // One quote, or three: `"say \"hi\""` ends in one of its own.
+    let three = [quote; 3].iter().collect::<String>();
+    let ends = if text.len() >= 6 && text.starts_with(&three) {
+        &three[..]
+    } else {
+        &three[..quote.len_utf8()]
+    };
+    let text = text.strip_prefix(ends)?;
+    let text = text.strip_suffix(ends).unwrap_or(text);
+    if raw || !text.contains('\\') {
+        return Some(text.to_string());
+    }
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                c @ ('\\' | '"' | '\'' | '`' | '/' | '$') => out.push(c),
+                // Written another way than it is reported.
+                _ => return None,
+            },
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// The name that Go gives a subtest: white space becomes `_`, and what does
+/// not print is escaped.
+pub(crate) fn go_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        let code = u32::from(c);
+        let hidden = c.is_control()
+            || matches!(code, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E
+                | 0x2060..=0x206F | 0xE000..=0xF8FF | 0xFEFF | 0xFFF0..=0xFFFB | 0xE0000..=0x10FFFF);
+        if c.is_whitespace() {
+            out.push('_');
+        } else if !hidden {
+            out.push(c);
+        } else {
+            match c {
+                '\u{7}' => out.push_str("\\a"),
+                '\u{8}' => out.push_str("\\b"),
+                _ if code < 0x80 => out.push_str(&format!("\\x{code:02x}")),
+                _ if code > 0xFFFF => out.push_str(&format!("\\U{code:08x}")),
+                _ => out.push_str(&format!("\\u{code:04x}")),
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let name = |c: char| c.is_alphanumeric() || c == '_';
+        !text[..at].chars().next_back().is_some_and(name)
+            && !text[at + word.len()..].chars().next().is_some_and(name)
+    })
+}
+
+/// The table that a row is one of: the outermost list or map around it.
+fn table_around(n: Node<'_>) -> Option<Node<'_>> {
+    let mut table = None;
+    let mut at = n.parent();
+    while let Some(p) = at {
+        match p.kind() {
+            "composite_literal" | "array" | "object" | "list" | "tuple" | "dictionary" | "set"
+            | "array_initializer" | "collection_literal" => table = Some(p),
+            k if k.contains("statement") || k.contains("block") => {
+                break;
+            }
+            _ => {}
+        }
+        at = p.parent();
+    }
+    table
+}
+
+/// The variable that holds a table.
+fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let mut at = table.parent();
+    while let Some(p) = at {
+        let left = ["left", "name", "pattern"]
+            .iter()
+            .find_map(|f| p.child_by_field_name(f))
+            .filter(|l| l.end_byte() <= table.start_byte());
+        if let Some(left) = left {
+            let name = node_text(left, source).trim();
+            return name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_')
+                .then_some(name);
+        }
+        if p.kind().contains("block") || p.kind() == "statement_list" {
+            return None;
+        }
+        at = p.parent();
+    }
+    None
+}
+
+/// From where the statement of a function's body starts that runs the
+/// subtest at `span`, to the subtest; `near` is in the same function.
+fn statement_around(near: Node<'_>, span: Span, source: &str) -> Option<Span> {
+    // Up to the block that holds both, and down to its statement.
+    let mut at = Some(near);
+    while let Some(p) = at {
+        if p.start_byte() <= span.0 && span.1 <= p.end_byte() {
+            let block = p.kind().contains("block") || p.kind() == "statement_list";
+            let inner = if block { child_around(p, span)? } else { p };
+            let start = inner.start_byte();
+            return source.get(start..span.0).map(|_| (start, span.0));
+        }
+        at = p.parent();
+    }
+    None
+}
+
+fn child_around(n: Node<'_>, span: Span) -> Option<Node<'_>> {
+    let mut w = n.walk();
+    n.named_children(&mut w)
+        .find(|c| c.start_byte() <= span.0 && span.1 <= c.end_byte())
+}
+
+fn strings_in(n: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    preorder(n, |c, _| match literal(c, source) {
+        Some(s) => {
+            out.push(s);
+            Visit::Skip
+        }
+        None => Visit::Descend,
+    });
+    out
+}
+
+/// Whether the source of a subtest has something that can skip it.
+fn can_skip(text: &str) -> bool {
+    static SKIPS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bskip|\.skip|\bassum(e|ing)\w*\(|\bimportorskip\b|\btodo\b")
+            .expect("a valid pattern")
+    });
+    SKIPS.is_match(text)
+}

@@ -74,15 +74,21 @@ pub fn analyze_csharp_tests(
         // `[ExpectedException(typeof(E))]`: the call is expected to throw.
         if t.checked_outside
             || has_unseen_assertion(t.body, &st.flow, &|d| {
-                cx.is_assertion(d)
-                    || written_callee(d, source).is_some_and(|c| h.is_asserting_call(&c))
+                cx.is_assertion(d) || written_callee(d, source).is_some_and(|c| h.asserts_at(&c, d))
             })
         {
             st.flow.ignored.clear();
         }
-        st.flow.ignored.retain(|(_, sym, _)| {
+        st.flow.ignored.retain(|(at, sym, _)| {
             let base = sym.rsplit('.').next().unwrap_or(sym);
-            !h.returns_nothing(base)
+            // `await Check(x);` is noted by its statement.
+            let mut call = *at;
+            while call.kind() != "invocation_expression"
+                && let Some(inner) = call.named_child(0)
+            {
+                call = inner;
+            }
+            !h.nothing_at(base, call)
         });
         report_flow(
             &st.flow,
@@ -1019,7 +1025,7 @@ impl<'a> Cs<'a> {
             return;
         }
         if let Some(callee) = written_callee(e, source)
-            && self.h.is_asserting_call(&callee)
+            && self.h.asserts_at(&callee, e)
         {
             self.record_unknown_assertion(e, st);
             return;
@@ -1073,7 +1079,7 @@ impl<'a> Cs<'a> {
             .into_iter()
             .any(|d| {
                 self.is_assertion(d)
-                    || written_callee(d, self.source).is_some_and(|c| self.h.is_asserting_call(&c))
+                    || written_callee(d, self.source).is_some_and(|c| self.h.asserts_at(&c, d))
             })
     }
 

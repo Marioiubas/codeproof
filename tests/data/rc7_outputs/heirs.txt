@@ -1,0 +1,1183 @@
+=== python: the pass of a class that inherits a namesake
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: control: both ran
+ran @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: the base in another file
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import StoreContract
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: control: the base in another file, both ran
+ran @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import StoreContract
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: a test that skips in its body
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import StoreContract
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        if "MONGO_URL" not in os.environ:
+            pytest.skip("no mongo")
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: a test that -m leaves out
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import StoreContract
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+@pytest.mark.slow
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+@@@ file pytest.ini
+[pytest]
+markers =
+    slow: takes long
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+configfile: pytest.ini
+collecting ... collected 2 items / 1 deselected / 1 selected
+
+test_s.py::TestRedis::test_saves PASSED                                  [100%]
+
+======================= 1 passed, 1 deselected in 0.00s ========================
+=== python: a mixin of unittest
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        self.assertEqual(self.v, 1)
+
+
+class TestRedis(StoreContract, unittest.TestCase):
+    v = 1
+
+
+@unittest.skipIf("MONGO_URL" not in os.environ, "no mongo")
+class TestMongo(unittest.TestCase):
+    # @req(M-1)
+    def test_saves(self):
+        self.assertEqual({"a": 1}.get("a"), 1)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: control: a mixin of unittest, both ran
+ran @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        self.assertEqual(self.v, 1)
+
+
+class TestRedis(StoreContract, unittest.TestCase):
+    v = 1
+
+
+class TestMongo(unittest.TestCase):
+    # @req(M-1)
+    def test_saves(self):
+        self.assertEqual({"a": 1}.get("a"), 1)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: a class that is imported and run here
+ran @B-1
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import TestRedisStore  # noqa
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class TestRedisStore:
+    v = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedisStore::test_saves PASSED                             [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: a class made by type()
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import StoreContract
+
+
+TestRedis = type("TestRedis", (StoreContract,), {"v": 1})
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: xunit1 with the file of the base
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2" time="0"><testcase classname="test_s.TestRedis" name="test_saves" file="test_s.py" line="5" time="0" /><testcase classname="test_s.TestMongo" name="test_saves" file="test_s.py" line="16" time="0"><skipped type="pytest.skip" message="no mongo">/ci/work/test_s.py:17: no mongo</skipped></testcase></testsuite></testsuites>
+=== python: control: xunit1, both ran
+ran @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class StoreContract:
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(StoreContract):
+    v = 1
+
+
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2" time="0"><testcase classname="test_s.TestRedis" name="test_saves" file="test_s.py" line="5" time="0" /><testcase classname="test_s.TestMongo" name="test_saves" file="test_s.py" line="15" time="0" /></testsuite></testsuites>
+=== python: control: a base that is run too
+ran @B-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class TestStore:
+    v = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(TestStore):
+    v = 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestStore::test_saves PASSED                                  [ 50%]
+test_s.py::TestRedis::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: control: a base that is not run itself
+ran @B-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class TestStore:
+    __test__ = False
+    v = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestRedis(TestStore):
+    __test__ = True
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::TestRedis::test_saves PASSED                                  [100%]
+
+============================== 1 passed in 0.00s ===============================
+=== python: control: two classes inherit it
+ran @B-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import TestStore
+
+
+class TestRedis(TestStore):
+    __test__ = True
+    v = 1
+
+
+class TestMem(TestStore):
+    __test__ = True
+    v = 1
+@@@ file base.py
+class TestStore:
+    __test__ = False
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMem::test_saves PASSED                                    [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: a base in another file, and a namesake
+ran @B-1
+no @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+from base import TestStore
+
+
+class TestRedis(TestStore):
+    __test__ = True
+    v = 1
+
+
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class TestStore:
+    __test__ = False
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_s.py::TestMongo::test_saves SKIPPED (no mongo)                      [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: a base in another file that no class inherits
+failed @B-1
+ran @M-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class TestMongo:
+    # @req(M-1)
+    def test_saves(self):
+        assert {"a": 1}.get("a") == 1
+@@@ file base.py
+class TestStore:
+    __test__ = False
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::TestMongo::test_saves PASSED                                  [100%]
+
+============================== 1 passed in 0.00s ===============================
+=== python: a base that is skipped where it stands
+no @B-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+@pytest.mark.skipif("MONGO_URL" not in os.environ, reason="no mongo")
+class TestStore:
+    v = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert self.v == 1
+
+
+class TestOther:
+    def test_loads(self):
+        assert {"a": 1} == {"a": 1}
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestStore::test_saves SKIPPED (no mongo)                      [ 50%]
+test_s.py::TestOther::test_loads PASSED                                  [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: control: one that skips only in the base
+ran @B-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file test_s.py
+import os
+import unittest
+
+import pytest
+class TestStore(unittest.TestCase):
+    v = 0
+
+    def setUp(self):
+        if type(self) is TestStore:
+            self.skipTest("only the base")
+
+    # @req(B-1)
+    def test_saves(self):
+        self.assertEqual(self.v, 1)
+
+
+class TestRedis(TestStore):
+    v = 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_s.py::TestStore::test_saves SKIPPED (only the base)                 [ 50%]
+test_s.py::TestRedis::test_saves PASSED                                  [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== ruby: a module with the test, in the same file
+no @M-1
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+
+module StoreContract
+  def test_saves
+    assert_equal 1, store[:a]
+  end
+end
+
+class TestRedis < Minitest::Test
+  include StoreContract
+  def store = { a: 1 }
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    skip "no mongo" unless ENV["MONGO_URL"]
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="1" failures="0" errors="0" tests="1" assertions="0" time="0">
+    <testcase name="test_saves" lineno="18" classname="TestMongo" assertions="0" time="0" file="test/store_test.rb">
+    <skipped type="Minitest::Skip"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="6" classname="TestRedis" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== ruby: control: beside a module with the test, in the same file
+ran @M-1
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+
+module StoreContract
+  def test_saves
+    assert_equal 1, store[:a]
+  end
+end
+
+class TestRedis < Minitest::Test
+  include StoreContract
+  def store = { a: 1 }
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="18" classname="TestMongo" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="6" classname="TestRedis" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== ruby: a module with the test, in another file
+no @M-1
+@@@ file test/contract.rb
+module StoreContract
+  def test_saves
+    assert_equal 1, store[:a]
+  end
+end
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+require_relative "contract"
+
+class TestRedis < Minitest::Test
+  include StoreContract
+  def store = { a: 1 }
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    skip "no mongo" unless ENV["MONGO_URL"]
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="1" failures="0" errors="0" tests="1" assertions="0" time="0">
+    <testcase name="test_saves" lineno="13" classname="TestMongo" assertions="0" time="0" file="test/store_test.rb">
+    <skipped type="Minitest::Skip"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/contract.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="2" classname="TestRedis" assertions="1" time="0" file="test/contract.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== ruby: control: beside a module with the test, in another file
+ran @M-1
+@@@ file test/contract.rb
+module StoreContract
+  def test_saves
+    assert_equal 1, store[:a]
+  end
+end
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+require_relative "contract"
+
+class TestRedis < Minitest::Test
+  include StoreContract
+  def store = { a: 1 }
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="13" classname="TestMongo" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/contract.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="2" classname="TestRedis" assertions="1" time="0" file="test/contract.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== ruby: control: a class whose heir runs too
+ran @B-1
+no @M-1
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+
+class TestStore < Minitest::Test
+  def store = { a: 1 }
+
+  # @req(B-1)
+  def test_saves
+    assert_equal 1, store[:a]
+  end
+end
+
+class TestRedis < TestStore
+  def store = { a: 1, b: 2 }
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    skip "no mongo" unless ENV["MONGO_URL"]
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="1" failures="0" errors="0" tests="1" assertions="0" time="0">
+    <testcase name="test_saves" lineno="20" classname="TestMongo" assertions="0" time="0" file="test/store_test.rb">
+    <skipped type="Minitest::Skip"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="9" classname="TestRedis" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestStore.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestStore" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="9" classname="TestStore" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== ruby: control: two classes with a test each
+no @M-1
+ran @R-1
+@@@ file test/store_test.rb
+require "minitest/autorun"
+require "minitest/reporters"
+Minitest::Reporters.use! Minitest::Reporters::JUnitReporter.new
+
+class TestRedis < Minitest::Test
+  # @req(R-1)
+  def test_saves
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+
+class TestMongo < Minitest::Test
+  # @req(M-1)
+  def test_saves
+    skip "no mongo" unless ENV["MONGO_URL"]
+    assert_equal 1, { a: 1 }[:a]
+  end
+end
+@@@ report test/reports/TEST-TestMongo.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestMongo" filepath="test/store_test.rb" skipped="1" failures="0" errors="0" tests="1" assertions="0" time="0">
+    <testcase name="test_saves" lineno="14" classname="TestMongo" assertions="0" time="0" file="test/store_test.rb">
+    <skipped type="Minitest::Skip"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+@@@ report test/reports/TEST-TestRedis.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="TestRedis" filepath="test/store_test.rb" skipped="0" failures="0" errors="0" tests="1" assertions="1" time="0">
+    <testcase name="test_saves" lineno="7" classname="TestRedis" assertions="1" time="0" file="test/store_test.rb">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== java: a nested class of its own was skipped
+ran @B-1
+no @M-1
+@@@ file src/test/java/shop/StoreContract.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+public interface StoreContract {
+  int save(int v);
+
+  // @req(B-1)
+  @Test default void saves() { assertEquals(1, save(1)); }
+}
+@@@ file src/test/java/shop/Mongo.java
+package shop;
+
+class Mongo { int save(int v) { return v; } }
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests implements StoreContract { public int save(int v) { return v; } }
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "MONGO_URL", matches = ".+")
+  class MongoTests {
+    // @req(M-1)
+    @Test void saves() { assertEquals(1, new Mongo().save(1)); }
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$MongoTests" time="0">
+    <skipped message="Environment variable [MONGO_URL] does not exist"/>
+  </testcase>
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>
+=== java: with the contract in the same file
+ran @B-1
+no @M-1
+@@@ file src/test/java/shop/Mongo.java
+package shop;
+
+class Mongo { int save(int v) { return v; } }
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests implements StoreContract { public int save(int v) { return v; } }
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "MONGO_URL", matches = ".+")
+  class MongoTests {
+    // @req(M-1)
+    @Test void saves() { assertEquals(1, new Mongo().save(1)); }
+  }
+}
+
+interface StoreContract {
+  int save(int v);
+
+  // @req(B-1)
+  @Test default void saves() { assertEquals(1, save(1)); }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$MongoTests" time="0">
+    <skipped message="Environment variable [MONGO_URL] does not exist"/>
+  </testcase>
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>
+=== java: with the contract nested beside it
+ran @B-1
+no @M-1
+@@@ file src/test/java/shop/Mongo.java
+package shop;
+
+class Mongo { int save(int v) { return v; } }
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests extends StoreContract { int save(int v) { return v; } }
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "MONGO_URL", matches = ".+")
+  class MongoTests {
+    // @req(M-1)
+    @Test void saves() { assertEquals(1, new Mongo().save(1)); }
+  }
+  abstract class StoreContract {
+  abstract int save(int v);
+
+  // @req(B-1)
+  @Test void saves() { assertEquals(1, save(1)); }
+}
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$MongoTests" time="0">
+    <skipped message="Environment variable [MONGO_URL] does not exist"/>
+  </testcase>
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>
+=== java: control: two nested classes with a test each
+ran @A-1
+no @M-1
+@@@ file src/test/java/shop/Mongo.java
+package shop;
+
+class Mongo { int save(int v) { return v; } }
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests {
+    // @req(A-1)
+    @Test void saves() { assertEquals(1, new Mongo().save(1)); }
+  }
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "MONGO_URL", matches = ".+")
+  class MongoTests {
+    // @req(M-1)
+    @Test void saves() { assertEquals(1, new Mongo().save(1)); }
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$MongoTests" time="0">
+    <skipped message="Environment variable [MONGO_URL] does not exist"/>
+  </testcase>
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>
+=== java: control: a nested class with the contract alone
+ran @B-1
+@@@ file src/test/java/shop/StoreContract.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+public interface StoreContract {
+  int save(int v);
+
+  // @req(B-1)
+  @Test default void saves() { assertEquals(1, save(1)); }
+}
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests implements StoreContract { public int save(int v) { return v; } }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>
+=== java: control: a class that extends one of its file
+ran @B-1
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest extends StoreContract { int save(int v) { return v; } }
+
+abstract class StoreContract {
+  abstract int save(int v);
+
+  // @req(B-1)
+  @Test void saves() { assertEquals(1, save(1)); }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest" time="0"/>
+</testsuite>
+=== java: control: two nested classes with the contract
+ran @B-1
+@@@ file src/test/java/shop/StoreContract.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+public interface StoreContract {
+  int save(int v);
+
+  // @req(B-1)
+  @Test default void saves() { assertEquals(1, save(1)); }
+}
+@@@ file src/test/java/shop/StoreTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.*;
+
+class StoreTest {
+  @Nested class RedisTests implements StoreContract { public int save(int v) { return v; } }
+  @Nested class MemTests implements StoreContract { public int save(int v) { return v; } }
+}
+@@@ report target/surefire-reports/TEST-shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.StoreTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="shop.StoreTest$MemTests" time="0"/>
+  <testcase name="saves" classname="shop.StoreTest$RedisTests" time="0"/>
+</testsuite>

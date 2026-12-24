@@ -323,7 +323,9 @@ fn extract_js_test<'t>(
     if let Some(callback) = body.as_ref() {
         // The comments of the test itself are read for every language alike.
         if !(node.start_byte()..node.end_byte()).contains(&callback.start_byte()) {
-            for id in super::tags::ids_under(*callback, source) {
+            // Any number of tests may be given the one function.
+            let ids = super::tags::ids_under(*callback, source);
+            for id in ids.into_iter().take(super::scope::MAX_TAKEN_OVER) {
                 if !req_ids.contains(&id) {
                     req_ids.push(id);
                 }
@@ -591,7 +593,7 @@ fn js_assertions_at<'t>(
         // a plain or `this.`-qualified name, or a module-qualified one
         // (`utils.shouldHaveBody`): a method of some other object is not.
         let is_helper_call = matches!(func.kind(), "identifier" | "member_expression")
-            && ctx.helpers.is_asserting_call(raw_fn_text);
+            && ctx.helpers.asserts_at(raw_fn_text, node);
         // Vitest's type tests (`add.test-d.ts`): the compiler checks these,
         // and at run time they do nothing.
         let is_type_check = (file.contains(".test-d.") || file.contains(".spec-d."))

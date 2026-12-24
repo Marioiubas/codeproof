@@ -5,16 +5,16 @@ use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
-pub fn analyze(
+/// The syntax rules over `root`, with `h`, the helpers the file sees.
+pub(crate) fn analyze(
     root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
-    package: Option<&FileHelpers>,
+    mut h: FileHelpers,
     out: &mut FileAnalysis,
 ) {
     use crate::dataflow::helpers as hp;
-    let mut h = hp::python_file_helpers(root, source).with_package(package);
     h.imported_asserting
         .extend(hp::python_testing_imports(root, source));
     // Overrides within this file (the package index has the rest).
@@ -399,9 +399,13 @@ fn python_assertions_at(
             let text = node_text(node, source);
             let helper = node
                 .child_by_field_name("function")
-                .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
-            if crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names) || helper {
-                if !helper && assertion::is_tautological(Family::Python, text) {
+                .is_some_and(|f| h.asserts_at(node_text(f, source).trim(), node));
+            // `self.assertPaid(x)` is the class's own, not unittest's.
+            let own = h.verdict(node).is_some();
+            if helper
+                || !own && crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names)
+            {
+                if !helper && (assertion::is_tautological(Family::Python, text)) {
                     out.findings.push(make_finding(
                         FindingKind::TautologicalAssertion,
                         Severity::High,
@@ -434,7 +438,7 @@ fn collect_python_decorators<'t>(
         let mut cursor = parent.walk();
         for child in parent.children(&mut cursor) {
             if child.kind() == "decorator" {
-                out.push(node_text(child, source).to_string());
+                out.push(crate::dataflow::helpers::python_decorator(child, source).to_string());
             }
         }
     }

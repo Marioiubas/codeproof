@@ -388,7 +388,7 @@ pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
                 let decorators: Vec<&str> = n
                     .named_children(&mut w)
                     .filter(|c| c.kind() == "decorator")
-                    .map(text)
+                    .map(|d| super::helpers::python_decorator(d, source))
                     .collect();
                 // Each `@patch("shop.send")` gives the test one more.
                 let patched = decorators
@@ -412,7 +412,7 @@ pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         .map(str::to_string),
                 );
                 // A fixture that gives one.
-                if decorators.iter().any(|d| d.contains("fixture"))
+                if decorators.iter().any(|d| super::helpers::makes_fixture(d))
                     && let Some(name) = def.child_by_field_name("name")
                     && let Some(body) = def.child_by_field_name("body")
                     && crate::walk::descendants(body).into_iter().any(|r| {

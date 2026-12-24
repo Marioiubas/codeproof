@@ -74,6 +74,98 @@ pub fn pem_material(pem: &[u8]) -> String {
         .collect()
 }
 
+const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
+const END: &str = "-----END PUBLIC KEY-----";
+
+/// The ids of all public keys in a file: PEM blocks with nothing beside them
+/// but blank lines and `#` comments, or one key as DER.
+///
+/// A file that holds none is an error, and so is a private key. Where a key
+/// is looked for among others, the id of whatever the file holds matches
+/// none, and that read as "not the proposer's" (1.0.0-rc.6 audit).
+pub fn public_key_ids(path: &Path) -> Result<Vec<String>> {
+    let ids = read_public_keys(path)?;
+    let raw =
+        std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
+    // What is not read would be left out unseen, and it may well be a key: an
+    // SSH key, a certificate, or a block with a mistake in its header
+    // (1.0.0-rc.7 review). The line is not shown, it could be a secret.
+    if let Some(line) = line_of_no_key(&raw) {
+        bail!(
+            "{}:{line}: this is no part of an Ed25519 public key as PEM (`-----BEGIN PUBLIC KEY-----`): a file of public keys can have blank lines and `#` comments beside them, and nothing else",
+            path.display()
+        );
+    }
+    Ok(ids)
+}
+
+/// The first line in a file of public keys that holds something else.
+fn line_of_no_key(raw: &[u8]) -> Option<usize> {
+    let text = String::from_utf8_lossy(raw);
+    if !text.contains(BEGIN) {
+        // One key as DER, which OpenSSL reads without a look at what follows.
+        return (raw.len() != 44).then_some(1);
+    }
+    let mut line = 1;
+    for (i, part) in text.trim_start_matches('\u{feff}').split(BEGIN).enumerate() {
+        let (body, beside) = match i {
+            0 => ("", part),
+            _ => part.split_once(END).unwrap_or((part, "")),
+        };
+        // 44 bytes in base64.
+        if i > 0 && body.chars().filter(|c| !c.is_whitespace()).count() != 60 {
+            return Some(line);
+        }
+        line += body.matches('\n').count();
+        for (n, l) in beside.split('\n').enumerate() {
+            let l = l.trim();
+            if !l.is_empty() && !l.starts_with('#') {
+                return Some(line + n);
+            }
+        }
+        line += beside.matches('\n').count();
+    }
+    None
+}
+
+fn read_public_keys(path: &Path) -> Result<Vec<String>> {
+    let raw =
+        std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
+    let text = String::from_utf8_lossy(&raw);
+    if text.contains("PRIVATE KEY") {
+        bail!(
+            "{} is a private key: give the public key that belongs to it",
+            path.display()
+        );
+    }
+    let id = |key: &[u8]| {
+        crate::artifact::ed25519_key_id(key).with_context(|| {
+            format!(
+                "{} is not an Ed25519 public key as PEM (`-----BEGIN PUBLIC KEY-----`), which `codeproof keygen` writes",
+                path.display()
+            )
+        })
+    };
+    let mut blocks = text.split(BEGIN);
+    blocks.next();
+    let ids: Vec<String> = blocks
+        .map(|b| {
+            let body = b.split_once(END).map_or(b, |(body, _)| body);
+            id(format!("{BEGIN}{body}{END}").as_bytes())
+        })
+        .collect::<Result<_>>()?;
+    if ids.is_empty() {
+        return Ok(vec![id(&raw)?]);
+    }
+    Ok(ids)
+}
+
+/// The id of the public key in a file. Of several, the first, which is also
+/// the one OpenSSL checks a signature with.
+pub fn public_key_id(path: &Path) -> Result<String> {
+    Ok(read_public_keys(path)?.remove(0))
+}
+
 /// The key id of a public or private key PEM, as signatures record it.
 pub fn key_id(path: &Path) -> Result<String> {
     let signer = crate::signer::SignerRef::parse(path)?;
@@ -90,7 +182,7 @@ pub fn key_id(path: &Path) -> Result<String> {
         let (id, _) = crate::artifact::sign_message_ed25519(b"codeproof-key-id", path)?;
         return Ok(id);
     }
-    Ok(crate::artifact::compute_public_key_id(&pem))
+    public_key_id(path)
 }
 
 /// A keyring (v0.33): which keys may sign what, and when.
@@ -199,7 +291,7 @@ impl Keyring {
                     public_key.display()
                 );
             }
-            let id = crate::artifact::compute_public_key_id(&pem);
+            let id = public_key_id(&public_key).with_context(|| at.clone())?;
             if let Some(stated) = &k.id
                 && !stated.eq_ignore_ascii_case(&id)
             {

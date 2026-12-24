@@ -1,0 +1,486 @@
+=== python: a class whose set-up skips
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+class TestPg(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("PGURL"):
+            raise unittest.SkipTest("no pg")
+
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: control: a class whose set-up does not skip
+traced @P-1
+traced @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+class TestPg(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.environ.get("NOPG"):
+            raise unittest.SkipTest("no pg")
+
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.00s
+
+OK
+=== python: a module whose set-up skips
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+def setUpModule():
+    if not os.environ.get("PGURL"):
+        raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: a module whose set-up skips, always
+failed @P-1
+failed @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+def setUpModule():
+    raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: control: a module whose set-up does not skip
+traced @P-1
+traced @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+def setUpModule():
+    if os.environ.get("NOPG"):
+        raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.00s
+
+OK
+=== python: a module that raises SkipTest
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import unittest
+from store import twice
+try:
+    import psycopg_missing
+except ImportError:
+    raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: a module that raises SkipTest, by name
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import unittest
+from store import twice
+try:
+    import psycopg_missing
+except ImportError:
+    raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+test_ok (test_ok.TestOk.test_ok) ... ok
+test_pg (unittest.loader.ModuleSkipped.test_pg) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: a module of a package that raises SkipTest, by name
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file tests/test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file tests/test_pg.py
+import unittest
+from store import twice
+try:
+    import psycopg_missing
+except ImportError:
+    raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ file tests/__init__.py
+
+@@@ console
+test_ok (tests.test_ok.TestOk.test_ok) ... ok
+tests.test_pg (unittest.loader.ModuleSkipped.tests.test_pg) ... skipped 'no pg'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: importorskip
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import pytest
+psycopg = pytest.importorskip("psycopg_missing")
+from store import twice
+
+
+# @req(P-1)
+def test_a():
+    assert twice(2) == 4
+
+
+# @req(P-2)
+def test_b():
+    assert twice(3) == 6
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 1 item / 1 skipped
+
+test_ok.py .                                                             [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: importorskip, with its reason
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import pytest
+psycopg = pytest.importorskip("psycopg_missing")
+from store import twice
+
+
+# @req(P-1)
+def test_a():
+    assert twice(2) == 4
+
+
+# @req(P-2)
+def test_b():
+    assert twice(3) == 6
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 1 item / 1 skipped
+
+test_ok.py .                                                             [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] test_pg.py:2: could not import 'psycopg_missing': No module named 'psycopg_missing'
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: a helper that skips for a class
+no @P-1
+no @P-2
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+def need_pg():
+    if not os.environ.get("PGURL"):
+        raise unittest.SkipTest("no pg")
+
+
+class TestPg(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        need_pg()
+
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: control: one skip and two groups that can
+traced @P-1
+traced @P-2
+traced @Q-1
+traced @OK-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_ok.py
+import unittest
+from store import twice
+
+class TestOk(unittest.TestCase):
+    # @req(OK-1)
+    def test_ok(self):
+        self.assertEqual(twice(2), 4)
+@@@ file test_pg.py
+import os
+import unittest
+from store import twice
+
+class TestPg(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("PGURL"):
+            raise unittest.SkipTest("no pg")
+
+    # @req(P-1)
+    def test_a(self):
+        self.assertEqual(twice(2), 4)
+
+    # @req(P-2)
+    def test_b(self):
+        self.assertEqual(twice(3), 6)
+
+
+class TestOther(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.environ.get("NOPG"):
+            raise unittest.SkipTest("no pg")
+
+    # @req(Q-1)
+    def test_c(self):
+        self.assertEqual(twice(4), 8)
+@@@ console
+..s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)

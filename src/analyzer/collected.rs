@@ -67,6 +67,7 @@ pub(super) fn mark(
     source: &str,
     file: &str,
     collection: &Collection,
+    setup: super::setup::FileSetup,
     analysis: &mut FileAnalysis,
 ) {
     if analysis.tests.is_empty() {
@@ -74,8 +75,10 @@ pub(super) fn mark(
     }
     // Why each test does not run, by its line.
     let why = match language {
-        Language::Java | Language::Kotlin => jupiter(language, root, source, file, collection),
-        Language::Python => pytest(root, source, collection),
+        Language::Java | Language::Kotlin => {
+            jupiter(language, root, source, file, collection, setup)
+        }
+        Language::Python => pytest(root, source, collection, setup),
         _ => return,
     };
     if why.is_empty() {
@@ -173,12 +176,17 @@ fn jupiter(
     source: &str,
     file: &str,
     collection: &Collection,
+    setup: super::setup::FileSetup,
 ) -> BTreeMap<usize, String> {
     let mut why = BTreeMap::new();
     let imports = imports(source);
-    let other = imports
-        .iter()
-        .any(|i| i.starts_with("org.testng") || matches!(*i, "org.junit.Test" | "org.junit.*"));
+    // Whose `@Test` it is: one imported by name goes before all of a package,
+    // and `org.testng.SkipException` brings none.
+    let own = imports.contains(&"org.junit.jupiter.api.Test");
+    let other = imports.iter().any(|i| {
+        matches!(*i, "org.testng.annotations.Test" | "org.junit.Test")
+            || (!own && matches!(*i, "org.testng.annotations.*" | "org.junit.*"))
+    });
     let named_in_full = source.contains("@org.junit.jupiter.");
     // `kotlin.test.Test` is JUnit's on the JVM only.
     let kotlin_test = language == Language::Kotlin
@@ -224,7 +232,16 @@ fn jupiter(
                 {
                     return Some((None, false));
                 }
-                let own = if nested && words.contains(&"private") {
+                // A class in a class, in the bytecode a class of its own:
+                // Surefire leaves it to JUnit, which wants an inner one.
+                let apart = *member && !inner && setup.maven;
+                let own = if nested && apart {
+                    Some(if kotlin {
+                        format!("JUnit 5 runs the `@Nested` class `{name}` only when it is `inner`")
+                    } else {
+                        format!("JUnit 5 does not run the static `@Nested` class `{name}`")
+                    })
+                } else if nested && words.contains(&"private") {
                     Some(format!("JUnit 5 does not run the private class `{name}`"))
                 } else if inner && !nested && annotations.iter().all(|a| is_neutral(a)) {
                     Some(format!(
@@ -586,7 +603,31 @@ pub(crate) fn renames_tests(dir: &std::path::Path) -> bool {
     })
 }
 
-fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usize, String> {
+/// Whether an `async def` test asks for something to await it, or may:
+/// `@pytest.mark.asyncio`, a decorator of the project's own, the fixture
+/// `anyio_backend`.
+fn asks_to_be_awaited(words: &str) -> bool {
+    words.split('@').skip(1).any(|d| {
+        let d = d.trim();
+        let mark = d.strip_prefix("pytest.mark.");
+        // Marks and patches leave a coroutine what it is.
+        mark.is_none()
+            && !["patch", "mock.patch", "unittest.mock.patch"]
+                .iter()
+                .any(|p| d.strip_prefix(p).is_some_and(|r| r.starts_with(['(', '.'])))
+    }) || [
+        "asyncio", "anyio", "trio", "curio", "twisted", "tornado", "gen_test", "aio",
+    ]
+    .iter()
+    .any(|w| words.contains(w))
+}
+
+fn pytest(
+    root: Node<'_>,
+    source: &str,
+    collection: &Collection,
+    setup: super::setup::FileSetup,
+) -> BTreeMap<usize, String> {
     let mut why = BTreeMap::new();
     // `__test__ = False`, at the top of a module or class.
     let opts_out = |block: Node<'_>| {
@@ -601,7 +642,31 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
                 })
         })
     };
-    let module = opts_out(root).then(|| "`__test__ = False` in its module".to_string());
+    let module = opts_out(root)
+        .then(|| "`__test__ = False` in its module".to_string())
+        .or_else(|| {
+            setup.uncollected.then(|| {
+                "pytest does not collect this module: its name is neither `test_*.py` nor `*_test.py`, and no `python_files` names it".to_string()
+            })
+        });
+    // `pytestmark = pytest.mark.anyio`, for a module or a class.
+    let marked = |block: Node<'_>| {
+        named(block).into_iter().any(|s| {
+            let text = node_text(s, source).trim();
+            text.strip_prefix("pytestmark").is_some_and(|m| {
+                let marks = m.matches("pytest.mark.").count();
+                marks == 0 || asks_to_be_awaited(m)
+            })
+        })
+    };
+    // `from tests.common import *` may bring a `pytestmark`, as an import of
+    // that name does.
+    let brought = || {
+        source
+            .lines()
+            .any(|l| l.contains("import") && (l.contains('*') || l.contains("pytestmark")))
+    };
+    let unawaited = setup.unawaited && source.contains("async def") && !marked(root) && !brought();
     let classes = if collection.bare.is_empty() {
         Vec::new()
     } else {
@@ -620,7 +685,15 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
             Visit::Descend
         });
     }
-    preorder_with(root, module, |n, reason: &Option<String>| {
+    // Why nothing here is run, whether an `async` test is not, and where the
+    // decorators of what comes next begin.
+    type At = (Option<String>, bool, Option<usize>);
+    preorder_with(root, (module, unawaited, None), |n, at: &At| {
+        let (reason, plain, from) = at;
+        let decorators = &source[from.unwrap_or(n.start_byte())..n.start_byte()];
+        if n.kind() == "decorated_definition" {
+            return Some((reason.clone(), *plain, Some(n.start_byte())));
+        }
         if n.kind() == "class_definition" {
             let name = n
                 .child_by_field_name("name")
@@ -628,7 +701,7 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
             if !collection.bare.contains(name) || mentions.get(name).is_some_and(|m| *m > 1) {
                 // Whatever is around it, its base decides.
                 let module = reason.clone().filter(|r| r.contains("module"));
-                return Some(module);
+                return Some((module, false, None));
             }
             let refusal = classes
                 .iter()
@@ -645,15 +718,42 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
             } else {
                 refusal
             };
-            return Some(reason.clone().or(own));
+            // What it extends may be marked, in this file or another.
+            let extends = n
+                .child_by_field_name("superclasses")
+                .is_some_and(|s| named(s).iter().any(|b| node_text(*b, source) != "object"));
+            let asks = extends
+                || asks_to_be_awaited(decorators)
+                || n.child_by_field_name("body").is_some_and(marked);
+            return Some((reason.clone().or(own), *plain && !asks, None));
         }
         if n.kind() == "function_definition" {
-            if let Some(r) = reason {
-                why.insert(n.start_position().row + 1, r.clone());
+            let is_async = n.child(0).is_some_and(|c| c.kind() == "async");
+            let idle = || {
+                let given = n
+                    .child_by_field_name("parameters")
+                    .map_or("", |p| node_text(p, source));
+                (*plain
+                    && is_async
+                    && !asks_to_be_awaited(decorators)
+                    && !given.contains("anyio"))
+                .then(|| {
+                    "pytest awaits an `async def` test only when a plugin is told to: mark it (`@pytest.mark.asyncio`) or set `asyncio_mode = auto`".to_string()
+                })
+            };
+            // `def test_keys(self, inst)` outside a class is for other
+            // classes to take in.
+            let takes_self = n.start_position().column == 0
+                && n.child_by_field_name("parameters").is_some_and(|p| {
+                    let first = named(p).first().map_or("", |x| node_text(*x, source));
+                    first == "self"
+                });
+            if let Some(r) = reason.clone().filter(|_| !takes_self).or_else(idle) {
+                why.insert(n.start_position().row + 1, r);
             }
             return None;
         }
-        Some(reason.clone())
+        Some((reason.clone(), *plain, None))
     });
     why
 }

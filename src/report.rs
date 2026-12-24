@@ -57,6 +57,13 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         .yellow()
         .bold()
         .to_string(),
+        // Else nothing says that what is shown is not all.
+        Some(tr) if tr.passed && tr.output_truncated => format!(
+            "PASS ({} ms; long output, of which the middle was not kept)",
+            tr.duration_ms
+        )
+        .green()
+        .to_string(),
         Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms).green().to_string(),
         Some(tr) => format!("FAIL (exit {}, {} ms)", tr.exit_code, tr.duration_ms)
             .red()

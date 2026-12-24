@@ -340,6 +340,16 @@ pub fn monitor(
         "Rates are read as higher-is-better; a metric where lower is better is not monitored correctly".into(),
         "Only checks present in the baseline are monitored".into(),
     ];
+    let (was, is) = (&baseline.subject, &current.subject);
+    if (was.kind, &was.name) != (is.kind, &is.name) {
+        report.limitations.push(format!(
+            "the baseline is about {} {:?} and the current report about {} {:?}: a comparison of the two says nothing of drift, unless it was renamed",
+            was.kind.label(),
+            was.name,
+            is.kind.label(),
+            is.name
+        ));
+    }
     report.refresh_verdict();
     let regressions: Vec<IncidentItem> = report
         .checks

@@ -23,9 +23,59 @@ What a report counts for (1.0.0-rc.5):
 - **Files inside the project only.** An absolute path outside the verified directory is ignored, so a report of a whole monorepo can be used for one package. A relative path is taken to be relative to the project: do not concatenate the reports of several packages.
 - **Lines that exist.** A line beyond the end of its file that a report calls executed counts for nothing, with a warning: the report is about another version of the file. One it calls missed still counts as missed.
 - **V8 offsets** count UTF-16 units, as V8 does, so text outside ASCII moves nothing.
-- **A file that a loader rewrote** (1.0.0-rc.6): `tsx` and Node's `--experimental-transform-types` give V8 another text than the file's, and V8 counts in that one. Node keeps the lengths of its lines and its source map beside the coverage. Where the text differs, the counts are mapped back through the map, and without a usable map the report is an error. Lines within one token, as of a template string or a text in JSX, are not in a map: in code that did not run they count as missed. A loader that leaves no trace in the coverage at all cannot be noticed: use a report in the LCOV or Istanbul format there.
+- **A file that a loader rewrote** (1.0.0-rc.6): `tsx` and Node's `--experimental-transform-types` give V8 another text than the file's, and V8 counts in that one. Node keeps the lengths of its lines and its source map beside the coverage. Where the text differs, the counts are mapped back through the map, and without a usable map the report is an error. Lines within one token, as of a template string or a text in JSX, are not in a map: in code that did not run they count as missed. A loader that keeps no source map (`jiti`, `@swc-node`) is noticed by the length of the script that V8 measured, which is not that of the file, and is an error too (1.0.0-rc.7; before, the counts went to the wrong lines). For such a loader use a tool that instruments the source itself, such as `nyc` or Vitest's `istanbul` provider. An LCOV report from `c8` is no way out: `c8` reads the same V8 data and has the same wrong lines, and nothing in the report shows it.
 - **A directory without a coverage document** (`coverage/` with an HTML report, say) is an error that asks for `coverage_path` (1.0.0-rc.6), not a measurement of 0 lines.
 - **A line counts as executed when any code on it ran**, as in other coverage tools. Of `export const fee = (n) => n * 3;` the declaration runs when the file is loaded, also if `fee` is never called. A mutation run tells the two apart.
+
+## Which test a result is about (`1.0.0-rc.7`)
+
+A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title. The valid tests that are known to be refused all the same are listed below.
+
+A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty or has a line break or a tab is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
+
+A test whose subtests were all skipped, those in its subtests too, counts only if its own body asserts something outside them. An assertion in the body of a subtest that has subtests of its own is not enough: that it is there does not show that it ran. Put an assertion in the test itself, or let one of the innermost subtests run. Where the output names no tests and the exit code is the evidence, as with node's `spec` reporter, such an assertion keeps the test at `traced`.
+
+Node's JUnit has a test with subtests only as the suite around them, and does not say there that it was skipped by `t.skip()` after a subtest, or is marked `todo`. So a JUnit file of Node is no evidence for a test with subtests, or for a tag on one of them (but a subtest with the test's own title is taken for it, also when the test then skipped itself; give it another): the requirement is inconclusive, or not tested when a subtest that the tag is about was skipped. Use `--test-reporter=tap`, which names the test. Tests without subtests are not affected.
+
+When a command runs Node beside another runner that names its tests (`node --test && pytest -v`), the output of Node's `spec` reporter, and JUnit XML that it prints, is no evidence for Node's tests: they are not tested. Use `--test-reporter=tap`, which is read beside the other output, or let each runner write a results file of its own (`node --test --test-reporter=junit --test-reporter-destination=node.xml && pytest --junitxml=py.xml`, with both in `[project] results`; tests with subtests stay inconclusive in Node's file, and a TAP file in `results` is not read).
+
+The pass of a class that inherits a test counts for that test. When two classes of one name in different files have it, as `class TestStore(test_base.TestStore)` and its base do, it counts for neither: the result names the heir and its file, not the class that it extends. Give the classes different names.
+
+A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
+
+- the source writes the values of the open part (a loop, `forEach`, `map` or `each` over a list of literals that nothing changes, in the same file or imported by name from a file of the project of up to 16 KB): one of these values fills it;
+- otherwise, the title is specific: its written parts have at least two telling words, of three letters or more, and at least half of the letters of the result's name;
+- otherwise, what would fill the open part is written somewhere in the project's test code or data.
+
+Words that any title can have, such as `should`, `when`, `with` or `can`, are not telling. What `Object.keys(…)` or a `.map(…)` over other data gives, a default export, a re-export and a JSON file count as values that the source does not write.
+
+So `` `returns ${code}` `` does not stand in the way of `returns nothing at all`.
+
+What is not seen, so that a test or subtest which did not run can still be credited:
+
+- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported in another way than by name, when the title is not specific;
+- a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
+- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`), and a test of unittest whose checks are all in subtests that were skipped, unless the skip has no condition (`CP002` reports it);
+- in the output of node's `spec` reporter, or JUnit XML on the console, when no other runner in the command names its tests: a test that is not listed at all, or one that was skipped and has a line break in its title. In that JUnit XML also a test with subtests that called `t.skip()` after one, or is marked `todo`;
+- a subtest whose name differs only by signs from that of another one that ran, when the source does not write the other name (`returns []` and a row `returns {}`);
+- a title from a parameter that has the name of an imported list;
+- a test outside any suite that a name pattern left out, when a subtest of the same name passed: in TAP and in a JUnit file. A test that the results name as skipped is not credited;
+- in the output of the `spec` reporter, a skip whose line a test's own output runs into, because it printed text without a line end, and results nested some 2,000 deep;
+- a test in `describe("x")`, when a subtest of the same name in a `test("x")` outside any suite passed: Node's results name both alike;
+- a class that JUnit 5 leaves out by a tag inside an annotation of the project's own.
+
+Valid tests that are not credited, or not matched:
+
+- in a JUnit file of Node, every test with subtests;
+- node's tests beside another runner that names its own, unless Node writes TAP or a results file;
+- a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
+- a test that only the heir of its class ran, when a class of the same name in another file has it too, also when base and heir are in one file (`del TestStore`, `pytest -k TestMem`);
+- on node's console, a test with subtests, when a subtest of another test has its name and was skipped, and the run has a `describe`: the reason then says that the test was skipped;
+- a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
+- tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
+- a Minitest test in a module that the test class includes;
+- with `pytest -v -s`, a test that prints text without a line end;
+- when a computed title of another file has values that are not written (`Object.keys`, say), a test whose name fits it in the way above.
 
 ## Diff Invalidation Rule (`CP014`)
 

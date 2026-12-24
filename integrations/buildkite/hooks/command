@@ -55,9 +55,85 @@ if [ -n "$base" ]; then
   if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
     git fetch --quiet --unshallow origin || true
   fi
-  tip="origin/$base"
-  if git fetch --quiet --end-of-options origin "$base"; then
-    tip="$(git rev-parse --verify FETCH_HEAD)"
+  # In full, or the server takes `main` for a tag of that name before it takes
+  # it for the branch, and whoever can push a tag chooses the base.
+  tag="" own=""
+  case "$base" in
+    HEAD | refs/remotes/origin/HEAD) ref="HEAD" kept="refs/remotes/origin/HEAD" ;;
+    # What a clone calls the branch. A server has no such ref of its own, but
+    # anyone could push one.
+    refs/remotes/origin/*) ref="refs/heads/${base#refs/remotes/origin/}" kept="$base" ;;
+    refs/heads/*) ref="$base" kept="refs/remotes/origin/${base#refs/heads/}" ;;
+    refs/tags/*) ref="$base" kept="$base" ;;
+    # The branch of another remote, or what else only a clone calls so.
+    refs/remotes/* | refs/stash | refs/bisect/* | refs/original/* | refs/prefetch/* | \
+      refs/replace/* | refs/rewritten/* | refs/worktree/*)
+      ref="$base" kept="$base" own=1
+      ;;
+    refs/*)
+      ref="$base" kept="$base"
+      # If this clone has it, a step before made it, and it means that one.
+      if git show-ref --verify --quiet "$base"; then
+        own=1
+      fi
+      ;;
+    *)
+      ref="refs/heads/$base" kept="refs/remotes/origin/$base"
+      if [ "${#base}" = 40 ] || [ "${#base}" = 64 ]; then
+        case "$base" in
+          *[!0-9a-f]*) ;;
+          *) ref="$base" kept="" ;;
+        esac
+      fi
+      # A name from the settings can be that of a tag, if no branch has it.
+      if [ -n "$kept" ] && [ -n "$(setting BASE "")" ]; then
+        tag="refs/tags/$base"
+      fi
+      ;;
+  esac
+  # The server is asked which commit has exactly that name, and that commit is
+  # fetched: to `git fetch`, a full name too can be the end of another, so
+  # `refs/heads/gone` would be the tag `refs/tags/refs/heads/gone`.
+  id="" tag_id="" tag_commit=""
+  if [ -z "$kept" ]; then
+    id="$base"
+  elif [ -n "$own" ]; then
+    # Never asked for: whoever can push could make a ref of that name there.
+    :
+  elif refs="$(git ls-remote --end-of-options origin "$ref" ${tag:+"$tag" "$tag^{}"})"; then
+    while read -r oid name; do
+      case "$name" in
+        "") ;;
+        "$ref") id="$oid" ;;
+        "$tag") tag_id="$oid" ;;
+        # The commit of an annotated tag.
+        "$tag^{}") tag_commit="$oid" ;;
+      esac
+    done <<< "$refs"
+    if [ -n "$id" ] && [ -n "$tag_id" ] && [ "$id" != "${tag_commit:-$tag_id}" ]; then
+      echo "CodeProof: the base $base is a branch and a tag, at different commits: write $ref or $tag, or a commit id" >&2
+      exit 2
+    fi
+    if [ -z "$id" ] && [ -n "$tag_id" ]; then
+      ref="$tag" kept="$tag" id="$tag_id"
+    fi
+  fi
+  tip=""
+  if [ -n "$id" ]; then
+    git fetch --quiet --end-of-options origin "$id" || true
+    tip="$(git rev-parse --verify --quiet "$id^{commit}")" || tip=""
+  fi
+  if [ -z "$tip" ] && [ -n "$kept" ] && git show-ref --verify --quiet "$kept"; then
+    # What the clone has of it.
+    tip="$(git rev-parse --verify --quiet "$kept^{commit}")" || tip=""
+  fi
+  if [ -z "$tip" ] && [ -n "$own" ]; then
+    echo "CodeProof: this clone has no commit at $ref, and the server is not asked for it, as anyone who can push could make a ref of that name there: fetch it in a step or hook before this one, or set \`base\` to refs/heads/X or (best) a commit id" >&2
+    exit 2
+  fi
+  if [ -z "$tip" ]; then
+    echo "CodeProof: there is no $ref to compare with, on the server or in this clone: set \`base\` to a branch, the full name of a ref, or (best) a commit id" >&2
+    exit 2
   fi
   if ! from="$(git merge-base --all "$tip" HEAD)"; then
     echo "CodeProof: this build has no commit in common with $base, so the change cannot be told from it (is the clone shallow?)" >&2

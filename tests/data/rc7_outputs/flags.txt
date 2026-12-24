@@ -1,0 +1,156 @@
+=== go: build tags of a file that the command sources
+ran @I-1
+command . ./env.sh && go test -v ./...
+@@@ file env.sh
+export GOFLAGS=-tags=integration
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file i_test.go
+//go:build integration
+
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestI(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } }
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ console
+=== RUN   TestI
+--- PASS: TestI (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: build tags of a file with variables
+ran @I-1
+command set -a; . ./.env.test; go test -v ./...
+@@@ file .env.test
+GOFLAGS=-tags=integration
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file i_test.go
+//go:build integration
+
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestI(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } }
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ console
+=== RUN   TestI
+--- PASS: TestI (0.00s)
+PASS
+ok  	example.com/pay	(cached)
+=== go: build tags of GOENV
+ran @I-1
+command GOENV="$PWD/go.env" go test -v ./...
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file i_test.go
+//go:build integration
+
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestI(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } }
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file go.env
+GOFLAGS=-tags=integration
+@@@ console
+=== RUN   TestI
+--- PASS: TestI (0.00s)
+PASS
+ok  	example.com/pay	(cached)
+=== go: control: the tag is not set
+no @I-1
+command go test -v ./...
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file i_test.go
+//go:build integration
+
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestI(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } }
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file plain_test.go
+package pay
+
+import "testing"
+
+func TestPlain(t *testing.T) {
+	if Twice(1) != 2 {
+		t.Fatal("x")
+	}
+}
+@@@ console
+=== RUN   TestPlain
+--- PASS: TestPlain (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: control: a skip in a file that the command does not build
+no @I-1
+command . ./env.sh && go test -v ./...
+@@@ file env.sh
+export GOFLAGS=-tags=integration
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file i_test.go
+//go:build integration
+
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestI(t *testing.T) { if Twice(9) == 18 { t.Skip("no") }; if Twice(2) != 4 { t.Fatal("x") } }
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file plain_test.go
+package pay
+
+import "testing"
+
+func TestPlain(t *testing.T) {
+	if Twice(1) != 2 {
+		t.Fatal("x")
+	}
+}
+@@@ console
+=== RUN   TestI
+    i_test.go:8: no
+--- SKIP: TestI (0.00s)
+=== RUN   TestPlain
+--- PASS: TestPlain (0.00s)
+PASS
+ok  	example.com/pay	0.00s

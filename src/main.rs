@@ -576,7 +576,7 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },
-    /// Convert a verification report into a unified acceptance report (schema 1.0)
+    /// Convert a verification report into a unified acceptance report (schema 1.1)
     Evidence(accept_cli::EvidenceArgs),
     /// Evaluate evidence against a release policy: accept (0), block (1) or escalate (3)
     Gate(accept_cli::GateArgs),
@@ -739,6 +739,16 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
     }
 }
 
+/// Says which commit a name stands for, so a comparison with the wrong one
+/// can be seen. What cannot be resolved is an error where it is used.
+fn note_base(root: &Path, base: &str) {
+    if let Ok(commit) = codeproof::git::resolve_commit(root, base)
+        && commit != base
+    {
+        note!("note: comparing with {base}, which is commit {commit}");
+    }
+}
+
 /// Sets how repositories are analysed for this process: `jobs` workers
 /// (0 = one per core) and the per-file cache in the user's cache directory,
 /// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
@@ -845,6 +855,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 baseline_report: baseline,
             };
             let ws_root = codeproof::verifier::resolve_project_root(&opts.root)?;
+            for base in opts.diff_ref.iter().chain(&affected) {
+                note_base(&ws_root, base);
+            }
             let (ws_config, ws_path) =
                 codeproof::config::CodeProofConfig::load(&ws_root, opts.config_path.as_deref())?;
             if let Some(ws) = &ws_config.workspace {
@@ -883,6 +896,11 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 OutputFormat::Html => render_html(&report),
             };
             emit_output(rendered, output.as_deref())?;
+            let idle =
+                codeproof::analyzer::idle_markers(&ws_root, &report.findings, &report.suppressing);
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
+                note!("note: {note}");
+            }
             // A requirement without a test may have lost its tag.
             let untested: Vec<&str> = report
                 .requirements
@@ -915,6 +933,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let mut scan = scan_only(&path, config.as_deref())?;
             if let Some(ref base) = diff {
                 let root = codeproof::verifier::resolve_project_root(&path)?;
+                note_base(&root, base);
                 let scope = codeproof::git_diff::compute_diff_scope(&root, base)?;
                 let (mut shown, elsewhere): (Vec<_>, Vec<_>) = scan
                     .findings
@@ -954,6 +973,8 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 scan.findings = shown;
             }
             let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let idle = codeproof::analyzer::idle_markers(&root, &scan.findings, &scan.suppressing);
             let rendered = match format {
                 ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",
@@ -990,6 +1011,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         "suppressed_findings": scan.suppressed_findings,
                         "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
                         "unbound_tags": unbound,
+                        "idle_suppressions": idle,
                         "findings": scan.findings
                     }))?
                 ),
@@ -1031,11 +1053,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 }
             };
             emit_output(rendered, output.as_deref())?;
-            let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
                 note!("note: {}", term::sanitize(&note));
             }
             for note in codeproof::analyzer::unbound_tags_notes(&unbound) {
+                note!("note: {note}");
+            }
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
                 note!("note: {note}");
             }
             let blocking = scan.findings.iter().filter(|f| fail_on.blocks(f.severity));
@@ -1078,7 +1102,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
             let scan = scan_only(&root, config.as_deref())?;
             let diff_scope = match diff {
-                Some(ref base) => Some(compute_diff_scope(&root, base)?),
+                Some(ref base) => {
+                    note_base(&root, base);
+                    Some(compute_diff_scope(&root, base)?)
+                }
                 None => None,
             };
             let mode: ExecutionMode = exec_mode.into();
@@ -1301,7 +1328,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             // A report edited after it was written must not be diffed as if
             // it were evidence: `check-proof` refuses it, so does `compare`
             // (1.0.0-rc.1 audit).
-            for (rep, path) in [(&base_rep, &baseline), (&curr_rep, &current)] {
+            for (rep, raw, path) in [
+                (&base_rep, &base_raw, &baseline),
+                (&curr_rep, &curr_raw, &current),
+            ] {
+                if let Some(why) = codeproof::schemas::unsigned_part("verification-report", raw)? {
+                    anyhow::bail!("{}: {why}", path.display());
+                }
                 let actual = codeproof::artifact::compute_canonical_proof_hash(rep)?;
                 if actual != rep.proof_hash {
                     anyhow::bail!(
@@ -1457,6 +1490,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             }
             let report: VerificationReport = serde_json::from_str(&raw)
                 .with_context(|| format!("{} is not a CodeProof report", from.display()))?;
+            if let Some(why) = codeproof::schemas::unsigned_part("verification-report", &raw)? {
+                anyhow::bail!("{}: {why}", from.display());
+            }
             if codeproof::artifact::compute_canonical_proof_hash(&report)? != report.proof_hash {
                 anyhow::bail!(
                     "{} does not match its own digest: it was edited after it was written, or CodeProof {} wrote it in another form (this is {}); verify again rather than show it",

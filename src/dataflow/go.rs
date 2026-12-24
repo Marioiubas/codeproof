@@ -4,19 +4,20 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
 pub fn analyze_go_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_go_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::go_file_helpers(root, source).with_package(None);
+    analyze_go_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_go_dataflow`] with the helpers of the file's package.
-pub fn analyze_go_dataflow_with_package(
+/// [`analyze_go_dataflow`] with the helpers the file sees, its
+/// own and those of its package.
+pub fn analyze_go_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let helpers = helpers::go_file_helpers(root, source).with_package(package);
-    visit_go_tests(root, source, file, &helpers, out);
+    visit_go_tests(root, source, file, helpers, out);
 }
 
 /// Analyses every Go test function under `root`, in document order.
@@ -133,7 +134,10 @@ pub(super) fn analyze_go_test_body<'a>(
         }
     }
 
+    // A test that is not judged gets no other finding instead.
+    let undecided = state.names.undecided && state.assertions.is_empty();
     if !state.ignored_calls.is_empty()
+        && !undecided
         && !has_non_pure_assertion
         && !super::counted_more_than_seen(out, fn_name, body, source, state.assertions.len())
     {
@@ -352,7 +356,7 @@ pub(super) fn record_go_helper_assertion<'a>(
     source: &'a str,
     state: &mut GoTestState<'a>,
 ) -> bool {
-    let Some(func) = call.child_by_field_name("function") else {
+    let Some(func) = helpers::go_callee(call, source) else {
         return false;
     };
     let callee = node_text(func, source).trim();
@@ -361,8 +365,9 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.is_asserting_call(callee)
+    if !state.helpers.asserts_at(callee, call)
         && !state.names.is_suite_run(callee, first_arg)
+        && !state.names.is_mock_check(callee, call, source)
         && !crate::analyzer::go::is_library_check(callee, source)
     {
         return false;
@@ -561,7 +566,20 @@ pub(super) fn go_ignored_prod_symbol(
     let fn_txt = node_text(func, source).trim();
     // gomock: `m.EXPECT().Save(x).Times(1)` sets an expectation; its result
     // is only there to be chained on.
-    if helpers.returns_nothing(fn_txt) || fn_txt.contains(".EXPECT().") {
+    // testify's `m.On("Save", x).Return(nil)` likewise.
+    let names_a_method = || {
+        call.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .is_some_and(|a| a.kind() == "interpreted_string_literal")
+    };
+    if helpers.nothing_at(fn_txt, call)
+        || fn_txt.contains(".EXPECT().")
+        || fn_txt.contains(".On(\"")
+        || (fn_txt.ends_with(".On") && names_a_method())
+        || fn_txt
+            .rsplit_once('.')
+            .is_some_and(|(_, m)| crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m))
+    {
         return None;
     }
     if let Some((pkg, method)) = fn_txt.split_once('.') {

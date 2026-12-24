@@ -186,16 +186,93 @@ fn asserts_on_a_mock(assert: Node<'_>, source: &str, helpers: &FileHelpers) -> b
         )
 }
 
+/// The links of a fluent assertion that say what is looked at, or how, or
+/// what to print: none of them checks anything.
+fn only_describes(name: &str) -> bool {
+    matches!(
+        name,
+        "about"
+            | "as"
+            | "asString"
+            | "describedAs"
+            | "extracting"
+            | "extractingByKey"
+            | "extractingByKeys"
+            | "extractingResultOf"
+            | "filteredOn"
+            | "filteredOnNull"
+            | "flatExtracting"
+            | "flatMap"
+            | "inBinary"
+            | "inHexadecimal"
+            | "map"
+            | "named"
+            | "overridingErrorMessage"
+            | "prop"
+            | "size"
+            | "that"
+            | "withFailMessage"
+            | "withMessage"
+            | "withRepresentation"
+            | "withStrictTypeChecking"
+            | "withThreadDumpOnError"
+    ) || ["using", "ignoring", "withComparator", "withEquals"]
+        .iter()
+        .any(|p| {
+            name.strip_prefix(p)
+                .is_some_and(|r| r.starts_with(char::is_uppercase))
+        })
+}
+
 /// `assertThat(x);`, `assertThatCode(() -> …);` and Strikt's
-/// `expectThat(x)`, with nothing after them.
+/// `expectThat(x)`, with nothing after them that checks: not
+/// `assertThat(x).as("total")` either.
 fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
-    let Some(f) = callee(call) else {
-        return false;
+    let mut call = call;
+    let mut f = match callee(call) {
+        Some(f) => f,
+        None => return false,
     };
+    // `verify(repo).get(3)` is the call that is looked for, and AssertJ's
+    // `assertThat(optional).get()` fails for an empty one: Strikt's `get`
+    // alone describes.
+    let mut linked = false;
+    let mut got = false;
+    loop {
+        let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
+        let receiver = call.child_by_field_name("object").or_else(|| {
+            (f.kind() == "navigation_expression")
+                .then(|| f.named_child(0))
+                .flatten()
+        });
+        let Some(receiver) = receiver.filter(|r| {
+            matches!(r.kind(), "method_invocation" | "call_expression")
+                && (only_describes(method.trim_matches('`')) || method == "get")
+        }) else {
+            break;
+        };
+        // `extracting(o -> { assertThat(o.paid()).isTrue(); … })`
+        let given = source.get(receiver.end_byte()..call.end_byte());
+        if given.is_none_or(|g| g.contains("assert") || g.contains("expect")) {
+            return false;
+        }
+        linked = true;
+        got |= method == "get";
+        call = receiver;
+        f = match callee(call) {
+            Some(f) => f,
+            None => return false,
+        };
+    }
     let name = tail(f, source).rsplit('.').next().unwrap_or("").trim();
+    if (linked && name == "verify") || (got && name != "expectThat") {
+        return false;
+    }
     let package = match name {
         "assertThat" | "assertThatCode" | "assertThatObject" | "assertThatIterable"
-        | "assertWithMessage" => &["org.assertj.", "com.google.common.truth."][..],
+        | "assertWithMessage" => &["org.assertj.", "com.google.common.truth.", "assertk."][..],
+        // `verify(mock)` waits for the call to look for; EasyMock's does not.
+        "verify" => &["org.mockito."][..],
         "expectThat" => &["strikt."][..],
         _ => return false,
     };
@@ -213,8 +290,15 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         .map_or("", |o| short(o, source));
     // Imports come before the first class.
     let header = &source[..source.find("class ").unwrap_or(source.len())];
-    arguments.len() == 1
-        && matches!(object, "" | "Assertions" | "Truth")
+    // assertk's `assertThat(x, "total")`; Hamcrest's second is the matcher.
+    let named_too = arguments.len() == 2
+        && header.contains("import assertk.")
+        && !header.contains("org.hamcrest.")
+        && name == "assertThat";
+    let easy = name == "verify" && header.contains("easymock");
+    (arguments.len() == 1 || named_too)
+        && !easy
+        && matches!(object, "" | "Assertions" | "Truth" | "Mockito")
         && !helpers.asserting.contains(name)
         && named(call)
             .last()

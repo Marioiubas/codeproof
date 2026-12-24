@@ -58,6 +58,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Subject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the report is about, as it says itself (1.0.0-rc.7)."
+        },
         "verdict": {
           "$ref": "#/$defs/CheckVerdict"
         }
@@ -101,6 +112,14 @@
         "name": {
           "type": "string"
         },
+        "other_subjects": {
+          "default": [],
+          "description": "The names, when reports of one kind are about more than one: a\nrenamed project, several models, or a report of another repository\n(1.0.0-rc.7).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "pass_rate_change": {
           "description": "Latest pass rate minus the previous report's.",
           "format": "double",
@@ -139,6 +158,45 @@
         "skipped"
       ],
       "type": "object"
+    },
+    "Subject": {
+      "properties": {
+        "digest": {
+          "description": "Content digest of the thing evaluated (source tree, model weights,\nagent build, dataset manifest), e.g. `sha256:…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SubjectKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SubjectKind": {
+      "description": "What is being accepted.",
+      "enum": [
+        "software",
+        "model",
+        "agent",
+        "dataset",
+        "infrastructure"
+      ],
+      "type": "string"
     }
   },
   "$id": "https://github.com/Marioiubas/codeproof/schemas/fleet-report.schema.json",
@@ -163,7 +221,7 @@
         "minimum": 0,
         "type": "integer"
       },
-      "description": "Repositories by latest verdict (`pass`, `fail`, `inconclusive`,\n`info`). A latest pass beside files that could not be read counts as\n`inconclusive`: one of them may be newer.",
+      "description": "Repositories by latest verdict (`pass`, `fail`, `inconclusive`,\n`info`). A latest pass beside files that could not be read counts as\n`inconclusive`: one of them may be newer. So does one about what\nanother repository of the list is about ([`misfiled`]).",
       "type": "object"
     }
   },

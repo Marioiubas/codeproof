@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::observed::Observation;
+use crate::observed_match::Skipped;
 use crate::paths::PathExt as _;
 use crate::runner::run_command_keeping_workspace;
 use crate::runtime::{
@@ -148,6 +149,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let suppressing = suppressing_lines(&analyses);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -342,6 +344,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     };
     crate::deadline::check()?;
 
+    let skips = test_run
+        .as_ref()
+        .filter(|t| t.observed_tests.is_none())
+        .map(|t| &t.skips);
+    let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -352,8 +359,24 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &contract_results,
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
+        &Beside {
+            can_skip: skips
+                .map(|s| {
+                    crate::observed_match::CanSkip::read(
+                        s,
+                        &root,
+                        config.project.test_command.as_deref(),
+                        &scanned_files,
+                        &tests,
+                        &focuses,
+                    )
+                })
+                .unwrap_or_default(),
+            focuses,
+            skips,
+            root: &root,
+        },
         config.thresholds.min_evidence_level,
-        &root,
         config.project.test_command.as_deref(),
     );
     // The results are matched by now: the report needs no names in full.
@@ -434,6 +457,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         files_scanned: scanned_files.len(),
         test_cases_found: tests.len(),
         suppressed_findings,
+        suppressing,
         manifest,
         test_run,
         findings,
@@ -448,6 +472,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         limitations,
     };
 
+    redact_test_names(&mut report.requirements, report.execution_graph.as_mut());
     if let Some(ref key_path) = opts.sign_key {
         sign_report_ed25519(&mut report, key_path)?;
     } else {
@@ -463,7 +488,27 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 fn sanitize_finding(mut finding: Finding) -> Finding {
     finding.snippet = crate::term::neutralize(&strip_escapes(&redact_secrets(&finding.snippet)));
     finding.message = crate::term::sanitize(&redact_secrets(&finding.message));
+    // The title of a test can hold what it is about.
+    finding.symbol = redact_secrets(&finding.symbol);
     finding
+}
+
+/// Leaves the credentials out that stand in the titles of tests. Done last:
+/// until then the names are matched in full.
+fn redact_test_names(
+    requirements: &mut [RequirementResult],
+    graph: Option<&mut crate::model::ExecutionGraph>,
+) {
+    let of_requirements = requirements.iter_mut().flat_map(|r| {
+        let texts = r.matched_tests.iter_mut().chain(&mut r.reasons);
+        texts.chain(&mut r.limitations)
+    });
+    let of_graph = graph
+        .into_iter()
+        .flat_map(|g| g.edges.iter_mut().map(|e| &mut e.test_name));
+    for text in of_requirements.chain(of_graph) {
+        *text = redact_secrets(text);
+    }
 }
 
 /// Repository text carries no colour of ours: drop the ESC of any sequence
@@ -490,6 +535,8 @@ pub struct ScanResult {
     pub findings: Vec<Finding>,
     pub tests: Vec<TestCase>,
     pub suppressed_findings: usize,
+    /// The files and lines of the comments that suppressed them.
+    pub suppressing: BTreeSet<(String, usize)>,
     /// Files that could not be analysed, with the reason (never silently clean).
     pub unanalyzed: Vec<(String, String)>,
 }
@@ -499,6 +546,15 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
     analyses
         .iter()
         .filter_map(|a| a.unanalyzed.clone().map(|r| (a.path.clone(), r)))
+        .collect()
+}
+
+/// The files and lines of the `codeproof:ignore` comments that suppressed a
+/// finding.
+fn suppressing_lines(analyses: &[crate::model::FileAnalysis]) -> BTreeSet<(String, usize)> {
+    analyses
+        .iter()
+        .flat_map(|a| a.suppressing_lines.iter().map(|l| (a.path.clone(), *l)))
         .collect()
 }
 
@@ -515,6 +571,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
     crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let suppressing = suppressing_lines(&analyses);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -533,6 +590,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
         findings,
         tests,
         suppressed_findings,
+        suppressing,
         unanalyzed,
     })
 }
@@ -647,15 +705,30 @@ fn run_baseline_tests(
     // Isolated and brokered modes run on a copy of the tree: results files are read
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
+    // Whether the console says that a test ran, whatever the results files do.
+    let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).some_ran();
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
         crate::results_import::import_new(results_root, &config.project.results, started, &there);
-    // A results file knows better than what the console says of the run.
-    if let Some(o) = &imported.observed
-        && !(o.passed.is_empty() && o.failed.is_empty())
-    {
-        summary.zero_tests_detected = false;
+    // A results file knows better than what the console says of the run. And
+    // files without one test that ran say that none did, unless the console
+    // knows of others (1.0.0-rc.6 audit: they passed without a requirement).
+    let names_one = |o: &crate::model::ObservedTests| {
+        // Those with a file of their own are not among the names.
+        let placed = o.located.iter().any(|r| r.outcome != "ignored");
+        placed || !(o.passed.is_empty() && o.failed.is_empty())
+    };
+    if let Some(o) = &imported.observed {
+        if names_one(o) || imported.says_some_passed {
+            summary.zero_tests_detected = false;
+        } else if o.complete
+            && summary.passed
+            && !on_console
+            && !summary.observed_tests.as_ref().is_some_and(names_one)
+        {
+            summary.zero_tests_detected = true;
+        }
     }
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
@@ -873,6 +946,16 @@ fn collect_diff_invalidation_findings(
     }
 }
 
+/// What is known of the tests beside their results.
+struct Beside<'a> {
+    /// The tags that are about subtests.
+    focuses: Vec<crate::analyzer::subtests::Focus>,
+    /// The skips of an output that names no tests.
+    skips: Option<&'a crate::model::RunSkips>,
+    can_skip: crate::observed_match::CanSkip,
+    root: &'a Path,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_requirements(
     specs: &[RequirementSpec],
@@ -884,12 +967,19 @@ fn evaluate_requirements(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
+    beside: &Beside<'_>,
     min_level: Option<EvidenceLevel>,
-    root: &Path,
     command: Option<&str>,
 ) -> Vec<RequirementResult> {
-    let matches =
-        observed.map(|o| crate::observed_match::match_results_of(Some(root), command, o, tests));
+    let matches = observed.map(|o| {
+        crate::observed_match::match_results_about(
+            Some(beside.root),
+            command,
+            o,
+            tests,
+            &beside.focuses,
+        )
+    });
     let observed = observed.zip(matches.as_ref());
     specs
         .iter()
@@ -904,6 +994,7 @@ fn evaluate_requirements(
                 contract_results,
                 runtime_status,
                 observed,
+                beside,
                 min_level,
             )
         })
@@ -921,6 +1012,7 @@ fn evaluate_single_requirement(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<(&ObservedTests, &crate::observed_match::Matches)>,
+    beside: &Beside<'_>,
     global_min_level: Option<EvidenceLevel>,
 ) -> RequirementResult {
     let matched: Vec<&TestCase> = tests
@@ -1096,33 +1188,36 @@ fn evaluate_single_requirement(
         && !force_inconclusive
         && runtime_status == RuntimeEvidenceStatus::Passed
     {
+        // Those that the results cannot name.
+        let mut unlisted: Vec<&TestCase> = Vec::new();
         match observed {
             Some((obs, matches)) => {
                 per_test_confirmed = true;
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
+                // The test itself can have run: its subtest did not.
+                let mut parts = Vec::new();
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
                 for t in &active_tests {
-                    match matches.of(t) {
+                    let (said, why) = matches.for_requirement(t, spec);
+                    match said {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ambiguous => {
                             let at = format!("{} ({}:{})", t.name, t.file, t.line);
-                            match matches.why(t) {
+                            match why {
                                 Some(why) => doubtful.push(format!("{at}: {why}")),
                                 None => unclear.push(at),
                             }
                         }
-                        Observation::Ignored | Observation::NotObserved => {
-                            missing.push(match matches.why(t) {
-                                Some(why) => format!("{} ({why})", t.name),
-                                None => t.name.clone(),
-                            })
-                        }
+                        Observation::Ignored | Observation::NotObserved => match why {
+                            Some(why) => parts.push(format!("{} ({why})", t.name)),
+                            None => missing.push(t.name.clone()),
+                        },
                     }
                 }
-                if [&failed, &missing, &unclear, &doubtful]
+                if [&failed, &missing, &parts, &unclear, &doubtful]
                     .iter()
                     .any(|l| !l.is_empty())
                 {
@@ -1134,13 +1229,22 @@ fn evaluate_single_requirement(
                         failed.join(", ")
                     ));
                     hard_failed = true;
-                } else if !missing.is_empty() && obs.complete {
-                    reasons.push(format!(
-                        "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
-                        missing.join(", ")
-                    ));
+                } else if !(missing.is_empty() && parts.is_empty()) && obs.complete {
+                    if !missing.is_empty() {
+                        reasons.push(format!(
+                            "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
+                            missing.join(", ")
+                        ));
+                    }
+                    if !parts.is_empty() {
+                        reasons.push(format!(
+                            "Mapped subtest(s) skipped or not run, by the runner's results: {}",
+                            parts.join(", ")
+                        ));
+                    }
                     force_not_tested = true;
-                } else if !missing.is_empty() {
+                } else if !(missing.is_empty() && parts.is_empty()) {
+                    missing.extend(parts);
                     reasons.push(format!(
                         "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
                         missing.join(", ")
@@ -1148,8 +1252,13 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 } else if !unclear.is_empty() {
                     reasons.push(format!(
-                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class (JUnit XML, `[project] results`)",
-                        unclear.join(", ")
+                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}",
+                        unclear.join(", "),
+                        if obs.located.is_empty() {
+                            " (JUnit XML, `[project] results`)"
+                        } else {
+                            ""
+                        }
                     ));
                     force_inconclusive = true;
                 } else if !doubtful.is_empty() {
@@ -1160,10 +1269,73 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 }
             }
-            None => limitations.push(
-                "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
-                    .to_string(),
-            ),
+            None => unlisted.extend(active_tests.iter().copied()),
+        }
+        if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
+            per_test_confirmed = false;
+            limitations.push(
+                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
+                        .to_string(),
+                );
+            let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut unchecked, mut shared) = (Vec::new(), Vec::new());
+            for t in &unlisted {
+                if let Some(why) =
+                    crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
+                {
+                    unchecked.push(format!("{} ({}:{}): {why}", t.name, t.file, t.line));
+                }
+                let said = beside.skips.and_then(|skips| {
+                    crate::observed_match::skipped_of(
+                        skips,
+                        &beside.can_skip,
+                        tests,
+                        &beside.focuses,
+                        t,
+                        spec,
+                    )
+                });
+                match said {
+                    Some(Skipped::Named(why)) => missing.push(format!("{} ({why})", t.name)),
+                    Some(Skipped::Shared) => {
+                        shared.push(format!("{} ({}:{})", t.name, t.file, t.line));
+                    }
+                    Some(Skipped::Counted) => counted.push(t.name.clone()),
+                    Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
+                    None => {}
+                }
+            }
+            let count = beside.skips.map_or(0, |s| s.counted);
+            if !missing.is_empty() {
+                reasons.push(format!(
+                        "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
+                        missing.join(", ")
+                    ));
+                force_not_tested = true;
+            } else if !shared.is_empty() {
+                reasons.push(format!(
+                        "A test of this name was skipped, and the runner's results do not tell which of those with it ran: {}. Give each its own name, or use results that name the file",
+                        shared.join(", ")
+                    ));
+                force_inconclusive = true;
+            } else if !counted.is_empty() {
+                reasons.push(format!(
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. Use a verbose reporter to see which ran (python -m unittest -v, pytest -v, Minitest --verbose)",
+                        counted.join(", ")
+                    ));
+                force_inconclusive = true;
+            } else if !unchecked.is_empty() {
+                reasons.push(format!(
+                        "The runner's results do not show that these mapped test(s) ran and checked something: {}",
+                        unchecked.join("; ")
+                    ));
+                force_inconclusive = true;
+            } else if !perhaps.is_empty() {
+                limitations.push(format!(
+                        "The run skipped {count} test(s) without naming them, and these mapped test(s) can be among them: {}. Use a verbose reporter to see which ran.",
+                        perhaps.join(", ")
+                    ));
+            }
         }
     }
 

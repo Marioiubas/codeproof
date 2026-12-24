@@ -1,0 +1,356 @@
+=== js: titles from a list of another file (node24, tap)
+ran @R-1
+ran @R-2
+ran @R-3
+@@@ file cases.mjs
+export const cases = ["zebra", "quagga"];
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { cases } from "./cases.mjs";
+for (const c of cases) {
+  test(`rejects a negative ${c}`, () => assert.equal(pay(2), 4));
+  test(`should return ${c}`, () => assert.equal(pay(2), 4));
+  test(`user can ${c}`, () => assert.equal(pay(2), 4));
+}
+@@@ file b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("rejects a negative amount", () => assert.equal(pay(1), 2));
+// @req(R-2)
+test("should return an empty list", () => assert.equal(pay(1), 2));
+// @req(R-3)
+test("user can log in", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: rejects a negative zebra
+ok 1 - rejects a negative zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return zebra
+ok 2 - should return zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can zebra
+ok 3 - user can zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rejects a negative quagga
+ok 4 - rejects a negative quagga
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return quagga
+ok 5 - should return quagga
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can quagga
+ok 6 - user can quagga
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rejects a negative amount
+ok 7 - rejects a negative amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return an empty list
+ok 8 - should return an empty list
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can log in
+ok 9 - user can log in
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..9
+# tests 9
+# suites 0
+# pass 9
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: words that any title has (node24, tap)
+ran @R-2
+ran @R-3
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = Object.keys({ zebra: 1 });
+for (const c of cases) {
+  test(`rejects a negative ${c}`, () => assert.equal(pay(2), 4));
+  test(`should return ${c}`, () => assert.equal(pay(2), 4));
+  test(`user can ${c}`, () => assert.equal(pay(2), 4));
+}
+@@@ file b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("rejects a negative amount", () => assert.equal(pay(1), 2));
+// @req(R-2)
+test("should return an empty list", () => assert.equal(pay(1), 2));
+// @req(R-3)
+test("user can log in", () => assert.equal(pay(1), 2));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: rejects a negative zebra
+ok 1 - rejects a negative zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return zebra
+ok 2 - should return zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can zebra
+ok 3 - user can zebra
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rejects a negative amount
+ok 4 - rejects a negative amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return an empty list
+ok 5 - should return an empty list
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can log in
+ok 6 - user can log in
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: control: the list has the value (node24, tap)
+no @N-1
+@@@ file package.json
+{"type":"module"}
+@@@ file cases.mjs
+export const cases = ["amount", "price"];
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { cases } from "./cases.mjs";
+for (const c of cases) {
+  test(`rejects a negative ${c}`, () => assert.equal(pay(2), 4));
+  test(`should return ${c}`, () => assert.equal(pay(2), 4));
+  test(`user can ${c}`, () => assert.equal(pay(2), 4));
+}
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("rejects a negative amount", () => assert.equal(pay(1), 2));
+@@@ console
+TAP version 13
+# Subtest: rejects a negative amount
+ok 1 - rejects a negative amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return amount
+ok 2 - should return amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can amount
+ok 3 - user can amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rejects a negative price
+ok 4 - rejects a negative price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return price
+ok 5 - should return price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can price
+ok 6 - user can price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: control: the list is changed (node24, tap)
+no @N-1
+@@@ file package.json
+{"type":"module"}
+@@@ file cases.mjs
+export const cases = ["price"];
+cases.push(process.env.X ?? "amount");
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { cases } from "./cases.mjs";
+for (const c of cases) {
+  test(`rejects a negative ${c}`, () => assert.equal(pay(2), 4));
+  test(`should return ${c}`, () => assert.equal(pay(2), 4));
+  test(`user can ${c}`, () => assert.equal(pay(2), 4));
+}
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("rejects a negative amount", () => assert.equal(pay(1), 2));
+@@@ console
+TAP version 13
+# Subtest: rejects a negative price
+ok 1 - rejects a negative price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return price
+ok 2 - should return price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can price
+ok 3 - user can price
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rejects a negative amount
+ok 4 - rejects a negative amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return amount
+ok 5 - should return amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can amount
+ok 6 - user can amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: control: the list is another one (node24, tap)
+no @N-1
+@@@ file package.json
+{"type":"module"}
+@@@ file cases.mjs
+const cases = ["price"];
+const rows = ["amount"];
+export { rows as cases };
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { cases } from "./cases.mjs";
+for (const c of cases) {
+  test(`rejects a negative ${c}`, () => assert.equal(pay(2), 4));
+  test(`should return ${c}`, () => assert.equal(pay(2), 4));
+  test(`user can ${c}`, () => assert.equal(pay(2), 4));
+}
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+test("rejects a negative amount", () => assert.equal(pay(1), 2));
+@@@ console
+TAP version 13
+# Subtest: rejects a negative amount
+ok 1 - rejects a negative amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: should return amount
+ok 2 - should return amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: user can amount
+ok 3 - user can amount
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1

@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -78,8 +78,11 @@ panic = "unwind"
 
 # `cargo test`: optimised a little, because the suite parses a lot and took as
 # long as its time limit on Windows. Overflow checks and debug assertions stay.
+# Line numbers are all a backtrace needs, and linking more than 80 test
+# binaries with full debug information took minutes.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2

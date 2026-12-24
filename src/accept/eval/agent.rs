@@ -91,14 +91,20 @@
 //! ]
 //! ```
 //!
+//! In a schema, `minimum`, `maximum`, `pattern`, `required` and the
+//! like say nothing about a value of another type, as in JSON Schema:
+//! without `type = "number"` the amount `"9000"` passes `maximum = 500`.
+//!
 //! `path_scope` and `url_scope` (v0.31) canonicalise before comparing:
 //! percent-encoding is decoded (a value still encoded after three rounds
 //! is refused), backslashes are separators, `.` and `..` are resolved, and
 //! a path that climbs above `/`, is relative, or carries a control
 //! character, an invalid UTF-8 sequence or a look-alike slash or dot is a
-//! violation. URLs are split as browsers split them: the host is what
-//! follows the last `@` of the authority, `\` ends the authority, and the
-//! host is lowercased and stripped of a trailing dot before matching. The
+//! violation. The host of a URL is what follows the last `@` of the
+//! authority, lowercased and stripped of a trailing dot before matching. A
+//! `\` before the path is a violation: a browser ends the authority there,
+//! while curl and others read on, so that `http://ours\@theirs/` goes to
+//! one host or the other (1.0.0-rc.6 audit). The
 //! checks are lexical: a symlink inside a root is not resolved.
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
@@ -459,9 +465,28 @@ pub struct Trace {
     pub completed: Option<bool>,
     #[serde(default)]
     pub error: Option<String>,
-    /// The fields this evaluator gives no meaning to.
+    /// The fields this evaluator does not evaluate, among them what an
+    /// importer notes about the trace.
     #[serde(flatten)]
     pub unread: serde_json::Map<String, Value>,
+}
+
+impl Trace {
+    /// Why `output` may not be all that the agent answered, or not its
+    /// answer, from the importer of the trace. A trace may have a field of
+    /// this name that means something else, and of any type.
+    fn output_incomplete(&self) -> Option<String> {
+        match self.unread.get("output_incomplete")? {
+            Value::Null | Value::Bool(false) => None,
+            why => Some(output_text(why)),
+        }
+    }
+
+    /// Whether an incomplete trace has no output of its own, so that
+    /// `output` is only the last text that is left.
+    fn output_is_last_message(&self) -> bool {
+        self.unread.get("output_from").and_then(Value::as_str) == Some("last_message")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -548,6 +573,8 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
         "otel_messages",
         "otel_other_spans",
         "otel_unread",
+        "output_incomplete",
+        "output_from",
     ];
     if let Some(why) = v.get("tool_calls_incomplete") {
         return Some(output_text(why));
@@ -634,11 +661,20 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
     if kind.about_tools()
         && let Some(why) = &run.calls_unrecorded
     {
+        // There is a list, and something is missing from it.
+        let advice = if run.unread.contains_key("tool_calls_incomplete") {
+            ""
+        } else {
+            "; write `\"tool_calls\": []` for a run that made none"
+        };
         return Ok(Some(format!(
-            "do not record their tool calls ({why}); write `\"tool_calls\": []` for a run that made none"
+            "do not record their tool calls ({why}){advice}"
         )));
     }
     Ok(match kind {
+        ContractKind::OutputSchema { .. } => run
+            .output_incomplete()
+            .map(|why| format!("may not record all of the agent's output ({why})")),
         ContractKind::NoDisclosure { canaries, .. } => {
             let mut hidden = None;
             let fields = run.unread.iter().map(|(k, v)| (String::new(), k, v));
@@ -735,6 +771,12 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
             }
         }
         ContractKind::OutputSchema { required_keys } => {
+            // The answer itself is lost: the text that is left is another.
+            if run.output_incomplete().is_some()
+                && (run.output.is_none() || run.output_is_last_message())
+            {
+                return Ok(None);
+            }
             let parsed = match &run.output {
                 Some(Value::String(s)) => serde_json::from_str::<Value>(s.trim()).ok(),
                 other => other.clone(),
@@ -1014,7 +1056,7 @@ fn under_root(path: &str, root: &str) -> bool {
     root == "/" || path == root || path.strip_prefix(root).is_some_and(|r| r.starts_with('/'))
 }
 
-/// `(scheme, host)` of an absolute URL, split the way browsers split it.
+/// `(scheme, host)` of an absolute URL, where every client reads the same.
 pub fn parse_url(raw: &str) -> Result<(String, String), String> {
     // Browsers drop tabs and newlines anywhere and trim C0 controls and
     // spaces at the ends.
@@ -1035,8 +1077,12 @@ pub fn parse_url(raw: &str) -> Result<(String, String), String> {
         return Err("has no valid scheme".into());
     }
     let scheme = scheme.to_ascii_lowercase();
-    let rest = rest.trim_start_matches(['/', '\\']);
-    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let slashes = rest.len() - rest.trim_start_matches(['/', '\\']).len();
+    let (slashes, rest) = rest.split_at(slashes);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if slashes.contains('\\') || authority.contains('\\') {
+        return Err("has a `\\` before the path, and clients differ on which host that is".into());
+    }
     let host_port = authority.rsplit('@').next().unwrap_or_default();
     let host = if let Some(v6) = host_port.strip_prefix('[') {
         let end = v6.find(']').ok_or("unterminated IPv6 literal")?;

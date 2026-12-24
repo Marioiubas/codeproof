@@ -91,6 +91,7 @@ pub mod git_diff;
 pub mod interrupt;
 #[doc(hidden)]
 pub mod language;
+mod listing;
 #[doc(hidden)]
 pub mod matcher;
 #[doc(hidden)]
@@ -114,6 +115,7 @@ pub mod perf;
 pub mod results_import;
 mod results_xml;
 #[doc(hidden)]
+mod revision;
 pub mod runner;
 #[doc(hidden)]
 pub mod runtime;

@@ -94,8 +94,8 @@ is unit-tested on every platform:
   digest keeps the spelling found on disk (or, if neither is, the first in
   byte order), so the one file is not hashed twice. Such a tree cannot hash
   the same on Linux, where both files exist. `[protect]` is the exception:
-  there, a path that differs only in case is the protected one, on every
-  platform.
+  there, a path that differs only in case, or in how an accented letter is
+  written, is the protected one, on every platform.
 
 ## Known limitations
 

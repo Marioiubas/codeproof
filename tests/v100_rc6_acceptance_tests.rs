@@ -2825,6 +2825,7 @@ fn a_change_does_not_lead_the_gate_to_another_key_or_log() {
 fn the_api_takes_no_key_that_the_change_touches() {
     let d = Dir::new();
     let (ci, _) = d.key("ci");
+    d.write("repo/keys/ci.pem.bak", &ci);
     d.write("repo/keys/ci.pem", ci).write("repo/a.txt", "1\n");
     d.write(
         "p.toml",

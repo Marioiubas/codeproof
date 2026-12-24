@@ -1,0 +1,228 @@
+=== java: one of two source sets with the class ran
+ran @U-1
+no @I-1
+command gradle test
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ file src/integrationTest/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(I-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+=== java: where the other has another method
+ran @U-1
+no @I-1
+command gradle test
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ file src/integrationTest/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(I-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void refunds(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+=== java: two tasks that both leave one test out
+no @U-1
+no @S-1
+command gradle test java17Test
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+  // @req(S-1)
+  @Tag("slow") @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void refunds(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/java17Test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+=== java: control: two parameterised tests
+ran @U-1
+ran @S-1
+command gradle test
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+  // @req(S-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void refunds(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="4" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+=== java: control: with two tasks
+ran @U-1
+ran @S-1
+command gradle test java17Test
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+  // @req(S-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void refunds(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/java17Test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="4" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="4" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+=== java: both source sets ran
+ran @U-1
+ran @I-1
+command gradle test integrationTest
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(U-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ file src/integrationTest/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+
+class PayTest {
+  // @req(I-1)
+  @ParameterizedTest @CsvSource({"5,10", "6,12"})
+  void charges(int a, int b) { assertEquals(b, 2 * a); }
+}
+@@@ report build/test-results/integrationTest/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>
+@@@ report build/test-results/test/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PayTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 5, 10" classname="shop.PayTest" time="0"/>
+  <testcase name="[2] 6, 12" classname="shop.PayTest" time="0"/>
+  </testsuite>

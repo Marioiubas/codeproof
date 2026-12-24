@@ -42,7 +42,7 @@ pub fn analyze_ruby_tests(
             || has_unseen_assertion(t.body, &st.flow, &|d| {
                 cx.is_assertion(d)
                     || crate::analyzer::ruby::written_callee(d, source)
-                        .is_some_and(|c| h.is_asserting_call(&c))
+                        .is_some_and(|c| h.asserts_at(&c, d))
             })
         {
             st.flow.ignored.clear();
@@ -1000,7 +1000,7 @@ impl<'a> Rb<'a> {
     fn is_assertion(&self, n: Node<'_>) -> bool {
         matches!(assertion_at(n, self.source), Assertion::Yes)
             && !crate::analyzer::ruby::written_callee(n, self.source)
-                .is_some_and(|c| self.h.is_hollow_call(&c))
+                .is_some_and(|c| self.h.hollow_at(&c, n))
     }
 
     fn expr_stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
@@ -1019,7 +1019,7 @@ impl<'a> Rb<'a> {
             return;
         };
         if let Some(callee) = crate::analyzer::ruby::written_callee(n, source)
-            && self.h.is_asserting_call(&callee)
+            && self.h.asserts_at(&callee, n)
         {
             self.record_unknown_assertion(n, st);
             return;
@@ -1063,7 +1063,7 @@ impl<'a> Rb<'a> {
             .any(|d| {
                 self.is_assertion(d)
                     || crate::analyzer::ruby::written_callee(d, self.source)
-                        .is_some_and(|c| self.h.is_asserting_call(&c))
+                        .is_some_and(|c| self.h.asserts_at(&c, d))
             })
     }
 
