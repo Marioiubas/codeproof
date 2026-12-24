@@ -8,12 +8,14 @@
 //! its file, and then where its imports say.
 //!
 //! [`verdicts`] gives, for the files of a repository, what each call that
-//! names a function of the repository comes to. A call it says nothing about
-//! (on a value of unknown type, through an import that is not resolved) is
-//! judged by the name alone, as [`super::helpers::FileHelpers`] does.
+//! names a function of the repository comes to. That a definition does not
+//! assert counts against a test only where it is certain to be the one that
+//! runs: [`Engine::certain`] has the list of what that takes. A call this says
+//! nothing about is judged by the name alone, as
+//! [`super::helpers::FileHelpers`] does.
 
 use super::assertion::Family;
-use super::defs::{ANY, Call, DEEPEST, Def, Defs, Kind, PARAM, Scope, Verdict};
+use super::defs::{ANY, Call, DEEPEST, Def, Defs, Kind, LAMBDA, PARAM, Scope, Verdict, go_on_some};
 use super::helpers::{BY_ITSELF, way_to_fail};
 use super::owners::{LONGEST, links};
 use crate::index::{Import, ImportKind};
@@ -75,15 +77,46 @@ struct Engine<'a> {
     imports: Vec<HashMap<&'a str, Vec<&'a Import>>>,
     ancestors: RefCell<HashMap<Place, Rc<Vec<Place>>>>,
     members: RefCell<HashMap<Place, Members<'a>>>,
-    types: Known<(u32, u32, &'a str), Option<Place>>,
+    types: Known<(u32, u32, &'a str), Option<Typed>>,
     overrides: RefCell<HashMap<(Place, Place), bool>>,
     /// Each expression and lambda once for every number of steps left:
     /// asked for by all that is nested in one or chained to it, their
     /// number would double with each level.
-    typed: Known<(From, &'a str, usize), Option<Place>>,
+    typed: Known<(From, &'a str, usize), Option<Typed>>,
     receivers: Known<(Place, Option<Place>, usize), Receiver>,
-    /// For a function of an abstract type, those that take its place.
-    replaced: HashMap<(Place, &'a str), Vec<DefRef>>,
+    lines: Known<(Place, Option<Place>), bool>,
+    /// Types that another of the project extends, and what those define again.
+    extended: HashSet<Place>,
+    overridden: HashSet<(Place, &'a str)>,
+    /// Names that some file puts something else in the place of.
+    patched: HashSet<&'a str>,
+    /// Go: whether each file is built on some systems only.
+    some: Vec<bool>,
+    /// Ruby: a module is included in every group.
+    everywhere: bool,
+    /// For each scope of each file, see [`Engine::whole`].
+    wholes: Vec<Vec<u32>>,
+    /// The types of each group by that number: the parts of one type.
+    parts: HashMap<(&'a str, u32), Vec<Place>>,
+}
+
+/// How a value is known to be of a type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum How {
+    /// It was made as one, or is the type itself.
+    Made,
+    /// It is `self`, or `this`.
+    Own,
+    /// It is declared as one, and may be of one that extends it.
+    Declared,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Typed {
+    at: Place,
+    how: How,
+    /// No other type can be meant.
+    sure: bool,
 }
 
 /// Where a call came from: the scope, and the class `self` is one of when
@@ -100,6 +133,41 @@ struct Named {
     defs: Vec<DefRef>,
     /// The type it was called on.
     on: Option<Place>,
+    /// Nothing between the call and these is open: see [`Engine::certain`].
+    sure: bool,
+}
+
+/// The bodies a call runs, and whether they are certain to be those.
+struct Ran {
+    nodes: Vec<Node>,
+    certain: bool,
+}
+
+/// Classes of test frameworks and of the language that have no function a
+/// project's helper could be taken for.
+fn plain_base(name: &str) -> bool {
+    matches!(
+        last_segment(name),
+        "object"
+            | "Object"
+            | "ABC"
+            | "Generic"
+            | "Protocol"
+            | "TestCase"
+            | "SimpleTestCase"
+            | "TransactionTestCase"
+            | "LiveServerTestCase"
+            | "IsolatedAsyncioTestCase"
+            | "AsyncTestCase"
+            | "Test"
+            | "Serializable"
+            | "AutoCloseable"
+            | "Closeable"
+            | "IDisposable"
+            | "IAsyncLifetime"
+            | "IClassFixture"
+            | "ICollectionFixture"
+    )
 }
 
 fn directory(path: &str) -> &str {
@@ -138,14 +206,52 @@ impl<'a> Engine<'a> {
             overrides: RefCell::default(),
             typed: RefCell::default(),
             receivers: RefCell::default(),
-            replaced: HashMap::new(),
+            lines: RefCell::default(),
+            extended: HashSet::new(),
+            overridden: HashSet::new(),
+            patched: HashSet::new(),
+            some: Vec::with_capacity(files.len()),
+            everywhere: false,
+            wholes: Vec::with_capacity(files.len()),
+            parts: HashMap::new(),
+        };
+        let mut numbers: HashMap<(u32, &str), u32> = HashMap::new();
+        let mut number = |of: u32, name: &'a str| {
+            let next = numbers.len() as u32 + 1;
+            *numbers.entry((of, name)).or_insert(next)
         };
         for (i, f) in files.iter().enumerate() {
             let i = i as u32;
             e.by_path.insert(f.path, i);
+            e.patched.extend(f.defs.patched.iter().map(String::as_str));
+            e.some
+                .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
+            e.everywhere |= f.defs.everywhere;
             if f.path.rsplit('/').next() == Some("conftest.py") {
                 e.conftest.insert(directory(f.path), i);
             }
+            let package = number(0, f.package);
+            let mut wholes: Vec<u32> = Vec::with_capacity(f.defs.scopes.len());
+            for s in &f.defs.scopes {
+                // What a scope is in comes before it.
+                let around = wholes.get(s.parent as usize).copied();
+                let around = around.unwrap_or(package);
+                wholes.push(match s.name.as_str() {
+                    "" => around,
+                    name => number(around, name),
+                });
+            }
+            for t in f
+                .defs
+                .scopes
+                .iter()
+                .flat_map(|s| s.types.values())
+                .flatten()
+            {
+                let key = (f.group.as_str(), wholes[*t as usize]);
+                e.parts.entry(key).or_default().push((i, *t));
+            }
+            e.wholes.push(wholes);
             for s in &f.defs.scopes {
                 for (name, ids) in &s.types {
                     let places = ids.iter().map(|t| (i, *t));
@@ -175,30 +281,38 @@ impl<'a> Engine<'a> {
             }
             e.imports.push(locals);
         }
-        let mut replaced: HashMap<(Place, &'a str), Vec<DefRef>> = HashMap::new();
+        let mut extended = HashSet::new();
+        let mut overridden = HashSet::new();
         for (i, f) in files.iter().enumerate() {
             for (t, s) in f.defs.scopes.iter().enumerate() {
-                if s.kind != Kind::Type || s.bases.is_empty() || s.names.is_empty() {
+                if s.kind != Kind::Type || s.bases.is_empty() {
                     continue;
                 }
                 let t = (i as u32, t as u32);
-                for a in e.ancestors_of(t).iter().filter(|a| **a != t) {
-                    let above = e.scope(*a);
-                    if !above.partial {
-                        continue;
-                    }
-                    for (name, ids) in &s.names {
-                        if above.names.contains_key(name) {
-                            replaced
-                                .entry((*a, name.as_str()))
-                                .or_default()
-                                .extend(ids.iter().map(|d| (t.0, *d)));
+                let mut above: BTreeSet<Place> = e.ancestors_of(t).iter().copied().collect();
+                // A base that is not found is any type of that name.
+                for b in &s.bases {
+                    if e.find_type((t.0, s.parent), b).is_none() {
+                        let all = e.named.get(last_segment(b)).into_iter().flatten();
+                        for a in all.take(NAMESAKES) {
+                            above.extend(e.ancestors_of(*a).iter());
                         }
                     }
                 }
+                above.remove(&t);
+                let own = s.names.keys().chain(s.vars.keys()).chain(&s.rebound);
+                let own: Vec<&str> = own.map(String::as_str).collect();
+                for a in above {
+                    if e.same_type(a, t) {
+                        continue;
+                    }
+                    extended.insert(a);
+                    overridden.extend(own.iter().map(|n| (a, *n)));
+                }
             }
         }
-        e.replaced = replaced;
+        e.extended = extended;
+        e.overridden = overridden;
         e
     }
 
@@ -251,34 +365,63 @@ impl<'a> Engine<'a> {
             .is_some_and(|d| d.contains(path))
     }
 
+    /// A number for the name of a type with the names of all it is in, and its
+    /// package.
+    fn whole(&self, t: Place) -> u32 {
+        self.wholes[t.0 as usize][t.1 as usize]
+    }
+
     /// The type `written` names in a scope.
-    fn find_type(&self, at: Place, written: &'a str) -> Option<Place> {
+    fn find_type(&self, at: Place, written: &'a str) -> Option<Typed> {
         let written = written.split(['<', '[', '?']).next().unwrap_or(written);
         let key = (at.0, at.1, written);
         if let Some(known) = self.types.borrow().get(&key) {
             return *known;
         }
-        let found = self.look_for_type(at, written);
+        let found = self.look_for_type(at, written).map(|(at, sure)| Typed {
+            at,
+            how: How::Made,
+            sure,
+        });
         self.types.borrow_mut().insert(key, found);
         found
     }
 
-    fn look_for_type(&self, at: Place, written: &'a str) -> Option<Place> {
+    /// The type, and whether no other can be meant.
+    fn look_for_type(&self, at: Place, written: &'a str) -> Option<(Place, bool)> {
         let name = last_segment(written);
         if name.is_empty() {
             return None;
         }
+        let family = self.family(at.0);
         let package = written[..written.len() - name.len()].trim_end_matches(['.', ':']);
+        let inherits = matches!(
+            family,
+            Family::Java | Family::Kotlin | Family::CSharp | Family::Ruby
+        );
+        // Whether a class on the way out may have one of that name.
+        let mut clear = package.is_empty();
         for s in self.outward(at) {
-            if let Some(t) = self.scope(s).types.get(name) {
-                return t.last().map(|t| (at.0, *t));
+            let scope = self.scope(s);
+            if let Some(t) = scope.types.get(name) {
+                let one = t.len() == 1 || family == Family::Ruby;
+                return t.last().map(|t| ((at.0, *t), clear && one));
+            }
+            if inherits && scope.kind == Kind::Type && !scope.bases.is_empty() {
+                for a in self.ancestors_of(s).iter() {
+                    if let Some(t) = self.scope(*a).types.get(name) {
+                        let sure = clear && t.len() == 1 && self.clear(s, Some(*a));
+                        return t.last().map(|t| ((a.0, *t), sure));
+                    }
+                }
+                clear &= self.clear(s, None);
             }
         }
         let file = &self.files[at.0 as usize];
         // Renamed by its import, or named by it.
+        let mut elsewhere = false;
         for imp in self.imports[at.0 as usize].get(name).into_iter().flatten() {
             let what = match &imp.kind {
-                ImportKind::Name(n) if n != "default" => n.as_str(),
                 ImportKind::Name(n) => n.as_str(),
                 ImportKind::Module => last_segment(&imp.spec),
                 _ => continue,
@@ -289,8 +432,9 @@ impl<'a> Engine<'a> {
                 found.extend(top.types.get(what).into_iter().flatten().map(|t| (f, *t)));
             }
             if let [only] = found[..] {
-                return Some(only);
+                return Some((only, clear && !elsewhere));
             }
+            elsewhere = true;
         }
         let all = self.named.get(name)?;
         if all.len() > NAMESAKES {
@@ -298,7 +442,7 @@ impl<'a> Engine<'a> {
         }
         let mut in_file = all.iter().filter(|t| t.0 == at.0);
         if let Some(t) = in_file.next_back() {
-            return Some(*t);
+            return Some((*t, clear && !elsewhere && all.len() == 1));
         }
         // By its package in full, in the package, by any other import.
         let exact = |t: &&Place| {
@@ -310,21 +454,71 @@ impl<'a> Engine<'a> {
             f.group == file.group && f.defs.clause == file.defs.clause
         };
         let used = |t: &&Place| self.depends(at.0, t.0);
+        // Those a bare name can mean here: Python and JavaScript would have
+        // to import it, Rust to name it.
+        let seen = |t: &&Place| match family {
+            Family::Go | Family::Ruby => near(t),
+            Family::Java | Family::Kotlin | Family::CSharp => {
+                used(t) || self.files[t.0 as usize].package == file.package
+            }
+            Family::Python | Family::JavaScript | Family::Rust => false,
+        };
+        let alike = |t: Place| {
+            let whole = self.whole(t);
+            let mut others = all.iter().filter(seen).peekable();
+            others.peek().is_some() && others.all(|o| self.whole(*o) == whole)
+        };
+        let parts = matches!(family, Family::Go | Family::CSharp | Family::Ruby);
         let choices: [&dyn Fn(&&Place) -> bool; 3] = [&exact, &near, &used];
-        for choice in choices {
+        for (choice, named) in choices.into_iter().zip([true, false, false]) {
             let found: Vec<Place> = all.iter().filter(choice).copied().collect();
-            let parts = matches!(
-                self.family(at.0),
-                Family::Go | Family::CSharp | Family::Ruby
-            );
+            let sure = |t: Place| match named {
+                true => found.iter().all(|o| self.whole(*o) == self.whole(t)),
+                false => clear && !elsewhere && alike(t),
+            };
             match found[..] {
                 [] => continue,
-                [only] => return Some(only),
-                [first, ..] if parts => return Some(first),
+                [only] => return Some((only, sure(only))),
+                [first, ..] if parts => return Some((first, sure(first))),
                 _ => return None,
             }
         }
         None
+    }
+
+    /// Whether all that comes before `owner` in the line of `t` is known, and
+    /// none of it is unclear: for no owner, the whole line. What is found
+    /// nowhere has no place after `owner` only where it comes from outside the
+    /// project, which cannot extend what is in it.
+    fn clear(&self, t: Place, owner: Option<Place>) -> bool {
+        let key = (t, owner);
+        if let Some(known) = self.lines.borrow().get(&key) {
+            return *known;
+        }
+        // A type that extends itself is followed no further.
+        self.lines.borrow_mut().insert(key, false);
+        let mut answer = true;
+        for p in self.ancestors_of(t).iter() {
+            let s = self.scope(*p);
+            answer &= !s.unclear;
+            if Some(*p) == owner || !answer {
+                break;
+            }
+            answer &= !s.cut;
+            let mut after = false;
+            for b in &s.bases {
+                match self.find_type((p.0, s.parent), b) {
+                    Some(b) => {
+                        answer &= b.sure;
+                        after |= owner.is_some_and(|o| self.ancestors_of(b.at).contains(&o));
+                    }
+                    None if after => answer &= !self.named.contains_key(last_segment(b)),
+                    None => answer &= plain_base(b),
+                }
+            }
+        }
+        self.lines.borrow_mut().insert(key, answer);
+        answer
     }
 
     /// The files an import names, of those it was resolved to.
@@ -363,6 +557,12 @@ impl<'a> Engine<'a> {
             let Some(f) = self.by_path.get(d.as_str()) else {
                 continue;
             };
+            // Another class of that name, in the file's own package.
+            let package = self.files[*f as usize].package;
+            let within = |p: &str| imp.spec.strip_prefix(p).is_some_and(|r| r.starts_with('.'));
+            if matches!(family, Family::Java | Family::CSharp) && !within(package) {
+                continue;
+            }
             let mut score = agrees(d, &spec);
             if let ImportKind::Name(n) = &imp.kind {
                 // `from tests import helpers`; Rust's path ends in the name.
@@ -409,7 +609,12 @@ impl<'a> Engine<'a> {
                 if let Some(t) = self.files[*f as usize].defs.scopes[0].types.get(class)
                     && let Some(t) = t.last()
                 {
-                    return self.member((*f, *t), name, ANY);
+                    let of = Typed {
+                        at: (*f, *t),
+                        how: How::Made,
+                        sure: files.len() == 1,
+                    };
+                    return self.member(of, name, ANY);
                 }
             }
             return Named::default();
@@ -433,7 +638,13 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        Named { defs, on: None }
+        // A package of these is many files.
+        let many = matches!(self.family(file), Family::Go | Family::Kotlin);
+        Named {
+            defs,
+            on: None,
+            sure: many || files.len() == 1,
+        }
     }
 
     /// `name` in the files `file` imports: under that name, from all of a
@@ -460,6 +671,7 @@ impl<'a> Engine<'a> {
                     return Named {
                         defs: self.exported(*f, name),
                         on: None,
+                        sure: true,
                     };
                 }
             }
@@ -474,9 +686,14 @@ impl<'a> Engine<'a> {
                 }
                 _ => continue,
             };
-            return self.through(file, imp, what, 3);
+            let mut found = self.through(file, imp, what, 3);
+            // Python: one of all from a module may come after it.
+            found.sure &= named.is_some_and(|n| n.len() == 1)
+                && (self.family(file) != Family::Python || self.stars_known(file));
+            return found;
         }
         let stars = self.imports[file as usize].get("*");
+        let known = self.stars_known(file);
         // Python takes the last that has the name. In Rust two that have it
         // leave open which is meant.
         let mut only: Option<Named> = None;
@@ -484,16 +701,24 @@ impl<'a> Engine<'a> {
             if self.family(file) == Family::Kotlin {
                 let key = (format!("kt:{}", imp.spec), name);
                 if let Some(d) = self.free.get(&key) {
+                    // The file's own package comes before it.
+                    let own = (format!("kt:{}", self.files[file as usize].package), name);
                     return Named {
                         defs: d.clone(),
                         on: None,
+                        sure: known && !self.free.contains_key(&own),
                     };
                 }
             } else if imp.kind == ImportKind::Star {
-                let found = self.through(file, imp, name, 0);
+                let mut found = self.through(file, imp, name, 0);
                 if found.defs.is_empty() {
                     continue;
                 }
+                let listed = found.defs.iter().any(|d| {
+                    let top = &self.files[d.0 as usize].defs.scopes[0];
+                    top.vars.contains_key("__all__")
+                });
+                found.sure &= known && !listed;
                 if self.family(file) != Family::Rust {
                     return found;
                 }
@@ -512,9 +737,24 @@ impl<'a> Engine<'a> {
             return Named {
                 defs: d.clone(),
                 on: None,
+                sure: true,
             };
         }
         Named::default()
+    }
+
+    fn imports_playwright(&self, file: u32) -> bool {
+        let imports = self.files[file as usize].imports;
+        imports.iter().any(|i| i.spec.contains("playwright"))
+    }
+
+    /// Whether all that `file` imports as a whole was read.
+    fn stars_known(&self, file: u32) -> bool {
+        let stars = self.imports[file as usize].get("*");
+        stars
+            .into_iter()
+            .flatten()
+            .all(|imp| !self.imported_files(file, imp).is_empty())
     }
 
     /// A type and all it extends, each after what extends it.
@@ -522,6 +762,8 @@ impl<'a> Engine<'a> {
         if let Some(known) = self.ancestors.borrow().get(&t) {
             return known.clone();
         }
+        // Asked for again while it is worked out: a type in what extends it.
+        self.ancestors.borrow_mut().insert(t, Rc::new(vec![t]));
         let mut seen: HashSet<Place> = HashSet::from([t]);
         let mut out = Vec::new();
         // Written from the end: a type, then its bases, the last first.
@@ -554,8 +796,11 @@ impl<'a> Engine<'a> {
         let parts = matches!(self.family(t.0), Family::Go | Family::CSharp | Family::Ruby);
         if parts && !s.name.is_empty() {
             let group = self.files[t.0 as usize].group.as_str();
-            let name = last_segment(&s.name);
-            let all = self.grouped.get(&(group, name)).into_iter().flatten();
+            let all = self
+                .parts
+                .get(&(group, self.whole(t)))
+                .into_iter()
+                .flatten();
             let clause = &self.files[t.0 as usize].defs.clause;
             out.extend(
                 all.filter(|p| **p != t && self.files[p.0 as usize].defs.clause == *clause)
@@ -563,7 +808,8 @@ impl<'a> Engine<'a> {
             );
         }
         let around = (t.0, s.parent);
-        out.extend(s.bases.iter().filter_map(|b| self.find_type(around, b)));
+        let bases = s.bases.iter().filter_map(|b| self.find_type(around, b));
+        out.extend(bases.map(|b| b.at));
         out
     }
 
@@ -595,12 +841,38 @@ impl<'a> Engine<'a> {
     }
 
     /// The function `name` of a type: its own, or the nearest it inherits.
-    fn member(&self, t: Place, name: &str, args: u8) -> Named {
+    fn member(&self, t: Typed, name: &str, args: u8) -> Named {
         self.member_after(t, name, args, None)
     }
 
+    /// Whether `name`, found in `owner`, is what a value of the type `t` has.
+    fn has(&self, t: Typed, name: &str, owner: Place) -> bool {
+        let line = self.ancestors_of(t.at);
+        let mut before = line.iter().take_while(|p| **p != owner);
+        // `self.check = …` comes before any function of that name.
+        let taken = |p: &Place| {
+            let s = self.scope(*p);
+            s.vars.contains_key(name) && self.binds(p.0) || s.rebound.contains(name)
+        };
+        t.sure
+            && self.clear(t.at, Some(owner))
+            && !before.any(taken)
+            && !self.scope(owner).rebound.contains(name)
+            && match t.how {
+                How::Made => true,
+                How::Own => !self.overridden.contains(&(t.at, name)),
+                How::Declared => !self.extended.contains(&t.at),
+            }
+    }
+
+    /// Whether a variable and a function of one name are the same thing.
+    fn binds(&self, file: u32) -> bool {
+        matches!(self.family(file), Family::Python | Family::JavaScript)
+    }
+
     /// The same, of what is above `after` in the line of `t`: `super.check()`.
-    fn member_after(&self, t: Place, name: &str, args: u8, after: Option<Place>) -> Named {
+    fn member_after(&self, of: Typed, name: &str, args: u8, after: Option<Place>) -> Named {
+        let t = of.at;
         let members = self.members_of(t);
         let Some(all) = members.get(name) else {
             return Named::default();
@@ -618,9 +890,20 @@ impl<'a> Engine<'a> {
                 }
                 let found = self.takes(p.0, defs, args);
                 if !found.is_empty() {
+                    // Another part of the same type has one as well.
+                    let twice = all.iter().any(|(_, o, defs)| {
+                        o != p
+                            && self.same_type(*o, *p)
+                            && self.whole(*o) == self.whole(*p)
+                            && !self.takes(o.0, defs, args).is_empty()
+                    });
                     return Named {
                         defs: found,
                         on: Some(t),
+                        // What comes after a class is not looked at from its
+                        // end.
+                        sure: !twice
+                            && (self.has(of, name, *p) || after.is_some() && self.clear(t, None)),
                     };
                 }
             }
@@ -630,6 +913,7 @@ impl<'a> Engine<'a> {
             [(_, p, defs)] => Named {
                 defs: defs.iter().map(|d| (p.0, *d)).collect(),
                 on: Some(t),
+                sure: false,
             },
             _ => Named::default(),
         }
@@ -640,12 +924,22 @@ impl<'a> Engine<'a> {
     }
 
     /// The type of an expression, written as [`super::defs`] keeps it.
-    fn type_of(&self, from: From, written: &'a str, steps: usize) -> Option<Place> {
+    fn type_of(&self, from: From, written: &'a str, steps: usize) -> Option<Typed> {
         if steps == 0 || written.is_empty() || written == PARAM || written.len() > LONGEST {
             return None;
         }
         if let Some(name) = written.strip_prefix(':') {
-            return self.find_type(from.at, name);
+            // An object of JavaScript's is named by itself.
+            let how = match self.family(from.at.0) {
+                Family::JavaScript if self.held(from, name) => How::Made,
+                _ => How::Declared,
+            };
+            return self.find_type(from.at, name).map(|t| Typed { how, ..t });
+        }
+        // It is given something else further on.
+        if let Some(first) = written.strip_prefix('?') {
+            let t = self.type_of(from, first, steps)?;
+            return Some(Typed { sure: false, ..t });
         }
         let key = (from, written, steps);
         if let Some(known) = self.typed.borrow().get(&key) {
@@ -656,10 +950,10 @@ impl<'a> Engine<'a> {
         answer
     }
 
-    fn look_at(&self, from: From, written: &'a str, steps: usize) -> Option<Place> {
+    fn look_at(&self, from: From, written: &'a str, steps: usize) -> Option<Typed> {
         let written = written.trim_start_matches(['&', '*', '(']);
         let written = written.strip_prefix("await").unwrap_or(written);
-        let mut ty: Option<Place> = None;
+        let mut ty: Option<Typed> = None;
         let mut first = true;
         let mut module: Option<&'a str> = None;
         let ruby = self.family(from.at.0) == Family::Ruby;
@@ -671,12 +965,19 @@ impl<'a> Engine<'a> {
                     .strip_prefix("new")
                     .filter(|n| n.starts_with(char::is_uppercase));
                 ty = match name {
-                    "this" | "self" | "cls" | "Self" => from.me.or_else(|| self.class_of(from.at)),
-                    _ if made.is_some() => self.find_type(from.at, made?),
+                    "this" | "self" | "cls" | "Self" => self.own(from),
+                    // `new Checks() { … }` makes one that extends it.
+                    _ if made.is_some() => self.find_type(from.at, made?).map(|t| Typed {
+                        how: match written.contains('{') {
+                            true => How::Declared,
+                            false => How::Made,
+                        },
+                        ..t
+                    }),
                     _ if called => {
                         let found = self.bare(from, name, ANY, steps - 1);
                         match found.defs.first() {
-                            Some(d) => self.returned(*d, found.on, steps - 1),
+                            Some(d) => self.returned(*d, &found, steps - 1),
                             None => self.find_type(from.at, name),
                         }
                     }
@@ -692,8 +993,11 @@ impl<'a> Engine<'a> {
             }
             let Some(t) = ty else {
                 // `pages.LoginPage(page)`, `com.acme.Checks`.
-                module?;
-                ty = self.find_type(from.at, name);
+                let module = module?;
+                ty = self.find_type(from.at, name).map(|t| Typed {
+                    sure: self.is_in(from.at.0, module, t.at),
+                    ..t
+                });
                 if ty.is_none() && !name.starts_with(char::is_lowercase) {
                     return None;
                 }
@@ -705,15 +1009,26 @@ impl<'a> Engine<'a> {
             ty = if called {
                 let found = self.member(t, name, ANY);
                 let d = found.defs.first()?;
-                self.returned(*d, found.on, steps - 1)
+                self.returned(*d, &found, steps - 1)
             } else {
-                let holds = self.ancestors_of(t).iter().find_map(|a| {
+                let holds = self.ancestors_of(t.at).iter().find_map(|a| {
                     let value = self.scope(*a).vars.get(name)?;
-                    self.type_of(From { at: *a, me: None }, value, steps - 1)
+                    let from = From { at: *a, me: None };
+                    let found = self.type_of(from, value, steps - 1)?;
+                    let same = t.how == How::Made || !self.overridden.contains(&(t.at, name));
+                    let sure = t.sure && same && self.clear(t.at, Some(*a));
+                    Some(Typed {
+                        sure: found.sure && sure && !self.patched.contains(name),
+                        ..found
+                    })
                 });
                 holds.or_else(|| {
-                    let inner = self.scope(t).types.get(name)?.last()?;
-                    Some((t.0, *inner))
+                    let types = self.scope(t.at).types.get(name)?;
+                    Some(Typed {
+                        at: (t.at.0, *types.last()?),
+                        how: How::Made,
+                        sure: t.sure && types.len() == 1,
+                    })
                 })
             };
             ty?;
@@ -721,18 +1036,46 @@ impl<'a> Engine<'a> {
         ty
     }
 
-    /// The type of what a function returns.
-    fn returned(&self, d: DefRef, on: Option<Place>, steps: usize) -> Option<Place> {
+    /// `self`, or `this`.
+    fn own(&self, from: From) -> Option<Typed> {
+        let at = from.me.or_else(|| self.class_of(from.at))?;
+        Some(Typed {
+            at,
+            how: How::Own,
+            sure: true,
+        })
+    }
+
+    /// Whether a type is one of what `module` is in a file.
+    fn is_in(&self, file: u32, module: &str, t: Place) -> bool {
+        let named = self.imports[file as usize].get(module);
+        let mut all = named.into_iter().flatten();
+        all.any(|imp| self.imported_files(file, imp).contains(&t.0))
+            && self
+                .scope((t.0, 0))
+                .types
+                .get(&self.scope(t).name)
+                .map(Vec::len)
+                == Some(1)
+    }
+
+    /// The type of what a function returns, one of those `found`.
+    fn returned(&self, d: DefRef, found: &Named, steps: usize) -> Option<Typed> {
         let def = self.def(d);
         let from = From {
             at: (d.0, def.scope),
-            me: on,
+            me: found.on,
         };
-        self.type_of(from, &def.returns, steps)
+        let t = self.type_of(from, &def.returns, steps)?;
+        let one = found.sure && found.defs.len() == 1 && !def.unsure && !def.opaque;
+        Some(Typed {
+            sure: t.sure && one,
+            ..t
+        })
     }
 
     /// The type of a variable, by its nearest declaration.
-    fn variable(&self, from: From, name: &str, steps: usize) -> Option<Place> {
+    fn variable(&self, from: From, name: &str, steps: usize) -> Option<Typed> {
         let field = name.trim_start_matches('@');
         for s in self.outward(from.at) {
             if let Some(value) = self.scope(s).vars.get(field) {
@@ -740,7 +1083,14 @@ impl<'a> Engine<'a> {
                 if value == field {
                     return None;
                 }
-                return self.type_of(From { at: s, me: from.me }, value, steps);
+                let found = self.type_of(From { at: s, me: from.me }, value, steps)?;
+                // An attribute can be another in a class that extends this.
+                let of = self.scope(s).kind == Kind::Type;
+                let sure = !of || !self.overridden.contains(&(s, field));
+                return Some(Typed {
+                    sure: found.sure && sure,
+                    ..found
+                });
             }
         }
         None
@@ -768,21 +1118,22 @@ impl<'a> Engine<'a> {
         let class = self.class_of(from.at);
         match receiver {
             "this" | "self" | "cls" | "Self" if family != Family::Rust || width == 1 => {
-                return match class {
-                    Some(c) => self.member(from.me.unwrap_or(c), name, args),
+                return match self.own(from) {
+                    Some(t) => self.member(t, name, args),
                     None => Named::default(),
                 };
             }
             "super" | "super()" | "base" if family != Family::Rust => {
-                return match class {
-                    Some(c) => self.member_after(from.me.unwrap_or(c), name, args, Some(c)),
+                return match self.own(from) {
+                    Some(t) => self.member_after(t, name, args, class),
                     None => Named::default(),
                 };
             }
             // Rust's paths: the module it is in, the one around that.
             "self" | "super" | "Self" => {
                 if receiver == "Self" {
-                    return class.map_or_else(Named::default, |c| self.member(c, name, args));
+                    let own = self.own(from);
+                    return own.map_or_else(Named::default, |t| self.member(t, name, args));
                 }
                 let mut modules = self
                     .outward(from.at)
@@ -806,8 +1157,8 @@ impl<'a> Engine<'a> {
             if !found.defs.is_empty() {
                 return found;
             }
-            if self.scope(t).kind == Kind::Module || family == Family::Rust {
-                return self.within(t, name);
+            if self.scope(t.at).kind == Kind::Module || family == Family::Rust {
+                return self.within(t.at, name);
             }
         } else if !receiver.contains(['.', '(', ':']) && !self.held(from, receiver) {
             // A module: `helpers.check(x)`, `common::check(x)`.
@@ -818,8 +1169,10 @@ impl<'a> Engine<'a> {
             {
                 return self.within((from.at.0, *m), name);
             }
-            let found = self.outside(from.at.0, Some(receiver), name);
+            let mut found = self.outside(from.at.0, Some(receiver), name);
             if !found.defs.is_empty() {
+                let named = self.imports[from.at.0 as usize].get(receiver);
+                found.sure &= named.is_none_or(|n| n.len() == 1);
                 return found;
             }
         }
@@ -842,6 +1195,7 @@ impl<'a> Engine<'a> {
         Named {
             defs: ids.into_iter().flatten().map(|d| (module.0, *d)).collect(),
             on: None,
+            sure: true,
         }
     }
 
@@ -858,6 +1212,8 @@ impl<'a> Engine<'a> {
         );
         let hides = !matches!(family, Family::Java | Family::Ruby);
         let mut owner = true;
+        // Whether a class on the way out may have one that was not read.
+        let mut clear = true;
         // Rust: its macros are known in the modules below them.
         let mut sees = true;
         for s in self.outward(from.at) {
@@ -871,10 +1227,17 @@ impl<'a> Engine<'a> {
                 } else {
                     s
                 };
-                let found = self.member(of, name, args);
+                let of = Typed {
+                    at: of,
+                    how: How::Own,
+                    sure: true,
+                };
+                let mut found = self.member(of, name, args);
                 if !found.defs.is_empty() {
+                    found.sure &= clear;
                     return found;
                 }
+                clear &= self.clear(of.at, None) && !self.overridden.contains(&(of.at, name));
                 continue;
             }
             if !sees && !name.ends_with('!') {
@@ -890,15 +1253,19 @@ impl<'a> Engine<'a> {
                 }
                 let found = self.takes(file, ids, args);
                 if !found.is_empty() {
+                    // Ruby: what every group includes comes first.
+                    let first = !(family == Family::Ruby && self.everywhere);
                     return Named {
                         defs: found,
                         on: None,
+                        sure: clear && first,
                     };
                 }
+                clear = false;
             }
             if let Some(value) = scope.vars.get(name).filter(|_| hides) {
                 if value == PARAM && family == Family::Python {
-                    return self.fixture(file, name);
+                    return self.fixture(s, name);
                 }
                 // A property of a class or a file does not hide a function.
                 if !members || matches!(scope.kind, Kind::Function | Kind::Lambda) {
@@ -910,10 +1277,12 @@ impl<'a> Engine<'a> {
                     Receiver::None => {}
                     Receiver::Unknown => return Named::default(),
                     Receiver::Of(t) => {
-                        let found = self.member(t, name, args);
+                        let mut found = self.member(t, name, args);
                         if !found.defs.is_empty() {
+                            found.sure &= clear;
                             return found;
                         }
+                        clear &= t.sure && self.clear(t.at, None);
                     }
                 }
             }
@@ -926,12 +1295,18 @@ impl<'a> Engine<'a> {
         }
         // What a Ruby file includes everywhere.
         if family == Family::Ruby {
-            let found = self.member((file, 0), name, args);
+            let top = Typed {
+                at: (file, 0),
+                how: How::Own,
+                sure: clear && !self.everywhere,
+            };
+            let found = self.member(top, name, args);
             if !found.defs.is_empty() {
                 return found;
             }
         }
         let mut found = self.outside(file, None, name);
+        found.sure &= clear && !(family == Family::Ruby && self.everywhere);
         if args != ANY {
             let fits: Vec<DefRef> = found
                 .defs
@@ -942,16 +1317,28 @@ impl<'a> Engine<'a> {
                     least <= args && args <= most
                 })
                 .collect();
-            if !fits.is_empty() {
+            if fits.is_empty() {
+                found.sure = false;
+            } else {
                 found.defs = fits;
             }
         }
         found
     }
 
-    /// The fixture a test's parameter names: in its file, or the nearest
-    /// `conftest.py`.
-    fn fixture(&self, file: u32, name: &str) -> Named {
+    /// The fixture a test's parameter names: in its class, its file, or the
+    /// nearest `conftest.py`.
+    fn fixture(&self, at: Place, name: &str) -> Named {
+        let file = at.0;
+        if let Some(of) = self.own(From { at, me: None }) {
+            let found = self.member(of, name, ANY);
+            if !found.defs.is_empty() {
+                return found;
+            }
+            if !self.clear(of.at, None) {
+                return Named::default();
+            }
+        }
         let mut files = vec![file];
         let mut dir = directory(self.files[file as usize].path);
         for _ in 0..DEEPEST {
@@ -965,6 +1352,10 @@ impl<'a> Engine<'a> {
             let found = self.within((f, 0), name);
             if found.defs.iter().any(|d| self.def(*d).fixture) {
                 return found;
+            }
+            // One it imports.
+            if self.imports[f as usize].contains_key(name) || !self.stars_known(f) {
+                return Named::default();
             }
         }
         Named::default()
@@ -990,7 +1381,7 @@ impl<'a> Engine<'a> {
             at: (lambda.0, self.scope(lambda).parent),
             me: from.me,
         };
-        let known = |t: Option<Place>| t.map_or(Receiver::Unknown, Receiver::Of);
+        let known = |t: Option<Typed>| t.map_or(Receiver::Unknown, Receiver::Of);
         if callee == "with" {
             return known(self.type_of(around, first, steps.min(STEPS)));
         }
@@ -1002,7 +1393,11 @@ impl<'a> Engine<'a> {
             return Receiver::None;
         };
         match self.def(*d).gives.strip_prefix(':') {
-            Some(t) => known(self.find_type((d.0, 0), t)),
+            Some(t) => known(self.find_type((d.0, 0), t).map(|t| Typed {
+                how: How::Declared,
+                sure: t.sure && found.sure,
+                ..t
+            })),
             None => Receiver::None,
         }
     }
@@ -1027,49 +1422,76 @@ impl<'a> Engine<'a> {
         answer
     }
 
+    /// Whether what a call names is certain to be what runs, which is what it
+    /// takes for a definition that does not assert to count against a test.
+    /// All of this has to hold:
+    ///
+    /// - There is one definition of the name where it was found, under no
+    ///   condition (`if`, `try`, `#if`, `#[cfg]`, a build tag, the name of a
+    ///   file), and it takes that many arguments.
+    /// - Nothing in the project puts something else in its place: no
+    ///   `setattr`, `patch`, `spyOn` or assignment to an attribute of that
+    ///   name.
+    /// - What is written on it leaves it as it is (`leaves_as_is`), or is a
+    ///   function of the project that is seen to catch what it raises.
+    /// - The type it is called on is known: it was made there, it is `self`
+    ///   and nothing that extends it defines the name again, or it is
+    ///   declared as a type that nothing extends ([`Engine::has`]).
+    /// - Every type before the one that has it is read, and is all in what is
+    ///   written of it ([`Engine::clear`]).
+    /// - No other type, module or import can be meant: `sure`, which each
+    ///   step from the call to the definition can take away.
+    ///
+    /// What the body hands to something else, and what it calls that is not
+    /// certain, leaves it open too: see [`verdicts`].
+    fn certain(&self, named: &Named, name: &str) -> bool {
+        let [d] = named.defs[..] else {
+            return false;
+        };
+        let def = self.def(d);
+        let around = self
+            .outward((d.0, def.scope))
+            .all(|s| !self.scope(s).unclear || self.scope(s).kind == Kind::File);
+        named.sure
+            && !def.unsure
+            && !self.some[d.0 as usize]
+            && !self.patched.contains(name)
+            && (!def.opaque || self.swallowed(d))
+            && around
+    }
+
     /// The bodies a call runs, or `None` where that is not known: nothing was
     /// found, or a function whose body was not read (a test, one without a
     /// body, one of the code under test).
-    fn bodies(
-        &self,
-        from: From,
-        callee: &'a str,
-        args: u8,
-        again: &mut usize,
-    ) -> Option<Vec<Node>> {
-        let mut named = self.resolve(from, callee, args, STEPS * 2);
-        if !callee.starts_with("super") {
-            let name = last_segment(callee);
-            let more: Vec<DefRef> = named
-                .defs
-                .iter()
-                .filter_map(|d| {
-                    let of = (d.0, self.scope((d.0, self.def(*d).scope)).parent);
-                    self.replaced.get(&(of, name))
-                })
-                .flatten()
-                .copied()
-                .collect();
-            named.defs.extend(more);
-        }
+    fn bodies(&self, from: From, callee: &'a str, args: u8, again: &mut usize) -> Option<Ran> {
+        let name = last_segment(callee).trim_matches('`');
+        let named = self.resolve(from, callee, args, STEPS * 2);
+        let mut certain = self.certain_first(&named, name);
         let named = self.meant(named)?;
-        let mut out = Vec::new();
+        certain &= self.certain(&named, name);
+        let mut nodes = Vec::new();
         for d in named.defs {
             let def = self.def(d);
             let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
             if def.judged.is_none() || foreign {
                 return None;
             }
+            // A mocked module.
+            let module = segments(self.files[d.0 as usize].path).next();
+            certain &= d.0 == from.at.0 || !module.is_some_and(|m| self.patched.contains(m));
             let own = self.class_of((d.0, def.scope));
-            let me = named
-                .on
-                .zip(own)
-                .filter(|(t, own)| *again < AGAIN && self.changes(*t, *own))
-                .map(|(t, _)| t);
+            let changed = named.on.zip(own).filter(|(t, own)| self.changes(*t, *own));
+            let me = changed.filter(|_| *again < AGAIN).map(|(t, _)| t);
+            certain &= me.is_some() == changed.is_some();
             *again += usize::from(me.is_some());
-            out.push((d, me));
+            nodes.push((d, me));
         }
-        Some(out)
+        Some(Ran { nodes, certain })
+    }
+
+    /// [`Engine::certain`] of a name that may stand for another function.
+    fn certain_first(&self, named: &Named, name: &str) -> bool {
+        named.defs.iter().all(|d| self.def(*d).of.is_empty()) || self.certain(named, name)
     }
 
     /// The functions behind other names for them, or `None` where one is not
@@ -1082,7 +1504,10 @@ impl<'a> Engine<'a> {
             if named.defs.iter().all(|d| self.def(*d).of.is_empty()) {
                 return Some(named);
             }
-            let mut next = Named::default();
+            let mut next = Named {
+                sure: named.sure && named.defs.len() == 1,
+                ..Named::default()
+            };
             for d in named.defs {
                 let def = self.def(d);
                 if def.of.is_empty() {
@@ -1098,6 +1523,7 @@ impl<'a> Engine<'a> {
                     return None;
                 }
                 next.on = found.on;
+                next.sure &= found.sure && !def.unsure;
                 next.defs.extend(found.defs);
             }
             named = next;
@@ -1115,7 +1541,8 @@ impl<'a> Engine<'a> {
                 me: None,
             };
             let found = self.resolve(from, name, ANY, STEPS);
-            !found.defs.is_empty()
+            found.sure
+                && !found.defs.is_empty()
                 && found
                     .defs
                     .iter()
@@ -1123,28 +1550,35 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// The methods that run when a `with` enters what a class makes.
-    fn entered(&self, from: From, call: &'a Call) -> Option<Vec<Node>> {
+    /// The methods that run when a class is made, and when a `with` enters
+    /// what was made.
+    fn entered(&self, from: From, call: &'a Call) -> Option<Ran> {
         let t = self.type_of(from, &call.callee, STEPS).or_else(|| {
             let name = last_segment(&call.callee);
             name.starts_with(char::is_uppercase)
                 .then(|| self.find_type(from.at, name))
                 .flatten()
+                .map(|t| Typed { sure: false, ..t })
         })?;
-        let mut out = Vec::new();
+        let mut nodes = Vec::new();
+        let mut certain = t.sure && self.clear(t.at, None);
         for name in ["__init__", "__post_init__", "__enter__", "__exit__"] {
-            let with = !name.ends_with("it__") && !name.starts_with("__e");
+            let with = matches!(name, "__enter__" | "__exit__");
             if with && !call.entered {
                 continue;
             }
-            for d in self.member(t, name, ANY).defs {
+            let found = self.member(t, name, ANY);
+            certain &= found.defs.is_empty() || self.certain(&found, name);
+            for d in found.defs {
                 let own = self.files[d.0 as usize].support || d.0 == from.at.0;
                 if own && self.def(d).judged.is_some() {
-                    out.push((d, None));
+                    nodes.push((d, None));
+                } else {
+                    certain = false;
                 }
             }
         }
-        (!out.is_empty()).then_some(out)
+        (!nodes.is_empty()).then_some(Ran { nodes, certain })
     }
 }
 
@@ -1153,7 +1587,7 @@ enum Receiver {
     /// The lambda has none: `this` is what it is around it.
     None,
     Unknown,
-    Of(Place),
+    Of(Typed),
 }
 
 /// What a body can come to by what it calls.
@@ -1168,8 +1602,13 @@ struct Reached {
     named: Vec<usize>,
     /// What it raises is caught.
     swallowed: bool,
-    /// It calls what sounds like a check and is found nowhere.
+    /// Something in it is not known: it calls what sounds like a check and is
+    /// not certain to be none.
     open: bool,
+    /// What it hands to something else.
+    hands: Vec<usize>,
+    /// Both.
+    leads: Vec<usize>,
 }
 
 /// What each call of each file comes to. `by_name` says, for a callee of a
@@ -1189,7 +1628,9 @@ pub(crate) fn verdicts<'a>(
             nodes.len() - 1
         })
     };
-    let mut calls: Vec<(usize, &Call, Vec<usize>)> = Vec::new();
+    // The file, what the call runs, whether that is certain, what it is given.
+    type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>);
+    let mut calls: Vec<Made> = Vec::new();
     for (i, f) in files.iter().enumerate() {
         for c in &f.defs.calls {
             let from = From {
@@ -1200,9 +1641,21 @@ pub(crate) fn verdicts<'a>(
             if found.is_none() && f.defs.family == Some(Family::Python) {
                 found = e.entered(from, c);
             }
-            if let Some(found) = found {
-                let found = found.into_iter().map(|n| id(n, &mut nodes)).collect();
-                calls.push((i, c, found));
+            if let Some(Ran {
+                nodes: ran,
+                certain,
+            }) = found
+            {
+                let ran = ran.into_iter().map(|n| id(n, &mut nodes)).collect();
+                let mut given: Vec<usize> = Vec::new();
+                let mut certain = certain;
+                for h in c.hands.iter().filter(|h| *h != LAMBDA) {
+                    match e.bodies(from, h, ANY, &mut again) {
+                        Some(r) => given.extend(r.nodes.into_iter().map(|n| id(n, &mut nodes))),
+                        None => certain &= way_to_fail(h).is_none(),
+                    }
+                }
+                calls.push((i, c, ran, certain, given));
             }
         }
     }
@@ -1234,6 +1687,16 @@ pub(crate) fn verdicts<'a>(
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
             ..Reached::default()
         };
+        for h in &def.hands {
+            match e.bodies(from, h, ANY, &mut again) {
+                Some(ran) => {
+                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    r.hands.extend(ran);
+                }
+                // `d.addCallback(self.assertEqual, 3)`
+                None => r.open |= way_to_fail(h).is_some(),
+            }
+        }
         // The same name with several numbers of arguments, side by side.
         for (callee, args) in &j.calls {
             let way = j.ways.as_ref().is_some_and(|w| w.contains(callee));
@@ -1242,25 +1705,23 @@ pub(crate) fn verdicts<'a>(
             // value with itself.
             let plain = j.ways.is_some() && way_to_fail(callee).is_none();
             let named = j.named.contains(callee);
-            match e.bodies(from, callee, *args, &mut again) {
-                Some(found) => {
-                    for n in found {
-                        let n = id(n, &mut nodes);
-                        r.calls.push(n);
-                        if way || plain {
-                            r.ways.push(n);
-                        }
-                        if named && j.ways.is_some() {
-                            r.named.push(n);
-                        }
-                    }
+            let ran = e.bodies(from, callee, *args, &mut again);
+            let certain = ran.as_ref().is_some_and(|r| r.certain);
+            for n in ran.into_iter().flat_map(|r| r.nodes) {
+                let n = id(n, &mut nodes);
+                r.calls.push(n);
+                if way || plain {
+                    r.ways.push(n);
                 }
-                None => {
-                    let checks = named || by_name(d.0 as usize, callee);
-                    r.asserts |= checks;
-                    r.fails |= way || (plain && checks);
-                    r.open |= !checks && way_to_fail(callee).is_some();
+                if named && j.ways.is_some() {
+                    r.named.push(n);
                 }
+            }
+            if !certain {
+                let checks = named || by_name(d.0 as usize, callee);
+                r.asserts |= checks;
+                r.fails |= way || (plain && checks);
+                r.open |= !checks && way_to_fail(callee).is_some();
             }
         }
         // A way that is no call as such: a macro in a macro.
@@ -1269,9 +1730,10 @@ pub(crate) fn verdicts<'a>(
                 continue;
             }
             match e.bodies(from, w, ANY, &mut again) {
-                Some(found) => {
-                    let found = found.into_iter().map(|n| id(n, &mut nodes));
-                    r.ways.extend(found);
+                Some(ran) => {
+                    r.fails |= !ran.certain;
+                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    r.ways.extend(ran);
                 }
                 None => r.fails = true,
             }
@@ -1287,20 +1749,30 @@ pub(crate) fn verdicts<'a>(
     );
     let checks = |r: &Reached| r.asserts || r.named.iter().any(|n| fails[*n]);
     let asserts = spread(&reached, checks, |r| &r.calls, |n| fails[n]);
-    let open = spread(&reached, |r| r.open, |r| &r.calls, |_| true);
+    let left = |r: &Reached| r.open || r.hands.iter().any(|n| asserts[*n]);
+    // What is handed over runs as well, for all that is known.
+    for r in &mut reached {
+        r.leads = r.calls.iter().chain(&r.hands).copied().collect();
+    }
+    let open = spread(&reached, left, |r| &r.leads, |_| true);
     let mut out: Vec<Verdicts> = files.iter().map(|_| Verdicts::new()).collect();
-    for (file, c, found) in calls {
-        // A generator that nobody asks for a value runs nothing.
-        let runs = |n: &&usize| !(c.alone && e.def(nodes[**n].0).lazy);
+    for (file, c, found, certain, given) in calls {
+        // A generator that nobody asks for a value runs nothing; and a test
+        // of Playwright's is over before what it does not await.
+        let left = c.alone
+            && (e.family(file as u32) != Family::JavaScript || e.imports_playwright(file as u32));
+        let runs = |n: &&usize| !(left && e.def(nodes[**n].0).lazy);
         let v = Verdict {
             asserts: found.iter().filter(runs).any(|n| asserts[*n]),
             fails: found.iter().filter(runs).any(|n| fails[*n]),
         };
-        // What it does is not known: its name decides.
-        if !v.asserts && found.iter().any(|n| open[*n]) {
-            continue;
+        // Against a test only what is certain: its name decides.
+        let known = certain
+            && !found.iter().any(|n| open[*n])
+            && !given.iter().any(|n| asserts[*n] || open[*n]);
+        if known || v.asserts && v.fails {
+            out[file].insert(c.span, v);
         }
-        out[file].insert(c.span, v);
     }
     out
 }

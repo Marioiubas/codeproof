@@ -5,8 +5,9 @@
 //! pytest collects `price_tests.py` when `python_files` or the command names
 //! it, and never otherwise. What says so is read here, from the
 //! `test_command` and from the configuration files between a source file and
-//! the project's root. Where they leave it open, nothing is held against the
-//! tests.
+//! the project's root. A test counts as one that does not run only when all
+//! that could say otherwise was read and says no; where something was not
+//! read, or not understood, nothing is held against the tests.
 
 use super::ScannedFile;
 use crate::language::Language;
@@ -46,12 +47,18 @@ struct Directory {
     not_jest: bool,
     /// Something may await every `async` test.
     awaits: bool,
-    /// Something says which files pytest collects.
+    /// Something says, or may say, which files pytest collects.
     names_files: bool,
     /// The Python files that are named.
     named: BTreeSet<String>,
+    /// Something that runs commands (a Makefile, `tox.ini`) runs pytest.
     pytest: bool,
+    /// It does so in a way that is not understood.
+    pytest_unread: bool,
     maven: bool,
+    /// Its `pom.xml`, or one that this inherits from, says which classes are
+    /// run, or was not read.
+    maven_unread: bool,
     gradle: bool,
 }
 
@@ -64,6 +71,10 @@ pub struct Setup {
     /// The Python modules, of those pytest does not collect by their name,
     /// that another file mentions.
     imported: BTreeSet<String>,
+    /// Some file imports modules by what is in a directory.
+    imports_found: bool,
+    /// RxJS is told to throw what a subscriber throws to who subscribes.
+    throws_at_once: bool,
 }
 
 const LARGEST: u64 = 1 << 20;
@@ -125,7 +136,21 @@ impl Setup {
                 }
             }
         }
+        out.throws_at_once = files.iter().any(|f| {
+            is_js(f.language) && f.source.contains("useDeprecatedSynchronousErrorHandling")
+        });
         out.imported = imported(files);
+        out.imports_found = files
+            .iter()
+            .filter(|f| f.language == Language::Python)
+            .any(|f| {
+                ["import_module(", "__import__("]
+                    .iter()
+                    .any(|w| f.source.contains(w))
+                    && ["glob(", "iterdir(", "listdir(", "iter_modules(", "walk("]
+                        .iter()
+                        .any(|w| f.source.contains(w))
+            });
         out
     }
 
@@ -148,32 +173,40 @@ impl Setup {
                 && elsewhere.iter().any(|w| self.command.contains(w));
             let own = || self.above(file).find_map(|d| d.jsdom);
             out.jsdom = !other_command
+                && !self.throws_at_once
+                && (self.root_env.is_some() || !other_config(&self.command))
                 && !elsewhere.iter().any(|w| imports(&file.source, w))
                 && !any(|d| d.not_jest)
                 && self.root_env.or_else(own) == Some(true);
         } else if file.language == Language::Python {
-            const CALLERS: &[&str] = &["tox", "nox", "make", "just", "hatch", "invoke", "pdm"];
-            let words = || self.command.split(|c: char| !c.is_alphanumeric());
-            let pytest = words().any(|w| w == "pytest")
-                || self.command.contains("py.test")
-                || (words().any(|w| CALLERS.contains(&w)) && any(|d| d.pytest));
-            // `pytest -c other.ini`
-            let elsewhere = self.command.contains(" -c ") || self.command.contains("--confcutdir");
-            if pytest && !elsewhere {
-                out.unawaited = !any(|d| d.awaits) && !awaits(&self.command);
-                let name = base(&file.rel_path);
+            let pytest = match runs_pytest(&self.command) {
+                Runs::Pytest => true,
+                Runs::Caller => any(|d| d.pytest) && !any(|d| d.pytest_unread),
+                Runs::Unknown => false,
+            };
+            let name = base(&file.rel_path);
+            // A function of the program's own may be called `test_connection`.
+            let tests = collected_by_name(name) || looks_like_tests(&file.rel_path);
+            if pytest && tests {
+                out.unawaited = !any(|d| d.awaits);
                 let stem = name.strip_suffix(".py").unwrap_or(name);
                 out.uncollected = !collected_by_name(name)
                     && !any(|d| d.names_files)
                     && !self.above(file).any(|d| d.named.contains(name))
                     && !self.command.contains(stem)
-                    && !self.command.contains("python_files")
-                    && !(self.command.contains('*') && self.command.contains(".py"))
-                    && !self.imported.contains(stem);
+                    && !self.imports_found
+                    && !self.imported.contains(stem)
+                    // It can be run by itself.
+                    && !file.source.contains("__main__");
             }
         } else if is_jvm(file.language) {
-            out.maven = self.command.contains("mvn")
+            let maven = self.command.contains("mvn")
                 || (!self.command.contains("gradle") && any(|d| d.maven) && !any(|d| d.gradle));
+            // `-Dtest='PriceTest$Totals'`, `-Dsurefire.includes=…`
+            let named = ["-Dtest", "-Dsurefire", "-Dit.test", " -f", "--file"]
+                .iter()
+                .any(|o| self.command.contains(o));
+            out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
         }
         out
     }
@@ -228,18 +261,71 @@ fn environment_option(command: &str) -> Option<bool> {
     Some(value.contains("jsdom"))
 }
 
+/// Whether a command names the configuration file for Jest to use.
+fn other_config(command: &str) -> bool {
+    command.contains("jest") && (command.contains("--config") || command.contains(" -c "))
+}
+
+/// JavaScript, or JSON that allows them, without its comments.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                out.push(c);
+                if c == '\\' {
+                    out.extend(chars.next());
+                } else if c == q || (c == '\n' && q != '`') {
+                    quote = None;
+                }
+            }
+            None if matches!(c, '"' | '\'' | '`') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            None if c == '/' && chars.peek() == Some(&'/') => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+            }
+            None if c == '/' && chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+                out.push(' ');
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
 /// Whether a Jest configuration's environment is jsdom, if it says.
 fn configured(text: &str) -> Option<bool> {
+    let text = &without_comments(text);
     let mut jsdom = None;
     for (i, w) in text.match_indices("testEnvironment") {
-        let rest = &text[i + w.len()..];
-        // `testEnvironmentOptions`
-        if rest.starts_with(|c: char| c.is_alphanumeric()) {
+        // The key: `testEnvironment: …`, `"testEnvironment": …`; neither
+        // `testEnvironmentOptions` nor a word in some text.
+        let starts = !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let rest = text[i + w.len()..].trim_start_matches(['"', '\'']);
+        let Some(value) = rest.trim_start().strip_prefix(':').filter(|_| starts) else {
             continue;
-        }
-        let value = rest.split([',', '\n', '}']).next().unwrap_or("");
+        };
+        let value = value
+            .trim_start()
+            .split([',', '\n', '}'])
+            .next()
+            .unwrap_or("");
         // Projects of both kinds: which one this file is in is not known.
-        jsdom = Some(jsdom.unwrap_or(true) && value.contains("jsdom"));
+        // `CI ? "node" : "jsdom"` is neither.
+        let is = value.contains("jsdom") && !value.contains('?');
+        jsdom = Some(jsdom.unwrap_or(true) && is);
     }
     jsdom.or_else(|| {
         ["jest-preset-angular", "@angular-builders/jest"]
@@ -278,15 +364,22 @@ fn javascript(dir: &Path, d: &mut Directory) {
         for s in scripts.iter().filter(jest) {
             let own = environment_option(s)
                 // Its own default.
-                .or_else(|| s.contains("react-scripts test").then_some(true));
-            d.jsdom = d.jsdom.or(own);
+                .or_else(|| s.contains("react-scripts test").then_some(true))
+                // One that is not read.
+                .or_else(|| other_config(s).then_some(false));
+            // Of two scripts, which one runs a file is not known.
+            d.jsdom = match (d.jsdom, own) {
+                (Some(a), Some(b)) => Some(a && b),
+                (a, b) => a.or(b),
+            };
         }
         if let Some(own) = json.get("jest") {
             texts.push(own.to_string());
         }
     }
     for ext in ["js", "cjs", "mjs", "ts", "cts", "mts", "json"] {
-        texts.extend(read(&dir.join(format!("jest.config.{ext}"))));
+        let text = read(&dir.join(format!("jest.config.{ext}")));
+        texts.extend(text.map(|t| without_comments(&t)));
     }
     let given = !texts.is_empty();
     // `preset: "../jest.preset.js"`, `...require("./jest.base")`
@@ -313,6 +406,7 @@ fn javascript(dir: &Path, d: &mut Directory) {
 
 fn jvm(dir: &Path, d: &mut Directory) {
     d.maven = dir.join("pom.xml").is_file();
+    d.maven_unread = d.maven && maven_unread(dir);
     d.gradle = [
         "build.gradle",
         "build.gradle.kts",
@@ -323,11 +417,186 @@ fn jvm(dir: &Path, d: &mut Directory) {
     .any(|f| dir.join(f).is_file());
 }
 
-fn python(dir: &Path, d: &mut Directory) {
+/// XML without its comments.
+fn without_xml_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("<!--") {
+        out.push_str(before);
+        rest = after.split_once("-->").map_or("", |(_, r)| r);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether the `pom.xml` of a directory, or one it inherits from, says which
+/// classes Surefire runs, or was not read. What Surefire leaves out when
+/// nothing is said, it runs when either list is given.
+fn maven_unread(dir: &Path) -> bool {
+    let options = read(&dir.join(".mvn/maven.config")).unwrap_or_default();
+    if options.contains("test") || options.contains("surefire") {
+        return true;
+    }
+    let mut at = dir.join("pom.xml");
+    for _ in 0..8 {
+        let Some(text) = read(&at) else { return true };
+        let text = without_xml_comments(&text);
+        const SAYS: &[&str] = &[
+            "<include",
+            "<exclude",
+            "<test>",
+            "surefire.",
+            "suiteXmlFile",
+        ];
+        if SAYS.iter().any(|w| text.contains(w)) {
+            return true;
+        }
+        let Some((_, parent)) = text.split_once("<parent>") else {
+            return false;
+        };
+        let parent = parent.split("</parent>").next().unwrap_or(parent);
+        let tag = |name: &str| {
+            let (_, v) = parent.split_once(&format!("<{name}>"))?;
+            Some(v.split('<').next().unwrap_or(v).trim())
+        };
+        if parent.contains("<relativePath/>") || parent.contains("<relativePath />") {
+            return true;
+        }
+        let next = at.parent().unwrap_or(dir).join(match tag("relativePath") {
+            Some("") => return true,
+            Some(p) => p,
+            None => "../pom.xml",
+        });
+        let next = if next.is_dir() {
+            next.join("pom.xml")
+        } else {
+            next
+        };
+        // One from a repository, whatever is in the directory above.
+        let own = tag("artifactId").map(|a| format!("<artifactId>{a}</artifactId>"));
+        let found = read(&next).is_some_and(|t| own.is_some_and(|a| t.contains(&a)));
+        if !found {
+            return true;
+        }
+        at = next;
+    }
+    true
+}
+
+/// What a command has to do with pytest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    /// It runs pytest, and all it tells it was understood.
+    Pytest,
+    /// It runs something that has its commands in a file.
+    Caller,
+    Unknown,
+}
+
+/// How `command` runs pytest: each part of it has to be understood.
+fn runs_pytest(command: &str) -> Runs {
+    const CALLERS: &[&str] = &["tox", "nox", "make", "just"];
+    let mut runs = Runs::Unknown;
+    for part in command.split("&&").map(str::trim) {
+        let first = part.split_whitespace().next().unwrap_or("");
+        if first == "cd" {
+            continue;
+        }
+        if CALLERS.contains(&first) && runs == Runs::Unknown && is_plain(part) {
+            runs = Runs::Caller;
+        } else if plain_pytest(part) && runs != Runs::Caller {
+            runs = Runs::Pytest;
+        } else {
+            return Runs::Unknown;
+        }
+    }
+    runs
+}
+
+/// Nothing in a command stands for something else.
+fn is_plain(command: &str) -> bool {
+    !command.contains([
+        '*', '?', '[', '{', '$', '`', '(', '@', '|', '<', '>', ';', '%', '&', '\n',
+    ])
+}
+
+/// Whether a command is pytest, told nothing that says which files it
+/// collects or where it is configured, or how `async` tests run.
+fn plain_pytest(command: &str) -> bool {
+    /// What goes before it.
+    const LEAD: &[&str] = &[
+        "py", "coverage", "run", "uv", "poetry", "pipenv", "pdm", "rye", "hatch", "env", "time",
+        "exec", "-m",
+    ];
+    const SAYS: &[&str] = &[
+        "-c",
+        "--config-file",
+        "-o",
+        "--override-ini",
+        "--rootdir",
+        "--confcutdir",
+        "--asyncio-mode",
+        "--pyargs",
+    ];
+    if !is_plain(command) {
+        return false;
+    }
+    let mut words = command.split_whitespace().skip_while(|w| {
+        // `.venv/bin/python3.12 -m pytest`, `CI=1 pytest`
+        let name = base(w);
+        LEAD.contains(&name)
+            || name.starts_with("python")
+            || w.contains('=') && !w.starts_with('-') && !w.contains("PYTEST")
+    });
+    let program = words.next().unwrap_or("");
+    if !matches!(base(program), "pytest" | "py.test") {
+        return false;
+    }
+    while let Some(w) = words.next() {
+        // `-p no:cacheprovider` only takes a plugin away.
+        if let Some(plugin) = w.strip_prefix("-p") {
+            let plugin = if plugin.is_empty() {
+                words.next().unwrap_or("")
+            } else {
+                plugin
+            };
+            if !plugin.starts_with("no:") {
+                return false;
+            }
+            continue;
+        }
+        // `-cother.ini`
+        let short = ["-c", "-o"].iter().any(|o| w.starts_with(o));
+        if short || SAYS.contains(&w.split('=').next().unwrap_or(w)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a configuration has pytest load a plugin by name: `-p tests.plug`.
+fn loads_a_plugin(text: &str) -> bool {
+    let mut words = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '[' | ']' | '='))
+        .filter(|w| !w.is_empty());
+    while let Some(w) = words.next() {
+        if w == "-p" && words.next().is_some_and(|p| !p.starts_with("no:")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a file is one of tests by its name or where it is.
+fn looks_like_tests(path: &str) -> bool {
+    path.split(['/', '.', '_', '-'])
+        .any(|w| matches!(w, "test" | "tests" | "testing" | "spec" | "specs"))
+}
+
+/// The files of a directory that say what the project needs. Whether there
+/// are more of them than are read here, or larger ones, comes second.
+fn requirements(dir: &Path) -> (Vec<PathBuf>, bool) {
     const FILES: &[&str] = &[
-        "pytest.ini",
-        ".pytest.ini",
-        "pytest.toml",
         "pyproject.toml",
         "setup.cfg",
         "setup.py",
@@ -337,43 +606,165 @@ fn python(dir: &Path, d: &mut Directory) {
         "Makefile",
         "justfile",
         "Pipfile",
+        "Pipfile.lock",
+        "poetry.lock",
+        "uv.lock",
+        "pdm.lock",
+        "pixi.toml",
         "environment.yml",
-        "requirements.txt",
-        "requirements-dev.txt",
-        "requirements-test.txt",
-        "requirements-tests.txt",
-        "requirements_dev.txt",
-        "requirements_test.txt",
-        "dev-requirements.txt",
-        "test-requirements.txt",
-        "requirements/dev.txt",
-        "requirements/test.txt",
-        "requirements/tests.txt",
-        "requirements/local.txt",
+        "environment.yaml",
+        "Dockerfile",
+        ".gitlab-ci.yml",
+        ".travis.yml",
+        "azure-pipelines.yml",
+        ".circleci/config.yml",
     ];
-    for text in FILES.iter().filter_map(|f| read(&dir.join(f))) {
-        d.pytest |= text.contains("pytest");
-        d.awaits |= awaits(&text);
-        d.names_files |= text.contains("python_files");
-        d.named.extend(
-            text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '=' | ':'))
-                .filter(|w| w.ends_with(".py"))
-                .map(|w| base(w).to_string()),
-        );
+    const MOST: usize = 256;
+    let mut out: Vec<PathBuf> = FILES.iter().map(|f| dir.join(f)).collect();
+    let mut unread = false;
+    let listed = |of: PathBuf, all: bool, out: &mut Vec<PathBuf>, unread: &mut bool| {
+        let Ok(entries) = std::fs::read_dir(of) else {
+            return;
+        };
+        for (i, e) in entries.flatten().enumerate() {
+            if i >= MOST * 16 || out.len() >= MOST {
+                *unread = true;
+                break;
+            }
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let kind = [".txt", ".in", ".yml", ".yaml"]
+                .iter()
+                .any(|x| name.ends_with(x));
+            let own = ["require", "constraint", "deps", "dependencies"]
+                .iter()
+                .any(|w| name.contains(w));
+            if kind && (all || own) {
+                out.push(e.path());
+            }
+        }
+    };
+    listed(dir.to_path_buf(), false, &mut out, &mut unread);
+    for sub in ["requirements", "reqs", "deps", ".github/workflows"] {
+        listed(dir.join(sub), true, &mut out, &mut unread);
     }
-    if let Some(text) = read(&dir.join("conftest.py")) {
-        d.names_files |= text.contains("pytest_collect_file");
-        d.awaits |= [
-            "pytest_plugins",
-            "pytest_pyfunc_call",
-            "pytest_pycollect_makeitem",
-            "iscoroutinefunction",
-            "asyncio",
-            "anyio",
-            "trio",
-        ]
-        .iter()
-        .any(|w| text.contains(w));
+    (out, unread)
+}
+
+fn python(dir: &Path, d: &mut Directory) {
+    /// Where pytest looks for its own configuration.
+    const OWN: &[&str] = &[
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "pyproject.toml",
+        "tox.ini",
+        "setup.cfg",
+    ];
+    /// What runs commands.
+    const CALLERS: &[&str] = &["tox.ini", "noxfile.py", "Makefile", "justfile"];
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '=' | ':'))
+            .map(|w| w.trim_matches(['[', ']', '(', ')', ';']))
+            .filter(|w| w.ends_with(".py") || w.starts_with('@'))
+            .map(str::to_string)
+            .collect()
+    };
+    for path in OWN.iter().map(|f| dir.join(f)) {
+        let Some(text) = read(&path) else {
+            // Too large, or no text.
+            let there = path.is_file();
+            d.awaits |= there;
+            d.names_files |= there;
+            continue;
+        };
+        d.awaits |= awaits(&text);
+        // A plugin of the project's own.
+        let own = text.contains("pytest11") || loads_a_plugin(&text);
+        d.awaits |= own;
+        d.names_files |= own || text.contains("python_files");
+        for w in words(&text) {
+            // `addopts = @tests.txt`
+            d.names_files |= w.contains(['*', '?']) || w.starts_with('@');
+            d.named.insert(base(&w).to_string());
+        }
+        // `testpaths = tests/*`: what a pattern names is collected, whatever
+        // it is called.
+        let paths = text.split("testpaths").skip(1);
+        d.names_files |= { paths }.any(|p| {
+            let (first, rest) = p.split_once('\n').unwrap_or((p, ""));
+            let more = rest
+                .lines()
+                .take_while(|l| !l.contains('=') && !l.starts_with('['));
+            std::iter::once(first)
+                .chain(more)
+                .any(|l| l.contains(['*', '?']))
+        });
+        let options = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("addopts"));
+        d.names_files |= options.filter_map(|l| l.split_once('=')).any(|(_, v)| {
+            !plain_pytest(&format!("pytest {}", v.trim().trim_matches('"'))) && !v.contains('[')
+        });
+    }
+    for name in CALLERS {
+        let Some(text) = read(&dir.join(name)) else {
+            continue;
+        };
+        for w in words(&text) {
+            d.named.insert(base(&w).to_string());
+        }
+        d.pytest_unread |= text
+            .lines()
+            .any(|l| l.starts_with("include") || l.starts_with("-include"));
+        for line in text.lines().map(str::trim) {
+            let line = line.split_once("commands").map_or(line, |(_, l)| l);
+            let line = line.trim_start_matches(['=', ' ', '@', '-']);
+            // Not `deps = pytest`, `.PHONY: pytest`.
+            let run = line
+                .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ','))
+                .any(|w| matches!(base(w), "pytest" | "py.test"));
+            if !run || line.starts_with("deps") || line.starts_with('.') {
+                continue;
+            }
+            d.pytest = true;
+            d.pytest_unread |= runs_pytest(line) != Runs::Pytest;
+        }
+    }
+    let (files, unread) = requirements(dir);
+    d.awaits |= unread;
+    for path in files {
+        match read(&path) {
+            Some(text) => d.awaits |= awaits(&text) || text.contains("pytest11"),
+            None => d.awaits |= path.is_file(),
+        }
+    }
+    let conftest = dir.join("conftest.py");
+    match read(&conftest) {
+        Some(text) => {
+            // What else it brings in is not read.
+            let more = text.contains("pytest_plugins") || text.contains("import *");
+            d.names_files |= more
+                || ["python_files", "pytest_collect", "pytest_pycollect"]
+                    .iter()
+                    .any(|w| text.contains(w));
+            d.awaits |= more
+                || [
+                    "pytest_pyfunc_call",
+                    "pytest_pycollect_makeitem",
+                    "iscoroutinefunction",
+                    "asyncio",
+                    "anyio",
+                    "trio",
+                ]
+                .iter()
+                .any(|w| text.contains(w));
+        }
+        None => {
+            let there = conftest.is_file();
+            d.awaits |= there;
+            d.names_files |= there;
+        }
     }
 }
 
@@ -460,8 +851,11 @@ fn awaits(text: &str) -> bool {
     let text = text.to_lowercase();
     for mode in ["asyncio_mode", "asyncio-mode", "trio_mode", "anyio_mode"] {
         for (i, _) in text.match_indices(mode) {
-            let value = text[i + mode.len()..].split(['\n', ',']).next();
-            if value.is_some_and(|v| v.contains("auto") || v.contains("true")) {
+            // `= "auto"`; `"--asyncio-mode", "auto"`, on two lines or one.
+            let value = text[i + mode.len()..]
+                .split(|c: char| !c.is_alphanumeric())
+                .find(|w| !w.is_empty());
+            if matches!(value, Some("auto" | "true")) {
                 return true;
             }
         }
@@ -559,6 +953,26 @@ mod tests {
             ),
             ("{ preset: 'jest-preset-angular' }", Some(true)),
             ("{ verbose: true }", None),
+            // What `jest --init` writes, with jsdom chosen and with Node.
+            (
+                "const config = {\n  // The test environment that will be used for testing\n  \
+                 testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the \
+                 testEnvironment\n  // testEnvironmentOptions: {},\n};",
+                Some(true),
+            ),
+            (
+                "const config = {\n  // The test environment that will be used for testing\n  \
+                 // testEnvironment: \"jest-environment-node\",\n};",
+                None,
+            ),
+            ("{\n  // testEnvironment: 'jsdom',\n  bail: 1 }", None),
+            ("{ /* testEnvironment: 'jsdom', */ bail: 1 }", None),
+            (
+                "{ roots: ['http://x'], testEnvironment: 'jsdom' }",
+                Some(true),
+            ),
+            ("{ testEnvironment: 'node' // not jsdom\n }", Some(false)),
+            ("{ testEnvironment: ci ? 'node' : 'jsdom' }", Some(false)),
         ] {
             assert_eq!(configured(text), is, "{text}");
         }
@@ -593,6 +1007,37 @@ mod tests {
             ("def pytest_configure(config):", false),
         ] {
             assert_eq!(awaits(text), is, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_pytest_when_all_of_it_is_understood() {
+        for (command, is) in [
+            ("pytest", Runs::Pytest),
+            ("python3 -m pytest -q tests", Runs::Pytest),
+            ("cd app && poetry run pytest -x --maxfail=1", Runs::Pytest),
+            ("CI=1 pytest --cov=src", Runs::Pytest),
+            ("coverage run -m pytest", Runs::Pytest),
+            (".venv/bin/python3.12 -m pytest", Runs::Pytest),
+            ("env CI=1 /usr/bin/pytest", Runs::Pytest),
+            ("uv run --with x pytest", Runs::Unknown),
+            ("tox -e py312", Runs::Caller),
+            ("make test", Runs::Caller),
+            ("pytest -c other.ini", Runs::Unknown),
+            ("pytest --override-ini python_files=*.py", Runs::Unknown),
+            ("pytest tests/*_tests.py", Runs::Unknown),
+            ("pytest @files.txt", Runs::Unknown),
+            ("pytest -p no:cacheprovider -v", Runs::Pytest),
+            ("pytest -p no:cacheprovider -pmine", Runs::Unknown),
+            ("pytest -p tests.plugin", Runs::Unknown),
+            ("PYTEST_ADDOPTS=x pytest", Runs::Unknown),
+            ("pytest && python3 -m unittest", Runs::Unknown),
+            ("bash run_tests.sh", Runs::Unknown),
+            ("find tests | xargs pytest", Runs::Unknown),
+            ("python3 manage.py test", Runs::Unknown),
+            ("", Runs::Unknown),
+        ] {
+            assert_eq!(runs_pytest(command), is, "{command}");
         }
     }
 }

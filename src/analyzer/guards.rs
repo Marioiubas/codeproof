@@ -187,6 +187,9 @@ impl<'t, 's> Guards<'t, 's> {
         for p in self.links.ancestors(throw).take(DEPTH) {
             if is_function(p.kind()) {
                 let Some(c) = decides else { return false };
+                if self.is_lost(p) {
+                    return false;
+                }
                 let key = (c.id(), self.is_named_check(p));
                 if let Some(known) = self.compared.borrow().get(&key) {
                     return *known;
@@ -215,6 +218,39 @@ impl<'t, 's> Guards<'t, 's> {
             child = p;
         }
         false
+    }
+
+    /// Whether what a function throws may reach nobody: it is run by a timer,
+    /// or by a promise that is not awaited there. One that is returned is
+    /// for the caller to await, which is not looked at.
+    fn is_lost(&self, function: Node<'t>) -> bool {
+        let given = self
+            .links
+            .parent(function)
+            .filter(|a| a.kind() == "arguments");
+        let Some(call) = given.and_then(|a| self.links.parent(a)) else {
+            return false;
+        };
+        let callee = call
+            .child_by_field_name("function")
+            .or_else(|| call.child_by_field_name("constructor"))
+            .map_or("", |f| self.text(f));
+        match callee.rsplit('.').next().unwrap_or(callee) {
+            "setTimeout"
+            | "setImmediate"
+            | "setInterval"
+            | "queueMicrotask"
+            | "nextTick"
+            | "requestAnimationFrame" => true,
+            "then" | "catch" | "finally" | "Promise" => {
+                // To the end of the chain.
+                let mut above = self.links.ancestors(call).take(DEPTH);
+                above
+                    .find(|p| !matches!(p.kind(), "member_expression" | "call_expression"))
+                    .is_none_or(|p| p.kind() != "await_expression")
+            }
+            _ => false,
+        }
     }
 
     /// `assertPaid(status)`, `const isPaid = (status) => …`
@@ -258,6 +294,8 @@ impl<'t, 's> Guards<'t, 's> {
                     let equality = matches!(operator, "===" | "!==" | "==" | "!=");
                     let order = matches!(operator, "<" | ">" | "<=" | ">=");
                     match (part("left"), part("right")) {
+                        // `a !== a`
+                        (Some(l), Some(r)) if self.text(l) == self.text(r) => false,
                         (Some(l), Some(r)) if (equality || order) && !idle(l) && !idle(r) => {
                             let property =
                                 |o: Node<'_>| is_check || (equality && o.kind() != "identifier");

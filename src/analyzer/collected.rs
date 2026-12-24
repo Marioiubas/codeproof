@@ -659,7 +659,14 @@ fn pytest(
             })
         })
     };
-    let unawaited = setup.unawaited && source.contains("async def") && !marked(root);
+    // `from tests.common import *` may bring a `pytestmark`, as an import of
+    // that name does.
+    let brought = || {
+        source
+            .lines()
+            .any(|l| l.contains("import") && (l.contains('*') || l.contains("pytestmark")))
+    };
+    let unawaited = setup.unawaited && source.contains("async def") && !marked(root) && !brought();
     let classes = if collection.bare.is_empty() {
         Vec::new()
     } else {
@@ -711,7 +718,12 @@ fn pytest(
             } else {
                 refusal
             };
-            let asks = asks_to_be_awaited(decorators)
+            // What it extends may be marked, in this file or another.
+            let extends = n
+                .child_by_field_name("superclasses")
+                .is_some_and(|s| named(s).iter().any(|b| node_text(*b, source) != "object"));
+            let asks = extends
+                || asks_to_be_awaited(decorators)
                 || n.child_by_field_name("body").is_some_and(&marked);
             return Some((reason.clone().or(own), *plain && !asks, None));
         }
@@ -729,7 +741,14 @@ fn pytest(
                     "pytest awaits an `async def` test only when a plugin is told to: mark it (`@pytest.mark.asyncio`) or set `asyncio_mode = auto`".to_string()
                 })
             };
-            if let Some(r) = reason.clone().or_else(idle) {
+            // `def test_keys(self, inst)` outside a class is for other
+            // classes to take in.
+            let takes_self = n.start_position().column == 0
+                && n.child_by_field_name("parameters").is_some_and(|p| {
+                    let first = named(p).first().map_or("", |x| node_text(*x, source));
+                    first == "self"
+                });
+            if let Some(r) = reason.clone().filter(|_| !takes_self).or_else(idle) {
                 why.insert(n.start_position().row + 1, r);
             }
             return None;

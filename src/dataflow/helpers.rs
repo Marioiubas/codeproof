@@ -2071,6 +2071,13 @@ fn base_name(callee: &str) -> &str {
 fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut servers: Vec<&str> = Vec::new();
+    // Where each is first told what to expect, by method, and where it is
+    // asked whether that came.
+    let mut told: BTreeMap<String, BTreeMap<usize, usize>> = BTreeMap::new();
+    let mut asked: Vec<(String, usize, usize)> = Vec::new();
+    let mut method = (0, 0);
+    // What is given to something else, which may tell it.
+    let mut given: BTreeSet<&str> = BTreeSet::new();
     // What runs after each test.
     let mut teardown: Vec<&str> = Vec::new();
     let text = |n: Node<'_>| -> &str {
@@ -2110,12 +2117,37 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         out.insert(format!("{OTHER}{name}"));
                     }
                     if server {
-                        out.insert(format!("{name}.verify"));
                         servers.push(name);
                     }
                 }
             }
+            "method_invocation" => {
+                let name = n.child_by_field_name("name").map_or("", text);
+                let of = n.child_by_field_name("object").map_or("", text);
+                let of = of.strip_prefix("this.").unwrap_or(of).to_string();
+                let within = if n.start_byte() < method.1 {
+                    method.0
+                } else {
+                    0
+                };
+                match name {
+                    "expect" => {
+                        let first = told.entry(of).or_default().entry(within);
+                        first.or_insert(n.start_byte());
+                    }
+                    "verify" => asked.push((of, within, n.start_byte())),
+                    _ => {}
+                }
+            }
+            "argument_list" => {
+                let mut w = n.walk();
+                let names = n
+                    .named_children(&mut w)
+                    .filter(|a| a.kind() == "identifier");
+                given.extend(names.map(text));
+            }
             "method_declaration" => {
+                method = (n.start_byte(), n.end_byte());
                 let after = n
                     .named_child(0)
                     .filter(|m| m.kind() == "modifiers")
@@ -2136,9 +2168,25 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
         }
         crate::walk::Visit::Descend
     });
+    // One that was told of nothing it should expect has nothing to verify,
+    // and nor has one that is told afterwards.
+    let expecting: BTreeSet<&str> = asked
+        .iter()
+        .filter(|(of, method, at)| {
+            told.get(of).is_some_and(|by| {
+                let here = by.get(method);
+                here.is_some_and(|first| first < at) || by.len() > usize::from(here.is_some())
+            })
+        })
+        .map(|(of, ..)| of.as_str())
+        .collect();
     for name in servers {
-        let asked = format!("{name}.verify(");
-        if teardown.iter().any(|t| t.contains(&asked)) {
+        if !expecting.contains(name) && !given.contains(name) {
+            continue;
+        }
+        out.insert(format!("{name}.verify"));
+        let after = format!("{name}.verify(");
+        if teardown.iter().any(|t| t.contains(&after)) {
             out.insert(format!("{name}.expect"));
         }
     }
@@ -3065,32 +3113,69 @@ fn python_swallows(body: Node<'_>, source: &str) -> bool {
         .filter(|n| n.kind() == "function_definition")
         .filter_map(|n| n.child_by_field_name("body"))
         .collect();
-    let mut stack = inner;
+    // The function it is written on.
+    let given = body
+        .parent()
+        .and_then(|f| f.child_by_field_name("parameters"))
+        .and_then(|p| p.named_child(0))
+        .map_or("", |p| node_text(p, source));
+    if given.is_empty() {
+        return false;
+    }
+    // Each with whether what it raises is caught there.
+    let mut stack: Vec<(Node<'_>, bool)> = inner.into_iter().map(|n| (n, false)).collect();
     let mut swallows = false;
-    while let Some(n) = stack.pop() {
-        if n.kind() == "function_definition" {
-            continue;
-        }
-        if n.kind() == "except_clause" {
-            let text = node_text(n, source);
-            let caught = text.split(':').next().unwrap_or("");
-            let broad = caught.trim() == "except"
-                || ["AssertionError", "Exception"]
-                    .iter()
-                    .any(|e| caught.contains(e));
-            if broad
-                && !["raise", "assert", "fail", "exit"]
-                    .iter()
-                    .any(|w| text.contains(w))
-            {
+    while let Some((n, caught)) = stack.pop() {
+        match n.kind() {
+            "function_definition" | "lambda" => {
+                // Called later, by something else.
+                if node_text(n, source).contains(given) {
+                    return false;
+                }
+                continue;
+            }
+            "identifier" if node_text(n, source) == given => {
+                if !caught {
+                    return false;
+                }
                 swallows = true;
             }
-            continue;
+            _ => {}
         }
         let mut w = n.walk();
-        stack.extend(n.named_children(&mut w));
+        let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
+        let drops = n.kind() == "try_statement" && {
+            let mut handlers = kids.iter().filter(|c| c.kind() == "except_clause");
+            handlers.any(|h| python_drops(*h, source))
+        };
+        stack.extend(kids.into_iter().map(|c| {
+            let tried = drops && c.kind() == "block";
+            (c, caught || tried)
+        }));
     }
     swallows
+}
+
+/// Whether an `except` clause catches what a failed assertion raises and says
+/// nothing of it to anyone.
+fn python_drops(clause: Node<'_>, source: &str) -> bool {
+    let text = node_text(clause, source);
+    let (caught, handler) = text.split_once(':').unwrap_or((text, ""));
+    let broad = caught.trim() == "except"
+        || ["AssertionError", "Exception"]
+            .iter()
+            .any(|e| caught.contains(e));
+    // `except Exception as e: future.set_exception(e)`
+    let kept = caught.split_once(" as ").is_some_and(|(_, name)| {
+        handler
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == name.trim())
+    });
+    broad
+        && !kept
+        && !["raise", "assert", "fail", "exit", "exc", "traceback"]
+            .iter()
+            .any(|w| handler.contains(w))
 }
 
 /// The function defined in a pytest fixture that the fixture returns or

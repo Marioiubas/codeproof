@@ -9,7 +9,7 @@
 
 use super::assertion::Family;
 use super::helpers::{as_written, receiver_as_written};
-use super::owners::LONGEST;
+use super::owners::{LONGEST, links};
 use super::*;
 use std::rc::Rc;
 
@@ -81,9 +81,15 @@ pub(crate) struct Scope {
     /// Variables, and what shows their type: see [`shown`].
     pub vars: BTreeMap<String, String>,
     pub types: BTreeMap<String, Vec<u32>>,
-    /// An abstract class, a trait: what is called on it is a function of a
-    /// type that extends it, where that has one.
-    pub partial: bool,
+    /// A type that is not all in what is written of it: it is defined under a
+    /// condition, or something else has a hand in it (a decorator, a
+    /// metaclass, a spread, `prepend`, `include_context`).
+    pub unclear: bool,
+    /// A base that is no name: `mix(Base)`.
+    pub cut: bool,
+    /// Attributes given to an object of the type by its own code (`self.check
+    /// = …`): they come before the functions of that name.
+    pub rebound: BTreeSet<String>,
 }
 
 /// A parameter that nothing is known of.
@@ -103,11 +109,18 @@ pub(crate) struct Def {
     /// Python: its decorators.
     pub decorators: Vec<String>,
     /// Python: a generator, whose body runs only when it is asked for a value.
+    /// JavaScript: it awaits an `expect`, which runs after what does not await
+    /// the function.
     pub lazy: bool,
     /// Python: a pytest fixture.
     pub fixture: bool,
-    /// Defined under a condition, beside others.
-    unsure: bool,
+    /// Defined under a condition: `if`, `try`, `#if`, `#[cfg]`, a build tag.
+    pub unsure: bool,
+    /// It has a decorator, an annotation or an attribute that may make
+    /// another function of it ([`leaves_as_is`]).
+    pub opaque: bool,
+    /// The functions it hands to something else: `d.addCallback(check)`.
+    pub hands: BTreeSet<String>,
     /// An extension function: called on a value of another type.
     pub extension: bool,
     /// Kotlin: the receiver of the function it takes, `Robot` in `f:
@@ -125,7 +138,12 @@ pub(crate) struct Call {
     pub alone: bool,
     /// Python: what a `with` enters.
     pub entered: bool,
+    /// The functions it is given; [`LAMBDA`] for one written there.
+    pub hands: Vec<String>,
 }
+
+/// A function that is written where it is handed over.
+pub(crate) const LAMBDA: &str = "=>";
 
 /// What a file defines and calls.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -139,6 +157,12 @@ pub struct Defs {
     pub(crate) exports: BTreeMap<String, Vec<u32>>,
     /// Go: the package clause.
     pub(crate) clause: String,
+    /// What the file replaces somewhere else: attributes it assigns (`page
+    /// .check = …`), names it gives to `setattr`, `patch` or `spyOn`, modules
+    /// it mocks.
+    pub(crate) patched: BTreeSet<String>,
+    /// Ruby: it includes a module in every example group.
+    pub(crate) everywhere: bool,
 }
 
 /// The key of a function in a table of [`Judged`]: where its body starts, or
@@ -157,6 +181,18 @@ fn shown(ty: &str) -> String {
     } else {
         format!(":{}", short(ty))
     }
+}
+
+/// A value and the type it is declared as: what it is made as says more.
+fn declared(ty: String, value: String) -> String {
+    let made = value.strip_prefix("new").unwrap_or(&value);
+    let made = made.starts_with(char::is_uppercase) && matches!(links(&value)[..], [(_, true)]);
+    if ty.is_empty() || made { value } else { ty }
+}
+
+/// The last name in a path: `check` in `page.check`.
+fn last_word(text: &str) -> &str {
+    text.rsplit(['.', ':', '/']).next().unwrap_or(text)
 }
 
 fn short(text: &str) -> String {
@@ -206,6 +242,10 @@ struct At {
     call: Option<Rc<[String]>>,
     alone: bool,
     entered: bool,
+    /// Directly in a function: its body.
+    body: bool,
+    /// Kotlin: in a declaration that has been read.
+    declared: bool,
 }
 
 struct Reader<'s> {
@@ -217,6 +257,183 @@ struct Reader<'s> {
     derived: BTreeMap<u32, u32>,
     /// The definition whose body each scope is.
     body_of: BTreeMap<u32, u32>,
+    /// Attributes and decorators written before what they are for: from, to,
+    /// and the text.
+    pending: Vec<(usize, usize, &'s str)>,
+    /// Objects that something else adds to: `Object.assign(page, …)`.
+    blurred: BTreeSet<&'s str>,
+}
+
+/// What a decorator, an annotation or an attribute is called: `gen.coroutine`
+/// for `@gen.coroutine(x)`.
+fn noted(text: &str) -> &str {
+    let text = text.trim_start_matches(['@', '#', '[', '!', ' ']);
+    let end = text.find(['(', ']', ' ', '\n', '<']).unwrap_or(text.len());
+    text[..end].trim()
+}
+
+/// Whether calling a function (or making an object of a class) with this
+/// decorator, annotation or attribute is still calling what is written. All
+/// others are taken to change it: one may drive a generator, try again, or
+/// do the asserting.
+fn leaves_as_is(family: Family, text: &str) -> bool {
+    let name = noted(text);
+    let last = name.rsplit(['.', ':']).next().unwrap_or(name);
+    match family {
+        Family::Python => {
+            name.contains("pytest.mark.")
+                || name.starts_with("mark.")
+                || matches!(
+                    last,
+                    "staticmethod"
+                        | "classmethod"
+                        | "abstractmethod"
+                        | "contextmanager"
+                        | "asynccontextmanager"
+                        | "wraps"
+                        | "fixture"
+                        | "override"
+                        | "final"
+                        | "no_type_check"
+                        | "property"
+                        | "cached_property"
+                        | "dataclass"
+                        | "define"
+                        | "frozen"
+                        | "attrs"
+                        | "total_ordering"
+                        | "runtime_checkable"
+                )
+        }
+        // Playwright's own examples name such a decorator `step`: it reports
+        // the call it makes.
+        Family::JavaScript => matches!(last, "step" | "boxedStep" | "override"),
+        Family::Java | Family::Kotlin => {
+            matches!(
+                last,
+                "Override"
+                    | "Deprecated"
+                    | "SuppressWarnings"
+                    | "Suppress"
+                    | "SafeVarargs"
+                    | "Step"
+                    | "Nullable"
+                    | "NonNull"
+                    | "NotNull"
+                    | "CheckReturnValue"
+                    | "CanIgnoreReturnValue"
+                    | "VisibleForTesting"
+                    | "JvmStatic"
+                    | "JvmOverloads"
+                    | "JvmName"
+                    | "Throws"
+                    | "OptIn"
+                    | "Test"
+                    | "Before"
+                    | "After"
+                    | "BeforeEach"
+                    | "AfterEach"
+                    | "BeforeAll"
+                    | "AfterAll"
+                    | "BeforeTest"
+                    | "AfterTest"
+                    | "DisplayName"
+                    | "Nested"
+                    | "TestInstance"
+                    | "Tag"
+                    | "ExtendWith"
+                    | "RunWith"
+                    | "FunctionalInterface"
+            ) || last.starts_with("Experimental")
+        }
+        Family::CSharp => matches!(
+            last,
+            "MethodImpl"
+                | "Obsolete"
+                | "DebuggerStepThrough"
+                | "DebuggerHidden"
+                | "StackTraceHidden"
+                | "SuppressMessage"
+                | "AssertionMethod"
+                | "ContractAnnotation"
+                | "ExcludeFromCodeCoverage"
+                | "Fact"
+                | "Theory"
+                | "Test"
+                | "TestCase"
+                | "TestFixture"
+                | "TestMethod"
+                | "TestClass"
+                | "SetUp"
+                | "TearDown"
+                | "Collection"
+                | "Trait"
+        ),
+        Family::Rust => matches!(
+            last,
+            "test"
+                | "cfg"
+                | "allow"
+                | "expect"
+                | "warn"
+                | "deny"
+                | "doc"
+                | "inline"
+                | "cold"
+                | "must_use"
+                | "track_caller"
+                | "derive"
+                | "macro_export"
+                | "macro_use"
+                | "deprecated"
+                | "rustfmt::skip"
+                | "skip"
+                | "non_exhaustive"
+                | "repr"
+        ),
+        Family::Ruby | Family::Go => true,
+    }
+}
+
+/// Go: whether a file is built on some systems only.
+pub(crate) fn go_on_some(path: &str) -> bool {
+    let stem = path.rsplit('/').next().unwrap_or(path);
+    let stem = stem.strip_suffix(".go").unwrap_or(stem);
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    let last = stem.rsplit_once('_').map_or("", |(_, l)| l);
+    matches!(
+        last,
+        "aix"
+            | "android"
+            | "darwin"
+            | "dragonfly"
+            | "freebsd"
+            | "illumos"
+            | "ios"
+            | "js"
+            | "linux"
+            | "netbsd"
+            | "openbsd"
+            | "plan9"
+            | "solaris"
+            | "wasip1"
+            | "windows"
+            | "unix"
+            | "386"
+            | "amd64"
+            | "arm"
+            | "arm64"
+            | "loong64"
+            | "mips"
+            | "mips64"
+            | "mips64le"
+            | "mipsle"
+            | "ppc64"
+            | "ppc64le"
+            | "riscv64"
+            | "s390x"
+            | "wasm"
+    )
 }
 
 /// How many scopes out a name is looked for: none is nested deeper by hand.
@@ -242,6 +459,8 @@ impl Defs {
             family,
             derived: BTreeMap::new(),
             body_of: BTreeMap::new(),
+            pending: Vec::new(),
+            blurred: BTreeSet::new(),
         };
         let start = At {
             scope: 0,
@@ -253,9 +472,46 @@ impl Defs {
             call: None,
             alone: false,
             entered: false,
+            body: false,
+            declared: false,
         };
         crate::walk::preorder_with(root, start, |n, at| r.node(n, at));
-        let Reader { mut d, derived, .. } = r;
+        let Reader {
+            mut d,
+            derived,
+            blurred,
+            ..
+        } = r;
+        for name in blurred {
+            for i in 0..d.scopes.len() {
+                if let Some(v) = d.scopes[i].vars.get_mut(name) {
+                    v.clear();
+                }
+                for t in d.scopes[i].types.get(name).cloned().unwrap_or_default() {
+                    d.scopes[t as usize].unclear = true;
+                }
+            }
+        }
+        let built = || {
+            source
+                .lines()
+                .take_while(|l| !l.starts_with("package "))
+                .any(|l| l.starts_with("//go:build") || l.starts_with("// +build"))
+        };
+        if family == Family::Go && built() {
+            d.on_some();
+        }
+        // Of what is handed over, functions: a variable is none of them.
+        let functions: BTreeSet<String> = (d.scopes.iter())
+            .flat_map(|s| s.names.keys().cloned())
+            .collect();
+        let variables: BTreeSet<String> = (d.scopes.iter())
+            .flat_map(|s| s.vars.keys().cloned())
+            .filter(|v| !functions.contains(v))
+            .collect();
+        let keep = |name: &String| !variables.contains(name);
+        d.calls.iter_mut().for_each(|c| c.hands.retain(keep));
+        d.defs.iter_mut().for_each(|f| f.hands.retain(keep));
         // A lambda calls what is called in it.
         for c in &d.calls {
             if let Some(def) = derived.get(&c.scope)
@@ -265,6 +521,12 @@ impl Defs {
             }
         }
         d
+    }
+
+    /// All of it is there on some systems only.
+    pub(crate) fn on_some(&mut self) {
+        self.defs.iter_mut().for_each(|d| d.unsure = true);
+        self.scopes.iter_mut().for_each(|s| s.unclear = true);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -290,9 +552,14 @@ pub(crate) fn kotlin_args<'t>(call: Node<'t>) -> (u8, Option<Node<'t>>) {
     }
     let mut w = call.walk();
     let (mut args, mut trailing) = (None, false);
-    for c in call.children(&mut w) {
+    for (i, c) in call.children(&mut w).enumerate() {
         match c.kind() {
             "value_arguments" => args = Some(c),
+            // `with(robot) { … }` calls `with(robot)`, and that a lambda.
+            "call_expression" if i == 0 => {
+                let mut w = c.walk();
+                args = c.children(&mut w).find(|c| c.kind() == "value_arguments");
+            }
             "annotated_lambda" => trailing = true,
             _ => {}
         }
@@ -312,19 +579,71 @@ impl<'s> Reader<'s> {
         n.child_by_field_name(name).map_or("", |c| self.text(c))
     }
 
-    /// Notes that a type cannot be made as it is.
-    fn partial(&mut self, scope: u32, n: Node<'_>) {
-        let head = match n.child_by_field_name("body") {
-            Some(b) => self.source.get(n.start_byte()..b.start_byte()),
-            None => self.source.get(n.start_byte()..n.end_byte()),
+    /// What the decorators, annotations and attributes of a declaration are,
+    /// those written before it included.
+    fn notes(&mut self, n: Node<'_>) -> Vec<&'s str> {
+        let mut out = Vec::new();
+        let mut from = n.start_byte();
+        for (start, end, text) in std::mem::take(&mut self.pending).into_iter().rev() {
+            let between = self.source.get(end..from).unwrap_or("x");
+            let nothing = |l: &str| {
+                let l = l.trim();
+                l.is_empty() || l == "export" || l == "export default" || l.starts_with('/')
+            };
+            if !between.lines().all(nothing) {
+                break;
+            }
+            out.push(text);
+            from = start;
+        }
+        let mut w = n.walk();
+        for c in n.children(&mut w) {
+            match c.kind() {
+                "decorator" | "attribute_list" => out.push(self.text(c)),
+                "modifiers" => {
+                    let mut w = c.walk();
+                    let all = c.named_children(&mut w);
+                    out.extend(
+                        all.filter(|a| a.kind().contains("annotation"))
+                            .map(|a| self.text(a)),
+                    );
+                }
+                "body" | "block" | "class_body" | "declaration_list" => break,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether what `notes` say leaves a declaration as it is, and whether
+    /// they set a condition for it.
+    fn told(&self, notes: &[&str]) -> (bool, bool) {
+        let rust = self.family == Family::Rust;
+        let under = |t: &str| {
+            let t = as_written(t);
+            t.starts_with("#[cfg_attr(") || t.starts_with("#[cfg(") && !t.starts_with("#[cfg(test)")
         };
-        let head = head.unwrap_or("");
-        self.d.scopes[scope as usize].partial = n.kind().contains("interface")
-            || n.kind().contains("abstract")
-            || head.split(['(', '{']).next().is_some_and(|h| {
-                h.split_whitespace()
-                    .any(|w| matches!(w, "abstract" | "interface" | "sealed"))
-            });
+        let opaque = |t: &str| {
+            // C#: `[Fact, Trait("a", "b")]`
+            !leaves_as_is(self.family, t)
+        };
+        (
+            notes.iter().any(|t| opaque(t)),
+            rust && notes.iter().any(|t| under(t)),
+        )
+    }
+
+    /// Opens a type that is declared by `n`.
+    fn open_type(&mut self, n: Node<'_>, name: &str, at: &At, bases: Vec<String>) -> u32 {
+        let notes = self.notes(n);
+        let (_, under) = self.told(&notes);
+        // What is written on a class of these is read by others, and leaves
+        // its functions alone.
+        let id = self.open(Kind::Type, name, at.scope, bases);
+        let decorated = self.family == Family::JavaScript && !notes.is_empty()
+            || (at.decorators.iter().flat_map(|d| d.iter())).any(|d| !leaves_as_is(self.family, d));
+        self.d.scopes[id as usize].unclear = at.unsure || under || decorated;
+        id
     }
 
     fn open(&mut self, kind: Kind, name: &str, parent: u32, bases: Vec<String>) -> u32 {
@@ -359,7 +678,12 @@ impl<'s> Reader<'s> {
     /// defined only under a condition.
     fn declare(&mut self, scope: u32, name: &str, def: Def) -> u32 {
         let id = self.d.defs.len() as u32;
-        let overloads = matches!(self.family, Family::Java | Family::Kotlin | Family::CSharp);
+        // In Rust and Go two of one name are there for different builds or
+        // types.
+        let overloads = !matches!(
+            self.family,
+            Family::Python | Family::JavaScript | Family::Ruby
+        );
         let unsure = def.unsure;
         self.d.defs.push(def);
         let s = &mut self.d.scopes[scope as usize];
@@ -398,7 +722,220 @@ impl<'s> Reader<'s> {
             value
         };
         s.vars.insert(name.to_string(), value);
-        s.names.remove(name);
+        // In the others a variable and a function can share a name.
+        if matches!(self.family, Family::Python | Family::JavaScript) {
+            s.names.remove(name);
+        }
+    }
+
+    /// Whether a scope or one around it has a variable of that name.
+    fn declared_at(&self, scope: u32, name: &str) -> bool {
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            let s = &self.d.scopes[at as usize];
+            if s.vars.contains_key(name) {
+                return true;
+            }
+            if at == 0 {
+                break;
+            }
+            at = s.parent;
+        }
+        false
+    }
+
+    /// A variable that was declared before, here or further out, is given
+    /// another value.
+    fn assign(&mut self, scope: u32, name: &str, value: String) {
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            let s = &mut self.d.scopes[at as usize];
+            if let Some(known) = s.vars.get_mut(name) {
+                if known.starts_with([':', '?']) || *known == value {
+                    return;
+                }
+                // What it was made as holds until then.
+                if !known.is_empty() {
+                    known.insert(0, '?');
+                }
+                return;
+            }
+            if at == 0 {
+                break;
+            }
+            at = s.parent;
+        }
+    }
+
+    /// Variables of which nothing is known: a loop's, a pattern's.
+    fn unknown(&mut self, scope: u32, pattern: Option<Node<'_>>) {
+        let Some(pattern) = pattern else { return };
+        let mut names = Vec::new();
+        crate::walk::preorder(pattern, |c, _| {
+            if matches!(
+                c.kind(),
+                "identifier"
+                    | "shorthand_property_identifier_pattern"
+                    | "shorthand_field_identifier"
+            ) {
+                names.push(self.text(c));
+            }
+            Visit::Descend
+        });
+        for name in names {
+            self.variable(scope, name, String::new());
+        }
+    }
+
+    /// The functions among the arguments of a call.
+    fn handed(&self, args: Option<Node<'_>>, trailing: bool) -> Vec<String> {
+        let mut out: Vec<String> = trailing.then(|| LAMBDA.into()).into_iter().collect();
+        let Some(args) = args else { return out };
+        let mut w = args.walk();
+        let mut stack: Vec<(Node<'_>, u8)> = args.named_children(&mut w).map(|c| (c, 0)).collect();
+        while let Some((n, depth)) = stack.pop() {
+            match n.kind() {
+                "identifier" | "shorthand_property_identifier" => out.push(self.text(n).into()),
+                // `method(:check)`
+                "simple_symbol" if depth > 0 => {
+                    out.push(self.text(n).trim_start_matches(':').into());
+                }
+                "attribute"
+                | "member_expression"
+                | "navigation_expression"
+                | "member_access_expression"
+                | "field_expression"
+                | "selector_expression" => {
+                    let text = self.text(n);
+                    let own = ["self.", "cls.", "this.", "this::"];
+                    if let Some(name) = own.iter().find_map(|o| text.strip_prefix(o)) {
+                        out.push(format!("self.{name}"));
+                    } else if text.contains("::") {
+                        out.push(as_written(text).replace("::", "."));
+                    }
+                }
+                "method_reference" | "callable_reference" => {
+                    let text = self.text(n);
+                    out.push(match text.split_once("::") {
+                        Some(("" | "this" | "super", name)) => name.trim().into(),
+                        _ => as_written(text).replace("::", "."),
+                    });
+                }
+                "lambda"
+                | "lambda_expression"
+                | "arrow_function"
+                | "function_expression"
+                | "generator_function"
+                | "func_literal"
+                | "closure_expression"
+                | "lambda_literal"
+                | "anonymous_function"
+                | "anonymous_method_expression"
+                | "block_argument" => out.push(LAMBDA.into()),
+                // `partial(check, 3)`, `check.bind(this)`, `method(:check)`
+                "call" | "call_expression" | "method_invocation" | "invocation_expression" => {
+                    let of = n
+                        .child_by_field_name("function")
+                        .or_else(|| n.child_by_field_name("method"))
+                        .map_or("", |f| self.text(f));
+                    let args = n.child_by_field_name("arguments").filter(|_| depth < 3);
+                    if let (Some(args), "partial" | "partialmethod" | "method") =
+                        (args, last_word(of))
+                    {
+                        let mut w = args.walk();
+                        stack.extend(args.named_children(&mut w).map(|c| (c, depth + 1)));
+                    } else if let Some(f) = of.strip_suffix(".bind") {
+                        out.push(f.replace("this.", "self."));
+                    }
+                }
+                "value_argument"
+                | "argument"
+                | "keyword_argument"
+                | "pair"
+                | "list"
+                | "tuple"
+                | "array"
+                | "object"
+                | "dictionary"
+                | "hash"
+                | "reference_expression"
+                | "list_splat"
+                | "spread_element"
+                    if depth < 3 =>
+                {
+                    let value = n.child_by_field_name("value");
+                    let mut w = n.walk();
+                    match value {
+                        Some(v) => stack.push((v, depth + 1)),
+                        None => stack.extend(n.named_children(&mut w).map(|c| (c, depth + 1))),
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Notes what a call puts in the place of something else.
+    fn replaces(&mut self, callee: &str, args: Option<Node<'_>>) {
+        let last = last_word(callee);
+        if !matches!(
+            last,
+            "setattr"
+                | "setitem"
+                | "patch"
+                | "object"
+                | "multiple"
+                | "spyOn"
+                | "spy"
+                | "stub"
+                | "stubs"
+                | "mock"
+                | "doMock"
+                | "unstable_mockModule"
+                | "replace"
+                | "assign"
+                | "extend"
+                | "defineProperty"
+                | "defineProperties"
+                | "define_method"
+                | "define_singleton_method"
+                | "alias_method"
+                | "receive"
+                | "receive_messages"
+                | "expects"
+                | "any_instance"
+                | "stub_const"
+        ) {
+            return;
+        }
+        let Some(args) = args else { return };
+        let mut w = args.walk();
+        let args: Vec<Node<'_>> = args.named_children(&mut w).collect();
+        for a in &args {
+            let text = self.text(*a);
+            if a.kind().contains("string") || a.kind().contains("symbol") {
+                let text = text.trim_matches(['"', '\'', '`', ':']);
+                let text = [".js", ".ts", ".mjs", ".tsx", ".jsx"]
+                    .iter()
+                    .find_map(|e| text.strip_suffix(e))
+                    .unwrap_or(text);
+                self.d.patched.insert(last_word(text).to_string());
+                self.d.patched.insert(text.to_string());
+            } else if matches!(a.kind(), "keyword_argument" | "pair") {
+                let name = text.split([':', '=']).next().unwrap_or(text).trim();
+                self.d.patched.insert(name.to_string());
+            }
+        }
+        if matches!(
+            last,
+            "assign" | "extend" | "defineProperty" | "defineProperties"
+        ) && let Some(first) = args.first()
+        {
+            let text = self.text(*first);
+            let root = text.split(['.', '(']).next().unwrap_or(text);
+            self.blurred.insert(root);
+        }
     }
 
     /// The nearest type around `scope`, for `self.page = …`.
@@ -416,7 +953,8 @@ impl<'s> Reader<'s> {
         None
     }
 
-    fn call(&mut self, n: Node<'_>, callee: Option<String>, args: u8, at: &At) {
+    fn call(&mut self, n: Node<'_>, callee: Option<String>, args: u8, hands: Vec<String>, at: &At) {
+        self.hand(&hands, at.scope);
         let Some(callee) =
             callee.filter(|c| !c.is_empty() && !c.starts_with('…') && c.len() <= LONGEST)
         else {
@@ -429,7 +967,27 @@ impl<'s> Reader<'s> {
             scope: at.scope,
             alone: at.alone,
             entered: at.entered,
+            hands,
         });
+    }
+
+    /// The function around `scope` hands these to something.
+    fn hand(&mut self, functions: &[String], scope: u32) {
+        let mut functions = functions.iter().filter(|h| *h != LAMBDA).peekable();
+        if functions.peek().is_none() {
+            return;
+        }
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            if let Some(d) = self.body_of.get(&at) {
+                self.d.defs[*d as usize].hands.extend(functions.cloned());
+                return;
+            }
+            if at == 0 {
+                return;
+            }
+            at = self.d.scopes[at as usize].parent;
+        }
     }
 
     /// Opens the scope of a function and declares it.
@@ -441,13 +999,22 @@ impl<'s> Reader<'s> {
         let own = own.map(|o| o.trim_matches('`'));
         let judged = self.judged.remove(&key(n, body));
         let name = own.or(at.given.as_deref());
+        let notes = self.notes(n);
+        let (opaque, under) = self.told(&notes);
+        let opaque = opaque
+            || (at.decorators.iter().flat_map(|d| d.iter())).any(|d| !leaves_as_is(self.family, d));
+        // `@d.addCallback` hands over what it is written on.
+        if opaque && let Some(name) = name {
+            self.hand(&[name.to_string()], at.scope);
+        }
         let def = Def {
             scope: inner,
             takes: (0, ANY),
             judged,
             fixture: (at.decorators.iter().flat_map(|d| d.iter())).any(|d| d.contains("fixture")),
             decorators: at.decorators.as_deref().unwrap_or_default().to_vec(),
-            unsure: at.unsure,
+            unsure: at.unsure || under,
+            opaque,
             ..Def::default()
         };
         if let Some(name) = name.map(str::to_string) {
@@ -491,9 +1058,16 @@ impl<'s> Reader<'s> {
             decorators: None,
             alone: false,
             entered: false,
+            body: false,
+            declared: false,
             ..at.clone()
         };
         if n.child_count() == 0 {
+            return None;
+        }
+        if matches!(n.kind(), "attribute_item" | "decorator") && self.family != Family::Python {
+            self.pending
+                .push((n.start_byte(), n.end_byte(), self.text(n)));
             return None;
         }
         match self.family {
@@ -522,20 +1096,27 @@ impl<'s> Reader<'s> {
             }
             "class_definition" => {
                 let mut bases = Vec::new();
+                let (mut made, mut cut) = (false, false);
                 if let Some(s) = n.child_by_field_name("superclasses") {
                     let mut w = s.walk();
-                    bases.extend(
-                        s.named_children(&mut w)
-                            .filter(|b| matches!(b.kind(), "identifier" | "attribute"))
-                            .map(|b| as_written(self.text(b))),
-                    );
+                    for b in s.named_children(&mut w) {
+                        match b.kind() {
+                            "identifier" | "attribute" => bases.push(as_written(self.text(b))),
+                            // `Checks[int]`
+                            "subscript" => bases.push(as_written(self.field(b, "value"))),
+                            "keyword_argument" => {
+                                made |= self.field(b, "name") == "metaclass"
+                                    && last_word(self.field(b, "value")) != "ABCMeta";
+                            }
+                            "comment" => {}
+                            _ => cut = true,
+                        }
+                    }
                 }
-                let name = self.field(n, "name");
-                // Not one that pytest or unittest runs as it is.
-                let run = name.starts_with("Test")
-                    || bases.iter().any(|b: &String| b.ends_with("TestCase"));
-                down.scope = self.open(Kind::Type, name, at.scope, bases);
-                self.d.scopes[down.scope as usize].partial = !run;
+                down.scope = self.open_type(n, self.field(n, "name"), at, bases);
+                let s = &mut self.d.scopes[down.scope as usize];
+                s.unclear |= made;
+                s.cut = cut;
                 down.unsure = false;
             }
             "function_definition" => {
@@ -545,7 +1126,10 @@ impl<'s> Reader<'s> {
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                 }
-                self.python_parameters(n, inner);
+                // Given by its decorator, not by a fixture.
+                let table = (at.decorators.iter().flat_map(|d| d.iter()))
+                    .any(|d| d.contains("parametrize"));
+                self.python_parameters(n, inner, table);
                 down.scope = inner;
                 down.unsure = false;
             }
@@ -556,10 +1140,16 @@ impl<'s> Reader<'s> {
                     let id = self.d.defs.len() as u32 - 1;
                     self.derived.insert(inner, id);
                 }
-                self.python_parameters(n, inner);
+                self.python_parameters(n, inner, true);
                 down.scope = inner;
             }
             "yield" => {
+                if let Some(v) = n.named_child(0)
+                    && let Some(d) = self.body_of.get(&at.scope)
+                    && self.d.defs[*d as usize].fixture
+                {
+                    self.returned(at.scope, v);
+                }
                 if let Some(d) = self.body_of.get(&at.scope) {
                     let d = &mut self.d.defs[*d as usize];
                     d.lazy = !d.fixture;
@@ -570,7 +1160,9 @@ impl<'s> Reader<'s> {
                     self.returned(at.scope, v);
                 }
             }
-            "if_statement" | "try_statement" | "match_statement" => down.unsure = true,
+            "if_statement" | "try_statement" | "match_statement" | "while_statement" => {
+                down.unsure = true;
+            }
             "assignment" => {
                 let (Some(l), Some(r)) = (
                     n.child_by_field_name("left"),
@@ -613,47 +1205,56 @@ impl<'s> Reader<'s> {
                     "attribute" if matches!(self.field(l, "object"), "self" | "cls") => {
                         if let Some(t) = self.around(at.scope) {
                             let name = self.field(l, "attribute");
-                            self.variable(t, name, short(self.text(r)));
+                            self.attribute(t, name, short(self.text(r)));
                         }
                     }
-                    _ => {
-                        let mut w = l.walk();
-                        let names: Vec<_> = l
-                            .named_children(&mut w)
-                            .filter(|c| c.kind() == "identifier")
-                            .map(|c| self.text(c))
-                            .collect();
-                        for name in names {
-                            self.variable(at.scope, name, String::new());
-                        }
+                    "attribute" => {
+                        let name = self.field(l, "attribute");
+                        self.d.patched.insert(name.to_string());
                     }
+                    "subscript" => {}
+                    _ => self.unknown(at.scope, Some(l)),
                 }
             }
             "for_statement" => {
-                let l = n.child_by_field_name("left");
-                if let Some(l) = l.filter(|l| l.kind() == "identifier") {
-                    self.variable(at.scope, self.text(l), String::new());
-                }
+                self.unknown(at.scope, n.child_by_field_name("left"));
+                down.unsure = true;
             }
+            "for_in_clause" => self.unknown(at.scope, n.child_by_field_name("left")),
+            "named_expression" => self.unknown(at.scope, n.child_by_field_name("name")),
             "with_item" => down.entered = true,
             "as_pattern" => {
                 down.entered = at.entered;
                 if let (Some(v), Some(a)) = (n.named_child(0), n.child_by_field_name("alias")) {
-                    self.variable(at.scope, self.text(a), short(self.text(v)));
+                    // `with Client() as c`: what its `__enter__` returns.
+                    let value = match short(self.text(v)) {
+                        v if at.entered && !v.is_empty() => format!("{v}.__enter__()"),
+                        _ => String::new(),
+                    };
+                    self.variable(at.scope, self.text(a), value);
                 }
             }
             "expression_statement" => down.alone = true,
             "call" => {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
-                self.call(n, callee, ANY, at);
+                let args = n.child_by_field_name("arguments");
+                self.replaces(callee.as_deref().unwrap_or(""), args);
+                self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}
         }
         Some(down)
     }
 
-    fn python_parameters(&mut self, n: Node<'_>, inner: u32) {
+    /// An attribute that the code of a type gives its objects.
+    fn attribute(&mut self, scope: u32, name: &str, value: String) {
+        self.variable(scope, name, value);
+        let s = &mut self.d.scopes[scope as usize];
+        s.rebound.insert(name.to_string());
+    }
+
+    fn python_parameters(&mut self, n: Node<'_>, inner: u32, table: bool) {
         let Some(params) = n.child_by_field_name("parameters") else {
             return;
         };
@@ -669,7 +1270,11 @@ impl<'s> Reader<'s> {
                 continue;
             }
             let ty = shown(self.field(p, "type").trim_matches(['"', '\'']));
-            let ty = if ty.is_empty() { PARAM.into() } else { ty };
+            let ty = match ty.is_empty() {
+                true if table => String::new(),
+                true => PARAM.into(),
+                false => ty,
+            };
             self.variable(inner, name, ty);
         }
     }
@@ -703,24 +1308,22 @@ impl<'s> Reader<'s> {
                     None => at.given.as_deref().unwrap_or(""),
                 };
                 let mut w = n.walk();
-                let bases = n
-                    .children(&mut w)
-                    .filter(|c| c.kind() == "class_heritage")
-                    .filter_map(|c| self.text(c).strip_prefix("extends"))
-                    .map(|b| {
-                        let end = b.find(['{', '<', '(', ' ']).filter(|i| *i > 1);
-                        let b = b.trim_start();
-                        let end = end
-                            .map_or(b.len(), |_| b.find(['{', '<', '(', ' ']).unwrap_or(b.len()));
-                        b[..end].to_string()
-                    })
-                    .collect();
-                let scope = self.open(Kind::Type, name, at.scope, bases);
+                let heritage = n.children(&mut w).find(|c| c.kind() == "class_heritage");
+                let above = heritage
+                    .and_then(|c| self.text(c).strip_prefix("extends"))
+                    .map(str::trim_start);
+                let end = above.and_then(|b| b.find(['{', '<', '(', ' ', '\n']));
+                let base = above.map(|b| &b[..end.unwrap_or(b.len())]);
+                // `extends mix(Base)`
+                let cut = above.zip(end).is_some_and(|(b, i)| b[i..].starts_with('('));
+                let bases = base.filter(|_| !cut).map(str::to_string);
+                let bases = bases.into_iter().collect();
+                let scope = self.open_type(n, name, at, bases);
+                self.d.scopes[scope as usize].cut = cut;
                 if at.exported {
                     let types = &mut self.d.scopes[0].types;
                     types.entry("default".into()).or_default().push(scope);
                 }
-                self.partial(scope, n);
                 down.scope = scope;
                 down.unsure = false;
             }
@@ -753,13 +1356,34 @@ impl<'s> Reader<'s> {
                 self.javascript_parameters(n, inner);
                 down.scope = inner;
                 down.unsure = false;
+                down.body = true;
             }
             "return_statement" => {
                 if let Some(v) = n.named_child(0) {
                     self.returned(at.scope, v);
                 }
             }
+            "await_expression" => {
+                let given = n.named_child(0).map_or("", |c| self.text(c));
+                if given.starts_with("expect")
+                    && let Some(d) = self.body_of.get(&at.scope)
+                {
+                    self.d.defs[*d as usize].lazy = true;
+                }
+            }
             "if_statement" | "try_statement" => down.unsure = true,
+            // A block of its own: what it declares is not known outside it.
+            "statement_block" if !at.body => down.unsure = true,
+            "for_in_statement" => self.unknown(at.scope, n.child_by_field_name("left")),
+            "catch_clause" => self.unknown(at.scope, n.child_by_field_name("parameter")),
+            // `{ check() {}, ...real }`
+            "spread_element" => {
+                let s = &mut self.d.scopes[at.scope as usize];
+                s.unclear |= s.kind == Kind::Type;
+            }
+            "computed_property_name" => {
+                self.d.scopes[at.scope as usize].unclear = true;
+            }
             "field_definition" | "public_field_definition" => {
                 let name = n
                     .child_by_field_name("property")
@@ -769,10 +1393,8 @@ impl<'s> Reader<'s> {
                     Some(v) if is_function(v) => down.given = Some(name.into()),
                     v => {
                         let ty = shown(self.field(n, "type"));
-                        let value = match v {
-                            Some(v) if ty.is_empty() => short(self.text(v)),
-                            _ => ty,
-                        };
+                        let value = v.map_or_else(String::new, |v| short(self.text(v)));
+                        let value = declared(ty, value);
                         self.variable(at.scope, name, value);
                     }
                 }
@@ -822,10 +1444,11 @@ impl<'s> Reader<'s> {
                         let vars = &mut self.d.scopes[at.scope as usize].vars;
                         vars.insert(name.to_string(), value);
                     }
-                    Some(v) if ty.is_empty() => {
-                        self.variable(at.scope, name, short(self.text(v)));
+                    Some(v) => {
+                        let value = declared(ty, short(self.text(v)));
+                        self.variable(at.scope, name, value);
                     }
-                    _ => self.variable(at.scope, name, ty),
+                    None => self.variable(at.scope, name, ty),
                 }
             }
             "object" => {
@@ -835,6 +1458,7 @@ impl<'s> Reader<'s> {
                 }
                 let name = at.given.as_deref().unwrap_or("");
                 down.scope = self.open(Kind::Type, name, at.scope, Vec::new());
+                self.d.scopes[down.scope as usize].unclear = at.unsure;
                 let mut w = n.walk();
                 let short: Vec<&str> = n
                     .named_children(&mut w)
@@ -887,8 +1511,11 @@ impl<'s> Reader<'s> {
                     if let Some(t) = self.around(at.scope)
                         && !name.contains('.')
                     {
-                        self.variable(t, name, short(self.text(r)));
+                        self.attribute(t, name, short(self.text(r)));
                     }
+                } else if l.kind() == "member_expression" {
+                    let name = self.field(l, "property");
+                    self.d.patched.insert(name.to_string());
                 } else if l.kind() == "identifier" {
                     if is_function(r) {
                         // Declared further out: `let check;`.
@@ -903,6 +1530,8 @@ impl<'s> Reader<'s> {
                         down.given = Some(left.into());
                         down.unsure = true;
                         down.into = Some(holds);
+                    } else if self.declared_at(at.scope, &left) {
+                        self.assign(at.scope, &left, short(self.text(r)));
                     } else {
                         self.variable(at.scope, &left, short(self.text(r)));
                     }
@@ -946,7 +1575,9 @@ impl<'s> Reader<'s> {
             "call_expression" => {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
-                self.call(n, callee, ANY, at);
+                let args = n.child_by_field_name("arguments");
+                self.replaces(callee.as_deref().unwrap_or(""), args);
+                self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}
         }
@@ -1042,8 +1673,7 @@ impl<'s> Reader<'s> {
                     })
                     .flat_map(|c| supertypes(self.text(c)))
                     .collect();
-                down.scope = self.open(Kind::Type, self.field(n, "name"), at.scope, bases);
-                self.partial(down.scope, n);
+                down.scope = self.open_type(n, self.field(n, "name"), at, bases);
             }
             "object_creation_expression" => {
                 let mut w = n.walk();
@@ -1081,11 +1711,9 @@ impl<'s> Reader<'s> {
                 let mut w = n.walk();
                 let all: Vec<Node<'_>> = n.children_by_field_name("declarator", &mut w).collect();
                 for d in all {
-                    let value = if ty == "var" {
-                        short(self.field(d, "value"))
-                    } else {
-                        shown(ty)
-                    };
+                    let value = short(self.field(d, "value"));
+                    let ty = if ty == "var" { "" } else { ty };
+                    let value = declared(shown(ty), value);
                     self.variable(at.scope, self.field(d, "name"), value);
                 }
             }
@@ -1093,14 +1721,32 @@ impl<'s> Reader<'s> {
                 let ty = shown(self.field(n, "type"));
                 self.variable(at.scope, self.field(n, "name"), ty);
             }
+            "assignment_expression" => {
+                let left = self.field(n, "left");
+                let left = left.strip_prefix("this.").unwrap_or(left);
+                self.assign(at.scope, left, short(self.field(n, "right")));
+            }
+            "resource" => {
+                let ty = match self.field(n, "type") {
+                    "var" => short(self.field(n, "value")),
+                    ty => shown(ty),
+                };
+                self.variable(at.scope, self.field(n, "name"), ty);
+            }
+            "lambda_expression" => {
+                let params = n.child_by_field_name("parameters");
+                // Those with a type are read as parameters.
+                self.unknown(at.scope, params.filter(|p| p.kind() != "formal_parameters"));
+            }
             "method_invocation" => {
                 let name = self.field(n, "name");
                 let callee = match n.child_by_field_name("object") {
                     Some(o) => format!("{}.{name}", receiver_as_written(self.text(o))),
                     None => name.to_string(),
                 };
-                let args = count_args(n.child_by_field_name("arguments"), false);
-                self.call(n, Some(callee), args, at);
+                let given = n.child_by_field_name("arguments");
+                let args = count_args(given, false);
+                self.call(n, Some(callee), args, self.handed(given, false), at);
             }
             _ => {}
         }
@@ -1120,8 +1766,18 @@ impl<'s> Reader<'s> {
                     .map(supertypes)
                     .unwrap_or_default();
                 let name = self.field(n, "name").trim_matches('`');
-                down.scope = self.open(Kind::Type, name, at.scope, bases);
-                self.partial(down.scope, n);
+                let given = child(n, "delegation_specifiers")
+                    .and_then(|(from, to)| self.source.get(from..to))
+                    .is_some_and(|d| d.contains(" by "));
+                down.scope = self.open_type(n, name, at, bases);
+                // `: Checks by real` has the functions of `real`.
+                self.d.scopes[down.scope as usize].unclear |= given;
+            }
+            "if_expression" | "when_expression" | "try_expression" => down.unsure = true,
+            "variable_declaration" if !at.declared => {
+                let text = self.text(n);
+                let (name, ty) = text.split_once(':').unwrap_or((text, ""));
+                self.variable(at.scope, name.trim(), shown(ty));
             }
             "function_declaration" => {
                 let mut w = n.walk();
@@ -1185,21 +1841,43 @@ impl<'s> Reader<'s> {
                     d.extension = head.trim_end().ends_with('.');
                 }
                 down.scope = inner;
+                down.unsure = false;
             }
             "secondary_constructor" | "anonymous_initializer" => {
                 down.scope = self.open(Kind::Function, "", at.scope, Vec::new());
             }
             "property_declaration" | "class_parameter" => {
-                let line = self.text(n);
-                let line = &line[..line.find('\n').unwrap_or(line.len())];
-                let (left, value) = match line.split_once('=') {
-                    Some((l, v)) => (l, short(v)),
-                    None => (line, String::new()),
+                let mut w = n.walk();
+                let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+                let equals = kids.iter().position(|c| c.kind() == "=");
+                let value = equals
+                    .and_then(|i| kids.get(i + 1))
+                    .map(|v| short(self.text(*v)))
+                    .unwrap_or_default();
+                // `by lazy { … }`, a getter: not known.
+                let end = match equals.map(|i| kids[i]) {
+                    Some(e) => e.start_byte(),
+                    None => n.end_byte(),
                 };
+                let left = self.source.get(n.start_byte()..end).unwrap_or("");
+                let left = match equals {
+                    Some(_) => left,
+                    None => left.lines().next().unwrap_or(""),
+                };
+                let left = left.split(" by ").next().unwrap_or(left);
                 let (left, ty) = left.split_once(':').unwrap_or((left, ""));
                 let name = left.split_whitespace().next_back().unwrap_or("");
                 let ty = shown(ty);
-                self.variable(at.scope, name, if ty.is_empty() { value } else { ty });
+                self.variable(at.scope, name, declared(ty, value));
+                down.declared = true;
+            }
+            "assignment" => {
+                let (Some(l), Some(r)) = (n.named_child(0), n.named_child(1)) else {
+                    return Some(down);
+                };
+                let left = self.text(l);
+                let left = left.strip_prefix("this.").unwrap_or(left);
+                self.assign(at.scope, left, short(self.text(r)));
             }
             "lambda_literal" => {
                 let bases = at.call.as_deref().unwrap_or_default().to_vec();
@@ -1212,15 +1890,28 @@ impl<'s> Reader<'s> {
                 };
                 let callee = format!("{}.{}", receiver_as_written(self.text(l)), self.text(op));
                 down.call = Some(Rc::new([callee.clone(), String::new()]));
-                self.call(n, Some(callee), 1, at);
+                let mut hands = self.handed(Some(n), false);
+                hands.retain(|h| h == LAMBDA);
+                self.call(n, Some(callee), 1, hands, at);
             }
             "call_expression" => {
                 let callee = crate::analyzer::kotlin::written_callee(n, self.source)
                     .filter(|c| c.len() <= LONGEST);
                 let (args, first) = kotlin_args(n);
                 let first = first.map(|a| short(self.text(a))).unwrap_or_default();
-                down.call = callee.clone().map(|c| Rc::from([c, first]));
-                self.call(n, callee, args, at);
+                // `with(robot) { … }` calls what `with(robot)` is.
+                let of = callee.clone().or_else(|| {
+                    let c = n.child(0).filter(|c| c.kind() == "call_expression")?;
+                    crate::analyzer::kotlin::written_callee(c, self.source)
+                        .filter(|c| c.len() <= LONGEST)
+                });
+                down.call = of.map(|c| Rc::from([c, first]));
+                let (from, to) = child(n, "value_arguments").unwrap_or_default();
+                let given = (to > 0)
+                    .then(|| n.named_descendant_for_byte_range(from, to))
+                    .flatten();
+                let trailing = child(n, "annotated_lambda").is_some();
+                self.call(n, callee, args, self.handed(given, trailing), at);
             }
             // A statement in a lambda is given to nothing.
             "statements" | "block" => down.call = None,
@@ -1242,8 +1933,30 @@ impl<'s> Reader<'s> {
                     .filter(|c| c.kind() == "base_list")
                     .flat_map(|c| supertypes(self.text(c).trim_start_matches(':')))
                     .collect();
-                down.scope = self.open(Kind::Type, self.field(n, "name"), at.scope, bases);
-                self.partial(down.scope, n);
+                down.scope = self.open_type(n, self.field(n, "name"), at, bases);
+                down.unsure = false;
+            }
+            "preproc_if"
+            | "preproc_elif"
+            | "preproc_else"
+            | "preproc_if_in_attribute_list"
+            | "if_statement" => down.unsure = true,
+            "assignment_expression" => {
+                let left = self.field(n, "left");
+                let left = left.strip_prefix("this.").unwrap_or(left);
+                self.assign(at.scope, left, short(self.field(n, "right")));
+            }
+            "foreach_statement" => self.unknown(at.scope, n.child_by_field_name("left")),
+            "implicit_parameter" => {}
+            "declaration_pattern" | "declaration_expression" => {
+                self.variable(at.scope, self.field(n, "name"), String::new());
+            }
+            "lambda_expression" => {
+                let params = n.child_by_field_name("parameters");
+                self.unknown(
+                    at.scope,
+                    params.filter(|p| p.kind() == "implicit_parameter"),
+                );
             }
             "method_declaration" | "local_function_statement" => {
                 let mut w = n.walk();
@@ -1288,12 +2001,9 @@ impl<'s> Reader<'s> {
                     .filter(|c| c.kind() == "variable_declarator")
                     .collect();
                 for d in all {
-                    let value = if ty == "var" {
-                        let v = self.text(d).split_once('=').map_or("", |(_, v)| v);
-                        short(v)
-                    } else {
-                        shown(ty)
-                    };
+                    let value = self.text(d).split_once('=').map_or("", |(_, v)| v);
+                    let ty = if ty == "var" { "" } else { ty };
+                    let value = declared(shown(ty), short(value));
                     self.variable(at.scope, self.field(d, "name"), value);
                 }
             }
@@ -1303,8 +2013,9 @@ impl<'s> Reader<'s> {
             }
             "invocation_expression" => {
                 let callee = crate::analyzer::csharp::written_callee(n, self.source);
-                let args = count_args(n.child_by_field_name("arguments"), false);
-                self.call(n, callee, args, at);
+                let given = n.child_by_field_name("arguments");
+                let args = count_args(given, false);
+                self.call(n, callee, args, self.handed(given, false), at);
             }
             _ => {}
         }
@@ -1322,10 +2033,21 @@ impl<'s> Reader<'s> {
                     .map(|s| as_written(self.text(s).trim_start_matches('<')))
                     .into_iter()
                     .collect();
-                down.scope = self.open(Kind::Type, self.text(name), at.scope, bases);
-                self.d.scopes[down.scope as usize].partial = n.kind() == "module";
+                down.scope = self.open_type(n, self.text(name), at, bases);
+                down.unsure = false;
             }
+            "if" | "unless" | "case" | "begin" | "if_modifier" | "unless_modifier" | "while"
+            | "until" => down.unsure = true,
+            "block_parameters" => self.unknown(at.scope, Some(n)),
+            "left_assignment_list" => self.unknown(at.scope, Some(n)),
             "method" | "singleton_method" => {
+                // `def page.check`
+                if n.child_by_field_name("object")
+                    .is_some_and(|o| o.kind() != "self")
+                {
+                    let name = self.field(n, "name");
+                    self.d.patched.insert(name.to_string());
+                }
                 let inner = self.function(n, None, at.scope, at);
                 if let Some(p) = n.child_by_field_name("parameters") {
                     let mut w = p.walk();
@@ -1375,9 +2097,25 @@ impl<'s> Reader<'s> {
                 {
                     let into = if receiver.is_some() { 0 } else { at.scope };
                     let of = self.text(of).trim_matches(['(', ')']);
-                    let names = of.split(',').map(as_written);
-                    self.d.scopes[into as usize].bases.extend(names);
+                    let names: Vec<String> = of.split(',').map(as_written).collect();
+                    let s = &mut self.d.scopes[into as usize];
+                    // The last one included comes first, and the superclass
+                    // after all.
+                    s.bases.splice(0..0, names);
+                    s.unclear |= method == "prepend";
+                    self.d.everywhere |= receiver.is_some();
                 }
+                let shared = matches!(
+                    method,
+                    "include_context"
+                        | "include_examples"
+                        | "it_behaves_like"
+                        | "it_should_behave_like"
+                );
+                if shared {
+                    self.d.scopes[at.scope as usize].unclear = true;
+                }
+                self.replaces(method, args);
                 // `let(:page) { LoginPage.new }`.
                 if matches!(method, "let" | "let!" | "subject")
                     && let (Some(name), Some(b)) = (args.and_then(|a| a.named_child(0)), block)
@@ -1388,7 +2126,8 @@ impl<'s> Reader<'s> {
                     self.variable(at.scope, name, short(made));
                 }
                 let callee = crate::analyzer::ruby::written_callee(n, self.source);
-                self.call(n, callee, ANY, at);
+                let hands = self.handed(args, block.is_some());
+                self.call(n, callee, ANY, hands, at);
                 let group = matches!(
                     method,
                     "describe"
@@ -1402,11 +2141,14 @@ impl<'s> Reader<'s> {
                         | "xdescribe"
                         | "xcontext"
                 );
-                if group && block.is_some() {
+                // `Class.new(Base) do … end`.
+                let made = matches!(method, "new" | "define");
+                if (group || made || shared) && block.is_some() {
                     down.scope = self.open(Kind::Type, "", at.scope, Vec::new());
-                } else if block.is_some() && matches!(method, "new" | "define") {
-                    // `Class.new(Base) do … end`.
-                    down.scope = self.open(Kind::Type, "", at.scope, Vec::new());
+                    // What includes a shared group has a say in it.
+                    self.d.scopes[down.scope as usize].unclear =
+                        made || shared || method.starts_with("shared") || at.unsure;
+                    down.unsure = false;
                 }
             }
             _ => {}
@@ -1498,10 +2240,18 @@ impl<'s> Reader<'s> {
                     if *plain {
                         let value = values.get(i).filter(|_| values.len() == names.len());
                         let value = value.map_or("", |(_, v)| v.trim_start_matches(['&', '*']));
-                        self.variable(at.scope, name, short(value));
+                        if n.kind() == "assignment_statement" {
+                            self.assign(at.scope, name, short(value));
+                        } else {
+                            self.variable(at.scope, name, short(value));
+                        }
                     }
                 }
             }
+            "range_clause" | "receive_statement" => {
+                self.unknown(at.scope, n.child_by_field_name("left"));
+            }
+            "type_switch_statement" => self.unknown(at.scope, n.child_by_field_name("alias")),
             "var_spec" | "parameter_declaration" => {
                 let ty = bare(self.field(n, "type"));
                 let value = if ty.is_empty() {
@@ -1521,7 +2271,8 @@ impl<'s> Reader<'s> {
             "call_expression" => {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
-                self.call(n, callee, ANY, at);
+                let args = n.child_by_field_name("arguments");
+                self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}
         }
@@ -1536,7 +2287,10 @@ impl<'s> Reader<'s> {
         match n.kind() {
             // `mod common;` is a file of its own.
             "mod_item" if n.child_by_field_name("body").is_some() => {
+                let notes = self.notes(n);
+                let (_, under) = self.told(&notes);
                 down.scope = self.open(Kind::Module, self.field(n, "name"), at.scope, Vec::new());
+                self.d.scopes[down.scope as usize].unclear = under;
             }
             "use_declaration" => {
                 let text = as_written(self.field(n, "argument"));
@@ -1573,11 +2327,12 @@ impl<'s> Reader<'s> {
                 if !of.is_empty() {
                     self.d.scopes[t as usize].bases.push(of);
                 }
+                let notes = self.notes(n);
+                down.unsure = self.told(&notes).1;
                 down.scope = t;
             }
             "trait_item" => {
                 down.scope = self.type_in(at.scope, self.field(n, "name"));
-                self.d.scopes[down.scope as usize].partial = true;
             }
             "function_item" => {
                 let inner = self.function(n, n.child_by_field_name("body"), at.scope, at);
@@ -1594,7 +2349,11 @@ impl<'s> Reader<'s> {
             }
             "macro_definition" => {
                 let judged = self.judged.remove(&n.start_byte());
+                let notes = self.notes(n);
+                let (opaque, unsure) = self.told(&notes);
                 let def = Def {
+                    opaque,
+                    unsure,
                     scope: at.scope,
                     takes: (0, ANY),
                     judged,
@@ -1619,17 +2378,34 @@ impl<'s> Reader<'s> {
                 };
                 if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     self.variable(at.scope, name, value);
+                } else {
+                    self.unknown(at.scope, n.child_by_field_name("pattern"));
                 }
+            }
+            "for_expression" | "let_condition" => {
+                self.unknown(at.scope, n.child_by_field_name("pattern"));
+            }
+            "match_pattern" => self.unknown(at.scope, n.named_child(0)),
+            "closure_expression" => {
+                self.unknown(at.scope, n.child_by_field_name("parameters"));
+            }
+            "assignment_expression" => {
+                self.assign(
+                    at.scope,
+                    self.field(n, "left"),
+                    short(self.field(n, "right")),
+                );
             }
             "expression_statement" => down.alone = true,
             "macro_invocation" => {
                 let callee = format!("{}!", as_written(self.field(n, "macro")));
-                self.call(n, Some(callee), ANY, at);
+                self.call(n, Some(callee), ANY, Vec::new(), at);
             }
             "call_expression" => {
                 let callee = short(self.field(n, "function"));
                 let callee = callee.split("::<").next().unwrap_or("").to_string();
-                self.call(n, Some(callee), ANY, at);
+                let args = n.child_by_field_name("arguments");
+                self.call(n, Some(callee), ANY, self.handed(args, false), at);
             }
             _ => {}
         }

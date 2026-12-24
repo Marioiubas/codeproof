@@ -203,7 +203,6 @@ fn only_describes(name: &str) -> bool {
             | "filteredOnNull"
             | "flatExtracting"
             | "flatMap"
-            | "get"
             | "inBinary"
             | "inHexadecimal"
             | "map"
@@ -234,6 +233,11 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         Some(f) => f,
         None => return false,
     };
+    // `verify(repo).get(3)` is the call that is looked for, and AssertJ's
+    // `assertThat(optional).get()` fails for an empty one: Strikt's `get`
+    // alone describes.
+    let mut linked = false;
+    let mut got = false;
     loop {
         let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
         let receiver = call.child_by_field_name("object").or_else(|| {
@@ -243,7 +247,7 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         });
         let Some(receiver) = receiver.filter(|r| {
             matches!(r.kind(), "method_invocation" | "call_expression")
-                && only_describes(method.trim_matches('`'))
+                && (only_describes(method.trim_matches('`')) || method == "get")
         }) else {
             break;
         };
@@ -252,6 +256,8 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         if given.is_none_or(|g| g.contains("assert") || g.contains("expect")) {
             return false;
         }
+        linked = true;
+        got |= method == "get";
         call = receiver;
         f = match callee(call) {
             Some(f) => f,
@@ -259,6 +265,9 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         };
     }
     let name = tail(f, source).rsplit('.').next().unwrap_or("").trim();
+    if (linked && name == "verify") || (got && name != "expectThat") {
+        return false;
+    }
     let package = match name {
         "assertThat" | "assertThatCode" | "assertThatObject" | "assertThatIterable"
         | "assertWithMessage" => &["org.assertj.", "com.google.common.truth.", "assertk."][..],

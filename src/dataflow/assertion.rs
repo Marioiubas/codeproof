@@ -777,15 +777,9 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
             Some(true)
         } else {
             literal_equal(l, r).or_else(|| {
-                // `len(x) != -1`, `r == approx(r)`
+                // `len(x) != -1`
                 let negative = |n: &str| number(n).is_some_and(|n| n < 0.0);
-                if (is_length(l) && negative(r)) || (is_length(r) && negative(l)) {
-                    return Some(false);
-                }
-                let about = |e: &'_ str, o: &str| {
-                    approximated(e).is_some_and(|inner| same_operand(inner, o))
-                };
-                (family == Family::Python && (about(l, r) || about(r, l))).then_some(true)
+                ((is_length(l) && negative(r)) || (is_length(r) && negative(l))).then_some(false)
             })
         }?;
         return Some(if op { equal } else { !equal });
@@ -886,16 +880,8 @@ fn condition_key(family: Family, e: &str) -> Option<(String, bool)> {
     pure(on).then(|| (norm(e), holds))
 }
 
-/// What `pytest.approx(x)` is about.
-fn approximated(e: &str) -> Option<&str> {
-    let (callee, args, after) = split_call(e.trim())?;
-    (matches!(callee.trim(), "approx" | "pytest.approx") && after.trim().is_empty())
-        .then(|| split_args(args).first().copied())
-        .flatten()
-}
-
 /// `r in [r]`, `[r].includes(r)`: looked for in a list that is written with
-/// it.
+/// it. A set, `r in {r}`, also asks for its hash.
 fn is_among(family: Family, e: &str) -> bool {
     let (list, sought) = match family {
         Family::Python => match split_top(e, &[" in "]) {
@@ -915,13 +901,12 @@ fn is_among(family: Family, e: &str) -> bool {
         }
         _ => return false,
     };
-    let inner = [('[', ']'), ('(', ')'), ('{', '}')]
+    let inner = [('[', ']'), ('(', ')')]
         .iter()
         .find_map(|(open, close)| list.strip_prefix(*open)?.strip_suffix(*close));
-    // `(r)` is `r`; and a dictionary is asked for its keys.
+    // `(r)` is `r`.
     inner.is_some_and(|i| {
         !(list.starts_with('(') && !i.contains(','))
-            && !(list.starts_with('{') && i.contains(':'))
             && split_args(i).iter().any(|a| same_operand(a, sought))
     })
 }
@@ -956,7 +941,8 @@ fn length_against_zero(e: &str) -> Option<bool> {
 }
 
 /// `len(x)`, `x.len()`, `x.length`, `x.size()`, `x.Count`: a length, by the
-/// spelling every one of these languages gives it.
+/// spelling every one of these languages gives it. So is how often a mock
+/// was called.
 fn is_length(e: &str) -> bool {
     if e.contains([' ', '+', '-', '*', '/', '&', '|']) {
         return false;
@@ -974,6 +960,8 @@ fn is_length(e: &str) -> bool {
         ".size()",
         ".Length",
         ".Count",
+        ".call_count",
+        ".await_count",
     ]
     .iter()
     .any(|s| e.ends_with(s))
