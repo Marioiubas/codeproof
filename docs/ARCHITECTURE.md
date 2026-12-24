@@ -111,8 +111,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   overridden Python methods, narrowed per file to the identifiers it
   contains. What the functions of a scope come to is settled once
   (`dataflow::shared`), and each file is given the part that its own names
-  lead to, so thousands of files in one directory cost time in proportion to
-  their number.
+  lead to. In most languages thousands of files in one directory cost time in
+  proportion to their number; in Go and Ruby, where every file of a package or
+  suite sees all the others' names, the time grows with its square.
 - **Cache.** `analysis_cache` stores each file's analysis under a SHA-256
   key over its path, language and content, the digest of what it sees from
   the package index (and, for TS/JS, the repository's helper exports), the
