@@ -1,0 +1,17 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "floors-one-gate",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "floors-one-gate",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "gate": {"verdict": "accept", "key": "k1", "layer": "org", "serial": 5}},
+    {"at": 200, "node": "n1", "gate": {"verdict": "accept", "key": "k1", "layer": "org", "serial": 4}},
+    {"at": 400, "node": "n1", "verify": {}}
+  ],
+  "faults": [],
+  "description": "Not tried. A gate with an older policy layer than the log has."
+}

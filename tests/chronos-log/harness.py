@@ -107,6 +107,8 @@ class Scenario:
         self.name, self.horizon, self.description = s["name"], s["horizon"], s["description"]
         self.lock_wait = s["cluster"]["lock_wait"]
         need(self.lock_wait * TICK_NS % 1_000_000_000 == 0, "CodeProof takes the lock wait in whole seconds")
+        # Known: a trial by hand showed the whole result before the model was written.
+        self.known = self.description.startswith("Known from ")
         self.commands = [Command(i + 1, c) for i, c in enumerate(s["workload"])]
         self.faults = [Fault(i + 1, f) for i, f in enumerate(s["faults"])]
 
@@ -774,6 +776,11 @@ def observation(build, scenario, processes, checks, troubles, result, number, se
     }
 
 
+def all_scenarios():
+    folder = os.path.join(HERE, "scenarios")
+    return [os.path.join(folder, name) for name in sorted(os.listdir(folder))]
+
+
 def load_build(directory):
     """What build.sh made, checked against its own record."""
     with open(os.path.join(directory, "build.json")) as f:
@@ -793,19 +800,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", help="the directory build.sh made")
     parser.add_argument("out", help="a new directory for the results")
-    parser.add_argument("scenarios", nargs="*", metavar="SCENARIO", help="scenario files (default: all in scenarios/)")
+    parser.add_argument("scenarios", nargs="*", metavar="SCENARIO", help="scenario files (default: those in scenarios/ whose result is known)")
     parser.add_argument("--runs", type=int, default=1, help="runs of each scenario (default 1)")
     parser.add_argument("--jobs", type=int, default=2, help="runs at the same time (default 2)")
     parser.add_argument("--untried", action="store_true",
-                        help="run scenarios whose result no trial has shown; only for a campaign whose file is committed")
+                        help="also run scenarios whose result no trial has shown; only for a campaign whose file is committed")
     args = parser.parse_args()
     build = load_build(args.build)
-    todo = []
-    folder = os.path.join(HERE, "scenarios")
-    for path in args.scenarios or [os.path.join(folder, name) for name in sorted(os.listdir(folder))]:
+    todo, left_out = [], 0
+    for path in args.scenarios or all_scenarios():
         s = Scenario(path)
-        need(args.untried or s.description.startswith("Known from "), f"{s.name}: {s.description.split('.')[0]}. It waits for its campaign.")
+        if not (args.untried or s.known):
+            need(not args.scenarios, f"{s.name}: {s.description.split('.')[0]}. It waits for its campaign.")
+            left_out += 1
+            continue
         todo += [(path, s.name, i + 1) for i in range(args.runs)]
+    if left_out:
+        print(f"{left_out} scenarios wait for their campaign and are not run", flush=True)
     os.makedirs(args.out)
 
     def one(job):
@@ -820,7 +831,8 @@ def main():
             json.dump(o, f, indent=2)
             f.write("\n")
         v = o["volatile"]
-        print(f"{name} run {number}: {v['run_status']}: {v['outcome_seen']}", *v["inconclusive_because"], sep="\n    ", flush=True)
+        said = "\n    ".join([f"{name} run {number}: {v['run_status']}: {v['outcome_seen']}", *v["inconclusive_because"]])
+        print(said + "\n", end="", flush=True)
         return v["run_status"] == "success"
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

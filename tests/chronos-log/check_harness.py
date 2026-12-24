@@ -141,10 +141,12 @@ def main():
     args = parser.parse_args()
     build = harness.load_build(args.build)
     os.makedirs(args.out)
-    failures = []
+    checked, failures = [], []
 
     def check(name, good, found):
-        print(f"{'ok  ' if good else 'FAIL'} {name}: {found}", flush=True)
+        # One write, so that two threads never share a line.
+        print(f"{'ok  ' if good else 'FAIL'} {name}: {found}\n", end="", flush=True)
+        checked.append(name)
         if not good:
             failures.append(name)
 
@@ -183,6 +185,11 @@ def main():
             done.result()
 
     made_up(check)
+
+    # Read, not run: a scenario this harness cannot follow must not turn up in the middle of a campaign.
+    read = [harness.Scenario(path) for path in harness.all_scenarios()]
+    named = all(s.file == s.name + ".json" for s in read)
+    check("scenarios-read", named and read, f"{len(read)} scenarios, {sum(s.known for s in read)} known; none was run here")
 
     # A key, a policy layer and a revocation: CodeProof must log what the scenario says, or the run is inconclusive.
     layered = {"at": 0, "node": "n1", "gate": {"verdict": "accept", "layer": "org", "serial": 3, "key": "k1"}}
@@ -232,7 +239,7 @@ def main():
     line = plain.line(s.commands[1])
     code = plain.tool(*line[: line.index("--log")])[0]
     check("gate-without-log", code == 0, f"exits {code}")
-    print(f"{len(failures)} failed" if failures else "every fault struck where it was named, and every wrong one was noticed")
+    print(f"{len(checked)} checks, {len(failures)} failed" if failures else f"{len(checked)} checks: every fault struck where it was named, and every wrong one was noticed")
     return 1 if failures else 0
 
 

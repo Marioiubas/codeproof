@@ -11,7 +11,7 @@ It changes nothing in `src/` and is no part of CodeProof's own tests. It needs L
 ```sh
 tests/chronos-log/build.sh BUILD                    # the pinned commit, and the library that places the faults
 tests/chronos-log/check_harness.py BUILD OUT        # does every fault strike where it should?
-tests/chronos-log/harness.py BUILD OUT --runs 3     # every scenario in scenarios/
+tests/chronos-log/harness.py BUILD OUT --runs 3     # every known scenario in scenarios/
 ```
 
 **Pin:** `17f32201b9972f4e4c2ec7331f5786f0f3831b12` (1.0.0-rc.5). It is for research only and accepts nothing. rc.6 has
@@ -49,9 +49,10 @@ to see that the results are the same.
 
 ## Scenarios
 
-The files in `scenarios/` are copies from Chronos. All ten are **known**: a trial by hand showed the result before the
-model was written, so they test this harness, not the model. A scenario that nobody has tried is refused without
-`--untried`. Those wait until the campaign's file, with its predictions, is committed.
+The 33 files in `scenarios/` are copies from Chronos. Each one's description says what was known.
+
+**Ten are known.** A trial by hand showed the result before the model was written, so they test this harness, not the
+model. Only these run without `--untried`.
 
 | Scenario | Trial | What was seen by hand at the pin |
 |---|---|---|
@@ -61,6 +62,17 @@ model was written, so they test this harness, not the model. A scenario that nob
 | `two-takeovers` | T4 | Two writers take over one dead lock, and one removes the other's live lock. |
 | `empty-lock`, `unreadable-lock`, `gate-cannot-lock` | T5 | A lock without a readable holder is never taken over. |
 | `control-two-appends`, `control-same-delays` | controls | Nothing goes wrong. |
+
+**The other 23 wait for the campaign.** No trial has shown their result, or only a part of it. They run only with
+`--untried`, and only after Chronos has committed the campaign's file with its predictions.
+
+| Scenarios | What they try |
+|---|---|
+| `killed-before-*` (10, without `-newline`) | A writer killed at each other step. |
+| `takeover-after-newline`, `takeovers-on-one-line`, `control-takeover` | One and two takeovers of a dead lock at other moments. |
+| `revoked-*`, `floors-*` | Revoked keys and policy serials, with one writer or two at once. |
+| `gate-joins-line`, `clock-corrected` | T2 with a gate as the next writer; a clock that ran ahead and is corrected. |
+| `no-delay-*` | Writers that start together, without any pause. |
 
 Whether any of this is a defect is for CodeProof's maintainer to decide.
 
