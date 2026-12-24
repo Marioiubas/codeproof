@@ -297,6 +297,21 @@ codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --
 
 `cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once. A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
 
+### A log that is refused
+
+`gate --log` and `audit append` refuse a log that does not verify. Keep a copy of the file before you change it, and stop every writer first. Verify against your latest checkpoint afterwards.
+
+| Message | Likely cause | Repair |
+|---|---|---|
+| `not a log entry: EOF while parsing …` on the last line | A writer died halfway through its entry. It had not reported success. | Remove that incomplete last line, and nothing else |
+| `not a log entry: trailing characters …` | A writer died before the newline, and the next entry was written on the same line | Put a newline between the two entries, before the second `{"schema":` |
+| `appended before the entry it follows` on the last entry | The clock was set back, or was ahead when the entry before was written | Correct the clock. Remove the last entry if it is the only one with this message, and append its record again once the clock is past the entry before it. Not possible for an entry that a checkpoint covers |
+| `does not link to the entry before it`, or a wrong sequence number | Two writers took over one stale lock at once, or the log was edited | Treat it as edited until you know better. Start a new log, and keep the old one with its checkpoints |
+
+Up to 1.0.0-rc.7 the last three can follow a command that exited 0. To notice it early, run `codeproof audit verify-log` after each append or gate. A last line without its newline still passes `verify-log`: check for it with `tail -c 1 audit.jsonl | wc -l`, which prints `1` when the newline is there.
+
+When a writer has died, start one writer alone before the others, so that only one takes over its lock.
+
 ### Lock takeover
 
 The lock file holds the writer's pid, host, start time and PID namespace. Another writer takes it over only when the holder ran on the same host, in the same PID namespace, and its process has exited, and says so on stderr. A writer removes the lock on exit only if it still holds it. A lock from a live process, from another host, or that cannot be read is never broken: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops and names the holder.

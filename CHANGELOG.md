@@ -40,6 +40,9 @@ These are stricter than rc.6 and can change a verdict:
 - **A results file written right after a full second began** could be refused as older than the run, about once in several hundred runs.
 - **Time and memory:** packages with thousands of Java or Kotlin files, Python classes with thousands of bases, and many requirements over many tests on one line no longer take time or memory by the square, or are bounded.
 
+### Known defects
+- **The transparency log can be broken by a command that exits 0:** two writers that take over one stale lock at once, a writer that died before its newline, or a clock that was set back. Two gates that run at once can log an older policy layer after a newer one. All four were in rc.6 too and are planned for rc.8. How to notice and repair it: [docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused).
+
 Test suite growth: 1143 to TESTS PENDING tests, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.6] - 2026-12-23

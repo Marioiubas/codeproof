@@ -639,7 +639,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Rotation is covered by `not_before`/`not_after`, checked against the record's own time; revocation is anchored by log position.
 - The debug pass confirmed 11 findings, all fixed with regression tests before release (see the 0.33.0 changelog). The two high ones were `check-decision --keyring` not verifying the signature, and a named layer that could be swapped for a copy of another. Added in response: `gate --log-checkpoint/--log-key`, `verify-log --keyring`, serial floors keyed by layer key and counted only from decisions the gate's own key signed, PID-namespace-aware lock takeover, and process-group signer timeouts (`CODEPROOF_SIGNER_TIMEOUT_SECS`).
 - Mutation testing: 47 mutants, 46 caught; the survivor is equivalent.
-- Residuals: a gate that does not sign trusts every logged decision for serial floors; two writers taking over one stale lock at the same instant can both proceed (not reproduced in 300 trials).
+- Residuals: a gate that does not sign trusts every logged decision for serial floors; two writers taking over one stale lock at the same instant can both proceed ("not reproduced in 300 trials" here; seen in 17 of 1,500 later, see 1.0.0-rc.8).
 
 ---
 
@@ -1009,7 +1009,22 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Valid tests were refused in the first round of fixes.** On 21 Python packages about 135 were. Rules that judge a call by its definition now fall back to the older answer wherever the definition is not certain.
 - **Formats:** acceptance decision 1.2.0, with optional fields only. Older decisions are read as before; an older CodeProof refuses a newer one, by version.
 - **Behaviour that is stricter than in rc.6** is listed under "Changed" in the changelog. The ones most likely to need action: a trailing `codeproof:ignore` covers its own line only, a tag on a subtest is about that subtest, and `remediation` in CI needs the history of the base.
+- **The transparency log has four defects that are open in this release.** They were reported from outside the audit, were in rc.5 and rc.6 as well, and are only documented here ([THREAT_MODEL.md](THREAT_MODEL.md)). See 1.0.0-rc.8.
 - **Follow-up audit of rc.7, soak and external review:** not started.
+
+### v1.0.0-rc.8: Transparency log under failures
+
+**Theme.** `audit append` and `gate --log` never report success for an entry that breaks the log.
+
+**Deliverables**
+- Two writers cannot take over one stale lock at once.
+- An append after a last line without its newline, or while the clock is earlier than the last entry, does not break the log. This includes a log whose last entry is far in the future.
+- Policy-layer serials are checked again under the lock, as revoked keys are.
+- A regression test for each, in the same change.
+
+**Source.** Tests of rc.5 with injected failures, written and reported by an AI assistant and not reviewed independently ([codeproof#63](https://github.com/Marioiubas/codeproof/pull/63#issuecomment-8028481669)). Three of the five results were reproduced on the code of rc.7; the causes of the other two were confirmed in the source.
+
+**Status: planned.**
 
 ### 1.0 criterion → version
 
