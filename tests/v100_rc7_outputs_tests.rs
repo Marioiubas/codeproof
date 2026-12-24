@@ -503,6 +503,48 @@ fn the_help_of_evidence_names_the_schema_it_writes() {
     assert!(help.contains(&format!("schema {version}")), "{help}");
 }
 
+// A subtest with subtests of its own is a suite in node's JUnit report, too: it was taken for a test of its name that never ran.
+// @req(CP-75)
+#[test]
+fn a_subtest_is_not_the_test_of_its_name() {
+    check(include_str!("data/rc7_outputs/nested.txt"), 11);
+}
+
+// A template of another file refused every title that begins with its one word, whatever the loop around it gives.
+// @req(CP-75)
+#[test]
+fn a_loop_gives_a_title_only_the_values_it_has() {
+    check(include_str!("data/rc7_outputs/lists.txt"), 10);
+}
+
+// A helper was not followed to the helpers that it calls, so its check was not found.
+// @req(CP-75)
+#[test]
+fn a_check_is_found_behind_several_helpers() {
+    check(include_str!("data/rc7_outputs/chains.txt"), 7);
+}
+
+// Any string of a table row was taken for the name of its subtest, and a constant or a text before the name for none.
+// @req(CP-75)
+#[test]
+fn the_name_of_a_row_is_proof_only_when_it_is_the_rows() {
+    check(include_str!("data/rc7_outputs/names.txt"), 13);
+}
+
+// The skips of doctests were counted as those of tests, and those of a class that has its tests from another were not seen.
+// @req(CP-75)
+#[test]
+fn a_skip_is_that_of_the_tests_it_can_be_about() {
+    check(include_str!("data/rc7_outputs/counts.txt"), 9);
+}
+
+// The default output of Node 24 names what was skipped, and a requirement on such a test was verified all the same.
+// @req(CP-75)
+#[test]
+fn a_skip_that_node_prints_is_seen() {
+    check(include_str!("data/rc7_outputs/node.txt"), 38);
+}
+
 // The person has to know which subtest it is, and what to change.
 // @req(CP-75)
 #[test]
@@ -514,10 +556,14 @@ fn a_refused_subtest_is_named() {
             "go: a tag above a subtest that was skipped",
             "`refund` that the tag is about did not run",
         ),
-        ("go: a subtest that only logs", "no assertion was found in"),
+        ("go: a subtest that only logs", "no check was found in"),
         (
             "python: subTest of unittest, by pytest -rA",
             "Use an output that names subtests",
+        ),
+        (
+            "go: a subtest that only logs",
+            "Assert in the subtest or in a helper that it calls, or put the tag above the test",
         ),
     ] {
         let case = cases.iter().find(|c| c.name == name).expect(name);
@@ -588,7 +634,7 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
             );
             console += &format!("ok {} - case {i} works\n", i + 1);
         }
-        other += "for (const w of all) test(`case 1 ${w}`, () => { assert.equal(two(), 2); });\n";
+        other += "for (const w of [\"works\"]) test(`case 1 ${w}`, () => { assert.equal(two(), 2); });\n";
         Case {
             name: "titles",
             tests: vec![
@@ -601,6 +647,91 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
                 ("b.test.js", other),
             ],
             console: console + &format!("1..{n}\n"),
+            ..Case::default()
+        }
+    };
+    // Each helper calls the next, and the last checks nothing.
+    let chain = |n: usize| {
+        let mut helpers = String::new();
+        let mut source = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\nimport * as all from \"./helpers.js\";\n\ntest(\"all\", async (t) => {\n  assert.equal(two(), 2);\n".to_string();
+        let mut console = "TAP version 13\n# Subtest: all\n".to_string();
+        for i in 0..n {
+            helpers += &format!(
+                "export function step{i}(n) {{ return step{}(n); }}\n",
+                i + 1
+            );
+            source += &format!(
+                "  // @req(X-{i})\n  await t.test(\"n{i}\", () => {{ all.step{i}(1); }});\n"
+            );
+            console += &format!("    # Subtest: n{i}\n    ok {} - n{i}\n", i + 1);
+        }
+        helpers += &format!("export function step{n}(n) {{ return n; }}\n");
+        let last: &str = Box::leak(format!("@X-{}", n - 1).into_boxed_str());
+        Case {
+            name: "chain",
+            // Past the most that are looked into, it is not known.
+            tests: vec![("ran", "@X-0"), ("no", last)],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("helpers.js", helpers),
+                ("a.test.js", source + "});\n"),
+            ],
+            console: console + &format!("    1..{n}\nok 1 - all\n1..1\n"),
+            ..Case::default()
+        }
+    };
+    // One loop over many values, and many over a list of their own.
+    let lists = |n: usize| {
+        let head = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\n\n";
+        let (mut one, mut rows, mut loops) = (head.to_string(), String::new(), String::new());
+        let mut console = "TAP version 13\n".to_string();
+        for i in 0..n {
+            one += &format!("test(\"gives {i} times\", () => {{ assert.equal(two(), 2); }});\n");
+            rows += &format!("  {{ name: \"{}\", n: {i} }},\n", i + 1);
+            loops += &format!(
+                "for (const w of [\"x{i}\"]) test(`gives ${{w}}`, () => {{ assert.equal(two(), 2); }});\n"
+            );
+            console += &format!("ok {} - gives {i} times\n", i + 1);
+        }
+        let other = format!(
+            "{head}const rows = [\n{rows}];\nfor (const row of rows) test(`gives ${{row.name}} times`, () => {{ assert.equal(two(), 2); }});\n{loops}"
+        );
+        Case {
+            name: "lists",
+            tests: vec![
+                ("ran", "a.test.js::gives 0 times"),
+                ("no", "a.test.js::gives 1 times"),
+            ],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("a.test.js", one),
+                ("b.test.js", other),
+            ],
+            console: console + &format!("1..{n}\n"),
+            ..Case::default()
+        }
+    };
+    // Each class has a test from the first one.
+    let heirs = |n: usize| {
+        let mut source = "import unittest\n\nfrom a import two\n\n\nclass Test0:\n    # @req(X-0)\n    def test_0(self):\n        self.assertEqual(two(), 2)\n\n\n".to_string();
+        let mut console = String::new();
+        for i in 1..n {
+            source += &format!(
+                "class Test{i}(Test0, unittest.TestCase):\n    # @req(X-{i})\n    def test_{i}(self):\n        self.assertEqual(two(), 2)\n\n\n"
+            );
+            console += &format!("setUpClass (test_a.Test{i}) ... skipped 'no'\n");
+        }
+        Case {
+            name: "heirs",
+            tests: vec![("no", "@X-0"), ("no", "@X-1")],
+            files: vec![
+                ("a.py", "def two():\n    return 2\n".to_string()),
+                ("test_a.py", source),
+            ],
+            console: console
+                + &format!(
+                    "test_z (test_z.TestZ.test_z) ... ok\n\n---\nRan {n} tests in 0.1s\n\nOK (skipped={n})\n"
+                ),
             ..Case::default()
         }
     };
@@ -625,12 +756,45 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
             ..Case::default()
         }
     };
-    let all: [&dyn Fn(usize) -> Case<'static>; 3] = [&subtests, &titles, &skips];
+    // node's `spec` lines: suites with a test that ran and one that did not.
+    let spec = |n: usize| {
+        let mut source = "import { test, describe } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\n\n".to_string();
+        let mut console = String::new();
+        for i in 0..n {
+            source += &format!(
+                "describe(\"s{i}\", () => {{\n  test(\"ran\", () => {{ assert.equal(two(), 2); }});\n  // @req(X-{i})\n  test(\"n{i}\", (t) => {{ if (off) return t.skip(); assert.equal(two(), 2); }});\n}});\n"
+            );
+            let last = if i == 0 {
+                "✔ n0 (0.1ms)".to_string()
+            } else {
+                format!("﹣ n{i} (0.1ms) # no db")
+            };
+            console += &format!("▶ s{i}\n  ✔ ran (0.1ms)\n  {last}\n✔ s{i} (0.1ms)\n");
+        }
+        console += &format!(
+            "ℹ tests {}\nℹ suites {n}\nℹ skipped {}\nℹ duration_ms 1\n",
+            2 * n,
+            n - 1
+        );
+        Case {
+            name: "spec",
+            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("a.test.js", source),
+            ],
+            console,
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 7] =
+        [&subtests, &titles, &chain, &lists, &heirs, &spec, &skips];
     for case in all {
         let few = took(300, case);
         let many = took(2400, case);
         // Eight times as much; sixty-four times when it is squared.
-        assert!(many < 24.0 * few.max(0.25), "{few} {many}");
+        let name = case(1).name;
+        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
     }
 }
 

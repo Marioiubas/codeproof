@@ -36,13 +36,17 @@ pub(crate) struct Focus {
 /// that is computed.
 pub(crate) type Path = Vec<Option<String>>;
 
-/// The row of a table that a tag stands on.
+/// What the row of a table says of the name of its subtest.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Row {
-    /// The strings that can be the name of its subtest.
-    pub names: Arc<[String]>,
-    /// There is one, and it is the name.
-    pub sure: bool,
+pub(crate) enum Row {
+    /// It is this one.
+    Named(Arc<str>),
+    /// A subtest with one of these names is the row's: no other row has the
+    /// string, and no other table of the test gives names. That there is
+    /// none says nothing.
+    Has(Arc<[String]>),
+    #[default]
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +73,14 @@ pub(super) enum Named<'s> {
     Variable(&'s str),
 }
 
+/// The same with the text around it: `"pay: " + c.name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct By<'s> {
+    named: Named<'s>,
+    before: String,
+    after: String,
+}
+
 /// A subtest as the syntax gives it.
 struct Found<'s> {
     row: usize,
@@ -76,7 +88,7 @@ struct Found<'s> {
     end_row: usize,
     span: Span,
     name: Option<String>,
-    by: Option<Named<'s>>,
+    by: Option<By<'s>>,
     has_body: bool,
     /// The one around it, by its place in the list.
     parent: Option<usize>,
@@ -241,7 +253,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
         .collect();
     let start_of = |row: usize| lines.get(row).copied().unwrap_or(source.len());
     let mut known: HashMap<usize, OfTest> = HashMap::new();
-    let mut tables: HashMap<(usize, Option<usize>), Vec<usize>> = HashMap::new();
+    let mut tables: HashMap<(usize, Option<usize>), Table> = HashMap::new();
     for (t, row, ids) in marks {
         let test = &own[t];
         let (first, last) = (test.line - 1, test.end_line.max(test.line) - 1);
@@ -306,6 +318,13 @@ fn of_test(subtests: &[Found<'_>], first: usize, last: usize) -> OfTest {
     }
 }
 
+/// The subtests that are made from a table, and how often each string is in
+/// it: none when others of the test have a computed name too.
+struct Table {
+    made: Vec<usize>,
+    strings: HashMap<String, usize>,
+}
+
 /// What a tag of one test can be about.
 struct Asked<'a, 's> {
     subtests: &'a [Found<'s>],
@@ -321,7 +340,7 @@ impl Asked<'_, '_> {
         &self,
         row: usize,
         node: Option<Node<'_>>,
-        tables: &mut HashMap<(usize, Option<usize>), Vec<usize>>,
+        tables: &mut HashMap<(usize, Option<usize>), Table>,
     ) -> Option<(Vec<usize>, Row)> {
         let subtests = self.subtests;
         let place = |at: usize| at.clamp(self.all.start, self.all.end);
@@ -337,7 +356,7 @@ impl Asked<'_, '_> {
             // The outermost: `t.Run("a", …)` with others on its line.
             let first = subtests[on.start].parent;
             let on = on.filter(|&i| subtests[i].parent == first);
-            return Some((on.collect(), Row::default()));
+            return Some((on.collect(), Row::Unknown));
         }
         // A statement that runs some: a loop, a block.
         if let Some(n) = node {
@@ -346,46 +365,37 @@ impl Asked<'_, '_> {
                 ..place(subtests.partition_point(|s| s.span.0 < to));
             let held: Vec<usize> = held.filter(within).collect();
             if !held.is_empty() {
-                return Some((held, Row::default()));
+                return Some((held, Row::Unknown));
             }
             // A row of the table that they are made from.
             if let Some(table) = table_around(n) {
-                let made = tables
+                let Table { made, strings } = tables
                     .entry((table.id(), around))
                     .or_insert_with(|| self.made_from(table, n, &within));
                 if !made.is_empty() {
-                    let by = subtests[made[0]].by;
-                    let same = made.iter().all(|&i| subtests[i].by == by);
+                    let by = subtests[made[0]].by.as_ref();
+                    let same = made.iter().all(|&i| subtests[i].by.as_ref() == by);
                     let at = subtests[made[0]].span.0;
-                    let name = by
-                        .filter(|_| same)
-                        .and_then(|by| self.code.name_in_row(n, table, by, at, self.source));
-                    let row = match name {
-                        Some(Some(name)) => Row {
-                            names: [name].into(),
-                            sure: true,
-                        },
-                        // It is computed: any of them can be it.
-                        Some(None) => Row::default(),
-                        None => Row {
-                            names: strings_in(n, self.source).into(),
-                            sure: false,
-                        },
+                    let name = by.filter(|_| same).and_then(|by| {
+                        let code = self.code;
+                        let name = code.name_in_row(n, table, by.named, at, self.source)?;
+                        Some(format!("{}{name}{}", by.before, by.after).into())
+                    });
+                    // Another string of the row can be that of any subtest.
+                    let has = || {
+                        let mut all = strings_in(n, self.source);
+                        all.retain(|s| strings.get(s) == Some(&1));
+                        Row::Has(all.into())
                     };
-                    return Some((made.clone(), row));
+                    return Some((made.clone(), name.map_or_else(has, Row::Named)));
                 }
             }
         }
-        around.map(|i| (vec![i], Row::default()))
+        around.map(|i| (vec![i], Row::Unknown))
     }
 
     /// The subtests with computed names that are made from `table`.
-    fn made_from(
-        &self,
-        table: Node<'_>,
-        row: Node<'_>,
-        within: &dyn Fn(&usize) -> bool,
-    ) -> Vec<usize> {
+    fn made_from(&self, table: Node<'_>, row: Node<'_>, within: &dyn Fn(&usize) -> bool) -> Table {
         let named_by = table_name(table, self.source);
         let from_table = |i: &usize| {
             let s = &self.subtests[*i];
@@ -396,7 +406,15 @@ impl Asked<'_, '_> {
                 })
         };
         let all = self.all.clone();
-        all.filter(within).filter(from_table).collect()
+        let made: Vec<usize> = all.clone().filter(within).filter(from_table).collect();
+        let mut strings: HashMap<String, usize> = HashMap::new();
+        let computed = all.filter(|&i| self.subtests[i].name.is_none()).count();
+        if !made.is_empty() && computed == made.len() {
+            for s in strings_in(table, self.source) {
+                *strings.entry(s).or_default() += 1;
+            }
+        }
+        Table { made, strings }
     }
 }
 
@@ -434,7 +452,7 @@ fn scan<'t, 's>(
             {
                 open.pop();
             }
-            let by = title.as_ref().err().copied().flatten();
+            let by = title.as_ref().err().cloned().flatten();
             subtests.push(Found {
                 row,
                 end_row: n.end_position().row,
@@ -453,32 +471,94 @@ fn scan<'t, 's>(
 }
 
 /// The name of a subtest, or how it is computed.
-type Title<'s> = Result<String, Option<Named<'s>>>;
+type Title<'s> = Result<String, Option<By<'s>>>;
 
 fn title<'s>(n: Node<'_>, source: &'s str) -> Title<'s> {
     literal(n, source).ok_or_else(|| {
-        // `c.name`, not `c.of.name`.
-        let plain = |n: &Node<'_>| n.named_child(0).is_some_and(|o| o.kind() == "identifier");
-        let last = |field: &str| {
-            let name = n.child_by_field_name(field).filter(|_| plain(&n))?;
-            Some(super::inert::tail(name, source))
-        };
-        match n.kind() {
-            "identifier" => Some(Named::Variable(super::inert::tail(n, source))),
-            "selector_expression" => last("field").map(Named::Field),
-            "member_expression" => last("property").map(Named::Field),
-            "attribute" => last("attribute").map(Named::Field),
-            "subscript" | "subscript_expression" | "index_expression" if plain(&n) => {
-                let key = n
-                    .child_by_field_name("subscript")
-                    .or_else(|| n.child_by_field_name("index"))?;
-                literal(key, source)?;
-                let key = super::inert::tail(key, source);
-                Some(Named::Field(key.trim_matches(['"', '\''])))
-            }
-            _ => None,
-        }
+        let (inner, before, after) = without_text(n, source);
+        let named = named_by(inner, source)?;
+        Some(By {
+            named,
+            before,
+            after,
+        })
     })
+}
+
+/// What stands between the texts of `"pay: " + c.name`, `` `pay: ${name}` ``
+/// or `f"pay: {name}"`, and those.
+fn without_text<'t>(n: Node<'t>, source: &str) -> (Node<'t>, String, String) {
+    let (mut n, mut before, mut after) = (n, String::new(), String::new());
+    for _ in 0..4 {
+        let parts = named(n);
+        match (n.kind(), &parts[..]) {
+            ("binary_expression" | "binary_operator", [left, right])
+                if source
+                    .get(left.end_byte()..right.start_byte())
+                    .map(str::trim)
+                    == Some("+") =>
+            {
+                if let Some(text) = literal(*left, source) {
+                    before.push_str(&text);
+                    n = *right;
+                } else if let Some(text) = literal(*right, source) {
+                    after.insert_str(0, &text);
+                    n = *left;
+                } else {
+                    break;
+                }
+            }
+            ("template_string" | "string", _) => {
+                let is_open =
+                    |c: &&Node<'_>| matches!(c.kind(), "template_substitution" | "interpolation");
+                let mut open = parts.iter().filter(is_open);
+                let (Some(one), None) = (open.next(), open.next()) else {
+                    break;
+                };
+                let text = node_text(n, source);
+                let from = one.start_byte() - n.start_byte();
+                let to = one.end_byte() - n.start_byte();
+                let start = text[..from].trim_start_matches(|c: char| c.is_ascii_alphabetic());
+                let quotes = ["\"\"\"", "'''", "\"", "'", "`"];
+                let quote = quotes.into_iter().find(|q| start.starts_with(q));
+                let inside = named(*one);
+                let (Some(quote), [inner], false) = (quote, &inside[..], text.contains('\\'))
+                else {
+                    break;
+                };
+                before.push_str(&start[quote.len()..]);
+                after.insert_str(0, text[to..].strip_suffix(quote).unwrap_or_default());
+                n = *inner;
+            }
+            _ => break,
+        }
+    }
+    (n, before, after)
+}
+
+/// The field or variable that `n` is.
+fn named_by<'s>(n: Node<'_>, source: &'s str) -> Option<Named<'s>> {
+    // `c.name`, not `c.of.name`.
+    let plain = |n: &Node<'_>| n.named_child(0).is_some_and(|o| o.kind() == "identifier");
+    let last = |field: &str| {
+        let name = n.child_by_field_name(field).filter(|_| plain(&n))?;
+        Some(super::inert::tail(name, source))
+    };
+    match n.kind() {
+        "identifier" => Some(Named::Variable(super::inert::tail(n, source))),
+        "selector_expression" => last("field").map(Named::Field),
+        "member_expression" => last("property").map(Named::Field),
+        "attribute" => last("attribute").map(Named::Field),
+        "subscript" | "subscript_expression" | "index_expression" if plain(&n) => {
+            let key = n
+                .child_by_field_name("subscript")
+                .or_else(|| n.child_by_field_name("index"))?;
+            literal(key, source)?;
+            let key = super::inert::tail(key, source);
+            Some(Named::Field(key.trim_matches(['"', '\''])))
+        }
+        _ => None,
+    }
 }
 
 /// Whether `n` runs a subtest: its name, and whether its body is here. Many
@@ -711,7 +791,7 @@ pub(crate) fn go_name(name: &str) -> String {
     out
 }
 
-fn has_word(text: &str, word: &str) -> bool {
+pub(super) fn has_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
         let name = |c: char| c.is_alphanumeric() || c == '_';
         !text[..at].chars().next_back().is_some_and(name)

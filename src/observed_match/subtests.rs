@@ -1,7 +1,7 @@
 //! What the results say of the subtests that a tag is about.
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
-use crate::analyzer::subtests::{Focus, Path, Subtest, go_name};
+use crate::analyzer::subtests::{Focus, Path, Row, Subtest, go_name};
 use crate::language::Language;
 use crate::observed::Observation;
 use std::cell::RefCell;
@@ -331,7 +331,12 @@ fn called(f: &Focus) -> String {
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
     (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Some(false)))
-        .then(|| format!("no assertion was found in {}", called(f)))
+        .then(|| {
+            format!(
+                "no check was found in {}. Assert in the subtest or in a helper that it calls, or put the tag above the test when the test checks the result",
+                called(f)
+            )
+        })
 }
 
 fn says(
@@ -361,16 +366,25 @@ fn says(
     };
     // The row of a table that says its name.
     let mut of_row: Vec<(&Subtest, &Reported)> = Vec::new();
+    let (name, names) = match &f.row {
+        Row::Named(name) => (&**name, vec![&**name]),
+        Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
+        Row::Unknown => ("", Vec::new()),
+    };
     for s in checked() {
-        for text in f.row.names.iter() {
+        for text in &names {
             let mut path = s.path.clone();
             if let Some(last) = path.last_mut() {
                 *last = Some(squeeze(text));
             }
+            // What the source calls so elsewhere is not the row's.
+            let written = || joined(&path, go).is_some_and(|p| children.times.contains_key(&p));
+            if name.is_empty() && written() {
+                continue;
+            }
             of_row.extend(at(&path, false).into_iter().map(|c| (s, c)));
         }
     }
-    let name = f.row.names.first().map(String::as_str).unwrap_or_default();
     let of_that_name = || {
         let why = format!(
             "the subtest `{}` that the tag is about did not run",
@@ -381,14 +395,14 @@ fn says(
     if !of_row.is_empty() {
         let ran = of_row.iter().filter(|(s, c)| passed(s, c)).count();
         return match ran {
-            0 if f.row.sure => of_that_name(),
-            0 => skipped(),
+            0 if name.is_empty() => skipped(),
+            0 => of_that_name(),
             // Which of them is the row's is not known, or several are.
             _ if ran < of_row.len() => unclear(),
             _ => None,
         };
     }
-    if f.row.sure && children.all && !name.is_empty() {
+    if children.all && !name.is_empty() {
         return is_plain(name).then(of_that_name).flatten();
     }
     let mut any = false;

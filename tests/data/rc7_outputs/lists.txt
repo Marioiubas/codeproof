@@ -1,0 +1,540 @@
+=== js: a loop over numbers
+ran @L-1
+ran @L-2
+no @L-3
+no @L-4
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("returns null for an unknown product", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("rejects a negative amount", () => { assert.equal(twice(3), 6); });
+
+// @req(L-3)
+test("returns 404", () => { assert.equal(twice(3), 6); });
+
+// @req(L-4)
+test("rejects NaN", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+for (const code of [400, 404]) {
+  test(`returns ${code}`, () => { assert.equal(twice(1), 2); });
+}
+for (const bad of ["NaN", "Infinity"]) test(`rejects ${bad}`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: returns null for an unknown product
+ok 1 - returns null for an unknown product
+# Subtest: rejects a negative amount
+ok 2 - rejects a negative amount
+# Subtest: returns 404
+ok 3 - returns 404
+# Subtest: rejects NaN
+ok 4 - rejects NaN
+# Subtest: returns 400
+ok 5 - returns 400
+# Subtest: returns 404
+ok 6 - returns 404
+# Subtest: rejects NaN
+ok 7 - rejects NaN
+# Subtest: rejects Infinity
+ok 8 - rejects Infinity
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a loop over names
+ran @L-1
+no @L-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("login works", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("refund works", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+for (const op of ["refund", "charge"]) test(`${op} works`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: login works
+ok 1 - login works
+# Subtest: refund works
+ok 2 - refund works
+# Subtest: refund works
+ok 3 - refund works
+# Subtest: charge works
+ok 4 - charge works
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: lists with a name
+ran @L-1
+no @L-2
+no @L-3
+ran @L-4
+no @L-5
+ran @L-6
+no @L-7
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("gives money back", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("gives 400 back", () => { assert.equal(twice(3), 6); });
+
+// @req(L-3)
+test("gives -1.5 back", () => { assert.equal(twice(3), 6); });
+
+// @req(L-4)
+test("takes a while", () => { assert.equal(twice(3), 6); });
+
+// @req(L-5)
+test("takes a card", () => { assert.equal(twice(3), 6); });
+
+// @req(L-6)
+test("keeps a copy", () => { assert.equal(twice(3), 6); });
+
+// @req(L-7)
+test("keeps a voucher", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+const CODES = [400, -1.5];
+const rows = [{ name: "a card", n: 1 }, { n: 2, name: "a voucher" }];
+CODES.forEach((code) => test(`gives ${code} back`, () => { assert.equal(twice(1), 2); }));
+rows.forEach(({ name }, i) => { test("takes " + name, () => { assert.equal(twice(1), 2); });
+});
+for (const row of rows) test(`keeps ${row.name}`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: gives money back
+ok 1 - gives money back
+# Subtest: gives 400 back
+ok 2 - gives 400 back
+# Subtest: gives -1.5 back
+ok 3 - gives -1.5 back
+# Subtest: takes a while
+ok 4 - takes a while
+# Subtest: takes a card
+ok 5 - takes a card
+# Subtest: keeps a copy
+ok 6 - keeps a copy
+# Subtest: keeps a voucher
+ok 7 - keeps a voucher
+# Subtest: gives 400 back
+ok 8 - gives 400 back
+# Subtest: gives -1.5 back
+ok 9 - gives -1.5 back
+# Subtest: takes a card
+ok 10 - takes a card
+# Subtest: takes a voucher
+ok 11 - takes a voucher
+# Subtest: keeps a card
+ok 12 - keeps a card
+# Subtest: keeps a voucher
+ok 13 - keeps a voucher
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: lists of lists
+ran @L-1
+ran @L-2
+no @L-3
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("changes nothing to speak of to 3", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("changes EUR to nothing", () => { assert.equal(twice(3), 6); });
+
+// @req(L-3)
+test("changes USD to 2", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+for (const [from, to] of [["EUR", 1], ["USD", 2]]) test(`changes ${from} to ${to}`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: changes nothing to speak of to 3
+ok 1 - changes nothing to speak of to 3
+# Subtest: changes EUR to nothing
+ok 2 - changes EUR to nothing
+# Subtest: changes USD to 2
+ok 3 - changes USD to 2
+# Subtest: changes EUR to 1
+ok 4 - changes EUR to 1
+# Subtest: changes USD to 2
+ok 5 - changes USD to 2
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: two open parts beside each other
+ran @L-1
+no @L-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("an empty cart costs a cent", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("an empty cart costs nothing", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+for (const c of [{ given: "an empty cart", then: "costs nothing" }]) test(`${c.given} ${c.then}`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: an empty cart costs a cent
+ok 1 - an empty cart costs a cent
+# Subtest: an empty cart costs nothing
+ok 2 - an empty cart costs nothing
+# Subtest: an empty cart costs nothing
+ok 3 - an empty cart costs nothing
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a list that grows
+ran @L-1
+no @L-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("takes a while", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("takes a voucher", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+const all = ["a card"];
+all.push("a voucher");
+for (const one of all) test(`takes ${one}`, () => { assert.equal(twice(1), 2); });
+@@@ console
+TAP version 13
+# Subtest: takes a while
+ok 1 - takes a while
+# Subtest: takes a voucher
+ok 2 - takes a voucher
+# Subtest: takes a card
+ok 3 - takes a card
+# Subtest: takes a voucher
+ok 4 - takes a voucher
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a title that is specific without its open part
+no @L-1
+ran @L-2
+ran @L-3
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("applies the discount of 10 percent", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("applies no discount at all", () => { assert.equal(twice(3), 6); });
+
+// @req(L-3)
+test("applies the discount of the customer, or that of the season", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+import { rate } from "./rate.js";
+
+test(`applies the discount of ${rate()} percent`, () => { assert.equal(twice(1), 2); });
+test(`applies ${rate()}`, () => { assert.equal(twice(1), 2); });
+@@@ file rate.js
+export const rate = () => 5 + 5;
+@@@ console
+TAP version 13
+# Subtest: applies the discount of 10 percent
+ok 1 - applies the discount of 10 percent
+# Subtest: applies no discount at all
+ok 2 - applies no discount at all
+# Subtest: applies the discount of the customer, or that of the season
+ok 3 - applies the discount of the customer, or that of the season
+# Subtest: applies the discount of 10 percent
+ok 4 - applies the discount of 10 percent
+# Subtest: applies 10
+ok 5 - applies 10
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a value that a variable of the loop hides
+ran @L-1
+no @L-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("returns 404", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("returns no body", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+for (const code of [400, 404]) {
+  for (const code of ["no body"]) test(`returns ${code}`, () => { assert.equal(twice(1), 2); });
+}
+@@@ console
+TAP version 13
+# Subtest: returns 404
+ok 1 - returns 404
+# Subtest: returns no body
+ok 2 - returns no body
+# Subtest: returns no body
+ok 3 - returns no body
+# Subtest: returns no body
+ok 4 - returns no body
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: jest: tables of each
+ran @L-1
+no @L-2
+ran @L-3
+no @L-4
+ran @L-5
+no @L-6
+ran @L-7
+@@@ file package.json
+{"private": true, "jest": {"reporters": ["default", ["jest-junit", {}]]}}
+@@@ file pay.js
+exports.twice = (a) => 2 * a;
+@@@ file a.test.js
+const { twice } = require("./pay.js");
+
+// @req(L-1)
+test("returns null for an unknown product", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-2)
+test("returns 404", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-3)
+test("takes a while (3)", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-4)
+test("takes a voucher (2)", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-5)
+test("keeps nothing", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-6)
+test("keeps a copy", () => { expect(twice(3)).toBe(6); });
+
+// @req(L-7)
+test("pays nothing", () => { expect(twice(3)).toBe(6); });
+@@@ file b.test.js
+const { twice } = require("./pay.js");
+
+test.each([400, 404])("returns %i", () => { expect(twice(1)).toBe(2); });
+test.each([["a card", 1], ["a voucher", 2]])("takes %s (%d)", () => { expect(twice(1)).toBe(2); });
+test.each([{ name: "a copy" }])("keeps $name", () => { expect(twice(1)).toBe(2); });
+describe.each([["EUR"], ["USD"]])("in %s", (currency) => {
+  test(`pays ${currency}`, () => { expect(twice(1)).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="14" failures="0" errors="0" time="0">
+  <testsuite name="undefined" errors="0" failures="0" skipped="0" time="0" tests="7">
+    <testcase classname=" returns null for an unknown product" name=" returns null for an unknown product" time="0">
+    </testcase>
+    <testcase classname=" returns 404" name=" returns 404" time="0">
+    </testcase>
+    <testcase classname=" takes a while (3)" name=" takes a while (3)" time="0">
+    </testcase>
+    <testcase classname=" takes a voucher (2)" name=" takes a voucher (2)" time="0">
+    </testcase>
+    <testcase classname=" keeps nothing" name=" keeps nothing" time="0">
+    </testcase>
+    <testcase classname=" keeps a copy" name=" keeps a copy" time="0">
+    </testcase>
+    <testcase classname=" pays nothing" name=" pays nothing" time="0">
+    </testcase>
+  </testsuite>
+  <testsuite name="undefined" errors="0" failures="0" skipped="0" time="0" tests="7">
+    <testcase classname=" returns 400" name=" returns 400" time="0">
+    </testcase>
+    <testcase classname=" returns 404" name=" returns 404" time="0">
+    </testcase>
+    <testcase classname=" takes a card (1)" name=" takes a card (1)" time="0">
+    </testcase>
+    <testcase classname=" takes a voucher (2)" name=" takes a voucher (2)" time="0">
+    </testcase>
+    <testcase classname=" keeps a copy" name=" keeps a copy" time="0">
+    </testcase>
+    <testcase classname="in EUR pays EUR" name="in EUR pays EUR" time="0">
+    </testcase>
+    <testcase classname="in USD pays USD" name="in USD pays USD" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: no semicolons
+ran @L-1
+no @L-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(L-1)
+test("takes a while", () => { assert.equal(twice(3), 6); });
+
+// @req(L-2)
+test("takes a voucher", () => { assert.equal(twice(3), 6); });
+@@@ file b.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+const rows = [{ name: "a card" }, { name: "a voucher" }]
+rows.forEach((row) => test(`takes ${row.name}`, () => { assert.equal(twice(1), 2); }))
+@@@ console
+TAP version 13
+# Subtest: takes a while
+ok 1 - takes a while
+# Subtest: takes a voucher
+ok 2 - takes a voucher
+# Subtest: takes a card
+ok 3 - takes a card
+# Subtest: takes a voucher
+ok 4 - takes a voucher
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0

@@ -3,6 +3,7 @@
 //! any test with its title.
 
 use super::places::{files, read};
+use super::rows::{Access, Fill, Rows, Step, access};
 use super::{fits_pattern, squeeze};
 use crate::language::Language;
 use regex::Regex;
@@ -37,6 +38,35 @@ fn is_data(p: &Path) -> bool {
 /// known when the file runs. One part is a title that is written out.
 type Title = Vec<String>;
 
+/// A text as the source puts it together, and what it takes for each open
+/// part, where that is a name or a part of what a name holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct Text<'t> {
+    pub parts: Title,
+    pub open: Vec<Option<Access<'t>>>,
+}
+
+impl<'t> Text<'t> {
+    /// One that is open and nothing else.
+    fn unknown() -> Self {
+        Self::of(None)
+    }
+
+    fn of(access: Option<Access<'t>>) -> Self {
+        Self {
+            parts: vec![String::new(), String::new()],
+            open: vec![access],
+        }
+    }
+
+    fn whole(text: &str) -> Self {
+        Self {
+            parts: vec![text.to_string()],
+            open: Vec::new(),
+        }
+    }
+}
+
 /// The most that a title which is put together may take, in bytes and in
 /// parts. Past it nobody can say what it is: `a + a + a` of an `a` that is
 /// made in the same way doubles with every line.
@@ -68,6 +98,70 @@ fn near<'a, T>(all: &'a ByWord<T>, name: &str) -> impl Iterator<Item = &'a T> {
     of.into_iter().flatten()
 }
 
+/// A title that is computed, what its open parts can be, and its file.
+struct Computed {
+    title: Title,
+    open: Rc<[Fill]>,
+    file: Rc<str>,
+}
+
+/// Whether the words that a title has of its own tell which results are of
+/// it, without what stands in its open parts: at least two, and half of the
+/// letters of the result. `returns ${code}` fits `returns nothing at all`,
+/// which is an ordinary title of another test.
+fn is_specific(title: &[String], name: &str) -> bool {
+    let words = title
+        .iter()
+        .flat_map(|p| p.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| w.chars().count() >= TELLING)
+        .count();
+    words >= 2 && 2 * letters(title) >= name.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Whether `name` is `title` with one of its values in each open part;
+/// `other` says it for a part whose values are not known.
+fn is_filled(
+    name: &str,
+    title: &[String],
+    open: &[Fill],
+    other: &mut dyn FnMut(&str) -> bool,
+) -> bool {
+    let Some((first, rest)) = title.split_first() else {
+        return false;
+    };
+    if name.len() > LONGEST || !fits_pattern(name, title) {
+        return false;
+    }
+    // Where the part before ends; a suite's title may come first.
+    let inside = name.match_indices(' ').map(|(i, _)| i + 1);
+    let mut at: BTreeSet<usize> = std::iter::once(0)
+        .chain(inside)
+        .filter(|&i| name[i..].starts_with(first.as_str()))
+        .map(|i| i + first.len())
+        .collect();
+    for (n, part) in rest.iter().enumerate() {
+        let fill = open.get(n).and_then(Option::as_ref);
+        let last = n + 1 == rest.len();
+        let mut next = BTreeSet::new();
+        for from in at {
+            let tail = &name[from..];
+            let ends = tail.match_indices(part.as_str()).map(|(i, _)| i);
+            for end in ends.filter(|end| !last || end + part.len() == tail.len()) {
+                let value = tail[..end].trim();
+                let is = match fill {
+                    Some(all) => all.contains(value),
+                    None => other(value),
+                };
+                if is {
+                    next.insert(from + end + part.len());
+                }
+            }
+        }
+        at = next;
+    }
+    at.contains(&name.len())
+}
+
 /// A test of another file that can have a title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Elsewhere {
@@ -83,7 +177,7 @@ pub(super) struct Titles {
     /// the configuration, or without one that is recognised.
     unlisted: BTreeMap<String, BTreeSet<Rc<str>>>,
     /// Those that are computed, of every file.
-    computed: ByWord<(Title, Rc<str>)>,
+    computed: ByWord<Computed>,
     /// The titles of suites, those that are computed apart.
     suites: HashSet<String>,
     computed_suites: ByWord<Title>,
@@ -118,7 +212,7 @@ impl Titles {
             if !found.tests.is_empty() {
                 tested.push(rel.clone());
             }
-            for (title, written) in found.tests {
+            for ((title, written), fills) in found.tests.into_iter().zip(found.open) {
                 match &title[..] {
                     // A test in the list is known by the title it has there.
                     [_] if listed && written => {}
@@ -127,12 +221,16 @@ impl Titles {
                         out.unlisted.entry(whole).or_default().insert(rel.clone());
                     }
                     _ => {
-                        if letters(&title) < TELLING {
+                        if fills.iter().any(Option::is_none) {
                             open.insert(rel.clone());
                         }
                         let word = telling_word(&title);
                         let of = out.computed.entry(word).or_default();
-                        of.push((title, rel.clone()));
+                        of.push(Computed {
+                            title,
+                            open: fills,
+                            file: rel.clone(),
+                        });
                     }
                 }
             }
@@ -147,9 +245,14 @@ impl Titles {
             }
             scripts.push(rel);
         }
+        // The same loop over the same list has the same values.
+        fn key(c: &Computed) -> (&Title, &Rc<str>, Vec<usize>) {
+            let place = |f: &Fill| f.as_ref().map_or(0, |f| Rc::as_ptr(f) as usize);
+            (&c.title, &c.file, c.open.iter().map(place).collect())
+        }
         for of in out.computed.values_mut() {
-            of.sort_unstable();
-            of.dedup();
+            of.sort_unstable_by(|a, b| key(a).cmp(&key(b)));
+            of.dedup_by(|a, b| key(a) == key(b));
         }
         for of in out.computed_suites.values_mut() {
             of.sort_unstable();
@@ -328,30 +431,29 @@ impl Titles {
             return Some(found);
         }
         near(&self.computed, name)
-            .filter(|(_, f)| &**f != file)
-            .find_map(|(t, f)| {
+            .filter(|c| &*c.file != file)
+            .find_map(|c| {
                 let data = self
-                    .can_be(t, name, file, f)
-                    .or_else(|| self.can_be(t, title, file, f))?;
-                has_suites(f).then(|| Elsewhere {
-                    file: f.clone(),
+                    .can_be(c, name, file)
+                    .or_else(|| self.can_be(c, title, file))?;
+                has_suites(&c.file).then(|| Elsewhere {
+                    file: c.file.clone(),
                     data,
                 })
             })
     }
 
-    /// Whether a `title` of the file `from` can turn out as `name`, and with
-    /// what data file. One with hardly a letter of its own fits anything:
-    /// what it is made of has to be found somewhere.
-    fn can_be(
-        &self,
-        title: &[String],
-        name: &str,
-        file: &str,
-        from: &Rc<str>,
-    ) -> Option<Option<Rc<str>>> {
-        if letters(title) >= TELLING {
-            return fits_pattern(name, title).then_some(None);
+    /// Whether the title `of` a test can turn out as `name`, and with what
+    /// data file. Only the values that the source gives to an open part can
+    /// stand there. Where it does not say them, the title has to be specific,
+    /// or what it is made of to be found somewhere.
+    fn can_be(&self, of: &Computed, name: &str, file: &str) -> Option<Option<Rc<str>>> {
+        let (title, from) = (&of.title[..], &of.file);
+        if !is_filled(name, title, &of.open, &mut |_| true) {
+            return None;
+        }
+        if is_specific(title, name) || of.open.iter().all(Option::is_some) {
+            return Some(None);
         }
         let [first, .., last] = title else {
             return None;
@@ -368,8 +470,8 @@ impl Titles {
                 .filter(|f| &***f != file)
                 .filter_map(|f| self.made.get(f));
             texts.flat_map(|of| near(of, value)).find_map(|made| {
-                if letters(made) >= TELLING {
-                    fits_pattern(value, made).then_some(None)
+                if is_specific(made, value) && fits_pattern(value, made) {
+                    Some(None)
                 } else {
                     self.of_values(made, value, file)
                 }
@@ -530,6 +632,8 @@ impl ScriptFile {
 struct Calls {
     /// The titles of its tests, and whether each is written in its call.
     tests: Vec<(Title, bool)>,
+    /// What the open parts of each of them can be.
+    open: Vec<Rc<[Fill]>>,
     suites: Vec<Title>,
     strings: Vec<String>,
     /// Names that it declares, and keys of objects: `Object.keys(rows)`.
@@ -548,26 +652,26 @@ struct Calls {
 }
 
 /// What the variables of a file hold.
-struct Values<'a, 't> {
+pub(super) struct Values<'a, 't> {
     /// The first value of each; `None` when it is given several.
     set: HashMap<&'t str, Option<&'a [Token<'t>]>>,
     /// What each comes to, once it was asked for.
-    known: RefCell<HashMap<&'t str, Option<Title>>>,
+    known: RefCell<HashMap<&'t str, Option<Text<'t>>>>,
     /// How much its titles may still take, in bytes.
     left: Cell<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Token<'t> {
+pub(super) enum Token<'t> {
     Word(&'t str),
     /// A string, or a template with the parts around what it inserts.
-    Text(Title),
+    Text(Text<'t>),
     Sign(char),
 }
 
 impl<'t> Values<'_, 't> {
     /// What the variable `name` holds, as far as the file writes it.
-    fn constant(&self, name: &str, depth: usize) -> Option<Title> {
+    pub fn constant(&self, name: &str, depth: usize) -> Option<Text<'t>> {
         if let Some(known) = self.known.borrow().get(name) {
             return known.clone();
         }
@@ -576,16 +680,15 @@ impl<'t> Values<'_, 't> {
         // One that is made of itself is not known.
         self.known.borrow_mut().insert(name, None);
         let title = self.title_of(value, depth + 1);
-        let title = (title.len() == 1 || letters(&title) > 0).then_some(title);
+        let title = (title.parts.len() == 1 || letters(&title.parts) > 0).then_some(title);
         self.known.borrow_mut().insert(name, title.clone());
         title
     }
 
     /// What an expression comes to: `"a " + b`, `NAME`, `` `a ${b}` ``.
-    fn title_of(&self, tokens: &[Token<'t>], depth: usize) -> Title {
+    fn title_of(&self, tokens: &[Token<'t>], depth: usize) -> Text<'t> {
         const DEEPEST: usize = 32;
-        let unknown = || vec![String::new(), String::new()];
-        let mut out = vec![String::new()];
+        let mut out = Text::whole("");
         let mut size = 0;
         let parts = split_at(tokens, '+');
         let one = parts.len() == 1;
@@ -599,30 +702,34 @@ impl<'t> Values<'_, 't> {
             let value = match part {
                 [Token::Text(t)] => t.clone(),
                 [Token::Word(w)] if depth < DEEPEST => {
-                    self.constant(w, depth).unwrap_or_else(unknown)
+                    let known = self.constant(w, depth);
+                    known.unwrap_or_else(|| Text::of(access(part)))
                 }
-                _ => unknown(),
+                _ => Text::of(access(part)),
             };
-            size += value.iter().map(|p| p.len() + 24).sum::<usize>();
-            let mut value = value.into_iter();
-            if let (Some(last), Some(first)) = (out.last_mut(), value.next()) {
+            size += value.parts.iter().map(|p| p.len() + 24).sum::<usize>();
+            let mut parts = value.parts.into_iter();
+            if let (Some(last), Some(first)) = (out.parts.last_mut(), parts.next()) {
                 last.push_str(&first);
             }
             // Two open parts side by side are one.
-            for part in value {
-                let open = out.len() > 1 && out.last().is_some_and(String::is_empty);
-                if !open {
-                    out.push(String::new());
+            for (part, access) in parts.zip(value.open) {
+                let open = out.parts.len() > 1 && out.parts.last().is_some_and(String::is_empty);
+                if open {
+                    *out.open.last_mut().expect("one for each") = None;
+                } else {
+                    out.parts.push(String::new());
+                    out.open.push(access);
                 }
-                *out.last_mut().expect("never empty") = part;
+                *out.parts.last_mut().expect("never empty") = part;
             }
-            if !one && (size > LONGEST || out.len() > MOST_PARTS) {
-                return unknown();
+            if !one && (size > LONGEST || out.parts.len() > MOST_PARTS) {
+                return Text::unknown();
             }
         }
         match self.left.get().checked_sub(size) {
             Some(left) => self.left.set(left),
-            None => return unknown(),
+            None => return Text::unknown(),
         }
         out
     }
@@ -754,11 +861,11 @@ fn begins_regex(before: Option<&Token<'_>>) -> bool {
 }
 
 /// The string that `text` begins with, and its length.
-fn string(text: &str, quote: char) -> (Title, usize) {
-    let mut out = vec![String::new()];
+fn string(text: &str, quote: char) -> (Text<'_>, usize) {
+    let mut out = Text::whole("");
     let mut chars = text.char_indices().skip(1).peekable();
     while let Some((i, c)) = chars.next() {
-        let last = out.last_mut().expect("never empty");
+        let last = out.parts.last_mut().expect("never empty");
         match c {
             _ if c == quote => return (out, i + 1),
             '\n' if quote != '`' => return (out, i),
@@ -771,7 +878,11 @@ fn string(text: &str, quote: char) -> (Title, usize) {
                 // What is inserted may hold strings and braces of its own.
                 let mut depth = 0usize;
                 let mut inner: Option<char> = None;
-                for (_, d) in chars.by_ref() {
+                let mut plain = true;
+                let mut end = i;
+                for (at, d) in chars.by_ref() {
+                    end = at;
+                    plain &= !matches!(d, '"' | '\'' | '`' | '/');
                     match (inner, d) {
                         (Some(q), _) => {
                             if d == q {
@@ -789,7 +900,11 @@ fn string(text: &str, quote: char) -> (Title, usize) {
                         _ => {}
                     }
                 }
-                out.push(String::new());
+                out.parts.push(String::new());
+                // Without a string in it, it is read in one step.
+                let inserted = text.get(i + 2..end);
+                let inserted = inserted.filter(|t| plain && t.len() < 100);
+                out.open.push(inserted.and_then(|t| access(&tokens(t))));
             }
             _ => last.push(c),
         }
@@ -811,16 +926,40 @@ fn tidy(part: &str) -> String {
 }
 
 /// The placeholders of `it.each` titles are open parts too.
-fn with_placeholders(title: Title) -> Title {
-    match &title[..] {
-        [whole] => super::placeholders(whole).unwrap_or(title),
-        _ => title,
+/// `nth` gives what the ones that count, `%s`, take.
+fn with_placeholders<'t>(title: Text<'t>, nth: impl Fn(usize) -> Option<Access<'t>>) -> Text<'t> {
+    let [whole] = &title.parts[..] else {
+        return title;
+    };
+    let Some((parts, of)) = super::placeholders_in(whole) else {
+        return title;
+    };
+    let mut n = 0;
+    let open = of.into_iter().map(|of| {
+        let name = of.trim_start_matches(['$', '#', '{']).trim_end_matches('}');
+        if of.starts_with('%') {
+            // The number of the row, which takes no value.
+            let counts = !of.ends_with(['#', '$']);
+            n += usize::from(counts);
+            return counts.then(|| nth(n - 1)).flatten();
+        }
+        let plain = |s: &str| !s.is_empty() && !s.contains(['#', '$']);
+        let steps = name.split('.');
+        steps.clone().all(plain).then(|| Access {
+            root: "",
+            path: steps.map(|s| Step::Field(s.to_string().into())).collect(),
+            quoted: true,
+        })
+    });
+    Text {
+        open: open.collect(),
+        parts,
     }
 }
 
 /// Modules whose default is the function that makes a test.
 fn is_runner(module: &Token<'_>) -> bool {
-    matches!(module, Token::Text(m) if matches!(&m[..], [m] if matches!(
+    matches!(module, Token::Text(m) if matches!(&m.parts[..], [m] if matches!(
         m.as_str(), "node:test" | "test" | "ava" | "tape" | "tap" | "uvu" | "bun:test"
     )))
 }
@@ -877,7 +1016,7 @@ fn calls(text: &str, all: bool) -> Calls {
     for (i, t) in tokens.iter().enumerate() {
         match t {
             Token::Text(parts) => {
-                if let [whole] = &parts[..] {
+                if let [whole] = &parts.parts[..] {
                     out.strings.push(whole.clone());
                 }
             }
@@ -937,12 +1076,13 @@ fn calls(text: &str, all: bool) -> Calls {
     // In the order of the source: most are made of those before them.
     for name in order {
         if let Some(title) = values.constant(name, 0) {
-            out.known.entry(name.to_string()).or_insert(title);
+            out.known.entry(name.to_string()).or_insert(title.parts);
         }
     }
     if all {
         read_texts(&tokens, &values, &mut out);
     }
+    let mut found = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let Token::Word(name) = &tokens[i] else {
@@ -957,13 +1097,13 @@ fn calls(text: &str, all: bool) -> Calls {
         }
         // `it.only`, `it.each(rows)`, `` it.each`…` ``, then the call.
         let mut at = start + 1;
-        let mut each = false;
+        let mut each = None;
         while let (Some(Token::Sign('.')), Some(Token::Word(w))) =
             (tokens.get(at), tokens.get(at + 1))
         {
             at += 2;
             if matches!(*w, "each" | "for" | "skipIf" | "runIf") {
-                each |= matches!(*w, "each" | "for");
+                each = each.or(matches!(*w, "each" | "for").then_some(at));
                 match tokens.get(at) {
                     Some(Token::Sign('(')) => at = close_of(&tokens, at) + 1,
                     Some(Token::Text(_)) => at += 1,
@@ -983,7 +1123,7 @@ fn calls(text: &str, all: bool) -> Calls {
         let first = split_at(&args[..args.len().min(400)], ',')
             .into_iter()
             .next();
-        let written = matches!(first, Some([Token::Text(t)]) if t.len() == 1);
+        let written = matches!(first, Some([Token::Text(t)]) if t.parts.len() == 1);
         let title = match first {
             None | Some([]) => continue,
             // The test's own function names it.
@@ -995,9 +1135,7 @@ fn calls(text: &str, all: bool) -> Calls {
                     ..,
                 ],
             )
-            | Some([Token::Word("function"), Token::Word(f), ..]) => {
-                vec![f.to_string()]
-            }
+            | Some([Token::Word("function"), Token::Word(f), ..]) => Text::whole(f),
             Some(first) if first.contains(&Token::Sign('\u{21d2}')) => continue,
             Some([Token::Word("function"), ..]) => continue,
             // `test({ name: "a", fn() {…} })`.
@@ -1013,19 +1151,56 @@ fn calls(text: &str, all: bool) -> Calls {
             }
             Some(first) => values.title_of(first, 0),
         };
-        let title = if each {
-            with_placeholders(title)
-        } else {
-            title
-        };
-        let title: Title = title.iter().map(|p| tidy(p)).collect();
-        if test {
-            out.tests.push((title, written));
-        } else {
-            out.suites.push(title);
+        found.push(Found {
+            test,
+            title,
+            written,
+            at,
+            each,
+        });
+    }
+    out.take(found, &tokens, &values);
+    out
+}
+
+/// A call that makes a test or a suite.
+struct Found<'t> {
+    test: bool,
+    title: Text<'t>,
+    written: bool,
+    /// Where its brackets open, and those of its `each`.
+    at: usize,
+    each: Option<usize>,
+}
+
+impl Calls {
+    fn take<'t>(&mut self, found: Vec<Found<'t>>, tokens: &[Token<'t>], values: &Values<'_, 't>) {
+        // Most files have no title that is open.
+        let open = |f: &Found<'_>| f.test && (f.each.is_some() || !f.title.open.is_empty());
+        let mut rows = found.iter().any(open).then(|| Rows::new(tokens, values));
+        if let Some(rows) = &mut rows {
+            for f in &found {
+                if let Some(each) = f.each {
+                    rows.read_each(each, f.at);
+                }
+            }
+            rows.sort();
+        }
+        for f in found {
+            let title = match f.each {
+                Some(_) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(f.at, n)),
+                None => f.title,
+            };
+            let parts: Title = title.parts.iter().map(|p| tidy(p)).collect();
+            if !f.test {
+                self.suites.push(parts);
+                continue;
+            }
+            let fill = |a: &Option<Access<'t>>| rows.as_ref()?.fill(a.as_ref()?, f.at);
+            self.open.push(title.open.iter().map(fill).collect());
+            self.tests.push((parts, f.written));
         }
     }
-    out
 }
 
 /// Reads the texts that a file puts together, what it imports and the data
@@ -1062,13 +1237,13 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
             let value = &tokens[i..];
             let value = value_end(value).map_or(&value[..0], |end| &value[..end]);
             if value.contains(&Token::Sign('+')) {
-                add(values.title_of(value, 0));
+                add(values.title_of(value, 0).parts);
             }
         }
         match t {
-            Token::Text(parts) if parts.len() > 1 => add(values.title_of(&tokens[i..=i], 0)),
-            Token::Text(parts) if parts[0].contains('%') => {
-                add(super::placeholders(&parts[0]).unwrap_or_default());
+            Token::Text(t) if !t.open.is_empty() => add(values.title_of(&tokens[i..=i], 0).parts),
+            Token::Text(t) if t.parts[0].contains('%') => {
+                add(super::placeholders(&t.parts[0]).unwrap_or_default());
             }
             Token::Sign('[') => lists_open.push(i),
             Token::Sign(']') => {
@@ -1076,12 +1251,12 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
                 // `[a, "b"].join(" ")`.
                 if let (Some(from), Some(call)) = (from, tokens.get(i + 1..i + 6))
                     && let [Token::Sign('.'), Token::Word("join"), _, Token::Text(by), _] = call
-                    && let [by] = &by[..]
+                    && let [by] = &by.parts[..]
                     && i - from < 200
                 {
                     let mut title = vec![String::new()];
                     for (n, item) in split_at(&tokens[from + 1..i], ',').into_iter().enumerate() {
-                        let mut item = values.title_of(item, 0).into_iter();
+                        let mut item = values.title_of(item, 0).parts.into_iter();
                         let last = title.last_mut().expect("never empty");
                         if n > 0 {
                             last.push_str(by);
@@ -1099,7 +1274,9 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
         }
         // `from "./a"`, `require("./a")`, `import("./a")`, `import "./a"`,
         // and a path that is given to a call.
-        let Token::Text(parts) = t else { continue };
+        let Token::Text(Text { parts, .. }) = t else {
+            continue;
+        };
         let path = parts.last().expect("never empty");
         let imported = match before {
             Some(Token::Word("from" | "import")) => true,
@@ -1131,15 +1308,17 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
 }
 
 /// The titles of the subtests that a test on these lines makes: what is
-/// given to `t.test(…)`.
-pub(super) fn subtests_in(text: &str) -> Vec<Vec<String>> {
+/// given to `t.test(…)`. One whose title is computed from what is not written
+/// there proves nothing, and is left out.
+pub(super) fn subtests_in<'t>(text: &'t str) -> Declared {
     let tokens = tokens(text);
     let values = Values {
         set: HashMap::new(),
         known: RefCell::default(),
         left: Cell::new(8 * text.len() + (64 << 10)),
     };
-    let mut out = Vec::new();
+    let rows = std::cell::OnceCell::new();
+    let mut out = Declared::default();
     for (i, w) in tokens.windows(3).enumerate() {
         if let [
             Token::Sign('.'),
@@ -1149,10 +1328,21 @@ pub(super) fn subtests_in(text: &str) -> Vec<Vec<String>> {
         {
             let args = &tokens[i + 3..close_of(&tokens, i + 2).max(i + 3).min(tokens.len())];
             let first = split_at(&args[..args.len().min(400)], ',');
-            out.push(match first.first() {
-                Some(first) if !first.is_empty() => values.title_of(first, 0),
-                _ => vec![String::new(), String::new()],
-            });
+            let Some(first) = first.first().filter(|f| !f.is_empty()) else {
+                continue;
+            };
+            let title = values.title_of(first, 0);
+            if let [whole] = &title.parts[..] {
+                out.written.insert(squeeze(whole));
+                continue;
+            }
+            let rows = rows.get_or_init(|| Rows::new(&tokens, &values));
+            let fill = |a: &Option<Access<'t>>| rows.fill(a.as_ref()?, i + 2);
+            let open: Rc<[Fill]> = title.open.iter().map(fill).collect();
+            if open.iter().all(Option::is_some) {
+                let parts = title.parts.iter().map(|p| tidy(p)).collect();
+                out.of_lists.push((parts, open));
+            }
         }
     }
     out
@@ -1162,44 +1352,81 @@ pub(super) fn subtests_in(text: &str) -> Vec<Vec<String>> {
 #[derive(Default)]
 pub(super) struct Declared {
     written: HashSet<String>,
-    computed: BTreeSet<Title>,
+    /// Those that take their open parts from lists that are written.
+    of_lists: Vec<(Title, Rc<[Fill]>)>,
 }
 
 impl Declared {
-    pub fn extend(&mut self, titles: Vec<Title>) {
-        for t in titles {
-            match &t[..] {
-                [whole] => {
-                    self.written.insert(squeeze(whole));
-                }
-                // One that is all open fits any name: no other is needed.
-                _ if letters(&t) < TELLING => {
-                    self.computed = [vec![String::new(), String::new()]].into();
-                }
-                _ => {
-                    self.computed.insert(t);
-                }
-            }
-        }
+    pub fn extend(&mut self, more: Self) {
+        self.written.extend(more.written);
+        self.of_lists.extend(more.of_lists);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.written.is_empty() && self.computed.is_empty()
+        self.written.is_empty() && self.of_lists.is_empty()
     }
 
-    /// Whether one of them can turn out as `name`.
+    /// Whether one of them is, or can be, `name`.
     pub fn has(&self, name: &str) -> bool {
         self.written.contains(name)
             || self
-                .computed
+                .of_lists
                 .iter()
-                .any(|t| letters(t) < TELLING || fits_pattern(name, t))
+                .any(|(t, open)| is_filled(name, t, open, &mut |_| false))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loop_gives_its_titles_the_values_of_its_list() {
+        for (source, yes, no) in [
+            (
+                "for (const n of [1, 'b']) t.test(`a ${n}`, f)",
+                "a b",
+                "a 2",
+            ),
+            (
+                "for (const [n, m] of [[1, 2], [3, 4]]) t.test(`${n} to ${m}`, f)",
+                "3 to 4",
+                "3 to 5",
+            ),
+            (
+                "const all = [{ n: 'x' }]\nfor (const { n: name } of all) t.test('a ' + name, f)",
+                "a x",
+                "a n",
+            ),
+            (
+                "const all = [{ n: 'x' }]\nall.forEach((c, i) => t.test(c.n, f))",
+                "x",
+                "0",
+            ),
+            ("['x'].map((n) => t.test(`a ${n}`, f))", "a x", "a y"),
+            ("t.test('a', f)", "a", "b"),
+        ] {
+            let of = subtests_in(source);
+            assert_eq!(
+                (of.has(yes), of.has(no)),
+                (true, false),
+                "{source} {:?} {:?}",
+                of.written,
+                of.of_lists
+            );
+        }
+        // Nothing is known of these, and they prove nothing.
+        for source in [
+            "for (const n of all) t.test(`a ${n}`, f)",
+            "const all = ['x']\nall.push(y)\nfor (const n of all) t.test(`a ${n}`, f)",
+            "let all = ['x']\nall = more\nfor (const n of all) t.test(`a ${n}`, f)",
+            "for (const n of ['x', ...more]) t.test(`a ${n}`, f)",
+            "for (const n of ['x', more()]) t.test(`a ${n}`, f)",
+            "t.test(name(), f)",
+        ] {
+            assert!(!subtests_in(source).has("a x"), "{source}");
+        }
+    }
 
     #[test]
     fn titles_are_read_as_far_as_the_source_writes_them() {

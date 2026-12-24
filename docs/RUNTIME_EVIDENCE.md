@@ -27,6 +27,32 @@ What a report counts for (1.0.0-rc.5):
 - **A directory without a coverage document** (`coverage/` with an HTML report, say) is an error that asks for `coverage_path` (1.0.0-rc.6), not a measurement of 0 lines.
 - **A line counts as executed when any code on it ran**, as in other coverage tools. Of `export const fee = (n) => n * 3;` the declaration runs when the file is loaded, also if `fee` is never called. A mutation run tells the two apart.
 
+## Which test a result is about (`1.0.0-rc.7`)
+
+A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title.
+
+A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
+
+- the source writes the values of the open part (a loop, `forEach`, `map` or `each` over a list of literals that nothing changes): one of these values fills it;
+- otherwise, the title is specific: its written parts have at least two words of three letters or more, and at least half of the letters of the result's name;
+- otherwise, what would fill the open part is written somewhere in the project's test code or data.
+
+So `` `returns ${code}` `` does not stand in the way of `returns nothing at all`.
+
+What is not seen, so that a test or subtest which did not run can still be credited:
+
+- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported from another module, when the title is not specific;
+- a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
+- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`);
+- in the output of node's `spec` reporter, or JUnit XML on the console, a test that is not listed at all, or one that was skipped and has a line break in its title;
+- in TAP, a test that a name pattern left out, when a subtest of the same name passed;
+- a class that JUnit 5 leaves out by a tag inside an annotation of the project's own.
+
+Valid tests that are not credited, or not matched:
+
+- tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
+- a Minitest test in a module that the test class includes.
+
 ## Diff Invalidation Rule (`CP014`)
 
 When `--diff <REF>` is passed, `collect_diff_invalidation_findings` cross-checks modified production files mapped to requirements:

@@ -2443,6 +2443,8 @@ test("payments", async (t) => {
   // @req(PAY-2)
   assert.equal(refund(5), 5);
 });
+
+test("nothing", () => { assert.equal(charge(0), 0); });
 @@@ report j.xml
 <?xml version="1.0" encoding="utf-8"?>
 <testsuites>
@@ -2451,9 +2453,10 @@ test("payments", async (t) => {
 			<skipped type="skipped" message="true"/>
 		</testcase>
 	</testsuite>
-	<!-- tests 2 -->
+	<testcase name="nothing" time="0" classname="test"/>
+	<!-- tests 3 -->
 	<!-- suites 0 -->
-	<!-- pass 1 -->
+	<!-- pass 2 -->
 	<!-- fail 0 -->
 	<!-- cancelled 0 -->
 	<!-- skipped 1 -->

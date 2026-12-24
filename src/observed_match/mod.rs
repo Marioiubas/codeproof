@@ -9,7 +9,9 @@
 //! arguments.
 
 mod go_build;
+mod node_spec;
 mod places;
+mod rows;
 mod skips;
 mod subtests;
 mod titles;
@@ -366,8 +368,10 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
 
 /// node's JUnit report has a test with subtests only as the suite around
 /// them. It passed, or the run would have failed. A `describe` looks the
-/// same: the suite is the test's when all in it are subtests that the test
-/// makes, no result has its name and no suite of the project can have it.
+/// same, and so does a subtest with subtests of its own: the suite is the
+/// test's when those around it are exactly the ones that the test is
+/// declared in, all in it are subtests that the source of the test names, no
+/// result has its name and no suite of the project can have it.
 fn tests_of_subtests<'a>(
     project: &Project<'_>,
     obs: &'a ObservedTests,
@@ -378,15 +382,20 @@ fn tests_of_subtests<'a>(
     let suites: BTreeSet<&str> = results()
         .flat_map(|r| r.suites.iter().map(String::as_str))
         .collect();
-    let mut made: BTreeMap<&str, titles::Declared> = BTreeMap::new();
+    // By the name of the test, and the suites that it is declared in.
+    let mut made: BTreeMap<&str, HashMap<Vec<String>, titles::Declared>> = BTreeMap::new();
     for (t, l) in tests.iter().zip(langs) {
         if is_script(*l) && suites.contains(t.name.as_str()) {
             let text = project.texts.get(&t.file);
             let of = titles::subtests_in(text.of(t));
-            made.entry(&t.name).or_default().extend(of);
+            if !of.is_empty() {
+                let scope = t.scope.iter().map(|s| squeeze(s)).collect();
+                let at = made.entry(&t.name).or_default().entry(scope);
+                at.or_default().extend(of);
+            }
         }
     }
-    if made.values().all(titles::Declared::is_empty) {
+    if made.is_empty() {
         return Vec::new();
     }
     let lists = [&obs.passed, &obs.failed, &obs.ignored];
@@ -406,6 +415,10 @@ fn tests_of_subtests<'a>(
     for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
             let Some(made) = made.get(name.as_str()) else {
+                continue;
+            };
+            let around: Vec<String> = r.suites[..i].iter().map(|s| squeeze(s)).collect();
+            let Some(made) = made.get(&around) else {
                 continue;
             };
             let seen = out.entry((&r.file, &r.suites[..=i])).or_insert(Some(Seen {
@@ -862,8 +875,13 @@ fn pattern_of(name: &str) -> Option<Vec<String>> {
 
 /// The parts of a title around its placeholders, `None` when it has none.
 fn placeholders(name: &str) -> Option<Vec<String>> {
+    placeholders_in(name).map(|(parts, _)| parts)
+}
+
+/// The same with the placeholders: `%s`, `$name`.
+fn placeholders_in(name: &str) -> Option<(Vec<String>, Vec<&str>)> {
     let mut parts = vec![String::new()];
-    let mut held = false;
+    let mut held = Vec::new();
     let mut rest = name;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
@@ -879,7 +897,7 @@ fn placeholders(name: &str) -> Option<Vec<String>> {
         };
         match len {
             Some(n) => {
-                held = true;
+                held.push(&rest[..n]);
                 parts.push(String::new());
                 rest = &rest[n..];
             }
@@ -893,7 +911,7 @@ fn placeholders(name: &str) -> Option<Vec<String>> {
             }
         }
     }
-    held.then_some(parts)
+    (!held.is_empty()).then_some((parts, held))
 }
 
 /// Whether `name` has the fixed parts in order, ending in the last one. A
@@ -1403,7 +1421,7 @@ impl<'a> Tree<'a> {
                 let data =
                     data.map_or(String::new(), |d| format!(", which reads titles from {d},"));
                 format!(
-                    "its result names no file, and a test of {file}{data} can have its title. Use an output that names the file of each test, or give the test a title of its own"
+                    "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, or use an output that names the file of each test, as node's `junit` reporter does from Node 24 on"
                 )
             }
             None => why.to_string(),

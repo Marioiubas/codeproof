@@ -347,6 +347,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .as_ref()
         .filter(|t| t.observed_tests.is_none())
         .map(|t| &t.skips);
+    let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -358,10 +359,19 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         &Beside {
-            focuses: crate::analyzer::subtest_tags(&scanned_files, &tests, &config),
             can_skip: skips
-                .map(|s| crate::observed_match::CanSkip::read(s, &scanned_files, &tests))
+                .map(|s| {
+                    crate::observed_match::CanSkip::read(
+                        s,
+                        &root,
+                        config.project.test_command.as_deref(),
+                        &scanned_files,
+                        &tests,
+                        &focuses,
+                    )
+                })
                 .unwrap_or_default(),
+            focuses,
             skips,
             root: &root,
         },
@@ -1248,7 +1258,7 @@ fn evaluate_single_requirement(
                         .to_string(),
                 );
                 let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
-                let mut unchecked = Vec::new();
+                let (mut unchecked, mut shared) = (Vec::new(), Vec::new());
                 for t in &active_tests {
                     if let Some(why) =
                         crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -1267,6 +1277,9 @@ fn evaluate_single_requirement(
                     });
                     match said {
                         Some(Skipped::Named(why)) => missing.push(format!("{} ({why})", t.name)),
+                        Some(Skipped::Shared) => {
+                            shared.push(format!("{} ({}:{})", t.name, t.file, t.line));
+                        }
                         Some(Skipped::Counted) => counted.push(t.name.clone()),
                         Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
                         None => {}
@@ -1279,6 +1292,12 @@ fn evaluate_single_requirement(
                         missing.join(", ")
                     ));
                     force_not_tested = true;
+                } else if !shared.is_empty() {
+                    reasons.push(format!(
+                        "A test of this name was skipped, and the runner's results do not tell which of those with it ran: {}. Give each its own name, or use results that name the file",
+                        shared.join(", ")
+                    ));
+                    force_inconclusive = true;
                 } else if !counted.is_empty() {
                     reasons.push(format!(
                         "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. Use a verbose reporter to see which ran (python -m unittest -v, pytest -v, Minitest --verbose)",

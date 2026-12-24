@@ -652,6 +652,9 @@ pub struct RunSkips {
     /// A summary is of unittest, which counts a class or module whose set-up
     /// skipped once.
     pub by_unittest: bool,
+    /// Results that only tell what was skipped: those of node's `spec`
+    /// reporter, or a JUnit report among what the run printed.
+    pub listed: Option<ObservedTests>,
 }
 
 /// A test that a runner says it skipped.
