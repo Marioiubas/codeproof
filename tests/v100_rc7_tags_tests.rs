@@ -153,6 +153,20 @@ fn a_name_that_may_be_something_else_proves_nothing() {
     item("review", 240);
 }
 
+// The second review of them. A base suite whose fixture skips until an heir
+// provides one was reported although the heir does; Vitest's
+// `ctx.skip(condition)`, a skip in a `subTest`, in the message of an `assert`
+// or by a method that an included module has, and a Go helper of `p_test` that
+// a test of `p` does not see were taken for one that always happens. A
+// comment behind a decorator hid it, prose such as `# TODO: remove
+// codeproof:ignore[skipped_test]` suppressed, and a marker behind the
+// annotation of a Kotlin test named in backticks did not.
+// @req(CP-75)
+#[test]
+fn what_an_heir_provides_or_a_comment_says_is_not_mistaken() {
+    item("review2", 60);
+}
+
 /// The line that is named, and a part of the reason.
 type Idle = Option<(u64, &'static str)>;
 
@@ -175,8 +189,9 @@ fn notes(path: &str, source: &str) -> (Vec<String>, Value) {
 
 // A `codeproof:ignore` that covers nothing was silent: whoever had written it
 // took the suppression to be in effect. One that is near a finding and does
-// not cover it is named, with the reason; one that covers it, that is about
-// another rule or that is far away is not.
+// not cover it is named, with the reason, also in the test's body or its head
+// of several lines and when it is about another rule; one that covers it, that
+// covers another finding or that is far away is not.
 // @req(CP-75)
 #[test]
 fn a_suppression_that_is_not_in_effect_is_reported() {
@@ -211,7 +226,17 @@ fn a_suppression_that_is_not_in_effect_is_reported() {
         (
             "another rule",
             "// codeproof:ignore[hardcoded_secret]\n",
+            Some((1, "for another rule")),
+        ),
+        (
+            "another rule, about another line",
+            "// codeproof:ignore[hardcoded_secret]\n\n",
             None,
+        ),
+        (
+            "a reason against it",
+            "// TODO: remove - codeproof:ignore[skipped_test]\n",
+            Some((1, "only mentions it")),
         ),
         ("another word", "// codeproof:ignored\n", None),
         (
@@ -242,6 +267,107 @@ fn a_suppression_that_is_not_in_effect_is_reported() {
             }
         }
     }
+}
+
+// The most likely places of a marker that covers nothing were not looked at:
+// the skip call in the body, and the lines of a head that is written over
+// several. And one that did suppress a finding was called idle when the next
+// test had one that it does not cover.
+// @req(CP-75)
+#[test]
+fn a_suppression_in_the_body_is_named_and_one_in_effect_is_not() {
+    const M: &str = "codeproof:ignore[skipped_test]";
+    let py = "import pytest\nfrom pay import f\n\n\n";
+    let go = "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n";
+    let kt = "import org.junit.jupiter.api.*\nclass ATest {\n  @Test\n";
+    // The file, its text, how many findings are left and the lines named.
+    let cases: &[(&str, String, usize, &[u64])] = &[
+        (
+            "test_a.py",
+            format!("{py}def test_a():\n    pytest.skip('x')  # {M}\n    assert f(5) == 5\n"),
+            1,
+            &[6],
+        ),
+        (
+            "test_a.py",
+            format!("{py}def test_a():\n    # {M}\n    pytest.skip('x')\n    assert f(5) == 5\n"),
+            1,
+            &[6],
+        ),
+        (
+            "a_test.go",
+            format!("{go}\tt.Skip(\"x\") // {M}\n\tif f(5) != 5 {{\n\t\tt.Fatal()\n\t}}\n}}\n"),
+            1,
+            &[6],
+        ),
+        (
+            "a.test.js",
+            format!("it.skip(\n  'a', // {M}\n  () => {{ expect(f(5)).toBe(5); }});\n"),
+            1,
+            &[2],
+        ),
+        (
+            "test_a.py",
+            format!(
+                "{py}@pytest.mark.skip\ndef test_a(\n    tmp_path,\n):  # {M}\n    assert f(5) == 5\n"
+            ),
+            1,
+            &[8],
+        ),
+        (
+            "ATest.kt",
+            format!(
+                "{kt}  @Disabled(\"x\")\n  fun `a b`() {{\n    // {M}\n    Assertions.assertEquals(5, f(5))\n  }}\n}}\n"
+            ),
+            1,
+            &[6],
+        ),
+        // In effect, with another finding close below.
+        (
+            "test_a.py",
+            format!(
+                "{py}@pytest.mark.skip\ndef test_a():  # {M}\n    assert f(5) == 5\n@pytest.mark.skip\ndef test_b():\n    assert f(5) == 5\n"
+            ),
+            1,
+            &[],
+        ),
+        (
+            "a.test.js",
+            format!(
+                "// {M}\nit.skip('a', () => {{ expect(f(5)).toBe(5); }});\nit.skip('b', () => {{ expect(f(5)).toBe(5); }});\n"
+            ),
+            1,
+            &[],
+        ),
+        (
+            "a.rs",
+            format!(
+                "#[test]\n#[ignore] // {M}\nfn a() {{ assert_eq!(f(5), 5); }}\n#[test]\n#[ignore]\nfn b() {{ assert_eq!(f(5), 5); }}\n"
+            ),
+            1,
+            &[],
+        ),
+        // About something else in the body.
+        (
+            "test_a.py",
+            format!(
+                "{py}def test_a():\n    pytest.skip('x')\n    f(1)  # codeproof:ignore[weak_oracle]\n    # never write codeproof:ignore\n    assert f(5) == 5\n"
+            ),
+            1,
+            &[],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (path, source, left, named) in cases {
+        let (_, report) = notes(path, source);
+        let idle = report["idle_suppressions"].as_array().unwrap();
+        let lines: Vec<u64> = idle.iter().filter_map(|i| i["line"].as_u64()).collect();
+        let findings = report["findings"].as_array().unwrap().len();
+        if lines != *named || findings != *left {
+            wrong.push(format!("{source}: {findings} findings, {idle:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn tests(path: &str, language: Language, source: &str) -> Vec<TestCase> {

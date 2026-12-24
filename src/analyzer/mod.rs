@@ -895,7 +895,9 @@ fn mark_redefined_tests(
                         .named_children(&mut w)
                         .filter(|d| d.kind() == "decorator")
                         .all(|d| {
-                            let d = node_text(d, source).trim_start_matches('@').trim_start();
+                            let d = crate::dataflow::helpers::python_decorator(d, source)
+                                .trim_start_matches('@')
+                                .trim_start();
                             let root = d.split(['.', '(']).next().unwrap_or(d).trim();
                             matches!(
                                 root,
@@ -1805,6 +1807,7 @@ fn analyze_files(
                     findings: Vec::new(),
                     tests: Vec::new(),
                     suppressed_findings: 0,
+                    suppressing_lines: Vec::new(),
                     unanalyzed: Some(u.reason.clone()),
                 });
             }
@@ -1924,6 +1927,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         findings: Vec::new(),
         tests: Vec::new(),
         suppressed_findings: 0,
+        suppressing_lines: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2370,10 +2374,12 @@ impl PackageIndex {
     /// What `file` can see from the rest of the repository, if anything.
     pub fn for_file(&self, file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
         use crate::dataflow::helpers::package_scope;
+        // Read once, if at all.
+        let tokens = std::cell::OnceCell::new();
+        let idents = || tokens.get_or_init(|| identifier_tokens(&file.source));
         let shared = package_scope(file.language, &file.rel_path)
             .and_then(|(scope, _)| self.scopes.get(&scope));
-        let idents = identifier_tokens(&file.source);
-        let mut out = shared.map(|s| s.seen_with(&idents)).unwrap_or_default();
+        let mut out = shared.map(|s| s.seen_with(idents())).unwrap_or_default();
         let typed = typed_key(file.language);
         let void = typed.and_then(|k| self.typed_void.get(k));
         let value = typed.and_then(|k| self.typed_value.get(k));
@@ -2382,11 +2388,12 @@ impl PackageIndex {
         let cases = (file.language == Language::Python && !self.py_plain_cases.is_empty())
             .then_some(&self.py_plain_cases);
         if void.is_some() || value.is_some() || overridden.is_some() || cases.is_some() {
+            let idents = idents();
             if let Some(cases) = cases {
                 let used = idents.iter().filter(|i| cases.contains(**i));
                 out.plain_cases.extend(used.map(|i| i.to_string()));
             }
-            for ident in &idents {
+            for ident in idents {
                 if void.is_some_and(|v| v.contains(*ident)) {
                     out.no_return.insert((*ident).to_string());
                 }
@@ -2396,7 +2403,7 @@ impl PackageIndex {
             }
             if let Some(o) = overridden {
                 // `Class.method`: asked only about methods this file defines.
-                for class in &idents {
+                for class in idents {
                     let of = format!("{class}.");
                     out.overridden.extend(
                         o.range(of.clone()..)
@@ -2408,6 +2415,7 @@ impl PackageIndex {
             }
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
+            let idents = idents();
             out.collection = collected::Collection {
                 bare: idents
                     .iter()
@@ -2439,11 +2447,9 @@ impl PackageIndex {
             );
         }
         if file.language != Language::Go {
-            out.parked = self
-                .parked
-                .seen_by(file.language, &file.rel_path, &file.source);
+            out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
         } else if !self.go_checked.is_empty() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             for (name, ty) in &self.go_checked {
                 if idents.contains(name.as_str()) {
                     out.go_makes
@@ -2460,7 +2466,9 @@ impl PackageIndex {
         out.indexed = true;
         out.setup = self.setup.of(file);
         if file.language == Language::Kotlin {
-            let used = idents.iter().filter(|i| self.flows.get(**i) == Some(&true));
+            let used = idents()
+                .iter()
+                .filter(|i| self.flows.get(**i) == Some(&true));
             out.flows.extend(used.map(|i| i.to_string()));
         }
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
@@ -2653,6 +2661,7 @@ fn analyze_source_with_helpers(
                 findings: Vec::new(),
                 tests: Vec::new(),
                 suppressed_findings: 0,
+                suppressing_lines: Vec::new(),
                 unanalyzed: Some(reason),
             });
         }
@@ -2665,6 +2674,7 @@ fn analyze_source_with_helpers(
         findings: Vec::new(),
         tests: Vec::new(),
         suppressed_findings: 0,
+        suppressing_lines: Vec::new(),
         unanalyzed: None,
     };
 
@@ -2881,7 +2891,8 @@ fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
         {
             out.push(Head {
                 rows: (from, name.start_position().row),
-                name: node_text(name, source).trim().to_string(),
+                // Kotlin: a name of several words is written in backticks.
+                name: node_text(name, source).trim().trim_matches('`').to_string(),
             });
         }
         crate::walk::Visit::Descend
@@ -2928,32 +2939,36 @@ impl<'s> Markers<'s> {
         (row <= head.rows.1 && finding.symbol.ends_with(&head.name)).then_some(i)
     }
 
-    fn covers(&mut self, finding: &Finding, comments: &CommentSpans) -> bool {
+    /// The lines, from 0, of the markers that suppress `finding`.
+    fn covering(&mut self, finding: &Finding, comments: &CommentSpans) -> Vec<usize> {
         let row = finding.line.saturating_sub(1);
-        let kind = finding.kind;
-        let mut on = |i: Option<usize>, above: bool| {
-            i.and_then(|i| self.at(i, comments))
-                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, kind))
-        };
-        if on(Some(row), false) || on(row.checked_sub(1), true) {
-            return true;
+        // Each place a marker for it may be, and whether that is above it.
+        let mut at: Vec<(Option<usize>, bool)> =
+            vec![(Some(row), false), (row.checked_sub(1), true)];
+        if let Some(h) = self.head_of(finding) {
+            let (from, to) = self.heads[h].rows;
+            if self.of_head[h].is_none() {
+                let with: Vec<usize> = (from..=to)
+                    .filter(|&i| self.at(i, comments).is_some())
+                    .collect();
+                self.of_head[h] = Some(with);
+            }
+            at.push((from.checked_sub(1), true));
+            at.extend(self.of_head[h].iter().flatten().map(|&i| (Some(i), false)));
         }
-        let Some(h) = self.head_of(finding) else {
-            return false;
-        };
-        let (from, to) = self.heads[h].rows;
-        if self.of_head[h].is_none() {
-            let with: Vec<usize> = (from..=to)
-                .filter(|&i| self.at(i, comments).is_some())
-                .collect();
-            self.of_head[h] = Some(with);
+        let mut out: Vec<usize> = Vec::new();
+        for (i, above) in at {
+            let Some(i) = i.filter(|i| !out.contains(i)) else {
+                continue;
+            };
+            if self
+                .at(i, comments)
+                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, finding.kind))
+            {
+                out.push(i);
+            }
         }
-        let with = self.of_head[h].clone().unwrap_or_default();
-        let mut on = |i: Option<usize>, above: bool| {
-            i.and_then(|i| self.at(i, comments))
-                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, kind))
-        };
-        on(from.checked_sub(1), true) || with.into_iter().any(|i| on(Some(i), false))
+        out
     }
 }
 
@@ -2973,8 +2988,14 @@ fn apply_inline_suppressions(
     }
     let mut markers = Markers::new(root, source);
     let before = analysis.findings.len();
-    analysis.findings.retain(|f| !markers.covers(f, comments));
+    let mut used = std::collections::BTreeSet::new();
+    analysis.findings.retain(|f| {
+        let covering = markers.covering(f, comments);
+        used.extend(covering.iter().map(|i| i + 1));
+        covering.is_empty()
+    });
     analysis.suppressed_findings += before - analysis.findings.len();
+    analysis.suppressing_lines.extend(used);
 }
 
 const MARK: &str = "codeproof:ignore";
@@ -2995,10 +3016,37 @@ pub struct IdleMarker {
     pub reason: &'static str,
 }
 
-/// The `codeproof:ignore` comments that stand near one of `findings`, which
-/// were all reported all the same: whoever wrote one takes it to be in
-/// effect. `root` is what the files of the findings are named from.
-pub fn idle_markers(root: &std::path::Path, findings: &[Finding]) -> Vec<IdleMarker> {
+/// The last line of what begins on each, from 0: a declaration, by the line
+/// of its name as well, or a call (`it.skip('refunds', …)`).
+fn ends(root: Node<'_>) -> std::collections::BTreeMap<usize, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        let kind = n.kind();
+        let declares = kind.ends_with("_declaration")
+            || kind.ends_with("_definition")
+            || matches!(kind, "function_item" | "method" | "singleton_method");
+        if declares || matches!(kind, "call_expression" | "call" | "expression_statement") {
+            let end = n.end_position().row;
+            out.entry(n.start_position().row).or_insert(end);
+            if let Some(name) = n.child_by_field_name("name").filter(|_| declares) {
+                out.entry(name.start_position().row).or_insert(end);
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    out
+}
+
+/// The `codeproof:ignore` comments that whoever wrote them most likely takes
+/// to be in effect for one of `findings`, which were all reported all the
+/// same: on the lines just above one, and in what it is about. `root` is
+/// what the files of the findings are named from. One of the lines that
+/// `used` has for a file did suppress something, and is not idle.
+pub fn idle_markers(
+    root: &std::path::Path,
+    findings: &[Finding],
+    used: &std::collections::BTreeSet<(String, usize)>,
+) -> Vec<IdleMarker> {
     /// How far above a finding a marker is still taken to be meant for it.
     const NEAR: usize = 3;
     let mut by_file: std::collections::BTreeMap<&str, Vec<&Finding>> = Default::default();
@@ -3022,45 +3070,66 @@ pub fn idle_markers(root: &std::path::Path, findings: &[Finding]) -> Vec<IdleMar
         };
         let comments = CommentSpans::new(tree.root_node(), &source);
         let mut markers = Markers::new(tree.root_node(), &source);
+        // The lines with a marker that suppressed nothing.
+        let mut idle: Vec<usize> = Vec::new();
+        for (i, line) in markers.lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            let written = lower.match_indices(MARK).any(|(at, _)| {
+                let after = &lower[at + MARK.len()..];
+                comments.holds(i, at) && !continues_the_word(after)
+            });
+            if written && !used.contains(&(file.to_string(), i + 1)) {
+                idle.push(i);
+            }
+        }
+        if idle.is_empty() {
+            continue;
+        }
+        let ends = ends(tree.root_node());
         let mut seen = std::collections::BTreeSet::new();
         for f in findings {
             let row = f.line.saturating_sub(1);
-            let from = markers
+            let head = markers
                 .head_of(f)
-                .map_or(row, |h| markers.heads[h].rows.0)
-                .saturating_sub(NEAR);
-            for i in from..=row {
-                let Some(line) = markers.lines.get(i) else {
-                    break;
-                };
-                let lower = line.to_ascii_lowercase();
-                let Some(at) = lower.find(MARK).filter(|&at| comments.holds(i, at)) else {
+                .map_or((row, row), |h| markers.heads[h].rows);
+            let from = head.0.saturating_sub(NEAR);
+            let end = ends.get(&row).copied().unwrap_or(row);
+            let first = idle.partition_point(|&i| i < from);
+            for &i in idle[first..].iter().take_while(|&&i| i <= end) {
+                if seen.contains(&i) {
                     continue;
-                };
+                }
+                let inside = i > row;
+                let on_it = (head.0..=head.1).contains(&i) || i == row;
+                let above = i + 1 == head.0 || i + 1 == row;
                 let reason = match markers.at(i, &comments) {
-                    None if lower[at + MARK.len()..]
-                        .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_')) =>
-                    {
-                        continue;
-                    }
+                    None if inside => continue,
                     None => {
-                        "the comment only mentions it: a comment has to begin with it, or to end with it after the reason"
+                        "the comment only mentions it: a comment has to begin with it, or to end with it behind a reason and a `-`, `:` or `.`, and a reason with a word such as `not` or `removed` is none"
                     }
                     Some(m) if marker_suppresses(&m.rest, f.kind) => match m.alone {
+                        _ if inside => {
+                            "it belongs on the line of the finding, or alone on the line directly above"
+                        }
                         true => "it is not on the line directly above",
                         false => "it stands behind other code, and is about that line alone",
                     },
-                    Some(m) if names_a_rule(&m.rest) => continue,
+                    Some(m) if names_a_rule(&m.rest) => {
+                        if !(on_it || (above && m.alone)) {
+                            continue;
+                        }
+                        "it is for another rule"
+                    }
+                    Some(_) if inside => continue,
                     Some(_) => "it names no rule there is",
                 };
-                if seen.insert(i) {
-                    out.push(IdleMarker {
-                        file: file.to_string(),
-                        line: i + 1,
-                        finding: f.line,
-                        reason,
-                    });
-                }
+                seen.insert(i);
+                out.push(IdleMarker {
+                    file: file.to_string(),
+                    line: i + 1,
+                    finding: f.line,
+                    reason,
+                });
             }
         }
     }
@@ -3116,9 +3185,9 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
             || ["//", "/*", "#", "/**", "//!", "/*!"]
                 .iter()
                 .any(|sign| before.ends_with(sign));
-        (begins || ends_comment(before, after))
-            && in_comment(at)
-            && !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        in_comment(at)
+            && (begins || ends_comment(&lower, at, after, &in_comment))
+            && !continues_the_word(after)
     })?;
     // JSX has its comments in braces: `{/* codeproof:ignore */}`.
     let inner = line
@@ -3135,28 +3204,89 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
     })
 }
 
-/// Whether a marker closes a comment that began with something else: with
-/// its rules in brackets behind any reason, without them behind one that is
-/// set apart from it. `after` is what follows the marker.
-fn ends_comment(before: &str, after: &str) -> bool {
-    const PROSE: &[&str] = &[
-        "a", "add", "an", "by", "like", "never", "no", "not", "of", "or", "see", "syntax", "the",
-        "to", "use", "using", "via", "with", "write",
+/// Whether `after` makes another word of the marker before it.
+fn continues_the_word(after: &str) -> bool {
+    after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// Whether the marker at `at` of `line`, in lower case, closes a comment that
+/// began with a reason, which punctuation sets apart from it. One that
+/// speaks of taking the marker away, or of not writing it, is no reason.
+/// `after` is what follows the marker.
+fn ends_comment(line: &str, at: usize, after: &str, in_comment: &impl Fn(usize) -> bool) -> bool {
+    /// A longer text is no reason but a description.
+    const LONGEST: usize = 400;
+    const AGAINST: &[&str] = &[
+        "avoid",
+        "cannot",
+        "delete",
+        "deleted",
+        "deletes",
+        "deleting",
+        "dont",
+        "drop",
+        "dropped",
+        "dropping",
+        "drops",
+        "eg",
+        "example",
+        "forbid",
+        "forbidden",
+        "had",
+        "instead",
+        "longer",
+        "neither",
+        "never",
+        "no",
+        "none",
+        "nor",
+        "not",
+        "obsolete",
+        "reject",
+        "rejected",
+        "rejects",
+        "removal",
+        "remove",
+        "removed",
+        "removes",
+        "removing",
+        "replace",
+        "replaced",
+        "replaces",
+        "stale",
+        "stop",
+        "unlike",
+        "was",
+        "were",
+        "without",
     ];
-    let (listed, rest) = match after.strip_prefix('[').and_then(|l| l.split_once(']')) {
-        Some((_, rest)) => (true, rest),
-        None => (false, after),
+    let rest = match after.strip_prefix('[').and_then(|l| l.split_once(']')) {
+        Some((_, rest)) => rest,
+        None => after,
     };
     let rest = rest.trim();
     let ends = rest.is_empty() || matches!(rest, "*/" | "*/}" | "*/ }") || rest.starts_with("-- ");
-    let word = before
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .next()
-        .unwrap_or("");
-    let apart = before.ends_with([
-        '-', ',', ':', '.', ';', ')', '!', '?', '\u{2013}', '\u{2014}',
-    ]);
-    ends && (apart || (listed && !PROSE.contains(&word)))
+    let before = line[..at].trim_end();
+    if !ends || !before.ends_with(['-', ':', '.', '\u{2013}', '\u{2014}']) {
+        return false;
+    }
+    // The code before the comment says nothing of the marker.
+    let mut from = at;
+    for (i, _) in line[..at].char_indices().rev() {
+        if !in_comment(i) {
+            break;
+        }
+        if at - i > LONGEST {
+            return false;
+        }
+        from = i;
+    }
+    let reason = line[from..at].replace("e.g", "eg").replace('\u{2019}', "'");
+    reason
+        // `jest/no-disabled-tests` is the name of something.
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '_' | '-' | '/')))
+        .map(|w| w.trim_matches(['\'', '-', '/']))
+        .all(|w| !(AGAINST.contains(&w) || w.ends_with("n't")))
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:

@@ -438,7 +438,7 @@ fn collect_python_decorators<'t>(
         let mut cursor = parent.walk();
         for child in parent.children(&mut cursor) {
             if child.kind() == "decorator" {
-                out.push(node_text(child, source).to_string());
+                out.push(crate::dataflow::helpers::python_decorator(child, source).to_string());
             }
         }
     }

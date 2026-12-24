@@ -2701,7 +2701,7 @@ pub fn python_is_test_function<'t>(
         let is_fixture = p
             .children(&mut w)
             .filter(|c| c.kind() == "decorator")
-            .any(|d| makes_fixture(node_text(d, source)));
+            .any(|d| makes_fixture(python_decorator(d, source)));
         if is_fixture {
             return false;
         }
@@ -2895,7 +2895,7 @@ fn makes_constructor(class: Node<'_>, source: &str) -> bool {
     let mut at = class.prev_named_sibling();
     let mut found = false;
     while let Some(d) = at.filter(|d| matches!(d.kind(), "decorator" | "comment")) {
-        let text = node_text(d, source);
+        let text = python_decorator(d, source);
         let name = text.trim_start_matches('@').split('(').next().unwrap_or("");
         if d.kind() == "decorator" {
             // Another may do anything.
@@ -3302,7 +3302,7 @@ fn python_given_function<'t>(
     decorated
         .named_children(&mut w)
         .filter(|d| d.kind() == "decorator")
-        .any(|d| makes_fixture(node_text(d, source)))
+        .any(|d| makes_fixture(python_decorator(d, source)))
         .then_some(())?;
     let mut w = body.walk();
     let statements: Vec<Node<'_>> = body.named_children(&mut w).collect();
@@ -3405,6 +3405,20 @@ pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> 
         }
     }
     out
+}
+
+/// A decorator without the comment behind it, which is in its node:
+/// `@pytest.mark.skip  # flaky`.
+pub fn python_decorator<'s>(decorator: Node<'_>, source: &'s str) -> &'s str {
+    let mut w = decorator.walk();
+    let end = decorator
+        .named_children(&mut w)
+        .find(|c| c.kind() != "comment")
+        .map_or(decorator.end_byte(), |c| c.end_byte());
+    source
+        .get(decorator.start_byte()..end)
+        .unwrap_or("")
+        .trim_end()
 }
 
 /// Whether a decorator makes a fixture of its function: `@pytest.fixture`,
@@ -4001,7 +4015,7 @@ fn python_decorators_skip<'t>(def: Node<'t>, fam: &crate::walk::Links<'t>, sourc
     parent
         .children(&mut w)
         .filter(|c| c.kind() == "decorator")
-        .any(|d| python_is_unconditional_skip_marker(node_text(d, source)))
+        .any(|d| python_is_unconditional_skip_marker(python_decorator(d, source)))
 }
 
 /// `pytestmark = <marker>` or `pytestmark = [<marker>, ...]` directly in

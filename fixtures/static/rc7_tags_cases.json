@@ -3823,9 +3823,11 @@
     "a.test.tsx": "import { refund } from './pay';\n// @ts-ignore codeproof:ignore[skipped_test]\nit.skip('a', () => { expect(refund(5)).toBe(5); });\n",
     "pay.ts": "export const refund = (x: number) => x;\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 1,
-   "findings": []
+   "findings": [
+    "skipped_test:a.test.tsx:3"
+   ]
   },
   "p_above_dec": {
    "files": {
@@ -3891,9 +3893,11 @@
    "files": {
     "a_test.go": "package p\nimport \"testing\"\n//nolint:x codeproof:ignore[skipped_test]\nfunc TestA(t *testing.T) {\n\tt.Skip(\"x\")\n}\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 1,
-   "findings": []
+   "findings": [
+    "skipped_test:a_test.go:4"
+   ]
   },
   "rb_rubocop1": {
    "files": {
@@ -5750,6 +5754,733 @@
    },
    "exit": 0,
    "tests": 1,
+   "findings": []
+  }
+ },
+ "review2": {
+  "py_heir_class_fixture": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self, store):\n        assert charge(store) == 5\n",
+    "test_mem.py": "from compliance import StoreTests\nimport pytest\n\n\nclass TestMem(StoreTests):\n    @pytest.fixture\n    def store(self):\n        return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_module_fixture": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/__init__.py": "",
+    "tests/compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self, store):\n        assert charge(store) == 5\n",
+    "tests/test_mem.py": "from .compliance import StoreTests\nimport pytest\n\n\n@pytest.fixture\ndef store():\n    return 5\n\n\nclass TestMem(StoreTests):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_conftest_fixture": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self, store):\n        assert charge(store) == 5\n",
+    "tests/mem/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef store():\n    return 5\n\n\n",
+    "tests/mem/test_mem.py": "from tests.compliance import StoreTests\n\n\nclass TestMem(StoreTests):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_same_file": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_mem.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self, store):\n        assert charge(store) == 5\n\n\nclass TestMem(StoreTests):\n    @pytest.fixture\n    def store(self):\n        return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_far": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self, store):\n        assert charge(store) == 5\n",
+    "middle.py": "from compliance import StoreTests\n\n\nclass Middle(StoreTests):\n    size = 1\n",
+    "test_mem.py": "from middle import Middle\nimport pytest\n\n\nclass TestMem(Middle):\n    @pytest.fixture\n    def store(self):\n        return 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_autouse": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture(autouse=True)\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    def test_a(self):\n        assert charge(5) == 5\n",
+    "test_mem.py": "from compliance import StoreTests\n\n\nclass TestMem(StoreTests):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_nested": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass StoreTests:\n    class TestInner:\n        def test_a(self, store):\n            assert charge(store) == 5\n",
+    "test_mem.py": "from compliance import StoreTests\nimport pytest\n\n\n@pytest.fixture\ndef store():\n    return 5\n\n\nclass TestMem(StoreTests):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_heir_member": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "compliance.py": "import unittest\nfrom pay import charge\n\n\nclass StoreTests(unittest.TestCase):\n    def need(self):\n        self.skipTest(\"provide a store\")\n\n    def setUp(self):\n        self.need()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "test_mem.py": "from compliance import StoreTests\n\n\nclass TestMem(StoreTests):\n    pass\n\n\nTestMem.need = lambda self: None\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_no_heir_module_fixture": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/test_store.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass TestStore:\n    def test_a(self, store):\n        assert charge(store) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_store.py:11"
+   ]
+  },
+  "py_no_heir_autouse": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/test_store.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture(autouse=True)\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass TestStore:\n    def test_a(self):\n        assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_store.py:11"
+   ]
+  },
+  "py_no_heir_member": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/test_store.py": "import unittest\nfrom pay import charge\n\n\nclass StoreTests(unittest.TestCase):\n    def need(self):\n        self.skipTest(\"provide a store\")\n\n    def setUp(self):\n        self.need()\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_store.py:12"
+   ]
+  },
+  "py_heir_of_another": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/test_store.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    pytest.skip(\"provide a store\")\n\n\nclass TestStore:\n    def test_a(self, store):\n        assert charge(store) == 5\n",
+    "tests/test_other.py": "from pay import charge\n\n\nclass Base:\n    size = 1\n\n\nclass TestOther(Base):\n    def test_b(self):\n        assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:test_store.py:11"
+   ]
+  },
+  "py_heir_setup_itself": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "tests/test_store.py": "import unittest\nfrom pay import charge\n\n\nclass StoreTests(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"later\")\n\n    def test_a(self):\n        self.assertEqual(charge(5), 5)\n",
+    "tests/test_mem.py": "from tests.test_store import StoreTests\n\n\nclass TestMem(StoreTests):\n    size = 1\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_store.py:9"
+   ]
+  },
+  "go_heir_member": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreSuite struct{ suite.Suite }\n\nfunc (s *StoreSuite) need() { s.T().Skip(\"provide\") }\nfunc (s *StoreSuite) SetupTest() { s.need() }\nfunc (s *StoreSuite) TestA() { s.Equal(5, Charge(5)) }\nfunc TestIt(t *testing.T) { suite.Run(t, new(StoreSuite)) }\n",
+    "b_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype MemSuite struct {\n\tStoreSuite\n\tsize int\n}\n\nfunc TestMem(t *testing.T) { suite.Run(t, new(MemSuite)) }\n"
+   },
+   "exit": 0,
+   "tests": 3,
+   "findings": []
+  },
+  "go_no_heir_member": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreSuite struct{ suite.Suite }\n\nfunc (s *StoreSuite) need() { s.T().Skip(\"provide\") }\nfunc (s *StoreSuite) SetupTest() { s.need() }\nfunc (s *StoreSuite) TestA() { s.Equal(5, Charge(5)) }\nfunc TestIt(t *testing.T) { suite.Run(t, new(StoreSuite)) }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:13"
+   ]
+  },
+  "js_ctx_cond": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(process.platform === 'win32', 'x'); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ctx_name": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nconst off = !process.env.DB;\nbeforeEach((ctx) => { ctx.skip(off); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ctx_false": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(false, 'x'); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ctx_joined": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(why() && 'x'); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ctx_none": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.ts:4"
+   ]
+  },
+  "js_ctx_text": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip('later'); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.ts:4"
+   ]
+  },
+  "js_ctx_template": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(`later`); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.ts:4"
+   ]
+  },
+  "js_ctx_true": {
+   "files": {
+    "pay.ts": "export const refund = (x: number) => x;\n",
+    "a.test.ts": "import { beforeEach, expect, it } from 'vitest';\nimport { refund } from './pay';\nbeforeEach((ctx) => { ctx.skip(true, 'later'); });\nit('a', () => { expect(refund(5)).toBe(5); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.ts:4"
+   ]
+  },
+  "py_subtest_skips": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import unittest\nfrom pay import charge\n\n\nclass TestStore(unittest.TestCase):\n    def later(self):\n        self.skipTest(\"later\")\n\n    def test_a(self):\n        with self.subTest(\"x\"):\n            self.later()\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_with_open_skips": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import unittest\nfrom pay import charge\n\n\nclass TestStore(unittest.TestCase):\n    def later(self):\n        self.skipTest(\"later\")\n\n    def test_a(self):\n        with open(\"x\") as f:\n            self.later()\n        self.assertEqual(charge(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "py_assert_message_skips": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    assert charge(5), pytest.skip(\"x\")\n    return 5\n\n\ndef test_a(store):\n    assert charge(store) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_assert_itself_skips": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture\ndef store():\n    assert pytest.skip(\"x\"), \"y\"\n    return 5\n\n\ndef test_a(store):\n    assert charge(store) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:11"
+   ]
+  },
+  "rb_included_skip": {
+   "files": {
+    "lib/pay.rb": "module Pay\n  def self.refund(n)\n    n\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\nmodule Later\n  def skip(why = nil)\n    @why = why\n  end\nend\n\nRSpec.describe Pay do\n  include Later\n  before { skip(\"later\") }\n\n  it \"refunds\" do\n    expect(Pay.refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_included_skip_other_file": {
+   "files": {
+    "lib/pay.rb": "module Pay\n  def self.refund(n)\n    n\n  end\nend\n",
+    "spec/support/later.rb": "module Later\n  def skip(why = nil)\n    @why = why\n  end\nend\n\n",
+    "spec/pay_spec.rb": "require \"pay\"\nRSpec.describe Pay do\n  include Later\n  before { skip(\"later\") }\n\n  it \"refunds\" do\n    expect(Pay.refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_included_skip_around": {
+   "files": {
+    "lib/pay.rb": "module Pay\n  def self.refund(n)\n    n\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\nmodule Later\n  def skip(why = nil)\n    @why = why\n  end\nend\n\nRSpec.describe Pay do\n  include Later\n  describe \".refund\" do\n    before { skip(\"later\") }\n    it \"refunds\" do\n      expect(Pay.refund(5)).to eq(5)\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_included_other": {
+   "files": {
+    "lib/pay.rb": "module Pay\n  def self.refund(n)\n    n\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\nmodule Later\n  def note(why = nil)\n    @why = why\n  end\nend\n\nRSpec.describe Pay do\n  include Later\n  before { skip(\"later\") }\n\n  it \"refunds\" do\n    expect(Pay.refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_spec.rb:12"
+   ]
+  },
+  "rb_included_skip_elsewhere": {
+   "files": {
+    "lib/pay.rb": "module Pay\n  def self.refund(n)\n    n\n  end\nend\n",
+    "spec/support/later.rb": "module Later\n  def skip(why = nil)\n    @why = why\n  end\nend\n\n",
+    "spec/pay_spec.rb": "require \"pay\"\nRSpec.describe Pay do\n  before { skip(\"later\") }\n\n  it \"refunds\" do\n    expect(Pay.refund(5)).to eq(5)\n  end\nend\n\nRSpec.describe \"other\" do\n  include Later\n  it \"refunds\" do\n    expect(Pay.refund(6)).to eq(6)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:pay_spec.rb:5"
+   ]
+  },
+  "cs_assume_expected": {
+   "files": {
+    "Pay.cs": "public static class Pay { public static int Refund(int n) => n; }\n",
+    "PayTests.cs": "using NUnit.Framework;\npublic class PayTests\n{\n  [SetUp] public void S() { Assume.That(false, Is.EqualTo(Env.IsMono)); }\n  [Test] public void A() { Assert.That(Pay.Refund(5), Is.EqualTo(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_assume_text": {
+   "files": {
+    "Pay.cs": "public static class Pay { public static int Refund(int n) => n; }\n",
+    "PayTests.cs": "using NUnit.Framework;\npublic class PayTests\n{\n  [SetUp] public void S() { Assume.That(false, \"later\"); }\n  [Test] public void A() { Assert.That(Pay.Refund(5), Is.EqualTo(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:PayTests.cs:5"
+   ]
+  },
+  "go_need_of_the_other_package": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "help.go": "package p\n\nimport \"testing\"\n\nfunc need(t testing.TB) { t.Helper() }\n",
+    "a_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t. \"x/p\"\n)\n\nfunc need(t *testing.T) { t.Skip(\"x\") }\n\nfunc TestA(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+    "b_test.go": "package p\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:11"
+   ]
+  },
+  "go_need_of_the_same_package": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p\n\nimport \"testing\"\n\nfunc need(t *testing.T) { t.Skip(\"x\") }\n\nfunc TestA(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+    "b_test.go": "package p\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:7",
+    "skipped_test:b_test.go:5"
+   ]
+  },
+  "go_need_of_the_external_package": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t. \"x/p\"\n)\n\nfunc need(t *testing.T) { t.Skip(\"x\") }\n\nfunc TestA(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+    "b_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t. \"x/p\"\n)\n\nfunc TestB(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:11",
+    "skipped_test:b_test.go:9"
+   ]
+  },
+  "go_need_in_both": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p\n\nimport \"testing\"\n\nfunc need(t *testing.T) { t.Skip(\"x\") }\n\nfunc TestA(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+    "b_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t. \"x/p\"\n)\n\nfunc need(t *testing.T) { t.Helper() }\n\nfunc TestB(t *testing.T) {\n\tneed(t)\n\tif Charge(5) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:7"
+   ]
+  },
+  "py_skip_comment": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@pytest.mark.skip  # flaky\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_skip_comment_class": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@pytest.mark.skip  # flaky\nclass TestA:\n    def test_a(self):\n        assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "py_skip_comment_call": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@pytest.mark.skip(reason=\"x\")  # flaky\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_unittest_skip_comment": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@unittest.skip  # flaky\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_skip_comment_marker": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@pytest.mark.skip  # codeproof:ignore[skipped_test]\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_slow_comment": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n@pytest.mark.slow  # pytest.mark.skip\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_overload_comment": {
+   "files": {
+    "app.py": "from abc import abstractmethod\nfrom typing import overload\n\n\n@overload  # noqa\ndef f(x: int) -> int: ...\n@overload  # noqa: E704\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n\n\nclass Store:\n    @abstractmethod  # noqa\n    def save(self):\n        pass\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "py_deco_comment_placeholder": {
+   "files": {
+    "app.py": "import functools\n\n\n@functools.cache  # overload\ndef f(x):\n    raise NotImplementedError\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:app.py:5"
+   ]
+  },
+  "py_fixture_comment": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nfrom pay import charge\n\n\n@pytest.fixture  # the store\ndef store():\n    pytest.skip(\"x\")\n\n\ndef test_a(store):\n    assert charge(store) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:10"
+   ]
+  },
+  "py_fixture_in_a_comment": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nfrom pay import charge\n\n\n@pytest.mark.slow  # no fixture(autouse=True)\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_00": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# TODO: remove codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_01": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# do not put codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_02": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# was codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_03": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# no longer needs codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_04": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# without codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_05": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# e.g. codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_06": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# Do not suppress this: codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_07": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# Don't suppress this - codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_08": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# Beware, codeproof:ignore\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_09": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# flaky codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_10": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# removed in #12 - codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_11": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# for example: codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "mark_12": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# flaky, #12 - codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_13": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# flaky -- codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_14": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# flaky: codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_15": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# flaky on CI. codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_16": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# noqa  # codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_17": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nimport unittest\nfrom unittest import mock\nfrom pay import charge\n\n\n# nothing to notice - codeproof:ignore[skipped_test]\n@pytest.mark.skip(reason=\"x\")\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mark_code_says_not": {
+   "files": {
+    "pay.py": "def charge(n):\n    return n\n",
+    "test_a.py": "import pytest\nfrom pay import charge\n\n\n@pytest.mark.skip(reason='do not run')  # flaky - codeproof:ignore[skipped_test]\ndef test_a():\n    assert charge(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_backticks": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nclass ATest {\n  @Test\n  @Disabled(\"x\") // codeproof:ignore[skipped_test]\n  fun `a b c`() { Assertions.assertEquals(5, refund(5)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_backticks_other": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nclass ATest {\n  @Test\n  @Disabled(\"x\") // codeproof:ignore[weak_oracle]\n  fun `a b c`() { Assertions.assertEquals(5, refund(5)) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.kt:3"
+   ]
+  },
+  "go_heir_outside": {
+   "files": {
+    "pay.go": "package p\n\nfunc Charge(n int) int { return n }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype StoreSuite struct{ suite.Suite }\n\nfunc (s *StoreSuite) need() { s.T().Skip(\"provide\") }\nfunc (s *StoreSuite) SetupTest() { s.T().Skip(\"later\") }\nfunc (s *StoreSuite) TestA() { s.Equal(5, Charge(5)) }\nfunc TestIt(t *testing.T) { suite.Run(t, new(StoreSuite)) }\n",
+    "b_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n\t\"x/p\"\n)\n\ntype MemSuite struct {\n\tp.StoreSuite\n}\n\nfunc (s *MemSuite) SetupTest() {}\n\nfunc TestMem(t *testing.T) { suite.Run(t, new(MemSuite)) }\n"
+   },
+   "exit": 0,
+   "tests": 3,
    "findings": []
   }
  }

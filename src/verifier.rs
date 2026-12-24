@@ -149,6 +149,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let suppressing = suppressing_lines(&analyses);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -456,6 +457,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         files_scanned: scanned_files.len(),
         test_cases_found: tests.len(),
         suppressed_findings,
+        suppressing,
         manifest,
         test_run,
         findings,
@@ -533,6 +535,8 @@ pub struct ScanResult {
     pub findings: Vec<Finding>,
     pub tests: Vec<TestCase>,
     pub suppressed_findings: usize,
+    /// The files and lines of the comments that suppressed them.
+    pub suppressing: BTreeSet<(String, usize)>,
     /// Files that could not be analysed, with the reason (never silently clean).
     pub unanalyzed: Vec<(String, String)>,
 }
@@ -542,6 +546,15 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
     analyses
         .iter()
         .filter_map(|a| a.unanalyzed.clone().map(|r| (a.path.clone(), r)))
+        .collect()
+}
+
+/// The files and lines of the `codeproof:ignore` comments that suppressed a
+/// finding.
+fn suppressing_lines(analyses: &[crate::model::FileAnalysis]) -> BTreeSet<(String, usize)> {
+    analyses
+        .iter()
+        .flat_map(|a| a.suppressing_lines.iter().map(|l| (a.path.clone(), *l)))
         .collect()
 }
 
@@ -558,6 +571,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
     crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let suppressing = suppressing_lines(&analyses);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -576,6 +590,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
         findings,
         tests,
         suppressed_findings,
+        suppressing,
         unanalyzed,
     })
 }

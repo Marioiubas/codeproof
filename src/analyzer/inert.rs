@@ -268,8 +268,15 @@ fn is_no_float(name: &str, n: Node<'_>, source: &str) -> bool {
 /// The file's constants that hold `true` or `false`, by name: those whose
 /// name nothing else in the file is given, or written where another is meant.
 pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
-    // Most files have none.
-    if !["const", "final"].iter().any(|w| source.contains(w)) {
+    // Most files have none, and Python has none at all: `= true`, perhaps
+    // behind a comment.
+    let given = |value: &str| {
+        source
+            .match_indices(value)
+            .any(|(at, _)| source[..at].trim_end().ends_with(['=', '/']))
+    };
+    if !["const", "final"].iter().any(|w| source.contains(w)) || !(given("true") || given("false"))
+    {
         return BTreeMap::new();
     }
     let mut found: BTreeMap<&str, Option<bool>> = BTreeMap::new();
