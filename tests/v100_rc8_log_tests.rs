@@ -306,18 +306,27 @@ mod unix {
         }
     }
 
-    // Those that waited locked the file by turns, and each began its two
-    // seconds again when it saw another one's lock.
+    // Writers that wait lock such a file by turns, to look at it. Each began
+    // its two seconds again when it met another one's lock.
     // @req(CP-61)
     #[test]
     fn writers_that_wait_at_an_unnamed_lock_do_not_hold_each_other_up() {
         let log = Log::new(1);
         std::fs::write(log.lock(), "").unwrap();
-        let writers: Vec<_> = (0..12).map(|_| log.audit(15).spawn().unwrap()).collect();
-        for mut w in writers {
-            assert!(w.wait().unwrap().success());
-        }
-        assert_eq!(log.valid(), 13);
+        let other = File::open(log.lock()).unwrap();
+        let mut writer = log.audit(8).spawn().unwrap();
+        let status = loop {
+            if let Some(status) = writer.try_wait().unwrap() {
+                break status;
+            }
+            if other.try_lock().is_ok() {
+                std::thread::sleep(Duration::from_millis(15));
+                other.unlock().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(status.success());
+        assert_eq!(log.valid(), 2);
     }
 
     // A lock file that another user left can be locked and removed, not
