@@ -361,6 +361,7 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             changed_paths_from: None,
             changed_paths_base: None,
             changed_paths_head: None,
+            changed_paths_parents: vec![],
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,

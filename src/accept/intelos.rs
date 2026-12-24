@@ -772,6 +772,17 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         detail.insert("binds".into(), Value::Object(binds.value));
     }
     let mut limitations = report.limitations.clone();
+    for (check, what, figure) in [
+        (lat, "latency", "p50_latency_ms"),
+        (cost, "cost", "usd_per_request"),
+    ] {
+        let missing = check.and_then(|c| c.measurements.get("missing").copied());
+        if let Some(missing) = missing.filter(|m| *m > 0.0) {
+            limitations.push(format!(
+                "{missing} of {n} item(s) had no {what}: `{figure}` is of the others only"
+            ));
+        }
+    }
     limitations.extend(binds.limitations);
     detail.insert("limitations".into(), json!(limitations));
 

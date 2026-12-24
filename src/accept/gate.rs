@@ -309,6 +309,25 @@ pub fn repo_toplevel(dir: &Path) -> Result<PathBuf> {
     ))
 }
 
+/// The parents of `commit` when it is a merge, and none otherwise. Read from
+/// the commit itself: in a shallow clone `git log` knows of none.
+pub fn merge_parents(repo: &Path, commit: &str) -> Result<Vec<String>> {
+    let o = crate::git::hardened_git(repo)
+        .args(["cat-file", "commit", commit])
+        .output()
+        .context("Failed to run git")?;
+    if !o.status.success() {
+        anyhow::bail!("git cannot read commit {commit} in {}", repo.display());
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let header = text.lines().take_while(|l| !l.is_empty());
+    let parents: Vec<String> = header
+        .filter_map(|l| l.strip_prefix("parent "))
+        .map(str::to_string)
+        .collect();
+    Ok(if parents.len() > 1 { parents } else { vec![] })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
@@ -321,6 +340,8 @@ pub struct GateOptions {
     pub changed_paths_base: Option<String>,
     /// The commit that is checked out, when `changed_paths_base` is set.
     pub changed_paths_head: Option<String>,
+    /// The parents of `changed_paths_head` when it is a merge, else none.
+    pub changed_paths_parents: Vec<String>,
     /// Those of `changed_paths` that are, or were, submodules
     /// ([`changed_submodules_since`]). A directory at a changed path is
     /// taken for one in any case.
@@ -370,6 +391,11 @@ pub struct Protection {
     /// were looked at (schema 1.2.0; absent as the base is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_head: Option<String>,
+    /// The parents of that commit when it is a merge (schema 1.2.0). In a
+    /// pull request GitHub checks out a merge of its own, which no later
+    /// clone has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_paths_parents: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,6 +527,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         }),
         changed_paths_base: opts.changed_paths_base.clone(),
         changed_paths_head: opts.changed_paths_head.clone(),
+        changed_paths_parents: opts.changed_paths_parents.clone(),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,

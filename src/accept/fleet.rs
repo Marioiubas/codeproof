@@ -357,7 +357,8 @@ fn several_subjects(history: &[Point]) -> Vec<String> {
 ///
 /// - the very same report is also in the other directory, unless all the
 ///   rest here is about its subject too, or only the other has reports about
-///   something else;
+///   something else, or neither has any other report, as when one directory
+///   is listed under two names;
 /// - all reports before it are about one other thing, and those of the other
 ///   directory about this one;
 /// - the two are named after each other's subjects.
@@ -384,10 +385,17 @@ fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
     };
     let mut homes: HashMap<Named, usize> = HashMap::new();
     let mut by_name: HashMap<&str, &RepoSummary> = HashMap::new();
-    // Directories about one subject first.
+    // One report, and no other to tell by whose it is.
+    let one = |r: &RepoSummary| r.history.iter().all(|p| p.digest == r.history[0].digest);
+    let alone: Vec<bool> = repositories.iter().map(one).collect();
+    // Directories about one subject first, and of those the ones that have
+    // more than the report.
     let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
-    for several in [false, true] {
+    for (several, single) in [(false, false), (false, true), (true, false)] {
         for (i, r) in repositories.iter().enumerate() {
+            if alone[i] != single {
+                continue;
+            }
             let mut seen = BTreeSet::new();
             for p in r.history.iter().filter(judged) {
                 let Some(of) = named(p) else { continue };
@@ -412,10 +420,11 @@ fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
         // One about a single subject comes first, if there is any.
         let held = holders.get(latest.digest.as_str());
         let other = held.and_then(|h| h.iter().copied().find(|h| *h != i));
-        if let Some(other) = other.map(|h| &repositories[h]) {
+        if let Some((o, other)) = other.map(|h| (h, &repositories[h])) {
             let rest = |p: &Point| p.digest != latest.digest && named(p) == Some(subject);
             let own = r.history.iter().any(rest);
-            if mixed(r, subject) || (!own && !mixed(other, subject)) {
+            let copy = !own && !mixed(other, subject) && !(alone[i] && alone[o]);
+            if mixed(r, subject) || copy {
                 return Some(other.name.clone());
             }
         }

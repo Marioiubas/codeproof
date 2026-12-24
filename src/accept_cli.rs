@@ -550,6 +550,10 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         ),
         None => (None, None),
     };
+    let changed_paths_parents = match &changed_paths_head {
+        Some(head) => gate::merge_parents(&a.repo, head)?,
+        None => vec![],
+    };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
@@ -565,6 +569,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             changed_paths_base,
             changed_paths_head,
+            changed_paths_parents,
             approval,
             approver_key: a.approver_key.clone(),
             repo_root: Some(repo_top.clone()),
