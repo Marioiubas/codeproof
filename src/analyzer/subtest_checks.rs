@@ -6,11 +6,12 @@
 
 use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
-use super::subtests::{Named, literal};
+use super::subtests::{Named, has_word, literal};
 use crate::language::Language;
 use regex::Regex;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
@@ -18,6 +19,8 @@ use tree_sitter::Node;
 const MOST_CALLS: usize = 4_000;
 /// The most of a helper's body that is read.
 const MOST_BYTES: usize = 20_000;
+/// The most functions that are looked into for one helper.
+const MOST_FUNCTIONS: usize = 200;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
@@ -43,6 +46,8 @@ pub(super) struct Code<'s> {
     patterns: Vec<(usize, Vec<&'s str>)>,
     /// Those that are taken from the key of the same name.
     taken: HashSet<&'s str>,
+    /// The strings that names hold; `None` for one that can change.
+    texts: HashMap<&'s str, Option<String>>,
     /// The fields of Go's structs, in order.
     structs: HashMap<&'s str, Vec<&'s str>>,
 }
@@ -183,6 +188,7 @@ impl<'s> Code<'s> {
             | "short_var_declaration"
             | "assignment_statement"
             | "var_spec"
+            | "const_spec"
             | "property_declaration" => self.note_value(n, source),
             _ => {}
         }
@@ -207,6 +213,8 @@ impl<'s> Code<'s> {
                 Vec::new()
             };
             for (i, name) in to.iter().enumerate() {
+                let own = from.get(i).filter(|_| from.len() == to.len());
+                self.note_text(*name, own.copied(), source);
                 let value = match from.get(i) {
                     Some(v) if from.len() == to.len() => self.value(*v, source),
                     _ => Value::Other(self.has_handle(right, source)),
@@ -215,6 +223,12 @@ impl<'s> Code<'s> {
             }
             return;
         }
+        // Go has the one value in a list.
+        let one = match (right.kind(), &named(right)[..]) {
+            ("expression_list", [one]) => *one,
+            _ => right,
+        };
+        self.note_text(left, Some(one), source);
         let value = self.value(right, source);
         self.give_all(left, value, source);
     }
@@ -228,8 +242,7 @@ impl<'s> Code<'s> {
     }
 
     /// The name that the row `n` of `table` gives to the subtest at `at`,
-    /// which is named `by`. `None` when that is not known, and
-    /// `Some(None)` when the row computes it.
+    /// which is named `by`, as far as the source writes it.
     pub fn name_in_row(
         &self,
         n: Node<'_>,
@@ -237,7 +250,7 @@ impl<'s> Code<'s> {
         by: Named<'s>,
         at: usize,
         source: &'s str,
-    ) -> Option<Option<String>> {
+    ) -> Option<String> {
         // A variable can have been given something else since.
         if let Named::Variable(name) = by {
             let all = self.names.get(name)?;
@@ -260,7 +273,7 @@ impl<'s> Code<'s> {
                 Named::Variable(name) if place(name) == Some(0) => {
                     let written = matches!(key.kind(), "property_identifier" | "number")
                         .then(|| text(key, source).to_string());
-                    return Some(written.or_else(|| literal(key, source)));
+                    return written.or_else(|| self.string(key, source));
                 }
                 _ => row = bare(*value),
             }
@@ -282,7 +295,7 @@ impl<'s> Code<'s> {
                 (p.kind(), &named(*p)[..])
                 && text(bare(*key), source).trim_matches(['"', '\'']) == name
             {
-                return Some(literal(bare(*value), source));
+                return self.string(bare(*value), source);
             }
         }
         let i = match (by, row.kind()) {
@@ -308,7 +321,17 @@ impl<'s> Code<'s> {
         if parts.iter().any(|p| p.kind() == "keyed_element") {
             return None;
         }
-        Some(literal(bare(*parts.get(i)?), source))
+        self.string(bare(*parts.get(i)?), source)
+    }
+
+    /// The string that `n` is, or that the constant holds that it names.
+    fn string(&self, n: Node<'_>, source: &str) -> Option<String> {
+        if n.kind() != "identifier" {
+            return literal(n, source);
+        }
+        let name = text(n, source);
+        let known = self.texts.get(name)?.clone();
+        known.filter(|_| !self.parameters.contains(name))
     }
 
     fn value(&self, n: Node<'_>, source: &str) -> Value {
@@ -339,6 +362,15 @@ impl<'s> Code<'s> {
                 n.named_child(0).is_some_and(handle)
             }
             _ => false,
+        }
+    }
+
+    /// Notes the string that a variable is given.
+    fn note_text(&mut self, name: Node<'_>, value: Option<Node<'_>>, source: &'s str) {
+        if name.kind() == "identifier" {
+            let value = value.and_then(|v| literal(v, source));
+            let of = self.texts.entry(text(name, source));
+            of.and_modify(|v| *v = None).or_insert(value);
         }
     }
 
@@ -537,10 +569,12 @@ impl<'s> Code<'s> {
                     return true;
                 }
                 let of = |name: &str| self.value_of(name, test, c.at);
-                // A closure that is handed on: `rows.forEach(check)`.
+                // A function that is handed on: `rows.forEach(check)`.
                 for name in &c.given {
-                    if let Some(Value::Function(at)) = of(name) {
-                        open.push(at);
+                    match of(name) {
+                        Some(Value::Function(at)) => open.push(at),
+                        None if helpers.can_fail(name) == Some(Says::Fails) => return true,
+                        _ => {}
                     }
                 }
                 if self.handles.contains(c.root) && c.root != c.name {
@@ -581,11 +615,15 @@ impl<'s> Code<'s> {
                 // Go's functions fail no test but through its handle.
                 let of_suite = self.suites.contains(c.root);
                 if helpers.language == Language::Go && !(given_handle || holds_handle || of_suite) {
+                    // `g.kit.Balance(3)`: what holds it is not always seen.
+                    if !bare && helpers.holds_a_check(c.name) {
+                        return true;
+                    }
                     continue;
                 }
                 match helpers.can_fail(c.name) {
-                    Some(true) => return true,
-                    Some(false) => {}
+                    Some(Says::Fails | Says::Unknown) => return true,
+                    Some(Says::Nothing) => {}
                     None if given_handle || of_test || sounds_like_a_check(c.name) => return true,
                     None if holds_handle => return true,
                     // From a library: what it does is not known.
@@ -645,6 +683,22 @@ const BUILT_IN_METHODS: &[&str] = &[
     "map", "filter", "forEach", "reduce", "find", "some", "every", "flat", "flatMap", "of",
     "then", "catch", "finally", "log", "debug", "info", "warn", "warning", "print", "println",
     "printf", "write", "read", "close", "flush", "sleep", "now", "stream", "collect", "toList",
+];
+
+/// Methods of Go's `testing.T` that fail nothing.
+#[rustfmt::skip]
+const OF_HANDLES: &[&str] = &[
+    "Helper", "Log", "Logf", "Name", "TempDir", "Setenv", "Chdir", "Context", "Parallel", "Run",
+    "Skip", "Skipf", "SkipNow", "Skipped", "Cleanup", "Deadline", "Output", "Attr",
+];
+
+/// Words that stand before a bracket and call nothing.
+#[rustfmt::skip]
+const KEYWORDS: &[&str] = &[
+    "if", "for", "while", "switch", "catch", "with", "return", "function", "await", "async",
+    "typeof", "void", "delete", "and", "or", "not", "in", "is", "of", "lambda", "elif", "except",
+    "yield", "new", "super", "this", "func", "go", "defer", "select", "case", "when", "fun", "try",
+    "synchronized", "constructor", "init", "__init__", "else", "do", "from",
 ];
 
 /// Methods of a Python test case that check nothing.
@@ -709,9 +763,37 @@ fn sounds_like_a_check(name: &str) -> bool {
 pub(super) struct Helpers<'f> {
     language: Language,
     files: &'f [ScannedFile],
-    /// Where each name is declared: the file, and the end of the name.
-    heads: OnceCell<HashMap<&'f str, Vec<(usize, usize)>>>,
-    asked: RefCell<HashMap<String, Option<bool>>>,
+    heads: OnceCell<Heads<'f>>,
+    asked: RefCell<HashMap<String, Option<Says>>>,
+    /// Those that were looked into, by their place and whether they are what
+    /// is tested.
+    bodies: RefCell<HashMap<(usize, usize, bool), Rc<Body<'f>>>>,
+    /// What Go's files import, and the functions that surely check something.
+    packages: RefCell<HashMap<usize, Rc<HashSet<&'f str>>>>,
+    held: RefCell<HashMap<String, bool>>,
+}
+
+/// Where each name is declared: the file, and the end of the name.
+#[derive(Default)]
+struct Heads<'f> {
+    functions: HashMap<&'f str, Vec<(usize, usize)>>,
+    classes: HashMap<&'f str, Vec<(usize, usize)>>,
+}
+
+/// What a function can do to a test that calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// Something in it can fail the test.
+    Fails,
+    /// It calls something that nobody can look into, or too much.
+    Unknown,
+    Nothing,
+}
+
+struct Body<'f> {
+    says: Says,
+    /// The functions and classes of the project that it uses.
+    calls: Vec<&'f str>,
 }
 
 impl<'f> Helpers<'f> {
@@ -721,31 +803,184 @@ impl<'f> Helpers<'f> {
             files,
             heads: OnceCell::new(),
             asked: RefCell::default(),
+            bodies: RefCell::default(),
+            packages: RefCell::default(),
+            held: RefCell::default(),
         }
     }
 
-    /// Whether a function of this name has something in its body that can
-    /// fail a test; `None` when none is declared here.
-    fn can_fail(&self, name: &str) -> Option<bool> {
-        static ASSERTS: LazyLock<Regex> =
-            LazyLock::new(|| regex(r"\bassert\w*\s*[.(]|\bexpect\s*[.(]|\.should\b|\.assert\w*\("));
+    /// What the functions of this name can do to a test, with all that they
+    /// call; `None` when none is declared here.
+    fn can_fail(&self, name: &str) -> Option<Says> {
         if let Some(said) = self.asked.borrow().get(name) {
             return *said;
         }
-        let heads = self.heads.get_or_init(|| self.read());
-        let said = heads.get(name).map(|all| {
-            all.iter().any(|&(file, at)| {
-                let body = self.body(&self.files[file].source, at);
-                // What the project ships is what is tested: an error that it
-                // raises is no check of it.
-                if self.language != Language::Go && !is_support(&self.files[file].rel_path) {
-                    return ASSERTS.is_match(body);
-                }
-                body.len() >= MOST_BYTES || self.fails(body)
-            })
-        });
+        let heads = self.heads();
+        let known = heads.functions.get_key_value(name);
+        let said = known.map(|(name, _)| self.follow(name));
         self.asked.borrow_mut().insert(name.to_string(), said);
         said
+    }
+
+    /// Whether a function of this name surely can fail a test, in a file
+    /// that has to do with tests: Go's product code has no handle.
+    fn holds_a_check(&self, name: &str) -> bool {
+        if let Some(known) = self.held.borrow().get(name) {
+            return *known;
+        }
+        let of_tests = |&(file, _): &(usize, usize)| self.packages(file).contains("testing");
+        let all = self.heads().functions.get(name);
+        let is = all.is_some_and(|all| all.iter().any(of_tests))
+            && self.can_fail(name) == Some(Says::Fails);
+        self.held.borrow_mut().insert(name.to_string(), is);
+        is
+    }
+
+    /// The names of the packages that a Go file imports.
+    fn packages(&self, file: usize) -> Rc<HashSet<&'f str>> {
+        static PATH: LazyLock<Regex> = LazyLock::new(|| regex(r#"(\w*)[ \t]*"([^"\s]+)""#));
+        let mut known = self.packages.borrow_mut();
+        let of = known.entry(file).or_insert_with(|| {
+            let source = &self.files[file].source;
+            // They stand before everything else.
+            let end = source.find("\nfunc ").unwrap_or(source.len());
+            let head = &source[..end];
+            let names = PATH.captures_iter(head).flat_map(|c| {
+                let of = |n: usize| c.get(n).map_or("", |m| &head[m.range()]);
+                [of(1), of(2).rsplit('/').next().unwrap_or_default()]
+            });
+            Rc::new(names.filter(|n| !n.is_empty()).collect())
+        });
+        of.clone()
+    }
+
+    fn heads(&self) -> &Heads<'f> {
+        self.heads.get_or_init(|| self.read())
+    }
+
+    /// Looks into a function and those that it calls, each once.
+    fn follow(&self, name: &'f str) -> Says {
+        let heads = self.heads();
+        // What a function of the product calls is of the product.
+        let mut all = vec![(name, false)];
+        let mut done: HashSet<(&str, bool)> = all.iter().copied().collect();
+        let mut said = Says::Nothing;
+        let mut at = 0;
+        while let Some(&(name, tested)) = all.get(at) {
+            at += 1;
+            if at > MOST_FUNCTIONS {
+                return Says::Unknown;
+            }
+            let declared = [&heads.functions, &heads.classes];
+            let of = declared.into_iter().filter_map(|h| h.get(name)).flatten();
+            for (n, &(file, end)) in of.enumerate() {
+                if n == MOST_FUNCTIONS {
+                    return Says::Unknown;
+                }
+                // What the project ships is what is tested: an error that it
+                // raises is no check of it.
+                let tested = tested
+                    || self.language != Language::Go && !is_support(&self.files[file].rel_path);
+                let body = self.look(file, end, tested);
+                match body.says {
+                    Says::Fails => return Says::Fails,
+                    Says::Unknown if !tested => said = Says::Unknown,
+                    _ => {}
+                }
+                for &name in &body.calls {
+                    if done.insert((name, tested)) {
+                        all.push((name, tested));
+                    }
+                }
+            }
+        }
+        if said == Says::Nothing {
+            // Then so do those that it calls.
+            let mut asked = self.asked.borrow_mut();
+            let of_tests = all.iter().filter(|(_, tested)| !tested);
+            for (name, _) in of_tests.filter(|(n, _)| heads.functions.contains_key(n)) {
+                asked.insert(name.to_string(), Some(said));
+            }
+        }
+        said
+    }
+
+    /// What the body behind the name that ends at `end` says by itself.
+    fn look(&self, file: usize, end: usize, tested: bool) -> Rc<Body<'f>> {
+        static ASSERTS: LazyLock<Regex> =
+            LazyLock::new(|| regex(r"\bassert\w*\s*[.(]|\bexpect\s*[.(]|\.should\b|\.assert\w*\("));
+        let key = (file, end, tested);
+        if let Some(known) = self.bodies.borrow().get(&key) {
+            return known.clone();
+        }
+        let text = self.body(&self.files[file].source, end);
+        let mut out = Body {
+            says: Says::Nothing,
+            calls: Vec::new(),
+        };
+        let fails = if tested {
+            ASSERTS.is_match(text)
+        } else {
+            text.len() >= MOST_BYTES || self.fails(text)
+        };
+        if fails {
+            out.says = Says::Fails;
+        } else {
+            self.read_calls(file, text, &mut out);
+        }
+        let out = Rc::new(out);
+        self.bodies.borrow_mut().insert(key, out.clone());
+        out
+    }
+
+    /// Notes the functions that a body calls, and whether what one of them
+    /// does is not known.
+    fn read_calls(&self, file: usize, text: &'f str, out: &mut Body<'f>) {
+        // Strings and comments are passed over.
+        const CALL: &str = r"|(\bnew\s+)?(?:([\w$]+)\s*\??\.\s*|(\.)\s*)?([A-Za-z_$][\w$]*)\s*(?:<[\w\s,<>\[\]]*>\s*)?\(";
+        const QUOTED: &str = r#""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"#;
+        static CALLS: LazyLock<Regex> = LazyLock::new(|| regex(&format!("//.*|{QUOTED}{CALL}")));
+        static PYTHON: LazyLock<Regex> = LazyLock::new(|| regex(&format!("#.*|{QUOTED}{CALL}")));
+        let heads = self.heads();
+        let python = self.language == Language::Python;
+        let calls = if python { &*PYTHON } else { &*CALLS };
+        // What it is given is judged where that is written.
+        let given = parameters(text);
+        for c in calls.captures_iter(text) {
+            let get = |n: usize| c.get(n).map(|m| &text[m.range()]);
+            let Some(name) = get(4) else { continue };
+            let object = get(2).or(get(3));
+            if KEYWORDS.contains(&name) || object.is_none() && has_word(given, name) {
+                continue;
+            }
+            let made = get(1).is_some();
+            let declared = if made {
+                heads.classes.contains_key(name)
+            } else {
+                heads.functions.contains_key(name)
+                    || object.is_none() && heads.classes.contains_key(name)
+            };
+            if declared {
+                out.calls.push(name);
+            } else if !made && !self.checks_nothing(object, name, file) {
+                out.says = Says::Unknown;
+            }
+        }
+    }
+
+    /// Whether a function that is declared nowhere is known to check nothing.
+    fn checks_nothing(&self, object: Option<&str>, name: &str, file: usize) -> bool {
+        if NO_CHECKS.contains(&name) {
+            return true;
+        }
+        let Some(object) = object else {
+            return self.language == Language::Go || BUILT_IN.contains(&name);
+        };
+        if self.language == Language::Go {
+            // A function of a package that is not given the handle.
+            return OF_HANDLES.contains(&name) || self.packages(file).contains(object);
+        }
+        BUILT_IN_OBJECTS.contains(&object) || BUILT_IN_METHODS.contains(&name)
     }
 
     fn is_script(&self) -> bool {
@@ -755,7 +990,8 @@ impl<'f> Helpers<'f> {
         )
     }
 
-    fn read(&self) -> HashMap<&'f str, Vec<(usize, usize)>> {
+    fn read(&self) -> Heads<'f> {
+        static CLASS: LazyLock<Regex> = LazyLock::new(|| regex(r"\bclass\s+(\w+)"));
         static GO: LazyLock<Regex> =
             LazyLock::new(|| regex(r"(?m)^func\s+(?:\([^()]*\)\s*)?(\w+)"));
         static PYTHON: LazyLock<Regex> =
@@ -776,7 +1012,7 @@ impl<'f> Helpers<'f> {
             _ if self.is_script() => &*SCRIPT,
             _ => &*JVM,
         };
-        let mut out: HashMap<&'f str, Vec<(usize, usize)>> = HashMap::new();
+        let mut out = Heads::default();
         for (i, f) in self.files.iter().enumerate() {
             let scripts = |l| {
                 matches!(
@@ -793,8 +1029,14 @@ impl<'f> Helpers<'f> {
                 };
                 let name = &f.source[m.range()];
                 if !matches!(name, "if" | "for" | "while" | "switch" | "catch" | "with") {
-                    out.entry(name).or_default().push((i, m.end()));
+                    let of = out.functions.entry(name).or_default();
+                    of.push((i, m.end()));
                 }
+            }
+            for c in CLASS.captures_iter(&f.source) {
+                let at = c.get(1).expect("always there").range();
+                let of = out.classes.entry(&f.source[at.clone()]).or_default();
+                of.push((i, at.end));
             }
         }
         out
@@ -871,6 +1113,26 @@ impl<'f> Helpers<'f> {
             _ => OTHER.is_match(body),
         }
     }
+}
+
+/// The text of a function's parameters; `text` begins behind its name.
+fn parameters(text: &str) -> &str {
+    let arrow = text.find("=>").unwrap_or(text.len());
+    let Some(open) = text[..arrow].find('(') else {
+        return &text[..arrow.min(200)];
+    };
+    let mut depth = 0usize;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &text[open..open + i];
+        }
+    }
+    ""
 }
 
 /// Whether a file is there for the tests, by its path.

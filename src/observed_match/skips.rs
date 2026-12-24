@@ -3,7 +3,7 @@
 //! count in a summary.
 
 use super::is_module;
-use super::places::has_subtests;
+use super::places::{self, has_subtests};
 use crate::analyzer::ScannedFile;
 use crate::analyzer::subtests::Focus;
 use crate::config::RequirementSpec;
@@ -42,23 +42,21 @@ fn read_into(text: &str, out: &mut RunSkips) {
         LazyLock::new(|| regex(r"^=*\s?(?:\d+ \w+, )*(\d+) skipped(?:, .*)? in \d[\d.]*s"));
     static RSPEC_AT: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^\s+# (?:\./)?(\S+_spec\.rb):(\d+)$"));
-    // The test that unittest has begun a line for.
+    // The test that unittest has begun a line for. One whose end is not
+    // found may have passed.
     let mut open: Option<(String, String)> = None;
     let mut pending = false;
     for line in text.lines() {
         let line = line.trim_end();
         if let Some(c) = UNITTEST.captures(line) {
+            out.passed.extend(open.take().map(|(_, name)| name));
             let at = (c[2].to_string(), c[1].to_string());
             let title = c.get(3).or(c.get(4)).map(|m| m.as_str().to_string());
             match c.get(5).map(|m| m.as_str()) {
                 Some(said) if said.starts_with("skipped") => {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
-                    open = None;
                 }
-                Some("ok") => {
-                    out.passed.insert(at.1);
-                    open = None;
-                }
+                Some("ok") => drop(out.passed.insert(at.1)),
                 // Its docstring comes next, or what it prints.
                 _ => open = Some(at),
             }
@@ -100,6 +98,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
             });
         }
     }
+    out.passed.extend(open.map(|(_, name)| name));
 }
 
 /// What the skips of a run say of a mapped test.
@@ -235,15 +234,24 @@ enum Once {
 impl CanSkip {
     /// Reads what the notes of a run can be about, and for a run that only
     /// counts its skips the Python and Ruby files of the project.
-    pub fn read(skips: &RunSkips, files: &[ScannedFile], tests: &[TestCase]) -> Self {
+    pub fn read(skips: &RunSkips, root: &Path, files: &[ScannedFile], tests: &[TestCase]) -> Self {
         let mut out = Self::default();
         for t in tests {
             *out.names.entry(t.name.clone()).or_default() += 1;
         }
         if !skips.named.is_empty() {
             out.read_notes(skips, tests);
+            out.read_heirs(skips, files, tests);
         } else if skips.counted > 0 {
             out.read_source(files, tests);
+            // Pytest counts one that is skipped like any other test.
+            if tests
+                .iter()
+                .any(|t| language_of(t) == Some(Language::Python))
+                && skips_a_doctest(root, files)
+            {
+                out.fewest.retain(|(l, _), _| *l != Language::Python);
+            }
         }
         out
     }
@@ -288,6 +296,75 @@ impl CanSkip {
             of.extend(of_place.iter());
             if !of.is_empty() {
                 self.notes.insert((t.file.clone(), t.line), of);
+            }
+        }
+    }
+
+    /// The notes on a class that has its tests from another: when no test of
+    /// that name passed anywhere, none of them ran.
+    fn read_heirs(&mut self, skips: &RunSkips, files: &[ScannedFile], tests: &[TestCase]) {
+        // The tests by their class, and by their class and name.
+        let mut of_class: HashMap<&str, Vec<&TestCase>> = HashMap::new();
+        let mut of_name: HashMap<(&str, &str), Vec<&TestCase>> = HashMap::new();
+        for t in tests {
+            let Some(class) = t.scope.last() else {
+                continue;
+            };
+            of_class.entry(class).or_default().push(t);
+            of_name.entry((class, &t.name)).or_default().push(t);
+        }
+        // One with a name that several classes have is not known.
+        let mut bases: HashMap<&str, Option<Vec<&str>>> = HashMap::new();
+        for f in files {
+            if !matches!(f.language, Language::Python | Language::Ruby) {
+                continue;
+            }
+            let lines: Vec<&str> = f.source.lines().collect();
+            for c in classes_of(&f.rel_path, &lines) {
+                let of = bases.entry(c.name);
+                of.and_modify(|b| *b = None).or_insert(Some(c.of));
+            }
+        }
+        let above = |class: &'_ str| {
+            let mut all: Vec<&str> = Vec::new();
+            let mut open = vec![bases.get_key_value(class)];
+            while let Some(next) = open.pop().filter(|_| all.len() < 64) {
+                let Some((name, Some(of))) = next else {
+                    continue;
+                };
+                if !all.contains(name) {
+                    all.push(name);
+                    open.extend(of.iter().map(|b| bases.get_key_value(b)));
+                }
+            }
+            all.into_iter().skip(1).collect::<Vec<&str>>()
+        };
+        let mut known: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut done: HashSet<&str> = HashSet::new();
+        for (i, note) in skips.named.iter().enumerate() {
+            let class = note.class.as_str();
+            if class.is_empty() || note.subtest.is_some() || note.name == "setUpModule" {
+                continue;
+            }
+            let above = known.entry(class).or_insert_with(|| above(class));
+            let whole = note.name == "setUpClass";
+            // The class has a test of its own by that name.
+            if !whole && of_name.contains_key(&(class, &note.name)) {
+                continue;
+            }
+            for base in above.iter() {
+                let of = if whole {
+                    let new = done.insert(base);
+                    of_class.get(base).filter(|_| new)
+                } else {
+                    of_name.get(&(*base, &note.name))
+                };
+                for t in of.into_iter().flatten() {
+                    if !skips.passed.contains(&t.name) {
+                        let of = self.notes.entry((t.file.clone(), t.line));
+                        of.or_insert_with(|| vec![i]);
+                    }
+                }
             }
         }
     }
@@ -513,6 +590,21 @@ impl CanSkip {
     }
 }
 
+/// Whether a doctest of the project says that it is to be skipped.
+fn skips_a_doctest(root: &Path, files: &[ScannedFile]) -> bool {
+    static SKIPS: LazyLock<Regex> = LazyLock::new(|| regex(r"#\s*doctest:.*\+SKIP\b"));
+    let is_text = |p: &Path| {
+        let ext = p.extension().and_then(|e| e.to_str());
+        matches!(ext, Some("txt" | "rst" | "md"))
+    };
+    let mut sources = files.iter().filter(|f| f.language == Language::Python);
+    sources.any(|f| SKIPS.is_match(&f.source))
+        || places::files(root, is_text)
+            .iter()
+            .filter_map(|f| places::read(root, f))
+            .any(|text| SKIPS.is_match(&text))
+}
+
 fn language_of(t: &TestCase) -> Option<Language> {
     Language::from_path(Path::new(&t.file))
 }
@@ -607,7 +699,11 @@ fn classes_of<'a>(file: &'a str, lines: &[&'a str]) -> Vec<Class<'a>> {
             out[c].rows.1 = i;
         }
         if let Some(c) = HEAD.captures(line) {
-            let last = |s: &'a str| s.rsplit([':', '.']).next().unwrap_or(s).trim();
+            // `class TestA:` ends in a colon, `Pay::TestA` has some inside.
+            let last = |s: &'a str| {
+                let s = s.trim_end_matches(':');
+                s.rsplit([':', '.']).next().unwrap_or(s).trim()
+            };
             let get = |n: usize| c.get(n).map(|m| &line[m.range()]);
             open.push((indent, out.len()));
             out.push(Class {

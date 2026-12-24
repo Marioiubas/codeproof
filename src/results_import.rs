@@ -734,6 +734,18 @@ fn parse_trx(text: &str) -> Parsed {
     p
 }
 
+/// The name of a test or a suite. node's reporter escapes a double quote in
+/// it twice.
+fn title_of(tag: &str, by_node: bool) -> String {
+    let name = attr(tag, "name").unwrap_or_default();
+    let name = name.trim();
+    if by_node {
+        name.replace("&quot;", "\"")
+    } else {
+        name.to_string()
+    }
+}
+
 /// `<testcase name="adds()" classname="CalcTest">` with a `<failure>`,
 /// `<error>` or `<skipped>` child, or none (passed). A suite's own counts
 /// and errors must agree with the cases below it.
@@ -770,7 +782,7 @@ fn parse_junit(text: &str) -> Parsed {
                 "testsuite" | "testsuites" => {
                     block += 1;
                     suites.push(Suite {
-                        name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                        name: title_of(tag, attr(tag, "disabled").is_some()),
                         file: attr(tag, "file"),
                         failed: count_attr(tag, "failures")
                             .saturating_add(count_attr(tag, "errors")),
@@ -830,7 +842,7 @@ fn parse_junit(text: &str) -> Parsed {
                         .filter(|c| !c.is_empty());
                     let near = suites.last().and_then(|s| s.file.clone());
                     case = Some(Case {
-                        name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                        name: title_of(tag, class.as_deref() == Some("test")),
                         place: Place {
                             file: attr(tag, "file")
                                 .or(near)

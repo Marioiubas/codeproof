@@ -360,7 +360,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &Beside {
             focuses: crate::analyzer::subtest_tags(&scanned_files, &tests, &config),
             can_skip: skips
-                .map(|s| crate::observed_match::CanSkip::read(s, &scanned_files, &tests))
+                .map(|s| crate::observed_match::CanSkip::read(s, &root, &scanned_files, &tests))
                 .unwrap_or_default(),
             skips,
             root: &root,

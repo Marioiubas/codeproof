@@ -53,11 +53,14 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
    Which subtest a tag in a test's body is about is decided in
    `analyzer::subtests`, and what the results say of it in
-   `observed_match::subtests`. `analyzer::subtest_checks` decides whether
-   anything that a subtest does can fail it. A requirement is refused on proof
-   only: the runner names the subtest as skipped or names its siblings and not
-   it, or nothing that its body reaches is a check. What is not identified, a
-   helper from a library or a computed name, is not held against it.
+   `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
+   the body of a subtest and in the functions of the project that it calls,
+   up to 200 of them. A requirement is refused on proof only: the runner names
+   the subtest as skipped or names its siblings and not it, or all that its
+   body calls is known and none of it is a check. What is not identified, a
+   function from a library, a call past the 200th or a name that the source
+   does not give, is not held against it. `observed_match::titles` and
+   `observed_match::rows` read which titles a file can give its tests.
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
