@@ -194,6 +194,14 @@ fn a_definition_counts_against_a_test_only_when_it_is_proven_to_run() {
     cases("a_definition_that_is_not_proven_to_run", 65);
 }
 
+// A helper that calls something unknown was credited with what another
+// function of that name checks, where rc.6 did not.
+// @req(CP-75)
+#[test]
+fn what_another_function_of_the_name_checks_is_no_credit_for_a_helper() {
+    cases("a_guess_in_a_helper", 4);
+}
+
 // A class was credited with what its `__enter__` and `__exit__` check
 // although no `with` ever entered it.
 // @req(CP-75)

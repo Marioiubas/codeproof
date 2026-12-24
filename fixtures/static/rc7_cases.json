@@ -5551,5 +5551,47 @@
    "findings": [],
    "tests": 1
   }
+ },
+ "a_guess_in_a_helper": {
+  "py-another-subclass-checks": {
+   "files": {
+    "tests/__init__.py": "",
+    "tests/ctx.py": "import warnings\n\n\nclass Base:\n    def enable(self):\n        raise NotImplementedError\n\n    def __enter__(self):\n        return self.enable()\n\n    def __exit__(self, *exc):\n        return None\n\n\nclass Quiet(Base):\n    def enable(self):\n        warnings.simplefilter(\"ignore\")\n\n\nclass Strict(Base):\n    def __enter__(self):\n        self.enable()\n\n    def enable(self):\n        assert not warnings.filters\n",
+    "tests/test_a.py": "from tests.ctx import Quiet\n\n\ndef test_a():\n    with Quiet():\n        print(1)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "py-this-one-checks-CONTROL": {
+   "files": {
+    "tests/__init__.py": "",
+    "tests/ctx.py": "import warnings\n\n\nclass Base:\n    def enable(self):\n        raise NotImplementedError\n\n    def __enter__(self):\n        return self.enable()\n\n    def __exit__(self, *exc):\n        return None\n\n\nclass Quiet(Base):\n    def enable(self):\n        warnings.simplefilter(\"ignore\")\n\n\nclass Strict(Base):\n    def __enter__(self):\n        self.enable()\n\n    def enable(self):\n        assert not warnings.filters\n",
+    "tests/test_a.py": "from tests.ctx import Strict\n\n\ndef test_a():\n    with Strict():\n        print(1)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-of-a-type-parameter": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32) -> i32 { a }\n",
+    "tests/a.rs": "use x::total;\ntrait Mode { fn check(&self, a: i32) {} }\nstruct Strict;\nstruct Lax;\nimpl Mode for Strict { fn check(&self, a: i32) { assert_eq!(a, 1); } }\nimpl Mode for Lax {}\nfn run<M: Mode>(m: M) { m.check(total(1)); }\n#[test]\nfn t() { run(Lax); }\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "rs-of-the-one-that-checks-CONTROL": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32) -> i32 { a }\n",
+    "tests/a.rs": "use x::total;\ntrait Mode { fn check(&self, a: i32) {} }\nstruct Strict;\nstruct Lax;\nimpl Mode for Strict { fn check(&self, a: i32) { assert_eq!(a, 1); } }\nimpl Mode for Lax {}\nfn run<M: Mode>(m: M) { Strict.check(total(1)); }\n#[test]\nfn t() { run(Lax); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
  }
 }

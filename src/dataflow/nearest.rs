@@ -1718,10 +1718,12 @@ pub(crate) fn verdicts<'a>(
                 }
             }
             if !certain {
-                let checks = named || by_name(d.0 as usize, callee);
-                r.asserts |= checks;
-                r.fails |= way || (plain && checks);
-                r.open |= !checks && way_to_fail(callee).is_some();
+                // That another of its name checks something is a guess: it
+                // is no credit for what calls this, and nothing against it.
+                let guess = !named && by_name(d.0 as usize, callee);
+                r.asserts |= named;
+                r.fails |= way || (plain && (named || guess));
+                r.open |= guess || (!named && way_to_fail(callee).is_some());
             }
         }
         // A way that is no call as such: a macro in a macro.
