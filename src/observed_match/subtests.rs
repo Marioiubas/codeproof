@@ -5,7 +5,7 @@ use crate::analyzer::subtests::{Focus, Path, Row, Subtest, go_name};
 use crate::language::Language;
 use crate::observed::Observation;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Between the names of a path.
 pub(super) const SEP: char = '\u{1f}';
@@ -53,6 +53,8 @@ struct Reported {
 struct Children {
     of: Vec<Reported>,
     all: bool,
+    /// They have numbers for names: `payments()[2]`.
+    numbered: bool,
     /// Their places by path, and by its letters and digits alone.
     exact: HashMap<String, Vec<usize>>,
     loose: HashMap<String, Vec<usize>>,
@@ -97,16 +99,51 @@ fn without_numbers(path: &str) -> String {
 }
 
 /// What reporters leave of a name whatever they escape or replace.
-fn letters(path: &str) -> String {
+pub(super) fn letters(path: &str) -> String {
     path.chars()
         .filter(|c| c.is_alphanumeric() || *c == SEP)
         .collect()
 }
 
-/// Whether every reporter writes a name as it is.
-fn is_plain(name: &str) -> bool {
-    name.chars()
-        .all(|c| c.is_alphanumeric() || " _-.,:;!?+=/*()<>&%#@$~^|".contains(c))
+/// Whether a name can be found however a reporter writes it: by its letters
+/// and digits, or by signs that all of them write as they are.
+fn is_told(name: &str) -> bool {
+    name.chars().any(char::is_alphanumeric)
+        || name
+            .chars()
+            .all(|c| " _-.,:;!?+=/*()<>&%#@$~^|".contains(c))
+}
+
+/// Adds the subtests that are known only by what is reported in them, as
+/// node's JUnit and `spec` reporters have those with subtests of their own.
+/// They passed, or the run would have failed.
+fn add_those_around(of: &mut Vec<Reported>) {
+    let known: HashSet<&str> = of.iter().map(|c| c.path.as_str()).collect();
+    // Whether something in them ran.
+    let mut around: BTreeMap<&str, bool> = BTreeMap::new();
+    for c in of.iter() {
+        let live = c.outcome != Outcome::Ignored && !c.hollow;
+        let mut path = c.path.as_str();
+        while let Some((above, _)) = path.rsplit_once(SEP) {
+            match around.get_mut(above) {
+                Some(ran) if *ran || !live => break,
+                Some(ran) => *ran = true,
+                None => drop(around.insert(above, live)),
+            }
+            path = above;
+        }
+    }
+    around.retain(|path, _| !known.contains(path));
+    let around: Vec<Reported> = around
+        .into_iter()
+        .map(|(path, ran)| Reported {
+            path: path.to_string(),
+            outcome: Outcome::Passed,
+            hollow: !ran,
+            times: 1,
+        })
+        .collect();
+    of.extend(around);
 }
 
 impl Children {
@@ -153,12 +190,51 @@ impl Children {
         of.iter().map(|&i| &self.of[i]).collect()
     }
 
-    /// Those that are called `path`, however the reporter writes it.
+    /// Those that are called `path`, however the reporter writes it. One
+    /// that has another name of the source, `a b` for `a-b`, is that other.
     fn called(&self, path: &str) -> Vec<&Reported> {
-        let all = self.exact.get(path);
-        let all = all.or_else(|| self.loose.get(&letters(path)));
-        all.into_iter().flatten().map(|&i| &self.of[i]).collect()
+        if let Some(all) = self.exact.get(path) {
+            return all.iter().map(|&i| &self.of[i]).collect();
+        }
+        let near = self.loose.get(&letters(path)).into_iter().flatten();
+        near.filter(|&&i| !self.written[i])
+            .map(|&i| &self.of[i])
+            .collect()
     }
+}
+
+/// The names of the subtests in these passes that passed themselves, and had
+/// subtests of their own.
+pub(super) fn with_subtests(
+    passes: &[usize],
+    seen: &[Seen<'_>],
+    paths: &[(String, usize)],
+) -> HashSet<String> {
+    let mut out: HashSet<String> = HashSet::new();
+    for &r in passes
+        .iter()
+        .filter(|&&r| seen[r].outcome == Outcome::Passed)
+    {
+        let top = format!("{}{SEP}", path_of(&seen[r]));
+        let from = paths.partition_point(|(p, _)| p.as_str() < top.as_str());
+        let below = paths[from..]
+            .iter()
+            .take_while(|(p, _)| p.starts_with(&top));
+        let mut around: HashSet<&str> = HashSet::new();
+        let mut skipped: HashSet<&str> = HashSet::new();
+        for (path, r) in below {
+            let mut path = &path[top.len()..];
+            if seen[*r].outcome == Outcome::Ignored {
+                skipped.insert(path);
+            }
+            while let Some((above, _)) = path.rsplit_once(SEP).filter(|(p, _)| around.insert(p)) {
+                path = above;
+            }
+        }
+        let ran = around.difference(&skipped);
+        out.extend(ran.map(|p| letters(p.rsplit(SEP).next().unwrap_or(p))));
+    }
+    out
 }
 
 pub(super) struct Results<'a> {
@@ -168,6 +244,8 @@ pub(super) struct Results<'a> {
     pub paths: Vec<(String, usize)>,
     /// The runner prints every subtest: `go test -v`, TAP.
     pub lists_all: bool,
+    /// One that is not among the results did not run.
+    pub whole: bool,
 }
 
 impl Results<'_> {
@@ -201,10 +279,14 @@ impl Results<'_> {
             }
         }
         // A pass is only listed when each is.
-        out.all = match language {
-            Some(Language::Python) => out.of.iter().any(|c| c.outcome == Outcome::Passed),
-            _ => !out.of.is_empty(),
-        };
+        let number = |c: &Reported| c.path.trim_matches(['[', ']']).parse::<u32>().is_ok();
+        out.numbered = matches!(language, Some(Language::Java | Language::Kotlin))
+            && out.of.iter().all(number);
+        out.all = self.whole
+            && match language {
+                Some(Language::Python) => out.of.iter().any(|c| c.outcome == Outcome::Passed),
+                _ => !out.of.is_empty(),
+            };
         if !matches!(
             language,
             Some(Language::Go | Language::JavaScript | Language::TypeScript | Language::Tsx)
@@ -242,7 +324,10 @@ impl Results<'_> {
             }
             last = Some(below);
         }
-        out.all = self.lists_all || !out.of.is_empty();
+        if language != Some(Language::Go) {
+            add_those_around(&mut out.of);
+        }
+        out.all = self.whole && (self.lists_all || !out.of.is_empty());
         out
     }
 }
@@ -402,14 +487,25 @@ fn says(
             _ => None,
         };
     }
+    // The runner says that one around it was skipped.
+    let below_a_skip = |s: &Subtest| {
+        (1..s.path.len()).any(|n| {
+            let around = at(&s.path[..n], true);
+            !around.is_empty() && around.iter().all(|c| c.outcome == Outcome::Ignored)
+        })
+    };
+    if !name.is_empty() && checked().all(below_a_skip) {
+        return of_that_name();
+    }
     if children.all && !name.is_empty() {
-        return is_plain(name).then(of_that_name).flatten();
+        let told = is_told(name) && !children.numbered;
+        return told.then(of_that_name).flatten();
     }
     let mut any = false;
     let mut all = true;
     let mut found = false;
     let mut twice = false;
-    let mut plain = true;
+    let mut gone = true;
     for s in checked() {
         let mut of = at(&s.path, true);
         if of.is_empty() {
@@ -421,7 +517,12 @@ fn says(
         found |= !of.is_empty();
         any |= of.iter().any(|c| passed(s, c));
         all &= of.iter().all(|c| passed(s, c));
-        plain &= s.path.iter().flatten().all(|n| is_plain(n));
+        // The runner names its siblings and not this one. A name without
+        // letters that it may write in another way proves nothing.
+        let told = || {
+            (!children.numbered || s.nth.is_some()) && s.path.iter().flatten().all(|n| is_told(n))
+        };
+        gone &= !of.is_empty() || (children.all && told()) || below_a_skip(s);
         // Two that the source gives the same name.
         twice |= joined(&s.path, go)
             .and_then(|p| children.times.get(&p))
@@ -434,9 +535,7 @@ fn says(
     if any {
         return unclear();
     }
-    // The runner names its siblings and not this one. A name that it may
-    // write in another way proves nothing.
-    if found || (children.all && plain) {
+    if found || (gone && checked().next().is_some()) {
         return skipped();
     }
     // Nothing names them: what cannot skip ran with its test.

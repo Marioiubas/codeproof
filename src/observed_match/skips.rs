@@ -142,7 +142,12 @@ pub(crate) fn of(
         return Some(Skipped::Named("the runner says that it was skipped".into()));
     }
     // A subtest: it matters to the tag that is about it.
-    let subtests: BTreeSet<&str> = named.iter().filter_map(|n| n.subtest.as_deref()).collect();
+    // The source's names of Python's subtests have no brackets.
+    let plain = |s: &str| squeeze(&s.replace(['[', ']'], " "));
+    let subtests: BTreeSet<String> = named
+        .iter()
+        .filter_map(|n| n.subtest.as_deref().map(plain))
+        .collect();
     if !subtests.is_empty()
         && let Some(ids) = matcher::only_tags(test, spec)
     {
@@ -153,7 +158,7 @@ pub(crate) fn of(
         });
         for f in about {
             let is_skipped = |s: &crate::analyzer::subtests::Subtest| match s.path.last() {
-                Some(Some(name)) => subtests.contains(name.as_str()),
+                Some(Some(name)) => subtests.contains(&plain(name)),
                 _ => false,
             };
             if !f.of.is_empty() && f.of.iter().all(is_skipped) {
@@ -231,8 +236,6 @@ pub(crate) struct CanSkip {
 struct Listed {
     matches: Matches,
     complete: bool,
-    /// From node's `spec` reporter.
-    of_node: bool,
     /// The names that were skipped, and with what is around them.
     skipped: HashSet<String>,
     gone: HashSet<Vec<String>>,
@@ -267,18 +270,24 @@ impl Listed {
             }
         }
         Self {
-            matches: super::match_results_about(Some(root), command, obs, tests, focuses),
+            matches: super::match_listed(Some(root), command, obs, tests, focuses, obs.complete),
             complete: obs.complete,
-            of_node: obs.formats == ["tap"],
             skipped,
             gone,
             live,
         }
     }
 
-    /// Whether the results can be about `test`: node's are about scripts.
+    /// Whether the results can be about `test`. Those that are read here are
+    /// node's: a JUnit document that a program in another language prints can
+    /// be what it was asked to write.
     fn covers(&self, test: &TestCase) -> bool {
-        !self.of_node || super::is_script(Language::from_path(Path::new(&test.file)))
+        super::is_script(Language::from_path(Path::new(&test.file)))
+    }
+
+    /// Whether the listing says that `test` passed.
+    fn passed(&self, test: &TestCase) -> bool {
+        self.covers(test) && self.matches.of(test) == Observation::Passed
     }
 
     /// Refuses only what was skipped: that a test is not among the results
@@ -330,6 +339,11 @@ enum Once {
 }
 
 impl CanSkip {
+    /// Whether node's listing on the console says that `test` passed.
+    pub fn is_listed_as_passed(&self, test: &TestCase) -> bool {
+        self.listed.as_ref().is_some_and(|l| l.passed(test))
+    }
+
     /// Reads what the notes of a run can be about, and for a run that only
     /// counts its skips the Python and Ruby files of the project.
     pub fn read(

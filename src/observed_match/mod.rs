@@ -43,6 +43,8 @@ struct Seen<'a> {
     line: Option<usize>,
     outcome: Outcome,
     times: usize,
+    /// The test that it is surely of.
+    of: Option<usize>,
 }
 
 /// What each test of the source did, by its place in the list given.
@@ -164,6 +166,19 @@ pub(crate) fn match_results_about(
     tests: &[TestCase],
     focuses: &[Focus],
 ) -> Matches {
+    match_listed(root, command, obs, tests, focuses, true)
+}
+
+/// [`match_results_about`] for results of which `whole` says that a subtest
+/// which is not among them did not run.
+fn match_listed(
+    root: Option<&Path>,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    tests: &[TestCase],
+    focuses: &[Focus],
+    whole: bool,
+) -> Matches {
     let langs: Vec<Option<Language>> = tests
         .iter()
         .map(|t| Language::from_path(Path::new(&t.file)))
@@ -192,6 +207,12 @@ pub(crate) fn match_results_about(
     let fits: Vec<Fit> = seen
         .iter()
         .map(|r| {
+            if let Some(t) = r.of {
+                return Fit {
+                    tests: [t].into(),
+                    ..Fit::default()
+                };
+            }
             let mut candidates: BTreeSet<usize> = BTreeSet::new();
             if is_subtest(r) && r.line.is_some() {
                 return Fit::default();
@@ -249,13 +270,21 @@ pub(crate) fn match_results_about(
     }
     skipped_subtests(&seen, tests, &langs, rooted, &tree, &mut own);
     for (o, script) in own.iter_mut().zip(&tree.scripts) {
-        o.leave_out_other_suites(&seen, script);
+        o.leave_out_other_suites(&seen, script, tree.exact_suites);
     }
     let hollow = hollow_passes(&seen);
+    let mut paths: Vec<(String, usize)> = seen.iter().map(subtests::path_of).zip(0..).collect();
+    paths.sort_unstable();
     let mut why = BTreeMap::new();
     let mut by_test = Vec::with_capacity(tests.len());
     for (i, o) in own.iter().enumerate() {
-        let itself = || places::asserts_itself(&tree.texts, &tests[i], langs[i]);
+        let itself = || {
+            places::asserts_itself(&tree.texts, &tests[i], langs[i]) || {
+                // A subtest that passed has some of its own that were skipped.
+                let ran = subtests::with_subtests(&o.sure, &seen, &paths);
+                places::subtest_asserts_itself(&tree.texts, &tests[i], langs[i], &ran)
+            }
+        };
         let (said, because) = o.says(&seen, &hollow, &itself);
         by_test.push(said);
         why.extend(because.map(|b| (i, tree.reason(b, &tests[i]))));
@@ -293,13 +322,12 @@ pub(crate) fn match_results_about(
                 own[t].weak.extend(rs);
             }
         }
-        let mut paths: Vec<(String, usize)> = seen.iter().map(subtests::path_of).zip(0..).collect();
-        paths.sort_unstable();
         let results = subtests::Results {
             seen: &seen,
             hollow: &hollow,
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
+            whole,
         };
         subtests::judge(focuses, &results, &own, &langs)
     };
@@ -347,6 +375,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
                 line: None,
                 outcome,
                 times,
+                of: None,
             }
         }));
     }
@@ -362,6 +391,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
             _ => Outcome::Ignored,
         },
         times: r.times.max(1) as usize,
+        of: None,
     }));
     out
 }
@@ -370,28 +400,41 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
 /// them. It passed, or the run would have failed. A `describe` looks the
 /// same, and so does a subtest with subtests of its own: the suite is the
 /// test's when those around it are exactly the ones that the test is
-/// declared in, all in it are subtests that the source of the test names, no
-/// result has its name and no suite of the project can have it.
+/// declared in, no result has its name, no suite of the project can have it,
+/// and all in it are subtests that the source of the test names, or the
+/// results name the file and the test is the only one there that it can be.
 fn tests_of_subtests<'a>(
     project: &Project<'_>,
     obs: &'a ObservedTests,
     tests: &[TestCase],
     langs: &[Option<Language>],
 ) -> Vec<Seen<'a>> {
+    /// The tests of a name in the same suites, and their subtests.
+    #[derive(Default)]
+    struct Of {
+        tests: Vec<usize>,
+        subtests: titles::Declared,
+    }
     let results = || obs.located.iter().filter(|r| r.within == ["test"]);
     let suites: BTreeSet<&str> = results()
         .flat_map(|r| r.suites.iter().map(String::as_str))
         .collect();
     // By the name of the test, and the suites that it is declared in.
-    let mut made: BTreeMap<&str, HashMap<Vec<String>, titles::Declared>> = BTreeMap::new();
-    for (t, l) in tests.iter().zip(langs) {
+    let mut made: BTreeMap<&str, HashMap<Vec<String>, Of>> = BTreeMap::new();
+    let mut of_files: HashMap<&str, titles::FileSubtests> = HashMap::new();
+    for (i, (t, l)) in tests.iter().zip(langs).enumerate() {
         if is_script(*l) && suites.contains(t.name.as_str()) {
             let text = project.texts.get(&t.file);
-            let of = titles::subtests_in(text.of(t));
-            if !of.is_empty() {
-                let scope = t.scope.iter().map(|s| squeeze(s)).collect();
-                let at = made.entry(&t.name).or_default().entry(scope);
-                at.or_default().extend(of);
+            let scope = t.scope.iter().map(|s| squeeze(s)).collect();
+            let at = made.entry(&t.name).or_default().entry(scope).or_default();
+            at.tests.push(i);
+            // A name of its own can be one of another test, too.
+            at.subtests.extend(titles::subtests_in(text.of(t)));
+            if let Some(lists) = &project.lists {
+                of_files
+                    .entry(&t.file)
+                    .or_insert_with(|| titles::FileSubtests::new(lists, &t.file, &text.whole))
+                    .add_to(&mut at.subtests, t.line, t.end_line.max(t.line));
             }
         }
     }
@@ -411,7 +454,28 @@ fn tests_of_subtests<'a>(
             .titles()
             .is_some_and(|t| !t.describes(&squeeze(name)))
     });
-    let mut out: BTreeMap<(&str, &[String]), Option<Seen<'a>>> = BTreeMap::new();
+    // The one test that a suite in the results of `file` can be, whatever
+    // its subtests are called: they can be made by another function.
+    let only = |of: &Of, name: &str, file: &str| -> Option<usize> {
+        let titles = project.titles()?;
+        let name = squeeze(name);
+        let file = titles.script(file)?;
+        let mut there = of.tests.iter().filter(|&&t| tests[t].file == file);
+        match (there.next(), there.next()) {
+            (Some(&t), None) => (!titles.is_open(&name, file)).then_some(t),
+            // A file that only helps: node names the one that calls `test`.
+            (None, _) if !project.own.contains(file) => {
+                let [t] = of.tests[..] else { return None };
+                let own = tests[t].file.as_str();
+                let others = titles.elsewhere(project.root?, &name, &name, &[], own);
+                (others.is_none() && !titles.is_open(&name, own)).then_some(t)
+            }
+            _ => None,
+        }
+    };
+    // By file and path.
+    type Suite<'a> = (bool, Option<Seen<'a>>);
+    let mut out: BTreeMap<(&str, &[String]), Suite<'a>> = BTreeMap::new();
     for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
             let Some(made) = made.get(name.as_str()) else {
@@ -421,21 +485,32 @@ fn tests_of_subtests<'a>(
             let Some(made) = made.get(&around) else {
                 continue;
             };
-            let seen = out.entry((&r.file, &r.suites[..=i])).or_insert(Some(Seen {
-                name,
-                file: &r.file,
-                within: &r.within,
-                suites: &r.suites[..i],
-                line: None,
-                outcome: Outcome::Passed,
-                times: 1,
-            }));
-            if !made.has(&squeeze(r.suites.get(i + 1).unwrap_or(&r.name))) {
+            let (any, seen) = out.entry((&r.file, &r.suites[..=i])).or_insert_with(|| {
+                let only = only(made, name, &r.file);
+                let seen = Seen {
+                    name,
+                    file: &r.file,
+                    within: &r.within,
+                    suites: &r.suites[..i],
+                    line: None,
+                    outcome: Outcome::Passed,
+                    times: 1,
+                    of: only,
+                };
+                (only.is_some(), Some(seen))
+            });
+            let child = || squeeze(r.suites.get(i + 1).unwrap_or(&r.name));
+            if !*any && !made.subtests.has(&child()) {
                 *seen = None;
             }
         }
     }
-    out.into_values().flatten().collect()
+    out.into_values().filter_map(|(_, seen)| seen).collect()
+}
+
+/// Whether a file is in JavaScript or TypeScript.
+pub(crate) fn is_script_file(file: &str) -> bool {
+    is_script(Language::from_path(Path::new(file)))
 }
 
 fn is_script(l: Option<Language>) -> bool {
@@ -473,9 +548,36 @@ impl Own {
     /// A test in JavaScript whose suites are all known has its results under
     /// one of them. When it was skipped under one and passed under another,
     /// a call that the source does not explain made one of the two, and
-    /// which of them is the test's is not known.
-    fn leave_out_other_suites(&mut self, seen: &[Seen<'_>], script: &Script) {
+    /// which of them is the test's is not known. Where the results of node
+    /// give all that is around each (`exact`, or by their class), one that
+    /// was skipped where the test is declared is the test's, and one that
+    /// passed elsewhere is another test, or a subtest of its name.
+    fn leave_out_other_suites(&mut self, seen: &[Seen<'_>], script: &Script, exact: bool) {
         if self.sure.len() < 2 || script.scope.iter().any(|(_, computed)| *computed) {
+            return;
+        }
+        let any = |here: bool, outcome: Outcome| {
+            self.sure.iter().map(|&r| &seen[r]).any(|r| {
+                // TAP has the suites as what a result is within.
+                let by_node = r.within == ["test"];
+                let around = if by_node { r.suites } else { r.within };
+                let is_here = (by_node || r.suites.is_empty())
+                    && around.len() == script.scope.len()
+                    && around
+                        .iter()
+                        .zip(&script.scope)
+                        .all(|(a, (s, _))| squeeze(a) == *s);
+                r.outcome == outcome && (exact || by_node) && is_here == here
+            })
+        };
+        let (skipped, passed) = (any(true, Outcome::Ignored), any(true, Outcome::Passed));
+        if skipped && !passed && any(false, Outcome::Passed) {
+            self.weak.append(&mut self.sure);
+            self.against = Some(OTHER_SUITE);
+            return;
+        }
+        // One that passed where the test is declared is the test's.
+        if passed && (script.scope.is_empty() || !skipped) {
             return;
         }
         let suites = |r: usize| JsResult::new(&seen[r]).class;
@@ -748,6 +850,7 @@ fn unnamed_invocations(
                 line: None,
                 outcome: Outcome::Passed,
                 times: 1,
+                of: None,
             };
             let first = obs
                 .hints
@@ -1111,6 +1214,7 @@ struct Project<'a> {
     texts: places::Texts<'a>,
     /// Titles that tests of JavaScript files can have.
     titles: std::cell::OnceCell<titles::Titles>,
+    lists: Option<titles::Lists<'a>>,
 }
 
 impl<'a> Project<'a> {
@@ -1120,12 +1224,13 @@ impl<'a> Project<'a> {
             own: tests.iter().map(|t| t.file.as_str()).collect(),
             texts: places::Texts::new(root),
             titles: std::cell::OnceCell::new(),
+            lists: root.map(titles::Lists::new),
         }
     }
 
     fn titles(&self) -> Option<&titles::Titles> {
-        let root = self.root?;
-        let new = || titles::Titles::new(root, &self.own);
+        let (root, lists) = (self.root?, self.lists.as_ref()?);
+        let new = || titles::Titles::new(root, &self.own, lists);
         Some(self.titles.get_or_init(new))
     }
 }
