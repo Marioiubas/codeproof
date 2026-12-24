@@ -59,6 +59,7 @@ impl Repo {
     }
 
     /// The report on standard output, and the exit code.
+    #[cfg(unix)]
     fn json(&self, args: &[&str]) -> (i32, Value) {
         let o = self.command(args).output().unwrap();
         let report = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
@@ -1089,6 +1090,7 @@ fn a_command_that_runs_no_test_is_no_test_run() {
 }
 
 /// Something to verify, below `dir`, that no rule objects to.
+#[cfg(unix)]
 fn source(r: &Repo, dir: &str) {
     r.write(
         &format!("{dir}calc.py"),

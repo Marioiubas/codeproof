@@ -299,7 +299,8 @@ impl Around {
             b'T' if self.ctest && CTEST_LISTED.is_match(line) => return Some(Says::Listed),
             b'A' if self.phpunit && PHPUNIT_LISTED.is_match(line) => return Some(Says::Listed),
             b'"' if line.starts_with("\"tests\": ") => self.mocha = true,
-            b'"' if mocha && let Some(c) = MOCHA_PASSES.captures(line) => {
+            b'"' if mocha => {
+                let c = MOCHA_PASSES.captures(line)?;
                 return Some(if c[1].bytes().any(|b| b != b'0') {
                     Says::Ran
                 } else {
