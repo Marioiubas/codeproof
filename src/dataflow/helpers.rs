@@ -176,6 +176,9 @@ pub struct FileHelpers {
     /// of unknown type), under whose names its methods are reported.
     #[serde(default)]
     pub go_suite_entries: super::shared::Held<BTreeMap<String, BTreeSet<String>>>,
+    /// Go: the types the test files define.
+    #[serde(default)]
+    pub go_types: super::shared::Held<BTreeSet<String>>,
     /// Go types by the type they embed.
     #[serde(default)]
     pub go_embedded_in: super::shared::Held<BTreeMap<String, BTreeSet<String>>>,
@@ -684,6 +687,7 @@ impl FileHelpers {
         self.go_suite_entries.join(&other.go_suite_entries);
         self.go_asserters.join(&other.go_asserters);
         self.go_embedded_in.join(&other.go_embedded_in);
+        self.go_types.join(&other.go_types);
         self.go_untested.join(&other.go_untested);
         self.go_assigned.extend(other.go_assigned.iter().cloned());
         self.go_checks.extend(other.go_checks.iter().cloned());
@@ -1017,6 +1021,7 @@ impl FileHelpers {
             && self.go_checks.is_empty()
             && self.macros_dropping.is_empty()
             && self.go_embedded_in.is_empty()
+            && self.go_types.is_empty()
             && self.go_asserters.is_empty()
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
@@ -1081,13 +1086,20 @@ impl FileHelpers {
     /// that embed it, but for what has one of that name itself. The first for
     /// which `enough` holds ends it.
     fn go_heirs(&self, suite: &str, method: &str, mut enough: impl FnMut(&str) -> bool) -> bool {
+        // Of two types of one name, in `p` and `p_test`, nothing says which
+        // embeds the other's.
+        let external = crate::analyzer::decl::EXTERNAL;
+        let twice = |t: &str| {
+            self.go_types.contains(t) && self.go_types.contains(&format!("{external}{t}"))
+        };
         let mut types = vec![suite];
         let mut seen: BTreeSet<&str> = types.iter().copied().collect();
         while let Some(t) = types.pop() {
             if enough(t) {
                 return true;
             }
-            for outer in self.go_embedded_in.get(t).into_iter().flatten() {
+            let outer = self.go_embedded_in.get(t).filter(|_| !twice(t));
+            for outer in outer.into_iter().flatten().filter(|t| !twice(t)) {
                 if seen.insert(outer) && !self.go_methods.contains(&format!("{outer}.{method}")) {
                     types.push(outer);
                 }

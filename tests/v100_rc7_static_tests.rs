@@ -631,6 +631,14 @@ fn a_subtest_that_checks_before_it_skips_is_not_skipped() {
     cases("checked_before_the_skip", 7);
 }
 
+// Nor was a test left alone that checks beside such a subtest: in a value it
+// keeps, in what a loop goes through or in what the subtest is given.
+// @req(CP-75)
+#[test]
+fn a_step_beside_a_skipped_subtest_may_check() {
+    cases("a_step_beside_a_skipped_subtest", 14);
+}
+
 // What a test hands over is read once for each function, and what it holds
 // once for each assertion.
 // @req(CP-75)
@@ -691,6 +699,16 @@ fn a_helper_of_a_suite_checks_what_a_test_would() {
 #[test]
 fn a_suite_may_be_run_in_a_struct_without_a_name() {
     cases("a_suite_in_a_struct_without_a_name", 2);
+}
+
+// A suite of `package p` that only `package p_test` runs, by a type that
+// embeds it, was taken for one with set-up of its own: that its `SetupTest`
+// skips every test went unsaid. Nor does a type of another package run it that
+// only has its name, or that of one that embeds it.
+// @req(CP-75)
+#[test]
+fn a_suite_that_only_another_package_runs_is_read_with_it() {
+    cases("a_suite_that_only_another_package_runs", 22);
 }
 
 // The fields that hold an assertion object, the functions that are named, and
@@ -771,6 +789,34 @@ fn many_go_suites_of_one_base_are_linear() {
             );
         }
         repo.write("a_test.go", &text);
+    });
+}
+
+// What runs a suite of another package is judged once for each suite.
+// @req(CP-75)
+#[test]
+fn many_go_suites_that_another_package_runs_are_linear() {
+    scales("go, suites of another package", 400, |repo, n| {
+        let head = |p: &str, more: &str| {
+            format!(
+                "package {p}\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n{more})\n\n"
+            )
+        };
+        let mut own = head("p", "");
+        own.push_str("type One struct{ suite.Suite }\n\nfunc (s *One) SetupTest() { s.T().Skip(\"later\") }\n\n");
+        let mut other = head("p_test", "\t\"x/p\"\n");
+        for i in 0..n / 4 {
+            let _ = writeln!(
+                own,
+                "type S{i} struct{{ suite.Suite }}\n\nfunc (s *S{i}) SetupTest() {{ s.T().Skip(\"later\") }}\n\nfunc (s *S{i}) TestV{i}() {{ s.Equal({i}, f({i})) }}\n\nfunc (s *One) TestW{i}() {{ s.Equal({i}, f({i})) }}\n"
+            );
+            let _ = writeln!(
+                other,
+                "type M{i} struct{{ p.S{i} }}\n\nfunc TestM{i}(t *testing.T) {{ suite.Run(t, new(M{i})) }}\n\ntype O{i} struct{{ p.One }}\n\nfunc TestO{i}(t *testing.T) {{ suite.Run(t, new(O{i})) }}\n"
+            );
+        }
+        repo.write("a_test.go", &own);
+        repo.write("b_test.go", &other);
     });
 }
 

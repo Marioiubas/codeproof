@@ -1656,6 +1656,41 @@ pub fn go_embedded_name<'t>(compact: &'t str, package: &str) -> &'t str {
     }
 }
 
+/// In [`crate::dataflow::helpers::FileHelpers::go_types`]: of `package
+/// p_test`, whose types are others than those of `p`.
+pub const EXTERNAL: &str = "_test.";
+
+/// The names by which a file of `package p_test` imports `p`, but for `p`.
+fn go_aliases_of(
+    package: &str,
+    root: Node<'_>,
+    source: &str,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(p) = package.strip_suffix("_test") else {
+        return out;
+    };
+    let mut w = root.walk();
+    let imports = root
+        .named_children(&mut w)
+        .filter(|n| n.kind() == "import_declaration");
+    for import in imports {
+        crate::walk::preorder(import, |n, _| {
+            if n.kind() == "import_spec"
+                && let Some(name) = n.child_by_field_name("name")
+                && let Some(path) = n.child_by_field_name("path")
+            {
+                let path = node_text(path, source).trim_matches(['"', '`']);
+                if path.rsplit('/').next() == Some(p) {
+                    out.insert(node_text(name, source).to_string());
+                }
+            }
+            crate::walk::Visit::Descend
+        });
+    }
+    out
+}
+
 /// Records the types a Go test file gives testify's `suite.Run`, by which
 /// type each is embedded, and those it builds, which a helper may run. `*`
 /// for an argument of `suite.Run` whose type its text does not say.
@@ -1702,6 +1737,8 @@ fn note_go_suites(
         .collect();
     let taken = |name: &str| addressed.contains(name);
     let package = go_package(root, source);
+    let external = package.ends_with("_test");
+    let aliases = go_aliases_of(package, root, source);
     // The end of what is only built to be checked.
     let mut unused = None;
     // The type or the test a node is in, and whether it is a type.
@@ -1712,7 +1749,12 @@ fn note_go_suites(
         }
         let mut built = None;
         match n.kind() {
-            "type_spec" => return Some(name_of(n).map(|name| (name, true))),
+            "type_spec" => {
+                let name = name_of(n);
+                let of = if external { EXTERNAL } else { "" };
+                h.go_types.extend(name.iter().map(|n| format!("{of}{n}")));
+                return Some(name.map(|name| (name, true)));
+            }
             "function_declaration" => {
                 let test = name_of(n).filter(|n| n.starts_with("Test"));
                 return Some(test.map(|name| (name, false)));
@@ -1721,6 +1763,10 @@ fn note_go_suites(
                 if let Some(t) = n.child_by_field_name("type") {
                     let t = compact(t);
                     let t = go_embedded_name(&t, package);
+                    let t = match t.split_once('.') {
+                        Some((of, name)) if aliases.contains(of) => name,
+                        _ => t,
+                    };
                     // Whatever the file calls testify's package.
                     let t = match run
                         .is_some_and(|r| r.trim_end_matches(".Run") == t.trim_end_matches(".Suite"))
@@ -1743,10 +1789,6 @@ fn note_go_suites(
                     if let Some((test, false)) = within {
                         let all = h.go_suite_entries.entry(t.to_string()).or_default();
                         all.insert(test.clone());
-                    }
-                    // `base.Suite`, by a name the file gives the package.
-                    if let Some((_, name)) = t.rsplit_once('.') {
-                        h.go_suites_run.insert(name.to_string());
                     }
                 }
             }
@@ -2044,16 +2086,13 @@ impl GoFileNames {
         let read = || {
             let most = super::scope::MAX_AROUND + 1;
             let by = h.go_suite_runs(suite, method);
-            let parks = |t: &str| self.parked(h)?.class_parks(t);
             SuiteRun {
                 runs: by.as_ref().is_none_or(|by| !by.is_empty()),
                 // Those that embed it have set-up of their own.
-                parks: match by.as_deref() {
-                    None | Some([]) => parks(suite),
-                    Some([first, rest @ ..]) => {
-                        parks(first).filter(|_| rest.iter().all(|t| parks(t).is_some()))
-                    }
-                },
+                parks: self.parked(h).and_then(|p| match by.as_deref() {
+                    None | Some([]) => p.class_parks(suite),
+                    Some(by) => p.runs_park(suite, by),
+                }),
                 names: h.go_suite_runners(suite, method, most),
             }
         };

@@ -1339,17 +1339,6 @@ pub fn go_way(body: Node<'_>, source: &str, handles: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a Python statement checks and skips nothing.
-fn prepares(n: Node<'_>) -> bool {
-    match n.kind() {
-        "expression_statement" => n
-            .named_child(0)
-            .is_some_and(|c| matches!(c.kind(), "string" | "assignment")),
-        "comment" | "pass_statement" | "import_statement" | "import_from_statement" => true,
-        _ => false,
-    }
-}
-
 /// The quoted words in `text`.
 fn quoted(text: &str) -> impl Iterator<Item = &str> {
     text.split(['"', '\'']).skip(1).step_by(2)
@@ -1818,9 +1807,8 @@ impl Reader<'_> {
     }
 
     /// What a Python test does whose every step is in subtests (`with
-    /// self.subTest(…)`, `with subtests.test(…)`) that skip. All other
-    /// statements only prepare that, in the test and before the skip in each:
-    /// one that is a call may check something.
+    /// self.subTest(…)`, `with subtests.test(…)`) that skip. All else only
+    /// prepares that, in the test and before the skip in each.
     fn only_skipped_parts(&self, body: Node<'_>, name: &str) -> Option<Way> {
         let mut parts = Vec::new();
         let mut next = vec![body];
@@ -1831,6 +1819,9 @@ impl Reader<'_> {
                     next.extend(n.named_children(&mut w));
                 }
                 "for_statement" if n.child_by_field_name("alternative").is_none() => {
+                    if self.may_check(n.child_by_field_name("right")?) {
+                        return None;
+                    }
                     next.extend(n.child_by_field_name("body"));
                 }
                 "with_statement" => {
@@ -1838,12 +1829,12 @@ impl Reader<'_> {
                     let head = self.source.get(n.start_byte()..part.start_byte())?;
                     let callee = head.trim_start_matches("with").split('(').next()?.trim();
                     let one = matches!(callee, "self.subTest" | "subtests.test");
-                    if !one || head.contains("),") {
+                    if !one || head.contains("),") || self.head_may_check(n, part) {
                         return None;
                     }
                     parts.push(part);
                 }
-                _ if prepares(n) => {}
+                _ if self.prepares(n) => {}
                 _ => return None,
             }
         }
@@ -1856,7 +1847,7 @@ impl Reader<'_> {
                 if way.skips.is_some() {
                     (out.skips, out.word) = (way.skips, way.word);
                 }
-                if out.skips.is_some() || !prepares(n) {
+                if out.skips.is_some() || !self.prepares(n) {
                     break;
                 }
             }
@@ -1868,6 +1859,78 @@ impl Reader<'_> {
             return None;
         }
         ways.pop()
+    }
+
+    /// Whether the Python statement `n` checks and skips nothing.
+    fn prepares(&self, n: Node<'_>) -> bool {
+        match n.kind() {
+            "expression_statement" => n.named_child(0).is_some_and(|c| {
+                c.kind() == "string" || (c.kind() == "assignment" && !self.may_check(c))
+            }),
+            "comment" | "pass_statement" | "import_statement" | "import_from_statement" => true,
+            _ => false,
+        }
+    }
+
+    /// The same as [`Self::may_check`] of what a `with` is given: its first
+    /// call opens the subtest.
+    fn head_may_check(&self, with: Node<'_>, body: Node<'_>) -> bool {
+        let mut calls = 0;
+        preorder(with, |c, _| {
+            if c.id() == body.id() {
+                return Visit::Skip;
+            }
+            calls += usize::from(self.is_strange_call(c));
+            Visit::Descend
+        });
+        calls > 1
+    }
+
+    /// Whether a Python value calls something that is not known to check
+    /// nothing: `n = self.pay_ok(5)`.
+    fn may_check(&self, value: Node<'_>) -> bool {
+        let mut found = false;
+        preorder(value, |c, _| {
+            found |= self.is_strange_call(c);
+            match found {
+                true => Visit::Skip,
+                false => Visit::Descend,
+            }
+        });
+        found
+    }
+
+    fn is_strange_call(&self, n: Node<'_>) -> bool {
+        const PLAIN: &[&str] = &[
+            "bool",
+            "bytes",
+            "dict",
+            "enumerate",
+            "float",
+            "frozenset",
+            "int",
+            "len",
+            "list",
+            "range",
+            "reversed",
+            "set",
+            "str",
+            "tuple",
+            "zip",
+        ];
+        match n.kind() {
+            "await" => true,
+            "call" => {
+                let f = n
+                    .child_by_field_name("function")
+                    .map_or("", |f| self.text(f));
+                let own = self.defined.contains(f)
+                    || self.bound.any.contains(f)
+                    || self.bound.imports.contains_key(f);
+                own || self.bound.star || !PLAIN.contains(&f)
+            }
+            _ => false,
+        }
     }
 
     fn python_function(&self, n: Node<'_>, at: At<'_>, out: &mut Read) {

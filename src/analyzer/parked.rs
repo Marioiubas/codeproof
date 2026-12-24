@@ -330,6 +330,12 @@ impl<'a> World<'a> {
             if let Some(key) = rest.leads.get(path) {
                 return rest.classes.get(key)?.as_ref();
             }
+            // In `package p_test` one of `p`, whatever the file calls that.
+            if self.language == Language::Go
+                && let Some((_, name)) = path.rsplit_once('.')
+            {
+                return rest.classes.get(name)?.as_ref();
+            }
             // One of another file, which names its bases in full.
             if let Some(class) = rest.classes.get(path)
                 && (class.is_none() || !self.own.classes.contains_key(path))
@@ -894,6 +900,33 @@ impl Parked {
             }
         }
         (!names.contains(bare(&hook.name))).then_some(hook)
+    }
+
+    /// Go: the hook that skips each test of the suite `class` that the suites
+    /// `runners` have from it, which are all that run it.
+    pub fn runs_park(&self, class: &str, runners: &[String]) -> Option<Hook> {
+        let of = |own: &Parked, rest: Option<&Parked>, name: &str| {
+            let (name, class) = own.classes.get_key_value(name)?;
+            let world = World {
+                language: Language::Go,
+                own,
+                rest,
+            };
+            Some(class.as_ref().map(|c| world.hooks_park(name, c)))
+        };
+        let alone = std::cell::OnceCell::new();
+        let parks = |t: &String| {
+            let other = || of(self.external.as_deref()?, Some(self), t);
+            match of(self, None, t).or_else(other) {
+                Some(Some(Some(hook))) => Some(hook),
+                // It has set-up of its own, or none that is known to skip.
+                Some(Some(None)) if self.classes.contains_key(t) => None,
+                _ => alone.get_or_init(|| self.class_parks(class)).clone(),
+            }
+        };
+        let mut hooks = runners.iter().map(parks);
+        let first = hooks.next()??;
+        hooks.all(|h| h.is_some()).then_some(first)
     }
 
     /// Go: what the types that embed the one at `path` have methods of.
@@ -1989,7 +2022,15 @@ pub fn mark(
             called = hook.is_some();
         }
         // By itself, in every subtest it has.
-        let parts = own_test.and_then(|o| o.parts);
+        let parts = own_test.and_then(|o| o.parts).filter(|_| {
+            // `skipTest` may be a method of the class.
+            let Some(p) = own_test.and_then(|o| o.place).map(|at| &places[at]) else {
+                return true;
+            };
+            let line = world.line_of(&p.name, &p.class);
+            let own = |(_, c): &Step<'_>| c.is_some_and(|c| c.methods.has("skipTest"));
+            !line.iter().any(own)
+        });
         let why = match (&hook, parts) {
             (Some(hook), _) => {
                 let at = hook
