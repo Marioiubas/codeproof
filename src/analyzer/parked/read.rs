@@ -1238,7 +1238,7 @@ pub fn may_skip(source: &str) -> bool {
 }
 
 /// The helpers that the body of a Go test hands its `handles`, whatever
-/// happens, by name.
+/// happens, by name, and the methods of its suite as `.need`.
 pub fn go_way(body: Node<'_>, source: &str, handles: &[String]) -> Vec<String> {
     // A local function hides the package's, which `way` cannot see.
     let mut hidden = BTreeSet::new();
@@ -1276,9 +1276,21 @@ pub fn go_way(body: Node<'_>, source: &str, handles: &[String]) -> Vec<String> {
         .iter()
         .filter_map(|c| match c {
             To::Function(path) => Some(path.trim_start_matches(':').to_string()),
+            To::Own(name) => Some(format!(".{name}")),
             _ => None,
         })
         .collect()
+}
+
+/// Whether a Python statement checks and skips nothing.
+fn prepares(n: Node<'_>) -> bool {
+    match n.kind() {
+        "expression_statement" => n
+            .named_child(0)
+            .is_some_and(|c| matches!(c.kind(), "string" | "assignment")),
+        "comment" | "pass_statement" | "import_statement" | "import_from_statement" => true,
+        _ => false,
+    }
 }
 
 /// The quoted words in `text`.
@@ -1627,8 +1639,9 @@ impl Reader<'_> {
     }
 
     /// What a Python test does whose every step is in subtests (`with
-    /// self.subTest(…)`, `with subtests.test(…)`) that skip. Its other
-    /// statements only prepare them: one that is a call may check something.
+    /// self.subTest(…)`, `with subtests.test(…)`) that skip. All other
+    /// statements only prepare that, in the test and before the skip in each:
+    /// one that is a call may check something.
     fn only_skipped_parts(&self, body: Node<'_>, name: &str) -> Option<Way> {
         let mut parts = Vec::new();
         let mut next = vec![body];
@@ -1651,14 +1664,26 @@ impl Reader<'_> {
                     }
                     parts.push(part);
                 }
-                "expression_statement"
-                    if n.named_child(0)
-                        .is_some_and(|c| matches!(c.kind(), "string" | "assignment")) => {}
-                "comment" | "pass_statement" | "import_statement" | "import_from_statement" => {}
+                _ if prepares(n) => {}
                 _ => return None,
             }
         }
-        let mut ways: Vec<Way> = parts.iter().map(|p| self.way(*p, &[], name)).collect();
+        let skip = |part: &Node<'_>| {
+            let mut out = Way::default();
+            let mut w = part.walk();
+            for n in part.named_children(&mut w) {
+                let way = self.way(n, &[], name);
+                out.calls.extend(way.calls);
+                if way.skips.is_some() {
+                    (out.skips, out.word) = (way.skips, way.word);
+                }
+                if out.skips.is_some() || !prepares(n) {
+                    break;
+                }
+            }
+            out
+        };
+        let mut ways: Vec<Way> = parts.iter().map(skip).collect();
         // Which helper skips is known later, and for one of them only.
         if ways.len() > 1 && ways.iter().any(|w| w.skips.is_none()) {
             return None;

@@ -870,6 +870,13 @@ impl<'s> Reader<'s, '_> {
     /// `skip`, `raise SkipTest`.
     fn skips(&self, n: Node<'_>) -> bool {
         let text = short(n, self.source);
+        // `s.T().Skip("…")`
+        let text = match text.split_once(".T().") {
+            Some((suite, _)) if self.family == Family::Go && !suite.contains('(') => {
+                text[suite.len() + 1..].trim_start_matches("T()")
+            }
+            _ => text,
+        };
         let name = text.split(['(', ' ', '\n']).next().unwrap_or(text);
         match self.family {
             Family::Go => name

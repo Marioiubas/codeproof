@@ -761,6 +761,23 @@ impl Parked {
             .collect()
     }
 
+    /// Go: whether the method `name` of the suite `class` always skips.
+    pub fn method_parks(&self, class: &str, name: &str) -> bool {
+        let world = World {
+            language: Language::Go,
+            own: self,
+            rest: None,
+        };
+        let Some((class, Some(own))) = self.classes.get_key_value(class) else {
+            return false;
+        };
+        let line = world.line_of(class, own);
+        match world.method(&line, 0, name, false) {
+            Found::Way(way, depth) => world.parks(way, &line, depth).is_some(),
+            _ => false,
+        }
+    }
+
     /// Go: the hook that skips every test of the suite `class`.
     pub fn class_parks(&self, class: &str) -> Option<Hook> {
         let (name, own) = self.classes.get_key_value(class)?;

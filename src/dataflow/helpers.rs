@@ -89,9 +89,11 @@ pub struct FileHelpers {
     /// (`s.Load()`) are not taken for testify assertions.
     #[serde(default)]
     pub go_methods: BTreeSet<String>,
-    /// Go: the methods that assert if their type is a suite (`s.Equal(3, n)`),
-    /// as `Type.method`.
-    pub go_suite_checks: BTreeSet<String>,
+    /// Go: the fields that hold an assertion object of testify's
+    /// (`Suite.req`), and the mocks that a suite's hooks check: see
+    /// [`crate::analyzer::decl::note_go_asserters`].
+    #[serde(default)]
+    pub go_asserters: super::shared::Held<BTreeSet<String>>,
     /// Go types with a `Test…` method. A file that runs a suite of another
     /// file names none of its tests, so this is not looked up by name.
     #[serde(default)]
@@ -634,9 +636,19 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
 
 impl FileHelpers {
     /// Whether a Go function handed on by name (`testA` in
-    /// `t.Run("a", testA)`, `s.testA`) is a helper that asserts, rather than
-    /// a value that shares the name of one.
-    pub fn is_asserting_value(&self, name: &str) -> bool {
+    /// `t.Run("a", testA)`, `s.testA`) is a helper that asserts: by the
+    /// definition that `value` names, where that is known. One that asserts
+    /// counts if it `runs`, or if what it is given to is seen to call it. The
+    /// name decides only where that says nothing.
+    pub(crate) fn asserts_as_value(&self, name: &str, value: Node<'_>, runs: bool) -> bool {
+        match self.verdict(value) {
+            Some(v) if !v.asserts || v.fails || runs => v.asserts,
+            _ => self.is_asserting_value(name),
+        }
+    }
+
+    /// The same by its name, which no value may just share.
+    fn is_asserting_value(&self, name: &str) -> bool {
         let defined = match name.rsplit_once('.') {
             Some((_, method)) => self.methods.contains(method),
             None => self.free.contains(name),
@@ -670,6 +682,7 @@ impl FileHelpers {
         self.go_suites.join(&other.go_suites);
         self.go_suites_run.join(&other.go_suites_run);
         self.go_suite_entries.join(&other.go_suite_entries);
+        self.go_asserters.join(&other.go_asserters);
         self.go_embedded_in.join(&other.go_embedded_in);
         self.go_untested.join(&other.go_untested);
         self.go_assigned.extend(other.go_assigned.iter().cloned());
@@ -685,8 +698,6 @@ impl FileHelpers {
         let theirs: Vec<String> = other.checkers.iter().filter(|c| !own(c)).cloned().collect();
         self.checkers.extend(theirs);
         self.go_methods.extend(other.go_methods.iter().cloned());
-        self.go_suite_checks
-            .extend(other.go_suite_checks.iter().cloned());
         self.go_tested.join(&other.go_tested);
         self.returns_receiver
             .extend(other.returns_receiver.iter().cloned());
@@ -897,6 +908,7 @@ impl FileHelpers {
             self.in_package = true;
             self.go_settled = self.go_suites.is(&p.go_suites)
                 && self.go_tested.is(&p.go_tested)
+                && self.go_asserters.is(&p.go_asserters)
                 && self.go_embedded_in.is(&p.go_embedded_in);
         }
         self.resolve();
@@ -1005,6 +1017,7 @@ impl FileHelpers {
             && self.go_checks.is_empty()
             && self.macros_dropping.is_empty()
             && self.go_embedded_in.is_empty()
+            && self.go_asserters.is_empty()
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
             && self.fails_by.is_empty()
@@ -1012,7 +1025,6 @@ impl FileHelpers {
             && self.parked.is_empty()
             && self.go_makes.is_empty()
             && self.go_methods.is_empty()
-            && self.go_suite_checks.is_empty()
             && self.returns_receiver.is_empty()
             && self.moves_receiver.is_empty()
             && self.throws.is_empty()
@@ -1027,8 +1039,7 @@ impl FileHelpers {
     }
 
     /// Go: a struct that embeds a suite of its package is one, however many
-    /// steps that takes (`type OrderSuite struct{ BaseSuite }`), and what
-    /// asserts as a suite does counts for these.
+    /// steps that takes (`type OrderSuite struct{ BaseSuite }`).
     fn close_go_suites(&mut self) {
         if self.go_suites.is_empty() || self.go_settled {
             return;
@@ -1041,18 +1052,19 @@ impl FileHelpers {
         let tested = self.embedding(tested.chain(foreign.map(String::as_str)).collect());
         let own = |t: &BTreeSet<&str>| t.iter().map(|t| t.to_string()).collect::<BTreeSet<_>>();
         let untested = own(&(&suites - &tested));
-        let checks = self.go_suite_checks.iter();
-        let checks = checks.filter_map(|tm| tm.split_once('.'));
-        let asserting: Vec<String> = checks
-            .filter(|(ty, _)| suites.contains(ty))
-            .map(|(_, m)| m.to_string())
-            .collect();
         if suites.len() > self.go_suites.len() {
             let suites = own(&suites);
             *self.go_suites = suites;
         }
         *self.go_untested = untested;
-        self.asserting.extend(asserting);
+        if !self.go_asserters.is_empty() {
+            let outer = |ty: &str| {
+                let all = self.embedding(BTreeSet::from([ty]));
+                all.into_iter().map(str::to_string).collect()
+            };
+            let all = crate::analyzer::decl::close_go_asserters(&self.go_asserters, outer);
+            *self.go_asserters = all;
+        }
     }
 
     /// Go: `types` and all that embed one of them.
@@ -1608,6 +1620,8 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Go, &none);
     h.go_assigned = go_filled(root, source);
     h.go_checks = go_check_values(root, source);
+    crate::analyzer::decl::note_go_asserters(&mut h, root, source, &|n| reach.counts(n));
+    crate::analyzer::decl::note_go_odd_fields(&mut h, root, source);
     let carriers = crate::analyzer::decl::go_carriers(&h);
     let mut judged = BTreeMap::new();
     let mut stack = vec![root];
@@ -1680,35 +1694,73 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     } else {
                         // `s.Equal(3, n)`: an assertion if this is a suite,
                         // which the rest of the package says.
-                        let by_suite = suite.filter(|(s, _)| {
-                            let mut found = false;
-                            crate::walk::preorder(body, |c, _| {
-                                found |= c.kind() == "call_expression"
-                                    && c.child_by_field_name("function").is_some_and(|f| {
-                                        let callee = node_text(f, source).trim();
-                                        crate::analyzer::decl::go_suite_asserts(callee, s)
-                                    })
-                                    && checks_something(c, source, super::assertion::Family::Go)
-                                    && reach.counts(c);
-                                match found {
-                                    true => crate::walk::Visit::Skip,
-                                    false => crate::walk::Visit::Descend,
-                                }
-                            });
-                            found
+                        let mut by_suite = BTreeSet::new();
+                        let locals = suite.map_or_else(BTreeMap::new, |(s, _)| {
+                            crate::analyzer::decl::go_suite_locals(body, source, s)
+                        });
+                        let hidden = suite.map_or_else(Vec::new, |(s, _)| {
+                            crate::analyzer::decl::go_hidden(body, source, s)
+                        });
+                        let hides = |c: Node<'_>| {
+                            let at = c.start_byte();
+                            hidden.iter().any(|(from, to)| (*from..*to).contains(&at))
+                        };
+                        crate::walk::preorder(body, |c, _| {
+                            let of = c
+                                .child_by_field_name("function")
+                                .filter(|_| c.kind() == "call_expression")
+                                .zip(suite)
+                                .and_then(|(f, (s, _))| {
+                                    let callee = node_text(f, source).trim();
+                                    // `r := s.Require(); r.Equal(3, n)`
+                                    let held = callee.split_once('.').and_then(|(r, method)| {
+                                        Some(format!("{}.{method}", locals.get(r)?))
+                                    });
+                                    let callee = held.as_deref().unwrap_or(callee);
+                                    let (by, method) =
+                                        crate::analyzer::decl::go_suite_asserts(callee, s)?;
+                                    // As if it were `assert.Equal(t, 3, n)`.
+                                    let args = c.child_by_field_name("arguments")?;
+                                    let args = node_text(args, source).strip_prefix('(')?;
+                                    Some((by, format!("assert.{method}(_, {args}")))
+                                });
+                            if let Some((by, text)) = of.filter(|(by, _)| !by_suite.contains(by))
+                                && !super::assertion::is_tautological(
+                                    super::assertion::Family::Go,
+                                    &text,
+                                )
+                                && !hides(c)
+                                && reach.counts(c)
+                            {
+                                by_suite.insert(by);
+                            }
+                            crate::walk::Visit::Descend
                         });
                         // What it calls, by function name, so a helper that
                         // calls an asserting helper asserts too.
                         let mut callees = BTreeSet::new();
                         let mut sites = BTreeSet::new();
+                        let mut gives = BTreeSet::new();
                         let tables = super::go_tables::GoTables::new(body, source);
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
                             // `t.Run("a", checkA)` calls it too.
-                            for f in tables.values(c, &|n| reach.counts(n)) {
-                                if reach.counts(c) {
-                                    callees.insert(base_name(node_text(f, source)).to_string());
-                                    sites.insert(as_written(node_text(f, source)));
+                            for (f, runs) in tables.values(c, &|n| reach.counts(n)) {
+                                if !reach.counts(c) {
+                                    continue;
+                                }
+                                callees.insert(base_name(node_text(f, source)).to_string());
+                                let f = as_written(node_text(f, source));
+                                match runs {
+                                    Ok(super::go_tables::Runs::Yes) => {
+                                        sites.insert(f);
+                                    }
+                                    Ok(_) => {
+                                        gives.insert((f, String::new(), 0));
+                                    }
+                                    Err((to, i)) => {
+                                        gives.insert((f, as_written(to), i));
+                                    }
                                 }
                             }
                             if c.kind() == "call_expression"
@@ -1721,15 +1773,12 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             let mut w = c.walk();
                             inner.extend(c.children(&mut w));
                         }
-                        match by_suite {
-                            Some((_, ty)) => {
-                                h.go_suite_checks.insert(format!("{ty}.{name}"));
-                            }
-                            None => {
-                                let plain = Judged::plain(false, sites.clone());
-                                judged.insert(body.start_byte(), plain);
-                            }
-                        }
+                        let own = Judged {
+                            suite: by_suite,
+                            gives,
+                            ..Judged::plain(false, sites.clone())
+                        };
+                        judged.insert(body.start_byte(), own);
                         h.record_call_sites(&name, sites);
                         h.record_calls(&name, callees);
                     }
@@ -1742,6 +1791,8 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     note_receivers(&mut h, root, source);
     *h.parked = crate::analyzer::parked::read(crate::language::Language::Go, root, source);
     h.defs = Defs::read(super::assertion::Family::Go, root, source, judged);
+    let odd = crate::analyzer::decl::go_odd_fields(&h);
+    h.defs.remade.extend(odd);
     h
 }
 
@@ -3230,6 +3281,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let mut asserts = false;
                 // By more than what the class may define itself.
                 let (mut by_itself, mut named) = (false, BTreeSet::new());
+                let (mut counts, mut spreads) = (false, BTreeSet::new());
                 let mut callees = BTreeSet::new();
                 let mut sites = BTreeSet::new();
                 let gathered = match way_to_fail(&name) {
@@ -3244,11 +3296,12 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // (`assert v == v`) checks something.
                         "assert_statement" => {
                             if checks_something(c, source, super::assertion::Family::Python)
-                                && !python_asks_for_arguments(c, &gathered, source)
                                 && reach.counts(c)
                             {
                                 asserts = true;
-                                by_itself = true;
+                                let given = python_asks_for_arguments(c, &gathered, source);
+                                counts |= given;
+                                by_itself |= !given;
                             }
                         }
                         "raise_statement" if node_text(c, source).contains("AssertionError") => {
@@ -3275,6 +3328,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 asserts |= imported.contains(node_text(f, source).trim());
                                 callees.insert(base_name(node_text(f, source)).to_string());
                                 sites.insert(as_written(node_text(f, source)));
+                                if super::defs::spreads(c) {
+                                    spreads.insert(as_written(node_text(f, source)));
+                                }
                             }
                         }
                         // A nested function is a helper of its own.
@@ -3295,6 +3351,8 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     Judged {
                         swallows: python_swallows(body, source),
                         named,
+                        counts,
+                        spreads,
                         ..Judged::plain(by_itself, sites.clone())
                     },
                 );
