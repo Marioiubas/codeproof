@@ -141,6 +141,109 @@ fn a_check_whose_failure_nobody_sees_checks_nothing() {
     item("more", 24);
 }
 
+// What the review of the first round found. A name was taken to stand for the
+// definition that skips when it had another one too: under `#if` or a build
+// constraint, in a nearer `conftest.py`, in a subclass, as a variable, a
+// parameter or a method of something else (`Order.pending`). Checks of a
+// project's own were credited by their names, and a constant of one test was
+// read in the next. Each is beside a control whose skip or check is shown.
+// @req(CP-75)
+#[test]
+fn a_name_that_may_be_something_else_proves_nothing() {
+    item("review", 240);
+}
+
+/// The line that is named, and a part of the reason.
+type Idle = Option<(u64, &'static str)>;
+
+/// What `scan` says of a repository of one file on the standard error.
+fn notes(path: &str, source: &str) -> (Vec<String>, Value) {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join(path), source).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["scan", ".", "--format", "json", "--no-cache"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stderr)
+        .lines()
+        .filter(|l| l.contains("codeproof:ignore"))
+        .map(str::to_string)
+        .collect();
+    (said, serde_json::from_slice(&o.stdout).unwrap())
+}
+
+// A `codeproof:ignore` that covers nothing was silent: whoever had written it
+// took the suppression to be in effect. One that is near a finding and does
+// not cover it is named, with the reason; one that covers it, that is about
+// another rule or that is far away is not.
+// @req(CP-75)
+#[test]
+fn a_suppression_that_is_not_in_effect_is_reported() {
+    let skip = "it.skip('a', () => { expect(f(5)).toBe(5); });\n";
+    let cases: &[(&str, &str, Idle)] = &[
+        (
+            "prose",
+            "// do not write codeproof:ignore here\n",
+            Some((1, "only mentions it")),
+        ),
+        (
+            "behind",
+            "f(); // codeproof:ignore[skipped_test]\n",
+            Some((1, "behind other code")),
+        ),
+        (
+            "above",
+            "// codeproof:ignore[skipped_test]\n\n",
+            Some((1, "directly above")),
+        ),
+        (
+            "misspelt",
+            "// codeproof:ignore[skiped_test]\n",
+            Some((1, "no rule")),
+        ),
+        ("covers", "// codeproof:ignore[skipped_test]\n", None),
+        (
+            "covers behind a reason",
+            "// flaky, #12 - codeproof:ignore[skipped_test]\n",
+            None,
+        ),
+        (
+            "another rule",
+            "// codeproof:ignore[hardcoded_secret]\n",
+            None,
+        ),
+        ("another word", "// codeproof:ignored\n", None),
+        (
+            "far away",
+            "// codeproof:ignore[skipped_test]\n\n\n\n\n\n",
+            None,
+        ),
+        (
+            "no comment",
+            "f('do not write codeproof:ignore here');\n",
+            None,
+        ),
+    ];
+    for (name, above, expected) in cases {
+        let (said, report) = notes("a.test.js", &format!("{above}{skip}"));
+        let idle = report["idle_suppressions"].as_array().unwrap();
+        match expected {
+            Some((line, why)) => {
+                assert_eq!(said.len(), 1, "{name}: {said:?}");
+                assert!(said[0].contains(why), "{name}: {said:?}");
+                assert_eq!(idle.len(), 1, "{name}: {idle:?}");
+                assert_eq!(idle[0]["line"], *line, "{name}: {idle:?}");
+                assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{name}");
+            }
+            None => {
+                assert!(said.is_empty(), "{name}: {said:?}");
+                assert!(idle.is_empty(), "{name}: {idle:?}");
+            }
+        }
+    }
+}
+
 fn tests(path: &str, language: Language, source: &str) -> Vec<TestCase> {
     analyze_source(path, language, source).unwrap().tests
 }
@@ -393,6 +496,39 @@ fn few_requirements_above_few_tests_all_bind() {
 
 /// The shapes above, and those of the rules that are new.
 const GROWING: &[Shape] = &[
+    ("chain_test.rb", Language::Ruby, |n| {
+        // The one that skips comes last.
+        let chain = rep(n, |i| format!("  def h{i}\n    h{}\n  end\n", i + 1));
+        format!(
+            "class ATest < Minitest::Test\n  def setup\n    h0\n  end\n{chain}\
+             \x20 def h{n}\n    skip\n  end\n  def test_a\n    assert_equal 5, f(5)\n  end\nend\n"
+        )
+    }),
+    ("spec/groups_spec.rb", Language::Ruby, |n| {
+        rep(n, |i| {
+            format!(
+                "describe \"g{i}\" do\n  def h{i}; skip; end\n  before {{ h{i} }}\n\
+                 \x20 it \"a\" do\n    expect(f(5)).to eq(5)\n  end\nend\n"
+            )
+        })
+    }),
+    ("heads_test.py", Language::Python, |n| {
+        rep(n, |i| {
+            format!(
+                "@pytest.mark.skip(\n    reason=\"x\",\n)  # codeproof:ignore[skipped_test]\n\
+                 def test_{i}():\n    assert f({i}) == {i}\n"
+            )
+        })
+    }),
+    ("carriers_test.go", Language::Go, |n| {
+        let tests = rep(n, |i| {
+            format!(
+                "type T{i} struct{{ *testing.T }}\n\nfunc (t T{i}) Fatal(a ...any) {{}}\n\n\
+                 func Test{i}(t *testing.T) {{\n\tx := T{i}{{t}}\n\tif F({i}) != {i} {{\n\t\tx.Fatal()\n\t}}\n}}\n"
+            )
+        });
+        format!("package a\n\nimport \"testing\"\n\n{tests}")
+    }),
     ("test_hooks.py", Language::Python, |n| {
         let classes = rep(n, |i| {
             format!(
@@ -483,6 +619,71 @@ fn the_new_rules_are_linear_in_the_size_of_a_file() {
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
+}
+
+type Files<'a> = &'a dyn Fn(usize) -> Vec<ScannedFile>;
+
+fn file(rel_path: String, source: String) -> ScannedFile {
+    ScannedFile {
+        abs_path: Path::new("/repo").join(&rel_path),
+        rel_path,
+        language: Language::Python,
+        source,
+    }
+}
+
+// What a `conftest.py` has was handed whole to each test file below it, and
+// what skips was found by reading all of it again until nothing changed.
+// @req(CP-75)
+#[test]
+fn what_the_files_of_a_repository_share_is_read_once() {
+    let fixtures = |n: usize| -> Vec<ScannedFile> {
+        let all = rep(n, |i| {
+            format!("@pytest.fixture\ndef f{i}():\n    pytest.skip()\n\n")
+        });
+        let conftest = file(
+            "tests/conftest.py".into(),
+            format!("import pytest\n\n{all}"),
+        );
+        let tests = (0..n).map(|i| {
+            let source = format!("def test_{i}(f{i}):\n    assert g({i}) == {i}\n");
+            file(format!("tests/d{}/test_{i}.py", i % 50), source)
+        });
+        std::iter::once(conftest).chain(tests).collect()
+    };
+    let classes = |n: usize| -> Vec<ScannedFile> {
+        let head = "import unittest\n\nclass C0(unittest.TestCase):\n    def setUp(self):\n        self.need()\n";
+        let base = file(
+            "tests/base.py".into(),
+            format!("{head}    def need(self):\n        self.skipTest(\"x\")\n"),
+        );
+        let tests = (0..n).map(|i| {
+            let source = format!(
+                "from base import C0\n\nclass Test{i}(C0):\n    def test_a(self):\n        self.assertEqual(g({i}), {i})\n"
+            );
+            file(format!("tests/test_{i}.py"), source)
+        });
+        std::iter::once(base).chain(tests).collect()
+    };
+    let shapes: [(&str, Files); 2] = [("fixtures", &fixtures), ("classes", &classes)];
+    for (name, shape) in shapes {
+        let took = |n: usize| {
+            let files = shape(n);
+            let start = Instant::now();
+            let index = codeproof::analyzer::PackageIndex::build(&files, 1);
+            let seen = files.iter().filter_map(|f| index.for_file(f)).count();
+            assert_eq!(seen, files.len(), "{name}");
+            start.elapsed()
+        };
+        let over = |s: Duration, l: Duration| {
+            l > Duration::from_millis(1500) && l.as_secs_f64() > s.as_secs_f64() * 9.0
+        };
+        let (small, large) = (took(300), took(1200));
+        if over(small, large) {
+            let (small, large) = (took(300), took(1200));
+            assert!(!over(small, large), "{name}: {small:?}, then {large:?}");
+        }
+    }
 }
 
 // A requirement, a class name or a marker of great length is read once.
