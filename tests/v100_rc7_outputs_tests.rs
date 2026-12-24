@@ -244,7 +244,7 @@ fn a_tag_on_a_subtest_is_about_that_subtest() {
 // @req(CP-75)
 #[test]
 fn a_result_is_found_behind_what_a_test_printed() {
-    check(include_str!("data/rc7_outputs/lines.txt"), 4);
+    check(include_str!("data/rc7_outputs/lines.txt"), 6);
 }
 
 // O1: the pass of an heir went to a test of the same name in another class, and the base had none.

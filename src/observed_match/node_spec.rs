@@ -80,6 +80,7 @@ struct Sums {
 }
 
 struct Result {
+    indent: usize,
     /// What it is in, outermost first.
     path: Vec<String>,
     name: String,
@@ -128,9 +129,20 @@ pub(super) fn read(text: &str) -> Option<ObservedTests> {
             open.push((l.indent, l.name.trim().to_string()));
             continue;
         }
-        let around = open.iter().any(|(i, n)| *i == l.indent && n == l.name);
+        let mut around = open.iter().any(|(i, n)| *i == l.indent && n == l.name);
         open.retain(|(i, _)| *i < l.indent);
+        if !around {
+            // What a test wrote without ending its line hid that this one
+            // began: `..▶ refunds`. Those listed since are in it.
+            let inner = results.iter_mut().rev();
+            for r in inner.take_while(|r| r.indent > l.indent) {
+                r.path
+                    .insert(open.len().min(r.path.len()), l.name.to_string());
+                around = true;
+            }
+        }
         results.push(Result {
+            indent: l.indent,
             path: open.iter().map(|(_, n)| n.clone()).collect(),
             name: l.name.to_string(),
             outcome: match l.mark {
