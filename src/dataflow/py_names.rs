@@ -388,7 +388,7 @@ pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
                 let decorators: Vec<&str> = n
                     .named_children(&mut w)
                     .filter(|c| c.kind() == "decorator")
-                    .map(text)
+                    .map(|d| super::helpers::python_decorator(d, source))
                     .collect();
                 // Each `@patch("shop.send")` gives the test one more.
                 let patched = decorators

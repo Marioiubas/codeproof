@@ -133,7 +133,7 @@ pub(super) fn visit_python_tests(
             let mut dw = parent.walk();
             for ch in parent.children(&mut dw) {
                 if ch.kind() == "decorator" {
-                    decorators.push(node_text(ch, source).trim().to_string());
+                    decorators.push(helpers::python_decorator(ch, source).to_string());
                 }
             }
         }
