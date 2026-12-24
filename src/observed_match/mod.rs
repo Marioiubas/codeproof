@@ -45,6 +45,13 @@ struct Seen<'a> {
     times: usize,
     /// The test that it is surely of.
     of: Option<usize>,
+    /// It failed or not, and is still to be done.
+    todo: bool,
+    /// Known only by its subtests: it is not listed itself.
+    as_suite: bool,
+    /// Known only by its subtests, in a report that does not tell whether it
+    /// was skipped itself.
+    unsure: bool,
 }
 
 /// What each test of the source did, by its place in the list given.
@@ -52,6 +59,9 @@ pub struct Matches {
     by_test: Vec<Observation>,
     /// Why a result does not count for a test, where that is known.
     why: BTreeMap<usize, String>,
+    /// Tests of which only the subtests are listed, and of which it is not
+    /// known whether they were skipped themselves.
+    unsure: BTreeSet<usize>,
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
     about: subtests::Said,
@@ -81,7 +91,7 @@ impl Matches {
         spec: &RequirementSpec,
     ) -> (Observation, Option<String>) {
         let whole = (self.of(test), self.why(test).map(str::to_string));
-        if whole.0 != Observation::Passed || self.about.is_empty() {
+        if self.about.is_empty() {
             return whole;
         }
         let Some(&i) = self
@@ -90,11 +100,17 @@ impl Matches {
         else {
             return whole;
         };
+        let unsure = whole.0 == Observation::Ambiguous && self.unsure.contains(&i);
+        if whole.0 != Observation::Passed && !unsure {
+            return whole;
+        }
         let Some(ids) = crate::matcher::only_tags(test, spec) else {
             return whole;
         };
         ids.into_iter()
             .filter_map(|id| self.about.get(&(i, id.to_ascii_lowercase())))
+            // That a subtest was skipped is known all the same.
+            .filter(|(said, _)| !unsure || *said == Observation::Ignored)
             .min_by_key(|(said, _)| *said == Observation::Ambiguous)
             .map_or(whole, |(said, why)| (*said, Some(why.clone())))
     }
@@ -144,6 +160,7 @@ const SUBTESTS_UNKNOWN: &str = "subtests were skipped, and the output does not s
 const OTHER_SUITE: &str = "its result names another suite";
 const OTHER_CLASS: &str =
     "its result names another class, and nothing shows that it has the test from this one";
+const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, and does not tell whether it was skipped or is marked `todo` itself: a test that is, is not listed. Use node's `tap` reporter";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` without the name of the test, and does not have them for each parameterised test of the class. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`)";
 
@@ -185,8 +202,17 @@ fn match_listed(
         .collect();
     let mut seen = all_results(obs);
     let project = Project::new(root, tests);
-    seen.extend(tests_of_subtests(&project, obs, tests, &langs));
+    let tells_suites = tells_of_suites(&project, obs);
+    seen.extend(tests_of_subtests(
+        &project,
+        obs,
+        tests,
+        &langs,
+        tells_suites,
+    ));
     let tree = Tree::new(project, command, obs, &seen, tests, &langs);
+    /// From so many tests of one name on, they are looked up by their class.
+    const MANY: usize = 16;
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_line: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut patterns: Vec<(usize, Vec<String>)> = Vec::new();
@@ -204,6 +230,11 @@ fn match_listed(
     }
     let rooted = rooted(&seen, tests, &tree);
     // Which tests each result fits best.
+    let by_class: HashMap<&str, ByClass> = by_name
+        .iter()
+        .filter(|(_, all)| all.len() > MANY)
+        .map(|(name, all)| (name.as_str(), ByClass::new(all, tests, &langs)))
+        .collect();
     let fits: Vec<Fit> = seen
         .iter()
         .map(|r| {
@@ -217,13 +248,31 @@ fn match_listed(
             if is_subtest(r) && r.line.is_some() {
                 return Fit::default();
             }
+            // Whether some were left out, which are of other classes.
+            let mut many = false;
             for key in keys(r.name) {
-                candidates.extend(by_name.get(&key).into_iter().flatten());
+                let all = by_name.get(&key).map_or(&[][..], Vec::as_slice);
+                let near = by_class
+                    .get(key.as_str())
+                    .and_then(|near| Some((near, tree.declared_class(r)?)));
+                if let Some((near, class)) = near {
+                    let classes = tree.classes.get_or_init(Classes::default);
+                    let above = tree.above(classes, class);
+                    if above.len() < all.len() {
+                        many = true;
+                        candidates.extend(&near.others);
+                        for c in above.iter().chain([&hash_of(class)]) {
+                            candidates.extend(near.of.get(c).into_iter().flatten());
+                        }
+                        continue;
+                    }
+                }
+                candidates.extend(all);
             }
             if let Some(line) = r.line {
                 candidates.extend(by_line.get(&line).into_iter().flatten());
             }
-            if candidates.is_empty() && !patterns.is_empty() {
+            if candidates.is_empty() && !many && !patterns.is_empty() {
                 let name = squeeze(r.name);
                 let fits = |(i, p): &&(usize, Vec<String>)| {
                     // RSpec writes the groups before the title.
@@ -234,7 +283,8 @@ fn match_listed(
                 };
                 candidates.extend(patterns.iter().filter(fits).map(|(i, _)| *i));
             }
-            best(r, &candidates, tests, &langs, rooted, &tree)
+            let several = many || candidates.len() > 1;
+            best(r, &candidates, several, tests, &langs, rooted, &tree)
         })
         .collect();
 
@@ -259,6 +309,12 @@ fn match_listed(
         }
         match fit[..] {
             [] => {}
+            _ if seen[r].unsure => {
+                for t in fit {
+                    own[t].weak.push(r);
+                    own[t].against = Some(ONLY_AS_SUITE);
+                }
+            }
             [t] if weak.is_some() => {
                 own[t].weak.push(r);
                 own[t].against = weak;
@@ -276,6 +332,7 @@ fn match_listed(
     let mut paths: Vec<(String, usize)> = seen.iter().map(subtests::path_of).zip(0..).collect();
     paths.sort_unstable();
     let mut why = BTreeMap::new();
+    let mut unsure = BTreeSet::new();
     let mut by_test = Vec::with_capacity(tests.len());
     for (i, o) in own.iter().enumerate() {
         let itself = || {
@@ -287,6 +344,9 @@ fn match_listed(
         };
         let (said, because) = o.says(&seen, &hollow, &itself);
         by_test.push(said);
+        if because == Some(ONLY_AS_SUITE) {
+            unsure.insert(i);
+        }
         why.extend(because.map(|b| (i, tree.reason(b, &tests[i]))));
     }
     for (members, rs) in &shared {
@@ -328,6 +388,7 @@ fn match_listed(
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
             whole,
+            tells_suites,
         };
         subtests::judge(focuses, &results, &own, &langs)
     };
@@ -339,6 +400,7 @@ fn match_listed(
     Matches {
         by_test,
         why,
+        unsure,
         index,
         about,
     }
@@ -376,6 +438,9 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
                 outcome,
                 times,
                 of: None,
+                todo: false,
+                as_suite: false,
+                unsure: false,
             }
         }));
     }
@@ -392,12 +457,39 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
         },
         times: r.times.max(1) as usize,
         of: None,
+        todo: obs.hints.node.is_todo(r),
+        as_suite: false,
+        unsure: false,
     }));
     out
 }
 
+/// Whether each skipped test, and each that is still to be done, is in the
+/// list of node's JUnit reports. They leave out one with subtests that ran,
+/// but count it. A `describe` that was skipped is listed and not counted.
+fn tells_of_suites(project: &Project<'_>, obs: &ObservedTests) -> bool {
+    let node = &obs.hints.node;
+    if node.unsummed {
+        return false;
+    }
+    let listed = |todo: bool| -> u64 {
+        node.listed
+            .iter()
+            .filter(|((_, t), _)| *t == todo)
+            .filter(|((name, _), _)| {
+                project
+                    .titles()
+                    .is_none_or(|t| !t.describes(&squeeze(name)))
+            })
+            .map(|(_, n)| n)
+            .sum()
+    };
+    node.counted == (listed(false), listed(true))
+}
+
 /// node's JUnit report has a test with subtests only as the suite around
-/// them. It passed, or the run would have failed. A `describe` looks the
+/// them. It passed, or the run would have failed, unless it was skipped in
+/// the end or is still to be done (`told`: it was not). A `describe` looks the
 /// same, and so does a subtest with subtests of its own: the suite is the
 /// test's when those around it are exactly the ones that the test is
 /// declared in, no result has its name, no suite of the project can have it,
@@ -408,6 +500,7 @@ fn tests_of_subtests<'a>(
     obs: &'a ObservedTests,
     tests: &[TestCase],
     langs: &[Option<Language>],
+    told: bool,
 ) -> Vec<Seen<'a>> {
     /// The tests of a name in the same suites, and their subtests.
     #[derive(Default)]
@@ -474,7 +567,9 @@ fn tests_of_subtests<'a>(
         }
     };
     // By file and path.
-    type Suite<'a> = (bool, Option<Seen<'a>>);
+    /// Whether all in it can be the test's, the test, and whether something
+    /// in it ran, or is still to be done.
+    type Suite<'a> = (bool, Option<Seen<'a>>, bool, bool);
     let mut out: BTreeMap<(&str, &[String]), Suite<'a>> = BTreeMap::new();
     for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
@@ -485,7 +580,7 @@ fn tests_of_subtests<'a>(
             let Some(made) = made.get(&around) else {
                 continue;
             };
-            let (any, seen) = out.entry((&r.file, &r.suites[..=i])).or_insert_with(|| {
+            let of = out.entry((&r.file, &r.suites[..=i])).or_insert_with(|| {
                 let only = only(made, name, &r.file);
                 let seen = Seen {
                     name,
@@ -496,16 +591,29 @@ fn tests_of_subtests<'a>(
                     outcome: Outcome::Passed,
                     times: 1,
                     of: only,
+                    todo: false,
+                    as_suite: true,
+                    unsure: !told,
                 };
-                (only.is_some(), Some(seen))
+                (only.is_some(), Some(seen), false, false)
             });
+            let (any, seen, ran, todo) = of;
+            *ran |= r.outcome != "ignored";
+            *todo |= obs.hints.node.is_todo(r);
             let child = || squeeze(r.suites.get(i + 1).unwrap_or(&r.name));
             if !*any && !made.subtests.has(&child()) {
                 *seen = None;
             }
         }
     }
-    out.into_values().filter_map(|(_, seen)| seen).collect()
+    out.into_values()
+        .filter_map(|(_, seen, ran, todo)| {
+            let mut seen = seen?;
+            // What is in one that is still to be done is, too.
+            seen.unsure |= todo && !ran;
+            Some(seen)
+        })
+        .collect()
 }
 
 /// Whether a file is in JavaScript or TypeScript.
@@ -851,6 +959,9 @@ fn unnamed_invocations(
                 outcome: Outcome::Passed,
                 times: 1,
                 of: None,
+                todo: false,
+                as_suite: false,
+                unsure: false,
             };
             let first = obs
                 .hints
@@ -1048,6 +1159,7 @@ struct Fit {
 fn best(
     r: &Seen<'_>,
     candidates: &BTreeSet<usize>,
+    several: bool,
     tests: &[TestCase],
     langs: &[Option<Language>],
     rooted: Rooted,
@@ -1089,7 +1201,7 @@ fn best(
         // that it can have reported.
         if top % 100 == UNKNOWN_GROUP
             && out.iter().all(|&i| langs[i] == Some(Language::Ruby))
-            && candidates.len() > 1
+            && several
         {
             weak = Some(OTHER_CLASS);
         }
@@ -1577,29 +1689,46 @@ impl<'a> Tree<'a> {
 
     /// Whether a class of the name `heir` can extend one of the name `base`.
     fn can_extend(&self, classes: &Classes, heir: &str, base: &str) -> bool {
-        let hash = |name: &str| {
-            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-            BuildHasherDefault::<DefaultHasher>::default().hash_one(name)
-        };
+        self.above(classes, heir).contains(&hash_of(base))
+    }
+
+    /// The names of the classes that `heir` can extend, as [`hash_of`] them.
+    fn above(&self, classes: &Classes, heir: &str) -> std::cell::Ref<'_, HashSet<u64>> {
+        if self.extends.borrow().0 == heir {
+            return std::cell::Ref::map(self.extends.borrow(), |last| &last.1);
+        }
         let mut last = self.extends.borrow_mut();
-        if last.0 != heir {
-            let mut all = HashSet::new();
-            let mut open = vec![heir];
-            while let Some(name) = open.pop() {
-                for b in classes
-                    .get(name)
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|c| &c.bases)
-                {
-                    if all.insert(hash(b)) {
-                        open.push(b);
-                    }
+        let mut all = HashSet::new();
+        let mut open = vec![heir];
+        while let Some(name) = open.pop() {
+            for b in classes
+                .get(name)
+                .into_iter()
+                .flatten()
+                .flat_map(|c| &c.bases)
+            {
+                if all.insert(hash_of(b)) {
+                    open.push(b);
                 }
             }
-            *last = (heir.to_string(), all);
         }
-        last.1.contains(&hash(base))
+        *last = (heir.to_string(), all);
+        drop(last);
+        std::cell::Ref::map(self.extends.borrow(), |last| &last.1)
+    }
+
+    /// The class that pytest names in `r`, when the project declares it. A
+    /// Python test in a class can then only be that of `r` when it stands in
+    /// this one or in one that is [`Tree::above`] it: [`Tree::relation`]
+    /// has nothing for the others.
+    fn declared_class<'r>(&self, r: &Seen<'r>) -> Option<&'r str> {
+        let root = self.root?;
+        if r.line.is_some() || (r.file.is_empty() && !r.within.is_empty()) {
+            return None;
+        }
+        let heir = pytest_name(r)?.rsplit("::").nth(1)?;
+        let classes = self.classes.get_or_init(|| classes_of(root));
+        classes.contains_key(heir).then_some(heir)
     }
 
     /// Whether a Python class has, by the order of its bases, another method
@@ -1816,6 +1945,36 @@ fn plain_classes<'a>(within: &'a [String], file: &str) -> std::borrow::Cow<'a, [
         out
     };
     within.iter().map(plain).collect::<Vec<_>>().into()
+}
+
+/// A name of a class, for a set of many.
+fn hash_of(name: &str) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(name)
+}
+
+/// The tests of one name: the Python ones by each class around them, and
+/// all others.
+#[derive(Default)]
+struct ByClass {
+    of: HashMap<u64, Vec<usize>>,
+    others: Vec<usize>,
+}
+
+impl ByClass {
+    fn new(all: &[usize], tests: &[TestCase], langs: &[Option<Language>]) -> Self {
+        let mut out = Self::default();
+        for &i in all {
+            if langs[i] != Some(Language::Python) || tests[i].scope.is_empty() {
+                out.others.push(i);
+                continue;
+            }
+            for class in &tests[i].scope {
+                out.of.entry(hash_of(class)).or_default().push(i);
+            }
+        }
+        out
+    }
 }
 
 /// The name of a result as pytest writes it, without its parameters.

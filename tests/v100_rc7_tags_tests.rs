@@ -167,6 +167,19 @@ fn what_an_heir_provides_or_a_comment_says_is_not_mistaken() {
     item("review2", 60);
 }
 
+// The third review. Any subclass, even an empty one, or one of another class
+// of the same name, silenced a hook that skips through a method, and a skip in
+// the only `subTest` of a test did; so did a comment line before the `true` of
+// a constant that leaves a test early. And a shared test that another module
+// imports and gives its own fixture, a subclass by another name for its base
+// or in Kotlin of a Java class, and a comment among the options of a fixture
+// led to findings on tests that run.
+// @req(CP-75)
+#[test]
+fn only_an_heir_that_changes_a_hook_makes_it_undecided() {
+    item("review3", 110);
+}
+
 /// The line that is named, and a part of the reason.
 type Idle = Option<(u64, &'static str)>;
 

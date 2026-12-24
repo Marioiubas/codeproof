@@ -31,7 +31,11 @@ What a report counts for (1.0.0-rc.5):
 
 A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title. The valid tests that are known to be refused all the same are listed below.
 
-A subtest did not run when the results name others of its test and not this one, whatever signs its name has, or when a subtest around it was skipped. One whose own subtests are listed did run. A test or subtest whose subtests were all skipped counts if it asserts something itself.
+A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty or has a line break or a tab is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
+
+A test whose subtests were all skipped counts if it asserts something outside them. So it does if one of its subtests that passed does, and the source shows that: the subtest and those around it have written names, it is the one at that place which ran, and the assertion is in its own body and not in that of a subtest in it. A subtest with a computed name shows nothing.
+
+Node's JUnit has a test with subtests only as the suite around them, and does not say there that it was skipped by `t.skip()` after a subtest, or is marked `todo`. The sums at the end of the report count it. Where they count more skipped or `todo` tests than the report lists, and where a file has no sums or holds several reports, a test or subtest that is known only by its subtests is inconclusive. Use `--test-reporter=tap`, which names it.
 
 A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
 
@@ -47,8 +51,10 @@ What is not seen, so that a test or subtest which did not run can still be credi
 
 - a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported in another way than by name, when the title is not specific;
 - a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
-- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`);
-- in the output of node's `spec` reporter, or JUnit XML on the console, a test that is not listed at all, or one that was skipped and has a line break in its title;
+- a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`), and a test of unittest whose only checks are in subtests that were skipped, unless it has no docstring and does nothing but open one subtest;
+- in the output of node's `spec` reporter, or JUnit XML on the console, when no other runner in the command names its tests: a test that is not listed at all, or one that was skipped and has a line break in its title. In that JUnit XML also a test with subtests that called `t.skip()` after one, or is marked `todo`;
+- a subtest whose name differs only by signs from that of another one that ran, when the source does not write the other name (`returns []` and a row `returns {}`);
+- a title from a parameter that has the name of an imported list;
 - a test outside any suite that a name pattern left out, when a subtest of the same name passed: in TAP and in a JUnit file. A test that the results name as skipped is not credited;
 - in the output of the `spec` reporter, a skip whose line a test's own output runs into, because it printed text without a line end, and results nested some 2,000 deep;
 - a test in `describe("x")`, when a subtest of the same name in a `test("x")` outside any suite passed: Node's results name both alike;
@@ -56,6 +62,8 @@ What is not seen, so that a test or subtest which did not run can still be credi
 
 Valid tests that are not credited, or not matched:
 
+- in a JUnit file of Node, every test that is known only by its subtests, when one test of the run was skipped by `t.skip()` after a subtest or is a `todo` with subtests;
+- a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
 - a Minitest test in a module that the test class includes;
 - in a JUnit file from Node 22, which names no files, a test whose subtests a helper makes with names that the test does not write; Node 24 names the file;

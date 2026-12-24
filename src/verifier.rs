@@ -962,14 +962,12 @@ struct Beside<'a> {
 }
 
 impl Beside<'_> {
-    /// Whether `test` is one of node's that the results `obs` say nothing
-    /// of. What the console shows of another runner says nothing of node's;
-    /// a results file could name them, so there node has to list the test.
-    fn is_unlisted(&self, test: &TestCase, obs: &ObservedTests) -> bool {
-        let of_console = |f: &String| matches!(f.as_str(), "pytest" | "libtest" | "go-test");
+    /// Whether node lists `test` on the console, and the results say nothing
+    /// of it. One that node does not list either was not seen to run.
+    fn is_unlisted(&self, test: &TestCase, spec: &RequirementSpec) -> bool {
         self.node_alone
             && crate::observed_match::is_script_file(&test.file)
-            && (obs.formats.iter().all(of_console) || self.can_skip.is_listed_as_passed(test))
+            && self.can_skip.is_listed(test, spec)
     }
 }
 
@@ -1227,7 +1225,7 @@ fn evaluate_single_requirement(
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
                 for t in &active_tests {
-                    if beside.is_unlisted(t, obs) {
+                    if beside.is_unlisted(t, spec) {
                         unlisted.push(t);
                         continue;
                     }

@@ -629,6 +629,20 @@ fn took(n: usize, case: impl Fn(usize) -> Case<'static>) -> f64 {
     took
 }
 
+/// Eight times the parts take no more than 24 times as long. Another process
+/// can take the processor from one run: the best of up to three counts.
+fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
+    let (mut few, mut many) = (f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        few = few.min(took(300, &case));
+        many = many.min(took(2400, &case));
+        if many < 24.0 * few.max(0.25) {
+            return;
+        }
+    }
+    panic!("{}: {few} {many}", case(1).name);
+}
+
 // What reads subtests, computed titles and skips goes over each file and
 // each result once.
 // @req(CP-75)
@@ -940,10 +954,7 @@ fn what_is_computed_from_the_source_stays_small() {
     let all: [&dyn Fn(usize) -> Case<'static>; 5] =
         [&doubled, &skips, &many_of_one, &groups, &heirs];
     for case in all {
-        let few = took(300, case);
-        let many = took(2400, case);
-        let name = case(1).name;
-        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
+        stays_linear(case);
     }
 }
 
@@ -966,10 +977,11 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
         ]
     };
     let document = |suites: String| {
+        let skipped = suites.matches("<skipped").count();
         vec![(
             "out.xml",
             format!(
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{suites}</testsuites>\n"
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{suites}<!-- tests 1 -->\n<!-- suites 0 -->\n<!-- pass 1 -->\n<!-- fail 0 -->\n<!-- cancelled 0 -->\n<!-- skipped {skipped} -->\n<!-- todo 0 -->\n<!-- duration_ms 1.5 -->\n</testsuites>\n"
             ),
         )]
     };
@@ -1052,11 +1064,62 @@ fn what_is_around_a_subtest_is_found_in_linear_time() {
             ..Case::default()
         }
     };
-    let all: [&dyn Fn(usize) -> Case<'static>; 4] = [&above, &helper, &inner, &skipped];
+    let groups = |n: usize| {
+        let mut source = format!("{HEAD}// @req(X-0)\ntest(\"all\", async (t) => {{\n");
+        let mut suites = String::from("<testsuite name=\"all\" disabled=\"0\">\n");
+        for i in 0..n {
+            source += &format!(
+                "  await t.test(\"g{i}\", async (t) => {{\n    assert.equal(two(), 2);\n    await t.test(\"db\", {{ skip: !process.env.DB }}, () => {{ assert.equal(two(), 2); }});\n  }});\n"
+            );
+            suites += &format!(
+                "<testsuite name=\"g{i}\" disabled=\"0\"><testcase name=\"db\" classname=\"all.g{i}\" file=\"/p/a.test.js\"><skipped type=\"skipped\"/></testcase></testsuite>\n"
+            );
+        }
+        Case {
+            name: "groups that assert themselves",
+            tests: vec![("ran", "@X-0")],
+            files: files(source + "});\n"),
+            reports: document(suites + "</testsuite>\n"),
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 5] = [&above, &helper, &inner, &skipped, &groups];
     for case in all {
-        let few = took(300, case);
-        let many = took(2400, case);
-        let name = case(1).name;
-        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
+        stays_linear(case);
     }
+}
+
+// A group of subtests was credited with the assertion of a skipped one in it, as a computed name can be any.
+// @req(CP-75)
+#[test]
+fn a_group_whose_subtests_were_skipped_asserts_in_its_own_body() {
+    check(include_str!("data/rc7_outputs/tables.txt"), 9);
+}
+
+// Beside a runner that names its tests, a JavaScript test that no output named was verified.
+// @req(CP-75)
+#[test]
+fn a_test_that_node_does_not_list_did_not_run() {
+    check(include_str!("data/rc7_outputs/unlisted.txt"), 12);
+}
+
+// Node's JUnit does not show that a test with subtests is a `todo` or was skipped in the end: it was taken to have passed.
+// @req(CP-75)
+#[test]
+fn a_test_known_by_its_subtests_can_have_been_skipped() {
+    check(include_str!("data/rc7_outputs/sums.txt"), 30);
+}
+
+// A subtest that passed did not run, it was said, when its name has a line break or a tab, or is empty.
+// @req(CP-75)
+#[test]
+fn a_name_that_reporters_write_differently_is_not_told() {
+    check(include_str!("data/rc7_outputs/signs.txt"), 10);
+}
+
+// A test that failed after `t.skip()`, which Node lists with both and lets pass, was verified, and so was one whose only subtest unittest had skipped.
+// @req(CP-75)
+#[test]
+fn what_goes_on_after_a_skip_is_skipped() {
+    check(include_str!("data/rc7_outputs/after_skip.txt"), 6);
 }

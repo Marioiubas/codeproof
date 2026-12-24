@@ -14,7 +14,7 @@
 //! results = ["build/test-results/test/*.xml"]
 //! ```
 
-use crate::model::{LocatedResult, ObservedTests, ResultHints};
+use crate::model::{LocatedResult, NodeSkips, ObservedTests, ResultHints};
 use crate::results_xml::{self, Event, attr};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -211,8 +211,13 @@ pub fn import_new(
                 }
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, usize), u32> = BTreeMap::new();
+                hints.node.add(parsed.node);
                 for mut r in parsed.results {
                     settle(root, &rel_s, &mut r.place);
+                    if r.todo {
+                        let at = (r.place.file.clone(), r.place.suites.clone(), r.name.clone());
+                        hints.node.todo.insert(at);
+                    }
                     if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
                         continue;
                     }
@@ -466,6 +471,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);
             }
+            hints.node.add(b.hints.node);
             Some(ObservedTests {
                 formats: join(a.formats, b.formats),
                 // Either source alone lists every test it saw.
@@ -495,6 +501,8 @@ struct Reported {
     name: String,
     outcome: Outcome,
     place: Place,
+    /// Marked as still to be done, in a JUnit report.
+    todo: bool,
     /// Which of the file's suites it is in: a merged file has those of
     /// several runs one after the other.
     block: usize,
@@ -524,6 +532,10 @@ struct Parsed {
     /// subtests. When all of those were skipped, only its own sum at the end,
     /// `<!-- pass 1 -->`, says that the test itself ran.
     says_some_passed: bool,
+    /// Of a report of node: what it says of skips, without the places.
+    node: NodeSkips,
+    /// It has the sums that node writes at the end.
+    by_node: bool,
 }
 
 impl Parsed {
@@ -544,13 +556,16 @@ impl Parsed {
                 .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
             short: (total > listed).then_some((listed, total)),
             says_some_passed: false,
+            node: NodeSkips::default(),
+            by_node: false,
         }
     }
 }
 
-/// The JUnit reports in what a run printed (`--test-reporter=junit`).
-pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
-    let mut out: Option<ObservedTests> = None;
+/// The JUnit reports in what a run printed (`--test-reporter=junit`): those
+/// that node wrote, and those of others.
+pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
+    let mut all = [None, None];
     let mut rest = text;
     while let Some(from) = rest.find("<testsuite") {
         let several = rest[from..].starts_with("<testsuites");
@@ -563,6 +578,7 @@ pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
         let end = end.map_or(rest.len(), |i| from + i);
         let p = parse_junit(&rest[from..end]);
         rest = &rest[end..];
+        let out: &mut Option<ObservedTests> = &mut all[usize::from(!p.by_node)];
         let out = out.get_or_insert_with(|| ObservedTests {
             formats: vec![p.format.to_string()],
             complete: true,
@@ -573,6 +589,7 @@ pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
             hints: ResultHints::default(),
         });
         out.complete &= p.contradiction.is_none() && p.short.is_none();
+        out.hints.node.add(p.node);
         for r in p.results {
             let (list, outcome) = match r.outcome {
                 Outcome::Passed => (&mut out.passed, "passed"),
@@ -581,6 +598,10 @@ pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
             };
             if r.place.file.is_empty() {
                 list.push(r.name.clone());
+            }
+            if r.todo {
+                let at = (r.place.file.clone(), r.place.suites.clone(), r.name.clone());
+                out.hints.node.todo.insert(at);
             }
             if r.place != Place::default() {
                 out.located.push(LocatedResult {
@@ -595,7 +616,7 @@ pub(crate) fn on_console(text: &str) -> Option<ObservedTests> {
             }
         }
     }
-    out
+    all
 }
 
 /// Recognises the format by content and reads it.
@@ -681,6 +702,7 @@ fn json_results(
             };
             let line = t.get("line_number").and_then(|n| n.as_u64());
             results.push(Reported {
+                todo: false,
                 name,
                 outcome,
                 place: Place {
@@ -779,6 +801,7 @@ fn parse_trx(text: &str) -> Parsed {
             }
         };
         results.push(Reported {
+            todo: false,
             name,
             outcome,
             place: Place {
@@ -843,14 +866,27 @@ fn parse_junit(text: &str) -> Parsed {
     let mut contradiction = None;
     let mut short = None;
     let mut says_some_passed = false;
+    let mut node = NodeSkips::default();
+    // node's sums: of tests, skipped tests and those still to be done.
+    let mut sums: [Option<u64>; 3] = [None; 3];
+    let (mut roots, mut again, mut of_node) = (0usize, false, false);
     let read = results_xml::read(text, &mut |e| match e {
         Event::Comment(says) => {
             let passed = says.trim().strip_prefix("pass ");
-            says_some_passed |= path.as_slice() == ["testsuites"]
-                && passed.is_some_and(|n| n.parse().is_ok_and(|n: u64| n > 0));
+            let at_the_end = path.as_slice() == ["testsuites"];
+            says_some_passed |=
+                at_the_end && passed.is_some_and(|n| n.parse().is_ok_and(|n: u64| n > 0));
+            for (sum, name) in sums.iter_mut().zip(["tests ", "skipped ", "todo "]) {
+                let n = says.trim().strip_prefix(name).filter(|_| at_the_end);
+                if let Some(n) = n.and_then(|n| n.parse().ok()) {
+                    // The sums of several reports in one, or a test wrote it.
+                    again |= sum.replace(n).is_some();
+                }
+            }
         }
         Event::Open(name, tag) => {
             let parent = path.last().copied();
+            roots += usize::from(path.is_empty());
             path.push(name);
             match name {
                 "testsuite" | "testsuites" => {
@@ -974,8 +1010,15 @@ fn parse_junit(text: &str) -> Parsed {
                         failures += c.failures.max(1);
                     }
                     let outcome = if c.todo { Outcome::Ignored } else { c.outcome };
+                    if c.place.class.as_deref() == Some("test") {
+                        of_node = true;
+                        if outcome == Outcome::Ignored {
+                            *node.listed.entry((c.name.clone(), c.todo)).or_default() += 1;
+                        }
+                    }
                     if !c.name.is_empty() {
                         results.push(Reported {
+                            todo: c.todo,
                             name: c.name,
                             outcome,
                             place: c.place,
@@ -1000,7 +1043,12 @@ fn parse_junit(text: &str) -> Parsed {
             }
         }
     });
+    let by_node = roots == 1 && !again && read.is_ok() && sums.iter().all(Option::is_some);
+    node.counted = (sums[1].unwrap_or(0), sums[2].unwrap_or(0));
+    node.unsummed = of_node && !by_node;
     Parsed {
+        node,
+        by_node,
         format: "junit-xml",
         results,
         contradiction: read.err().or(contradiction),

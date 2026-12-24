@@ -535,7 +535,9 @@ fn helper_can_fail(texts: &Texts<'_>, dir: &str, name: &str) -> bool {
             found = true;
             let body = &text.whole[m.end()..];
             let body = &body[..body.find("\n}").unwrap_or(body.len())];
-            let body = GUARD.replace_all(body, " ");
+            // What its subtests check is not known to have run.
+            let body = without_calls(body, &[".Run"], false);
+            let body = GUARD.replace_all(&body, " ");
             // `fail := t.Errorf` too.
             said |= FAILS.is_match(&body) || GO.is_match(&body);
             open.extend(GIVEN.captures_iter(&body).map(|c| c[1].to_string()));
@@ -556,37 +558,55 @@ pub(super) fn asserts_itself(texts: &Texts<'_>, t: &TestCase, lang: Option<Langu
     asserts_outside(texts, &t.file, text.of(t), lang)
 }
 
-/// Whether one of the subtests of `t` with these names, by their letters,
-/// asserts something outside its own subtests. One with a computed name can
-/// have any of them.
+/// Whether one of the subtests of `t` at these paths, which passed, asserts
+/// something outside its own subtests. Only where the whole path is written:
+/// each call that the path can be of has to assert, so one with a computed
+/// title that can have subtests speaks against all it can be.
 pub(super) fn subtest_asserts_itself(
     texts: &Texts<'_>,
     t: &TestCase,
     lang: Option<Language>,
-    names: &HashSet<String>,
+    ran: &HashSet<String>,
 ) -> bool {
     static CALL: LazyLock<Regex> = LazyLock::new(|| {
         regex(
-            r#"\.(?:Run|test|it|describe)\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`$]*)`)?\s*([,+])?"#,
+            r#"(\.\s*)?\b(?:Run|test|it|describe|suite)(?:\.\w+)?\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`$\\]*)`)?\s*([,+])?"#,
         )
     });
+    // `/^a/i` before `.test(`: no subtest.
+    let after_pattern = |before: &str| {
+        let before = before.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        let before = before.strip_suffix('/').unwrap_or_default();
+        before.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '/' | '*'))
+    };
     let script = match lang {
         Some(Language::Go) => false,
         Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => true,
         _ => return false,
     };
-    if names.is_empty() {
+    if ran.is_empty() {
         return false;
     }
     let text = texts.get(&t.file);
     let body = text.of(t);
     // Those in each other are looked at again.
     let mut left = 16 * body.len();
+    // The calls around, by their ends: the path of each, `None` when a part
+    // of it is computed.
+    let mut open: Vec<(usize, Option<String>)> = Vec::new();
+    // What the calls of a path say.
+    let mut said: HashMap<String, bool> = HashMap::new();
+    // Whether one that is not known by its path can be a group.
+    let mut computed = false;
+    let mut is_test = true;
     for c in CALL.captures_iter(body) {
         let at = c.get(0).expect("the whole match");
-        let title = c.get(1).or(c.get(2)).or(c.get(3));
-        let title = title.filter(|_| c.get(4).is_some_and(|m| m.as_str() == ","));
-        if title.is_some_and(|t| !names.contains(&super::subtests::letters(t.as_str()))) {
+        let member = c.get(1).is_some();
+        if !member && (!script || std::mem::take(&mut is_test)) {
+            // The test itself, or a function of the project.
+            continue;
+        }
+        if member && after_pattern(&body[..at.start()]) {
             continue;
         }
         let call = call_at(&body[at.start()..]);
@@ -594,6 +614,29 @@ pub(super) fn subtest_asserts_itself(
             return false;
         };
         left = rest;
+        while open.last().is_some_and(|(end, _)| *end <= at.start()) {
+            open.pop();
+        }
+        let title = c.get(2).or(c.get(3)).or(c.get(4));
+        let title = title.filter(|_| c.get(5).is_some_and(|m| m.as_str() == ","));
+        let title = title.map(|t| super::subtests::letters(t.as_str()));
+        let title = title.filter(|t| !t.is_empty());
+        let path = match (open.last(), title) {
+            (None, Some(title)) => Some(title),
+            (Some((_, Some(above))), Some(title)) => {
+                Some(format!("{above}{}{title}", super::subtests::SEP))
+            }
+            _ => None,
+        };
+        open.push((at.start() + call.len(), path.clone()));
+        let Some(path) = path else {
+            // One that only checks something is no group.
+            computed |= !call.contains(['{', '>']) || CALL.find_iter(call).nth(1).is_some();
+            continue;
+        };
+        if !ran.contains(&path) {
+            continue;
+        }
         // What Go runs is its function alone.
         let from = if script {
             Some(0)
@@ -601,11 +644,10 @@ pub(super) fn subtest_asserts_itself(
             call.find("func")
                 .and_then(|f| Some(f + call[f..].find('{')?))
         };
-        if from.is_some_and(|f| asserts_outside(texts, &t.file, &call[f..], lang)) {
-            return true;
-        }
+        let asserts = from.is_some_and(|f| asserts_outside(texts, &t.file, &call[f..], lang));
+        *said.entry(path).or_insert(true) &= asserts;
     }
-    false
+    !computed && said.values().any(|asserts| *asserts)
 }
 
 /// The call that `text` begins with, to the bracket that ends it.
@@ -613,7 +655,20 @@ fn call_at(text: &str) -> &str {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut comment_to = 0;
     for (i, c) in text.char_indices() {
+        if i < comment_to {
+            continue;
+        }
+        if quote.is_none() && c == '/' {
+            let ends = match text.as_bytes().get(i + 1) {
+                Some(b'/') => "\n",
+                Some(b'*') => "*/",
+                _ => continue,
+            };
+            comment_to = text[i + 2..].find(ends).map_or(text.len(), |e| i + 2 + e);
+            continue;
+        }
         match quote {
             Some(_) if escaped => escaped = false,
             Some(_) if c == '\\' => escaped = true,
@@ -630,6 +685,23 @@ fn call_at(text: &str) -> &str {
     }
     text
 }
+
+/// What declares a test or subtest in a script.
+const SCRIPT_CALLS: &[&str] = &[
+    "test",
+    "it",
+    "describe",
+    "suite",
+    "test.skip",
+    "test.only",
+    "test.todo",
+    "it.skip",
+    "it.only",
+    "it.todo",
+    "describe.skip",
+    "describe.only",
+    "describe.todo",
+];
 
 /// Whether the text of a test asserts something outside its subtests.
 fn asserts_outside(texts: &Texts<'_>, file: &str, body: &str, lang: Option<Language>) -> bool {
@@ -654,12 +726,32 @@ fn asserts_outside(texts: &Texts<'_>, file: &str, body: &str, lang: Option<Langu
             }) || GO.is_match(&own)
         }
         Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
-            let own = without_calls(body, &["test", "it", "describe"], true);
+            let own = without_calls(body, SCRIPT_CALLS, true);
             JS.is_match(&without_functions(&own, true))
         }
         Some(Language::Python) => PY.is_match(&without_subtests(&body.lines().collect::<Vec<_>>())),
         _ => false,
     }
+}
+
+/// Whether a Python test does nothing but open one subtest, once: outside it
+/// are only values, and calls that a value is taken from.
+pub(super) fn is_one_subtest(texts: &Texts<'_>, t: &TestCase) -> bool {
+    static AGAIN: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:for|while)\b"));
+    static VALUE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*[\w.]+(?:\s*:[^=]+)?\s*=[^=]"));
+    let text = texts.get(&t.file);
+    let lines: Vec<&str> = text.of(t).lines().collect();
+    let opened = lines.iter().filter(|l| OPENS_SUBTEST.is_match(l)).count();
+    let outside = without_subtests(&lines);
+    // The head can be over several lines, and has a docstring below it.
+    let mut rest = outside.lines().skip_while(|l| !l.trim_end().ends_with(':'));
+    opened == 1
+        && rest.next().is_some()
+        && !AGAIN.is_match(&outside)
+        && rest.all(|l| {
+            let l = l.trim();
+            VALUE.is_match(l) || l == "pass" || l == "return" || l.starts_with(['"', '\''])
+        })
 }
 
 /// The group of shared examples that `t` stands in, by its name.
