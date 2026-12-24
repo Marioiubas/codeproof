@@ -369,6 +369,22 @@ fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>
     Ok(())
 }
 
+/// Refuses a `--decision-out` that would replace the log or its lock.
+fn refuse_log_as_output(a: &GateArgs) -> Result<()> {
+    let (Some(log), Some(out)) = (&a.log, &a.decision_out) else {
+        return Ok(());
+    };
+    let mut lock = log.clone().into_os_string();
+    lock.push(".lock");
+    if same_place(log, out) || same_place(Path::new(&lock), out) {
+        anyhow::bail!(
+            "--decision-out and --log name one file ({}): the decision would replace the log",
+            log.display()
+        );
+    }
+    Ok(())
+}
+
 /// Whether two paths name one file, there or not yet.
 fn same_place(a: &Path, b: &Path) -> bool {
     let resolve = |p: &Path| {
@@ -391,14 +407,7 @@ fn same_place(a: &Path, b: &Path) -> bool {
 }
 
 pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
-    if let (Some(log), Some(out)) = (&a.log, &a.decision_out)
-        && same_place(log, out)
-    {
-        anyhow::bail!(
-            "--decision-out and --log name one file ({}): the decision would replace the log",
-            log.display()
-        );
-    }
+    refuse_log_as_output(&a)?;
     let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let (changed_paths, changed_submodules) = match (&a.diff, &a.changed_files) {
         (Some(base), _) => (
@@ -648,6 +657,16 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
         if let Some(p) = out {
             write_file(p, "")?;
+            // Only now can that be told of a file, or a directory, that was
+            // not there before.
+            if let Err(e) = refuse_log_as_output(&a) {
+                for made in [p, log.as_path()] {
+                    if fs::symlink_metadata(made).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                        let _ = fs::remove_file(made);
+                    }
+                }
+                return Err(e);
+            }
         }
         let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {
             // Another gate may have logged a newer layer, or a revocation,

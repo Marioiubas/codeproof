@@ -87,6 +87,8 @@ fn record_format_supported(e: &Entry) -> std::result::Result<(), String> {
 pub fn read(path: &Path) -> Result<Vec<Entry>> {
     // A writer may be in the middle of the last line: a reader has no lock.
     // Nobody is when the log has not changed for a second.
+    // (A pipe can be read only once.)
+    let again = std::fs::metadata(path).is_ok_and(|m| m.is_file());
     let start = std::time::Instant::now();
     let (mut held, mut since) = (0, start);
     loop {
@@ -96,7 +98,7 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
         }
         let whole = matches!(bytes.last(), None | Some(b'\n'));
         let entries = to_text(bytes, path).and_then(|text| parse(&text, path));
-        let given_up = since.elapsed().as_secs() >= 1 || start.elapsed().as_secs() >= 30;
+        let given_up = !again || since.elapsed().as_secs() >= 1 || start.elapsed().as_secs() >= 30;
         if whole || entries.is_ok() || given_up {
             return entries;
         }
@@ -210,6 +212,9 @@ pub fn append_if(
         prev,
         hash,
     };
+    if let Err(why) = record_format_supported(&e) {
+        bail!("refusing to log a record that this release could not read again: {why}");
+    }
     allowed(&entries)?;
     let mut line = serde_json::to_string(&e)?;
     line.push('\n');

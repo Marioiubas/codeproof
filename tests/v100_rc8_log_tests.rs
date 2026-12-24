@@ -193,21 +193,29 @@ fn a_reader_waits_for_a_line_that_is_being_written() {
 
 // A caller that takes the error for a record not logged would log it twice.
 // @req(CP-60)
-#[cfg(target_os = "linux")]
 #[test]
 fn an_entry_is_reported_as_logged_when_nobody_can_be_told() {
     let log = Log::new(1);
-    let full = || std::fs::OpenOptions::new().write(true).open("/dev/full");
+    // Nobody reads these.
+    let closed = || std::io::pipe().unwrap().1;
     let mut c = log.audit(1);
-    c.stdout(full().unwrap()).stderr(full().unwrap());
+    c.stdout(closed()).stderr(closed());
     assert_eq!(c.status().unwrap().code(), Some(0));
     assert_eq!(log.valid(), 2);
+}
+
+// @req(CP-60)
+#[test]
+fn a_record_that_nobody_could_read_again_is_not_logged() {
+    let log = Log::new(1);
+    let e = translog::append(&log.path, "approval", b"{\"version\":3}").unwrap_err();
+    assert!(format!("{e:#}").contains("version 3 is not supported"));
+    assert_eq!(log.valid(), 1);
 }
 
 // A release up to 1.0.0-rc.7 reads its lock file before it removes it. When
 // a waiting writer had the file for itself just then, the file stayed.
 // @req(CP-61)
-#[cfg(windows)]
 #[test]
 fn a_waiting_writer_leaves_the_file_of_an_older_one_readable() {
     let log = Log::new(1);
@@ -307,7 +315,7 @@ mod unix {
     }
 
     // A killed writer: the system has released its lock, whatever its pid
-    // is now. A file that names nobody is given two seconds.
+    // is now. A file that names nobody is given five seconds.
     // @req(CP-61)
     #[test]
     fn what_a_killed_writer_leaves_stops_nobody() {
@@ -337,14 +345,14 @@ mod unix {
     }
 
     // Writers that wait lock such a file by turns, to look at it. Each began
-    // its two seconds again when it met another one's lock.
+    // its five seconds again when it met another one's lock.
     // @req(CP-61)
     #[test]
     fn writers_that_wait_at_an_unnamed_lock_do_not_hold_each_other_up() {
         let log = Log::new(1);
         std::fs::write(log.lock(), "").unwrap();
         let other = File::open(log.lock()).unwrap();
-        let mut writer = log.audit(8).spawn().unwrap();
+        let mut writer = log.audit(15).spawn().unwrap();
         let status = loop {
             if let Some(status) = writer.try_wait().unwrap() {
                 break status;
@@ -359,19 +367,19 @@ mod unix {
         assert_eq!(log.valid(), 2);
     }
 
-    // The two seconds are those of one file. Another one that is empty may
+    // The five seconds are those of one file. Another one that is empty may
     // be that of an older writer, which is about to write its name.
     // @req(CP-61)
     #[test]
     fn a_new_unnamed_lock_is_given_its_own_time() {
         let log = Log::new(1);
         std::fs::write(log.lock(), "").unwrap();
-        let writer = log.audit(3).stderr(std::process::Stdio::piped()).spawn();
-        std::thread::sleep(Duration::from_millis(1400));
+        let writer = log.audit(7).stderr(std::process::Stdio::piped()).spawn();
+        std::thread::sleep(Duration::from_millis(3000));
         let new = log.dir.path().join("new");
         std::fs::write(&new, "").unwrap();
         std::fs::rename(&new, log.lock()).unwrap();
-        std::thread::sleep(Duration::from_millis(1300));
+        std::thread::sleep(Duration::from_millis(3500));
         let living = old_lock(std::process::id());
         std::fs::write(log.lock(), &living).unwrap();
         let o = writer.unwrap().wait_with_output().unwrap();
@@ -401,6 +409,61 @@ mod unix {
         mode(log.dir.path(), 0o755);
         assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
         assert_eq!(log.valid(), 1);
+    }
+
+    // Another user's writer keeps its lock file to itself, and the log is
+    // reached through a link to where this user can make no lock file.
+    // @req(CP-61)
+    #[test]
+    fn what_another_user_does_not_allow_stops_nobody_for_good() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: only asks for the user.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // nothing is forbidden to root
+        }
+        let mode = |p: &std::path::Path, m| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let mut log = Log::new(1);
+        std::fs::write(log.lock(), old_lock(std::process::id())).unwrap();
+        mode(&log.lock(), 0);
+        let mut writer = log.audit(20).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(writer.try_wait().unwrap().is_none());
+        std::fs::remove_file(log.lock()).unwrap();
+        assert!(writer.wait().unwrap().success());
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("a.jsonl");
+        std::os::unix::fs::symlink(&log.path, &link).unwrap();
+        mode(log.dir.path(), 0o555);
+        let real = std::mem::replace(&mut log.path, link);
+        let o = log.audit(1).output().unwrap();
+        // The log itself is locked, for those that use its own name.
+        let held = File::open(&real).unwrap();
+        held.lock().unwrap();
+        let second = log.audit(0).output().unwrap();
+        mode(log.dir.path(), 0o755);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(second.status.code(), Some(2));
+        assert_eq!(log.valid(), 3);
+    }
+
+    // What was read from a pipe is gone when it is read again.
+    // @req(CP-60)
+    #[test]
+    fn a_broken_log_from_a_pipe_does_not_pass() {
+        let log = Log::new(2);
+        let whole = log.bytes();
+        for (bytes, code) in [(&whole[..], 0), (&whole[..whole.len() - 9], 2)] {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+            c.args(["audit", "verify-log", "/dev/stdin"]);
+            c.stdin(std::process::Stdio::piped());
+            let mut child = c.spawn().unwrap();
+            let mut to = child.stdin.take().unwrap();
+            std::io::Write::write_all(&mut to, bytes).unwrap();
+            drop(to);
+            assert_eq!(child.wait().unwrap().code(), Some(code));
+        }
     }
 
     // A lock file that another user left can be locked and removed, not
@@ -453,7 +516,8 @@ mod unix {
             std::os::unix::fs::symlink("../b.jsonl", &log.path).unwrap();
             std::os::unix::fs::symlink("audit.jsonl", dir.join("b.jsonl")).unwrap();
             // Older releases that are given the same link lock its name.
-            for lock in [log.lock(), dir.join("links/a.jsonl.lock")] {
+            for lock in ["links/a.jsonl", "b.jsonl", "audit.jsonl"] {
+                let lock = dir.join(format!("{lock}.lock"));
                 std::fs::write(&lock, old_lock(std::process::id())).unwrap();
                 assert_eq!(log.audit(0).status().unwrap().code(), Some(2));
                 std::fs::remove_file(&lock).unwrap();

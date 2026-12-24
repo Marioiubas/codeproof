@@ -843,6 +843,26 @@ fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
     };
     let log = f.p("audit.jsonl");
     let gate = |out: &Path| f.gate(&["--log", s(&log), "--decision-out", s(out)]);
+    // One that is not there yet, in a directory that is not, and the lock.
+    let new = f.p("new/a.jsonl");
+    for out in [&new, &f.p("new/a.jsonl.lock")] {
+        let (code, _, e) = f.gate(&["--log", s(&new), "--decision-out", s(out)]);
+        assert_eq!(code, Some(2), "{e}");
+        assert!(!new.exists() && e.contains("name one file"), "{e}");
+    }
+    #[cfg(unix)]
+    {
+        let link = f.p("link.jsonl");
+        std::os::unix::fs::symlink("nothing.jsonl", &link).unwrap();
+        for (log, out) in [
+            (&link, f.p("nothing.jsonl")),
+            (&f.p("nothing.jsonl"), link.clone()),
+        ] {
+            let (code, _, e) = f.gate(&["--log", s(log), "--decision-out", s(&out)]);
+            assert_eq!(code, Some(2), "{e}");
+            assert!(e.contains("name one file"), "{e}");
+        }
+    }
     // The log itself, before and after there is one, by another spelling.
     std::fs::create_dir(f.p("sub")).unwrap();
     let same = f.p("sub/../audit.jsonl");

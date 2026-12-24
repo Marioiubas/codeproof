@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How long a file that names no writer, or that cannot be opened, is given
 /// to become one that can be judged.
-const SETTLE: Duration = Duration::from_secs(2);
+const SETTLE: Duration = Duration::from_secs(5);
 const PAUSE: Duration = Duration::from_millis(20);
 /// The fifth word of a lock file whose writer holds a lock of the system.
 const BY_SYSTEM: &str = "os-lock";
@@ -68,14 +68,24 @@ impl Lock {
     pub(super) fn acquire(log: &Path, patience: &Patience) -> Result<Self> {
         let me = Me::new();
         // Writers that reach one log through a link and by its own name must
-        // meet. So must older releases, which go by the name they are given.
-        // Always the link first, or two writers could wait for each other.
-        let real = real_path(log);
-        let mut names = Vec::new();
-        if real != log {
-            names.push(Name::acquire(log, &me, patience)?);
+        // meet, and older releases go by the name they are given. Always
+        // along the links, or two writers could wait for each other.
+        let there = match std::fs::metadata(log) {
+            Ok(_) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to open {}", log.display()));
+            }
+        };
+        let mut names = vec![Name::acquire(log, &me, patience)?];
+        for name in links_from(log) {
+            match Name::acquire(&name, &me, patience) {
+                Ok(name) => names.push(name),
+                // No file can be made next to the log, which will do.
+                Err(e) if there && locks_logs(log) && not_allowed(&e) => {}
+                Err(e) => return Err(e),
+            }
         }
-        names.push(Name::acquire(&real, &me, patience)?);
         Ok(Self {
             _log: lock_itself(log, patience)?,
             _names: names,
@@ -91,6 +101,7 @@ impl Name {
         // Since when this very file has named nobody.
         let mut unnamed: Option<(SystemTime, Instant)> = None;
         let mut denied: Option<Instant> = None;
+        let mut again = 0;
         loop {
             let empty_since = std::fs::symlink_metadata(&path)
                 .ok()
@@ -105,13 +116,22 @@ impl Name {
             let holder = match try_open(&path, me) {
                 Ok(Some(file)) => match judge(&path, file, me, settled)? {
                     Found::Free(file) => return Ok(Self { path, file }),
-                    Found::Again => continue,
+                    Found::Again if again < 100 => {
+                        again += 1;
+                        continue;
+                    }
+                    Found::Again => String::new(),
                     Found::Held(holder) => holder,
                 },
                 // Another writer has it, or has just removed it.
                 Ok(None) => {
                     denied = None;
-                    std::fs::read_to_string(&path).unwrap_or_default()
+                    match std::fs::read_to_string(&path) {
+                        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                            "this user may not read who that is".into()
+                        }
+                        text => text.unwrap_or_default(),
+                    }
                 }
                 // Windows says this of a file that is being removed, too.
                 Err(e)
@@ -146,26 +166,64 @@ impl Drop for Name {
     }
 }
 
-/// Where a log that is a link leads, also when nothing is there yet.
-fn real_path(log: &Path) -> PathBuf {
-    let mut path = log.to_path_buf();
-    // As many as Linux follows; the log itself cannot be opened after more.
-    for _ in 0..40 {
-        let Ok(target) = std::fs::read_link(&path) else {
-            break;
-        };
-        path = match path.parent() {
+/// The paths that a log leads to when it is a link, one by one, also when
+/// nothing is there yet.
+fn links_from(log: &Path) -> Vec<PathBuf> {
+    let mut names: Vec<PathBuf> = Vec::new();
+    let mut path = log;
+    // As many as Linux follows.
+    while names.len() < 40
+        && let Ok(target) = std::fs::read_link(path)
+    {
+        names.push(match path.parent() {
             Some(dir) => dir.join(target),
             None => target,
-        };
+        });
+        path = &names[names.len() - 1];
     }
-    path
+    names
 }
 
-/// Locks the log, if it is there. On Windows such a lock would keep readers
-/// out, and none is taken.
+fn not_allowed(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+        )
+    })
+}
+
+/// Whether the log itself is locked. On Windows, and on SMB file systems,
+/// such a lock would keep its readers out.
+fn locks_logs(log: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(log.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `path` ends with a zero byte, and `fs` is only read once
+        // the call has filled it in.
+        let kind = unsafe {
+            let mut fs = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+            if libc::statfs(path.as_ptr(), fs.as_mut_ptr()) != 0 {
+                return false;
+            }
+            fs.assume_init().f_type as u32
+        };
+        // smbfs, cifs, smb2
+        !matches!(kind, 0x517B | 0xFF53_4D42 | 0xFE53_4D42)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = log;
+        cfg!(unix)
+    }
+}
+
+/// Locks the log, if it is there and can be.
 fn lock_itself(log: &Path, patience: &Patience) -> Result<Option<File>> {
-    if !cfg!(unix) || !std::fs::metadata(log).is_ok_and(|m| m.is_file()) {
+    if !std::fs::metadata(log).is_ok_and(|m| m.is_file()) || !locks_logs(log) {
         return Ok(None);
     }
     let file = OpenOptions::new()
@@ -177,7 +235,7 @@ fn lock_itself(log: &Path, patience: &Patience) -> Result<Option<File>> {
             Ok(()) => return Ok(Some(file)),
             Err(TryLockError::WouldBlock) if patience.left().is_zero() => {
                 bail!(
-                    "{} is locked by another writer, which reaches it by another name",
+                    "{} is locked by another writer, which reaches it by another name, or by a program that holds it for this one (`flock`)",
                     log.display()
                 )
             }
@@ -238,6 +296,8 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
             match opened {
                 Ok(opened) => opened,
                 Err(e) if e.kind() == ErrorKind::NotFound || in_use(&e) => return Ok(None),
+                // The writer keeps its files to itself.
+                Err(e) if cfg!(unix) && e.kind() == ErrorKind::PermissionDenied => return Ok(None),
                 Err(e) => return Err(e),
             }
         }

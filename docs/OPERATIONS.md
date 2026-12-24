@@ -315,9 +315,9 @@ Up to 1.0.0-rc.7 the last three can follow a command that exited 0. Update every
 
 ### The lock
 
-The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits two seconds first.
+The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits five seconds first. (A release up to 1.0.0-rc.7 that stalls for longer than that between making the file and writing its name loses its lock.)
 
-Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, with other content, or that this user may neither write nor remove, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone.
+Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, with other content, or that this user may neither write nor remove, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone. The same message with `another name` means that the log itself is locked: by a writer that reaches it by another name, or by a program around this command, such as `flock audit.jsonl codeproof …`. Use another file for that.
 
 ## Fleet view
 
