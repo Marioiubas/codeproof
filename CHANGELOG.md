@@ -45,7 +45,7 @@ These are stricter than rc.6 and can change a verdict:
 - **The transparency log can be broken by a command that exits 0:** two writers that take over one stale lock at once, a writer that died before its newline, or a clock that was set back. Two gates that run at once can log an older policy layer after a newer one. All four were in rc.6 too and are planned for rc.8. How to notice and repair it: [docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused).
 - **A scan without a cache takes longer than in rc.6:** 6 to 39% on the real projects measured, and up to 2.4 times as long on generated files with thousands of nested suites. It still grows in step with the size of those files, and needs about as much memory as before.
 
-Test suite growth: 731 to 1346 tests (+84.1%) in 84 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
+Test suite growth: 731 to 1347 tests (+84.3%) in 84 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.6] - 2026-12-23
 

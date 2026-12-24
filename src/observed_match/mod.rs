@@ -1086,7 +1086,9 @@ fn fits_pattern(name: &str, parts: &[String]) -> bool {
     let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
         return false;
     };
-    let starts = name.starts_with(first.as_str()) || name.contains(&format!(" {first}"));
+    if !name.ends_with(last.as_str()) {
+        return false;
+    }
     let mut at = 0;
     for p in parts {
         let Some(i) = name[at..].find(p.as_str()) else {
@@ -1094,7 +1096,10 @@ fn fits_pattern(name: &str, parts: &[String]) -> bool {
         };
         at += i + p.len();
     }
-    starts && name.ends_with(last.as_str())
+    name.starts_with(first.as_str())
+        || name
+            .match_indices(' ')
+            .any(|(i, _)| name[i + 1..].starts_with(first.as_str()))
 }
 
 /// Which tests a result is about, and how that is known.

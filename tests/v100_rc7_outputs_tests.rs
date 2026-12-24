@@ -629,14 +629,15 @@ fn took(n: usize, case: impl Fn(usize) -> Case<'static>) -> f64 {
     took
 }
 
-/// Eight times the parts take no more than 24 times as long. Another process
-/// can take the processor from one run: the best of up to three counts.
+/// Eight times the parts take less than 16 times as long: about eight is what
+/// they need, and sixty-four when it is squared. Another process can take the
+/// processor from one run: the best of up to three counts.
 fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
     let (mut few, mut many) = (f64::MAX, f64::MAX);
     for _ in 0..3 {
         few = few.min(took(300, &case));
         many = many.min(took(2400, &case));
-        if many < 24.0 * few.max(0.25) {
+        if many < 16.0 * few.max(0.25) {
             return;
         }
     }
@@ -839,11 +840,7 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
     let all: [&dyn Fn(usize) -> Case<'static>; 7] =
         [&subtests, &titles, &chain, &lists, &heirs, &spec, &skips];
     for case in all {
-        let few = took(300, case);
-        let many = took(2400, case);
-        // Eight times as much; sixty-four times when it is squared.
-        let name = case(1).name;
-        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
+        stays_linear(case);
     }
 }
 

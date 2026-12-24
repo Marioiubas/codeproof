@@ -107,6 +107,70 @@ struct Computed {
     member: bool,
 }
 
+/// The computed titles that have the same text around their open parts. A
+/// thousand loops of one line each make a thousand of them, and as many
+/// results: each result is only held against those that can have its value.
+struct Alike {
+    title: Title,
+    all: Vec<Computed>,
+    /// Where there is one open part: those with a short list, by its values.
+    by_value: HashMap<String, Vec<usize>>,
+    /// The others.
+    any_value: Vec<usize>,
+}
+
+impl Alike {
+    /// The longest list that is held by its values.
+    const SHORT: usize = 64;
+
+    fn new(all: Vec<Computed>) -> Self {
+        let title = all.first().map(|c| c.title.clone()).unwrap_or_default();
+        let mut by_value: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut any_value = Vec::new();
+        for (i, c) in all.iter().enumerate() {
+            match &c.open[..] {
+                [Some(list)] if title.len() == 2 && list.len() <= Self::SHORT => {
+                    for value in &**list {
+                        by_value.entry(value.clone()).or_default().push(i);
+                    }
+                }
+                _ => any_value.push(i),
+            }
+        }
+        Self {
+            title,
+            all,
+            by_value,
+            any_value,
+        }
+    }
+
+    /// Those that one of `names` can be of, in their order. It leaves out
+    /// only what [`is_filled`] refuses for each of them.
+    fn like<'a>(&'a self, names: &[&str]) -> impl Iterator<Item = &'a Computed> + use<'a> {
+        let mut at: BTreeSet<usize> = BTreeSet::new();
+        for name in names.iter().filter(|n| fits_pattern(n, &self.title)) {
+            at.extend(&self.any_value);
+            let ([first, last], false) = (&self.title[..], self.by_value.is_empty()) else {
+                continue;
+            };
+            let inside = name.match_indices(' ').map(|(i, _)| i + 1);
+            for i in std::iter::once(0).chain(inside) {
+                let value = name[i..]
+                    .strip_prefix(first.as_str())
+                    .and_then(|v| v.strip_suffix(last.as_str()));
+                at.extend(
+                    value
+                        .and_then(|v| self.by_value.get(v.trim()))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        }
+        at.into_iter().map(|i| &self.all[i])
+    }
+}
+
 /// Words that any title can have: `should return ${x}` tells no more than
 /// `return ${x}`.
 fn is_common(word: &str) -> bool {
@@ -225,7 +289,7 @@ pub(super) struct Titles {
     /// the configuration, or without one that is recognised.
     unlisted: BTreeMap<String, BTreeSet<Rc<str>>>,
     /// Those that are computed, of every file.
-    computed: ByWord<Computed>,
+    computed: ByWord<Alike>,
     /// The titles of suites, those that are computed apart.
     suites: HashSet<String>,
     computed_suites: ByWord<Title>,
@@ -252,6 +316,7 @@ impl Titles {
         // Those with tests, and those with a title that is open.
         let mut tested: Vec<Rc<str>> = Vec::new();
         let mut open: BTreeSet<Rc<str>> = BTreeSet::new();
+        let mut computed: ByWord<Computed> = HashMap::new();
         for rel in files(root, is_script) {
             let Some(source) = read(root, &rel) else {
                 continue;
@@ -277,7 +342,7 @@ impl Titles {
                             open.insert(rel.clone());
                         }
                         let word = telling_word(&title);
-                        let of = out.computed.entry(word).or_default();
+                        let of = computed.entry(word).or_default();
                         of.push(Computed {
                             title,
                             open: fills,
@@ -304,9 +369,18 @@ impl Titles {
             let open = c.open.iter().map(place).collect();
             (&c.title, &c.file, c.member, open)
         }
-        for of in out.computed.values_mut() {
+        for (word, mut of) in computed {
             of.sort_unstable_by(|a, b| key(a).cmp(&key(b)));
             of.dedup_by(|a, b| key(a) == key(b));
+            let mut alike: Vec<Vec<Computed>> = Vec::new();
+            for c in of {
+                match alike.last_mut() {
+                    Some(last) if last[0].title == c.title => last.push(c),
+                    _ => alike.push(vec![c]),
+                }
+            }
+            let alike = alike.into_iter().map(Alike::new).collect();
+            out.computed.insert(word, alike);
         }
         for of in out.computed_suites.values_mut() {
             of.sort_unstable();
@@ -469,6 +543,7 @@ impl Titles {
             .get(name)
             .is_some_and(|files| files.iter().any(of))
             || near(&self.computed, name)
+                .flat_map(|a| a.like(&[name]))
                 .filter(|c| !c.member && of(&c.file))
                 .any(|c| is_filled(name, &c.title, &c.open, &mut |_| true))
     }
@@ -507,6 +582,7 @@ impl Titles {
             return Some(found);
         }
         near(&self.computed, name)
+            .flat_map(|a| a.like(&[name, title]))
             .filter(|c| &*c.file != file)
             .find_map(|c| {
                 let data = self
@@ -1658,6 +1734,69 @@ impl Declared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Titles are looked up by the value in them. Nothing that trying each of
+    // them finds may be left out: it would credit a test that did not run.
+    // @req(CP-75)
+    #[test]
+    fn a_title_is_found_by_its_value_as_by_trying_each() {
+        let list = |values: &[&str]| -> Fill {
+            let all: HashSet<String> = values.iter().map(|v| (*v).to_string()).collect();
+            Some(Rc::new(all))
+        };
+        let long: Vec<String> = (0..Alike::SHORT + 1).map(|i| format!("n{i}")).collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        let lists = [
+            list(&["a"]),
+            list(&["a", "b b", "é"]),
+            list(&["", "aa"]),
+            list(&["a gives a", "x"]),
+            list(&[]),
+            list(&long),
+            None,
+        ];
+        let texts = ["", " ", "a", "aa", "gives ", " times", "é"];
+        let names: Vec<String> = {
+            let words = ["a", "aa", "b b", "x", "é", "n64", "gives", "times", ""];
+            let mut out = Vec::new();
+            for one in words {
+                for two in words {
+                    for three in words {
+                        out.push(format!("{one} {two} {three}"));
+                        out.push(format!("{one}{two}{three}"));
+                    }
+                }
+            }
+            out
+        };
+        let mut found = 0;
+        for first in texts {
+            for last in texts {
+                let one = [first, last].map(str::to_string).to_vec();
+                let two = [first, " ", last].map(str::to_string).to_vec();
+                for title in [one, two] {
+                    let of = |i: usize| Computed {
+                        title: title.clone(),
+                        open: (1..title.len())
+                            .map(|n| lists[(i + n - 1) % lists.len()].clone())
+                            .collect(),
+                        file: i.to_string().into(),
+                        member: false,
+                    };
+                    let alike = Alike::new((0..lists.len()).map(of).collect());
+                    for name in &names {
+                        let is = |c: &&Computed| is_filled(name, &c.title, &c.open, &mut |_| true);
+                        let file = |c: &Computed| c.file.clone();
+                        let each: Vec<_> = alike.all.iter().filter(is).map(file).collect();
+                        let like: Vec<_> = alike.like(&[name]).filter(is).map(file).collect();
+                        assert_eq!(like, each, "{name:?} of {title:?}");
+                        found += each.len();
+                    }
+                }
+            }
+        }
+        assert!(found > 1000, "{found}");
+    }
 
     #[test]
     fn a_loop_gives_its_titles_the_values_of_its_list() {
