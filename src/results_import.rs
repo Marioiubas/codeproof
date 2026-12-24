@@ -413,9 +413,17 @@ fn is_future(modified: SystemTime, until: SystemTime) -> bool {
         .is_ok_and(|d| d > std::time::Duration::from_secs(1))
 }
 
+/// How far a file's time can lie behind the clock that gave the start: the
+/// system stamps files with the time of its last tick, which is up to 10 ms
+/// old on Linux and up to 16 ms on Windows.
+const TICK: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Written at or after `since`, to the second: file systems with coarse
-/// timestamps round down, so the start is compared at the same precision.
+/// timestamps round down, so the start is compared at the same precision,
+/// less a [`TICK`]. Without it a file written right after a full second
+/// began could count as written in the second before the run.
 fn is_fresh(modified: SystemTime, since: SystemTime) -> bool {
+    let since = since.checked_sub(TICK).unwrap_or(since);
     let secs = |t: SystemTime| {
         t.duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -1005,6 +1013,18 @@ fn parse_junit(text: &str) -> Parsed {
 mod tests {
     use super::*;
     use crate::observed::Observation;
+
+    #[test]
+    fn a_file_stamped_with_the_tick_before_a_full_second_is_fresh() {
+        let at = |ms| SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        // The run started at 44.001; its file carries the tick at 43.998.
+        assert!(is_fresh(at(43_998), at(44_001)));
+        // A file system that keeps whole seconds.
+        assert!(is_fresh(at(44_000), at(44_900)));
+        // Written in an earlier second.
+        assert!(!is_fresh(at(43_998), at(44_020)));
+        assert!(!is_fresh(at(43_000), at(44_500)));
+    }
 
     fn observed(text: &str) -> (&'static str, ObservedTests) {
         let p = parse(text).expect("recognised");

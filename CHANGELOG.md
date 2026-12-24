@@ -37,6 +37,7 @@ These are stricter than rc.6 and can change a verdict:
 - **High, static:** an emptied helper credited for its namesake (S1); RxJS subscribers under jsdom (S2); a tag on a subtest that did not run (T1); set-up hooks that always skip (T3).
 - **Valid work that was refused:** testify suites run under another name and jest-junit suites with a test of one name (both new in rc.6), testify's `AssertExpectations`, Spring's `MockRestServiceServer`, JavaScript helpers that throw, page objects outside a test directory, `assert send.called`, assertions in context managers, the verifiers of Roslyn, RuboCop, testscript, analysistest and others, and Python tests with `@pytest.mark.usefixtures`, which were not seen as tests at all.
 - Requests to `http://allowed\@evil.test/` are out of scope for `allowed`. A link from one workspace member into another is a dependency. Mutation workers that clash over a port are checked again alone. Credentials in test names are redacted everywhere. The middle of an output above 1 MiB is read for whether tests ran.
+- **A results file written right after a full second began** could be refused as older than the run, about once in several hundred runs.
 - **Time and memory:** packages with thousands of Java or Kotlin files, Python classes with thousands of bases, and many requirements over many tests on one line no longer take time or memory by the square, or are bounded.
 
 Test suite growth: 1143 to TESTS PENDING tests, almost all of it regression tests for the six audits and the reviews of their fixes.
