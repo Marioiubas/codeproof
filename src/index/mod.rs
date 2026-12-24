@@ -1984,7 +1984,7 @@ const TEST_FRAMEWORKS: &[&str] = &[
 /// True for test code: a test file, a file under a test-support directory,
 /// or a file importing a test framework. Only its definitions can assert.
 pub(crate) fn is_test_support(input: &IndexInput<'_>) -> bool {
-    is_test_path(input.rel_path, true) || imports_framework(input, "")
+    is_test_path(input, true) || imports_framework(input, "")
 }
 
 /// Whether a file imports a test framework, but for one called `other`.
@@ -2002,26 +2002,37 @@ fn imports_framework(input: &IndexInput<'_>, other: &str) -> bool {
 /// Whether what a file's classes and functions do says what a test's call
 /// checks: by where it is. A file that only imports a test framework may be a
 /// plugin of it, or code with an assertion library, and a package called
-/// `testing` may be what is under test. In JavaScript a runner is imported by
-/// tests and by their page objects (`e2e/pages/login.ts`) alone.
+/// `testing` or `spec` may be what is under test. In JavaScript a runner is
+/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone.
 pub(crate) fn is_judged_as_test_code(input: &IndexInput<'_>) -> bool {
-    is_test_path(input.rel_path, false)
-        || matches!(
-            input.language,
-            Language::JavaScript | Language::TypeScript | Language::Tsx
-        ) && imports_framework(input, "chai")
+    is_test_path(input, false) || is_script(input) && imports_framework(input, "chai")
 }
 
-/// Whether a file is a test, or in a directory for what tests share, one
-/// called `testing` included or not.
-fn is_test_path(rel_path: &str, testing: bool) -> bool {
-    if Language::is_test_file(Path::new(rel_path)) {
+fn is_script(input: &IndexInput<'_>) -> bool {
+    matches!(
+        input.language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    )
+}
+
+/// Whether a file is a test, or in a directory for what tests share. Unless
+/// `any` is set, a name that packages of production code have too (`shop/spec`,
+/// `internal/test`) is one only at the top, and `spec` there in JavaScript;
+/// [`Language::is_test_file`] knows where else each language keeps its tests.
+fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
+    if Language::is_test_file(Path::new(input.rel_path)) {
         return true;
     }
-    let dirs = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-    let dirs = dirs.split('/').filter(|seg| testing || *seg != "testing");
-    let mut dirs = dirs.map(str::to_ascii_lowercase);
-    dirs.any(|seg| {
+    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let dirs = dirs.split('/').map(str::to_ascii_lowercase).enumerate();
+    let mut dirs = dirs.filter(|(at, seg)| match seg.as_str() {
+        _ if any => true,
+        "testing" => false,
+        "test" => *at == 0,
+        "spec" | "specs" => *at == 0 && is_script(input),
+        _ => true,
+    });
+    dirs.any(|(_, seg)| {
         matches!(
             seg.as_str(),
             "test"

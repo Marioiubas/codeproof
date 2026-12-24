@@ -232,7 +232,7 @@ impl<'t, 's> Guards<'t, 's> {
         };
         let name = named.and_then(|n| n.child_by_field_name("name"));
         let name = name.map_or("", |n| self.text(n)).to_ascii_lowercase();
-        ["assert", "equal", "expect", "same", "should"]
+        ["assert", "equal", "expect", "same"]
             .iter()
             .any(|w| name.starts_with(w))
     }

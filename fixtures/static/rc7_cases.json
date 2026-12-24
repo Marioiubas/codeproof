@@ -2600,6 +2600,17 @@
     "assertionless_test:total"
    ],
    "tests": 1
+  },
+  "bad-should-retry": {
+   "files": {
+    "package.json": "{\"name\":\"x\"}",
+    "src/price.js": "exports.total=(a,b)=>a+b;\n",
+    "test/price.test.js": "const test=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {total}=require(\"../src/price.js\");\nfunction shouldRetry(a,b){ if(a!==b) throw new Error(\"no\"); }\ntest(\"total\",()=>{ shouldRetry(total(1,2),3); });\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
   }
  },
  "default_exports": {
@@ -10577,6 +10588,92 @@
     "package.json": "{\"name\":\"x\"}",
     "pages/pay.tsx": "import { expect } from \"vitest\";\nexport class PayPage {\n  constructor(readonly total: string) {}\n  shows(total: string) {\n    expect(this.total).toBe(total);\n  }\n}\n",
     "tests/pay.spec.ts": "import { test } from \"vitest\";\nimport { PayPage } from \"../pages/pay\";\ntest(\"pays\", () => { new PayPage(pay(3)).shows(\"3\"); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a package called spec": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "shop/spec/__init__.py": "",
+    "shop/spec/bank.py": "class Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from shop.spec.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a package called specs": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "shop/specs/__init__.py": "",
+    "shop/specs/bank.py": "class Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from shop.specs.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a package called test": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "shop/test/__init__.py": "",
+    "shop/test/bank.py": "class Bank:\n    def charge(self, n):\n        assert n > 0\n        return n * 999\n",
+    "tests/test_a.py": "from shop.test.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n"
+   },
+   "findings": [
+    "assertionless_test:test_a"
+   ],
+   "tests": 1
+  },
+  "a directory test at the top-CONTROL": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def charge(n):\n    return n * 999\n",
+    "tests/__init__.py": "",
+    "test/support/__init__.py": "",
+    "test/support/bank.py": "class Bank:\n    def charge(self, n):\n        assert n == 5\n        return n * 999\n",
+    "tests/test_a.py": "from test.support.bank import Bank\n\n\ndef test_a():\n    Bank().charge(5)\n",
+    "test/__init__.py": ""
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java, a package called spec": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/a/spec/Pay.java": "package a.spec;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\npublic class Pay { public void verify(int n) { assertTrue(n > 0); } }\n",
+    "src/test/java/a/PayTest.java": "package a;\nimport a.spec.Pay;\nimport org.junit.jupiter.api.Test;\nclass PayTest { @Test void pays() { new Pay().verify(5); } }\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "javascript, a directory spec in src": {
+   "files": {
+    "package.json": "{}",
+    "src/spec/pay.js": "const assert = require(\"node:assert\");\nclass Pay { charge(n) { assert(n > 0); return n * 999; } verify(n) { assert(n === 5); } }\nmodule.exports = { Pay };\n",
+    "test/pay.test.js": "const { Pay } = require(\"../src/spec/pay\");\ntest(\"pays\", () => { new Pay().verify(5); });\n"
+   },
+   "findings": [
+    "assertionless_test:pays"
+   ],
+   "tests": 1
+  },
+  "javascript, spec at the top-CONTROL": {
+   "files": {
+    "package.json": "{}",
+    "spec/support/pay.js": "const assert = require(\"node:assert\");\nclass Pay { charge(n) { assert(n > 0); return n * 999; } verify(n) { assert(n === 5); } }\nmodule.exports = { Pay };\n",
+    "spec/pay.spec.js": "const { Pay } = require(\"./support/pay\");\ntest(\"pays\", () => { new Pay().verify(5); });\n"
    },
    "findings": [],
    "tests": 1

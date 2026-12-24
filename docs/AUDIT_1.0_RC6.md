@@ -105,7 +105,7 @@ are kept in `tests/data/rc7_outputs`.
 | S4 | medium | `assert send.called` beside a result was refused as testing the mock. | Fixed where it is read after a call into the code under test. |
 | S5 | medium | Page objects outside a test directory were not test code. | Fixed for JavaScript and TypeScript: known by the test runner they import. Other languages: by path, as in rc.6. |
 | S6 | medium | Spring's `MockRestServiceServer.verify()` was no assertion. | Fixed. |
-| S7 | medium | Refused: JavaScript helpers that throw, default exports under another name, `orElseThrow(AssertionError)`, context managers that assert. | Fixed for default exports, for helpers whose name says that they check (`assert…`, `expect…`, `should…`) and for asserts in `__exit__`. The rest is documented. |
+| S7 | medium | Refused: JavaScript helpers that throw, default exports under another name, `orElseThrow(AssertionError)`, context managers that assert. | Fixed for default exports, for helpers whose name says that they check (`assert…`, `expect…`, `equal…`, `same…`) and for asserts in `__exit__`. The rest is documented. |
 | S8 | medium | Credited: chains that only describe (`assertThat(x).as("price")`), Kotlin flows without a terminal step. | Fixed. |
 | S9 | low | Further checks that cannot fail: `len(r) > -1`, `r in [r]`, a generator helper never run. | Fixed. |
 | S10 | low | A Python class with thousands of bases took minutes. | Bounded; still not linear in the number of bases. |
@@ -156,7 +156,8 @@ is back for:
   helpers filled;
 - JavaScript throws in functions whose name does not say that they check;
 - files known as test code only by what they import, except in JavaScript and
-  TypeScript, and only by a directory named `testing`;
+  TypeScript, and only by a directory that packages of a product have too
+  (`testing`, and `spec` or `test` below the top);
 - `orElseThrow(AssertionError)`.
 
 So some valid tests are refused as they were in rc.6. [RULES.md](RULES.md) and
@@ -176,7 +177,21 @@ documented: an heir and its base in one file beside a class of that name in
 another, and, on node's console, a test with subtests whose name a skipped
 subtest of another test has.
 
-The same check of the assertions is not finished (REVIEWS PENDING).
+The reviewer of the assertions did the same, on 30 published Python and 10 Go
+packages as well. The cases of the last round were closed but for one: a package
+of the product called `spec`, `specs` or `test` still counted as test code
+(medium). That is corrected, as is a JavaScript name that starts with `should`
+(low). No reviewer has looked at these two corrections. The other ways found to
+pass a check that says nothing are contrived or low, and documented in
+[RULES.md](RULES.md): a Go `.On(…)` that never runs, or is taken back;
+`AssertNotCalled` of a mock that the code never gets; an `__exit__` that asserts
+its own state only; `!= None` said of a mock's record.
+
+Tests that rc.6 did not see at all, because a decorator of theirs has `fixture`
+in its text, are judged now, and a few valid ones are flagged as they would be
+without that decorator (9 in those 30 packages). In alembic 29 findings are new
+on valid tests: rc.6 credited them for a function of the same name in another
+file.
 
 ## Known limitations
 
