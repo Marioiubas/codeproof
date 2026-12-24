@@ -8283,5 +8283,1251 @@
    ],
    "tests": 1
   }
+ },
+ "a_function_that_is_only_named": {
+  "emptied, a namesake in another suite": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\ntype Other struct{ suite.Suite }\n\nfunc (s *Other) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) with(f func(int)) { f(Total(1, 2)) }\n\nfunc (s *Order) check(n int) {}\n\nfunc (s *Order) TestV() { s.with(s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "emptied": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) with(f func(int)) { f(Total(1, 2)) }\n\nfunc (s *Order) check(n int) {}\n\nfunc (s *Order) TestV() { s.with(s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "its own-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\ntype Other struct{ suite.Suite }\n\nfunc (s *Other) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) with(f func(int)) { f(Total(1, 2)) }\n\nfunc (s *Order) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.with(s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "emptied, as a subtest": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\ntype Other struct{ suite.Suite }\n\nfunc (s *Other) check() { s.Equal(3, Total(1, 2)) }\n\nfunc (s *Order) check() { Total(1, 2) }\n\nfunc (s *Order) TestV() { s.Run(\"x\", s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.Run"
+   ],
+   "tests": 2
+  },
+  "its own, as a subtest-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check() { s.Equal(3, Total(1, 2)) }\n\nfunc (s *Order) TestV() { s.Run(\"x\", s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "never called by what it is given to": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) with(f func(int)) { Total(1, 2) }\n\nfunc (s *Order) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.with(s.check) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  }
+ },
+ "an_assertion_object_in_a_field": {
+  "s.Require(), of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "s.Require(), its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "require.New, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = require.New(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "require.New, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = require.New(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "assert.New, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = assert.New(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "assert.New, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = assert.New(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "embedded, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\t*require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.Assertions = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.Assertions.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "embedded, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\t*require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.Assertions = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.Assertions.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "by a helper, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc (s *Order) check(n int) { s.req.Equal(3, n) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "by a helper, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc (s *Order) check(n int) { s.req.Equal(3, n) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "by an emptied helper-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc (s *Order) check(n int) {}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "by an emptied helper-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc (s *Order) check(n int) {}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "not used-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { Total(1, 2) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:Total"
+   ],
+   "tests": 2
+  },
+  "not used-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { Total(1, 2) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:Total"
+   ],
+   "tests": 2
+  },
+  "of another test-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = assert.New(&testing.T{}) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.req.Equal"
+   ],
+   "tests": 2
+  },
+  "of another test-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = assert.New(&testing.T{}) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.req.Equal"
+   ],
+   "tests": 2
+  },
+  "of its own type-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Base struct {\n\tsuite.Suite\n\treq quiet\n}\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "of its own type-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Order struct {\n\tsuite.Suite\n\treq quiet\n}\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "a mock that is checked after each test, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype store struct{ mock.Mock }\n\nfunc (m *store) Do() { m.Called() }\n\ntype Base struct {\n\tsuite.Suite\n\tm *store\n}\n\nfunc (s *Base) SetupTest() { s.m = new(store) }\n\nfunc (s *Base) TearDownTest() { s.m.AssertExpectations(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() {\n\ts.m.On(\"Do\").Return()\n\ts.m.Do()\n}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "a mock that is checked after each test, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype store struct{ mock.Mock }\n\nfunc (m *store) Do() { m.Called() }\n\ntype Order struct {\n\tsuite.Suite\n\tm *store\n}\n\nfunc (s *Order) SetupTest() { s.m = new(store) }\n\nfunc (s *Order) TearDownTest() { s.m.AssertExpectations(s.T()) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() {\n\ts.m.On(\"Do\").Return()\n\ts.m.Do()\n}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "a mock that nothing checks-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype store struct{ mock.Mock }\n\nfunc (m *store) Do() { m.Called() }\n\ntype Base struct {\n\tsuite.Suite\n\tm *store\n}\n\nfunc (s *Base) SetupTest() { s.m = new(store) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() {\n\ts.m.On(\"Do\").Return()\n\ts.m.Do()\n}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "a mock that nothing checks-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/mock\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype store struct{ mock.Mock }\n\nfunc (m *store) Do() { m.Called() }\n\ntype Order struct {\n\tsuite.Suite\n\tm *store\n}\n\nfunc (s *Order) SetupTest() { s.m = new(store) }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() {\n\ts.m.On(\"Do\").Return()\n\ts.m.Do()\n}\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "under another name, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { r := s.req; r.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "under another name, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { r := s.req; r.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "of the suite, under another name, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { r := s.Require(); r.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "of the suite, under another name, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { r := s.Require(); r.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "a name that is something else too-CONTROL, of a base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Base struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Base) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ Base }\n\nfunc (s *Order) TestV() { r := s.Require(); _ = r; { r := quiet{}; r.Equal(4, Total(1, 2)) } }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "a name that is something else too-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "base_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Order struct {\n\tsuite.Suite\n\treq *require.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = s.Require() }\n\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) TestV() { r := s.Require(); _ = r; { r := quiet{}; r.Equal(4, Total(1, 2)) } }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "from a function-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc fake() *assert.Assertions { return assert.New(&testing.T{}) }\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = fake() }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.req.Equal"
+   ],
+   "tests": 2
+  },
+  "of a test in a variable-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { ft := &testing.T{}; s.req = assert.New(ft) }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.req.Equal"
+   ],
+   "tests": 2
+  },
+  "of the test in a variable, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { t := s.T(); s.req = assert.New(t) }\n\nfunc (s *Order) TestV() { s.req.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "from a function, in a helper-CONTROL, its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc fake() *assert.Assertions { return assert.New(&testing.T{}) }\n\ntype Order struct {\n\tsuite.Suite\n\treq *assert.Assertions\n}\n\nfunc (s *Order) SetupTest() { s.req = fake() }\n\nfunc (s *Order) check(n int) { s.req.Equal(4, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  }
+ },
+ "a_helper_of_a_suite": {
+  "that checks-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "that compares a value with itself": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Equal(n, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "that compares constants": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Require().Equal(3, 3) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "of a type with an Equal of its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) Equal(a, b any) {}\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "of a type with a Require of its own": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\nfunc (s *Order) Require() quiet { return quiet{} }\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Require().Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "where the name of the suite is something else": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { { s := quiet{}; s.Equal(3, n) } }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV"
+   ],
+   "tests": 2
+  },
+  "where it is something else before-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype quiet struct{}\n\nfunc (quiet) Equal(a, b any) {}\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { { s := quiet{}; s.Equal(4, n) }; s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "that skips first": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.T().Skip(\"x\"); s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "that skips first, as a subtest": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) one() { s.T().SkipNow(); s.Equal(3, Total(1, 2)) }\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.T().Skip(\"x\"); s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.Run(\"x\", s.one) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.Run"
+   ],
+   "tests": 2
+  },
+  "that skips first, in a subtest": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.T().Skip(\"x\"); s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.Run(\"x\", func() { s.check(Total(1, 2)) }) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "ignored_production_return:s.Run",
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "that calls one that skips": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) need() { s.T().Skip(\"x\") }\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.need(); s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 2
+  },
+  "that calls one that skips, as a subtest": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc (s *Order) need() { s.T().Skip(\"x\") }\n\nfunc (s *Order) one() { s.need(); s.Equal(3, Total(1, 2)) }\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.Run(\"x\", s.one) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [
+    "assertionless_test:TestV",
+    "ignored_production_return:s.Run"
+   ],
+   "tests": 2
+  },
+  "that may skip-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) check(n int) { if n == 0 { s.T().Skip(\"x\") }; s.Equal(3, n) }\n\nfunc (s *Order) TestV() { s.check(Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) { suite.Run(t, new(Order)) }\n"
+   },
+   "findings": [],
+   "tests": 2
+  }
+ },
+ "a_suite_in_a_struct_without_a_name": {
+  "run in a test": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) TestV() { s.Equal(3, Total(1, 2)) }\n\nfunc TestOrders(t *testing.T) {\n\ts := struct{ Order }{}\n\tsuite.Run(t, &s)\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "run by nothing-CONTROL": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "p.go": "package p\n\nfunc Total(a, b int) int { return a + b }\n",
+    "a_test.go": "package p\n\nimport (\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype Order struct{ suite.Suite }\n\nfunc (s *Order) TestV() { s.Equal(3, Total(1, 2)) }\n\n"
+   },
+   "findings": [
+    "skipped_test:TestV"
+   ],
+   "tests": 1
+  }
+ },
+ "what_the_test_wrote_itself": {
+  "holds as written": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {\"a\": 1}\n    save(row)\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "a list that holds as written": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = [1, 2]\n    save(row)\n    assert len(row) == 2\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "does not hold as written-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {\"a\": 0}\n    load(\"a\", row)\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "starts empty-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {}\n    load(\"a\", row)\n    assert row == {\"a\": 1}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "given to it after the assertion": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {}\n    assert row == {}\n    load(\"a\", row)\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "bound again": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {}\n    load(\"a\", row)\n    row = {\"a\": 1}\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "filled by a function of the test file": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef fill(into):\n    into[\"a\"] = 1\n\n\ndef test_load():\n    row = {}\n    fill(row)\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "filled by a function of the test": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    def fill(into):\n        into[\"a\"] = 1\n\n    row = {}\n    fill(row)\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "filled through a function of the test file-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef fill(into):\n    load(\"a\", into)\n\n\ndef test_load():\n    row = {}\n    fill(row)\n    assert row[\"a\"] == 1\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "filled by what a function of the test file gives back-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef into(rows):\n    def add(k, v):\n        rows.append(k)\n\n    return add\n\n\ndef test_load():\n    rows = []\n    save(into(rows))\n    assert rows == [1]\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "is there whatever happens": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = {}\n    load(\"a\", row)\n    assert row is not None\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load",
+    "weak_oracle:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by json.dumps": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    json.dumps(row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by str.format": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    \"{}\".format(row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by logging": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    logging.info(\"%s\", row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by Mock": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    Mock(return_value=row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by len": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    len(row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  },
+  "only looked at by print": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef test_load():\n    row = []\n    print(row)\n    assert row == []\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_load"
+   ],
+   "tests": 1
+  }
+ },
+ "arguments_spread_from_data": {
+  "a list of them": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    assert len(found) == 2\n\n\ndef test_rows():\n    two(*rows())\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "written there-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    assert len(found) == 2\n\n\ndef test_rows():\n    two(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_rows"
+   ],
+   "tests": 1
+  },
+  "spread, but written there-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    assert len(found) == 2\n\n\ndef test_rows():\n    two(*[total(1, 2), 3])\n"
+   },
+   "findings": [
+    "assertionless_test:test_rows"
+   ],
+   "tests": 1
+  },
+  "any": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef some(*found):\n    assert found\n\n\ndef test_rows():\n    some(*rows())\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "none": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef nothing(*errors):\n    assert not errors\n\n\ndef test_rows():\n    nothing(*[r for r in rows() if r > 2])\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by name": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef one(**fields):\n    assert len(fields) == 1\n\n\ndef test_rows():\n    one(**dict(a=total(1, 2)))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by name, written there-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef one(**fields):\n    assert len(fields) == 1\n\n\ndef test_rows():\n    one(**{\"a\": total(1, 2)})\n"
+   },
+   "findings": [
+    "assertionless_test:test_rows"
+   ],
+   "tests": 1
+  },
+  "in a helper": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    assert len(found) == 2\n\n\ndef check():\n    two(*rows())\n\n\ndef test_rows():\n    check()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "written there in a helper-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    assert len(found) == 2\n\n\ndef check():\n    two(1, 2)\n\n\ndef test_rows():\n    check()\n"
+   },
+   "findings": [
+    "assertionless_test:test_rows"
+   ],
+   "tests": 1
+  },
+  "emptied-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\ndef two(*found):\n    pass\n\n\ndef test_rows():\n    two(*rows())\n"
+   },
+   "findings": [
+    "assertionless_test:test_rows"
+   ],
+   "tests": 1
+  }
+ },
+ "checked_before_the_skip": {
+  "in the subtest": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.assertEqual(total(1, 2), 3)\n            self.skipTest(\"rest later\")\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "then by a helper": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.assertEqual(total(1, 2), 3)\n            self.park()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.verify(total(1, 2))\n            self.skipTest(\"rest later\")\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by helpers": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.verify(total(1, 2))\n            self.park()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "after it-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.skipTest(\"rest later\")\n            self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "after a helper-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            self.park()\n            self.assertEqual(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "only prepared-CONTROL": {
+   "files": {
+    "src/__init__.py": "",
+    "src/prices.py": "def total(a, b):\n    return a + b\n\n\ndef rows():\n    return [1, 2]\n\n\ndef load(query, into):\n    into[query] = 1\n\n\ndef save(row):\n    return row\n",
+    "tests/__init__.py": "",
+    "tests/test_prices.py": "import json\nimport logging\nimport unittest\nfrom unittest.mock import Mock\n\nimport pytest\n\nfrom src.prices import load, rows, save, total\n\n\nclass PricesTest(unittest.TestCase):\n    def park(self):\n        self.skipTest(\"later\")\n\n    def verify(self, n):\n        self.assertEqual(n, 3)\n\n    def test_total(self):\n        with self.subTest():\n            want = 3\n            self.skipTest(\"rest later\")\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  }
+ },
+ "a_subscriber_in_a_file_that_waits": {
+  "waits for nothing-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "waits itself": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", async () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  await new Promise((r) => setTimeout(r, 0));\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "waited before-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", async () => {\n  await new Promise((r) => setTimeout(r, 0));\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "by a helper": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", async () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  await flush();\n});\n\nfunction flush() {\n  return new Promise((r) => setTimeout(r, 0));\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "for a timer of RxJS": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\nconst { lastValueFrom, timer } = require(\"rxjs\");\n\ntest(\"total\", async () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  await lastValueFrom(timer(5));\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a hook": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n\nafterEach(async () => {\n  await new Promise((r) => setTimeout(r, 0));\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a later test": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\nconst { lastValueFrom } = require(\"rxjs\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n\ntest(\"later\", async () => {\n  await new Promise((r) => setTimeout(r, 0));\n  expect(await lastValueFrom(total(1, 2))).toBe(3);\n});\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "an earlier test-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\nconst { lastValueFrom } = require(\"rxjs\");\n\ntest(\"earlier\", async () => {\n  await new Promise((r) => setTimeout(r, 0));\n  expect(await lastValueFrom(total(1, 2))).toBe(3);\n});\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 2
+  },
+  "done, by a timer": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", (done) => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  setTimeout(done, 5);\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a timer that is not waited for-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  setTimeout(() => {}, 5);\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "timers that are run": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  jest.useFakeTimers();\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  jest.runAllTimers();\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a promise that is there-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", async () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n  await Promise.resolve();\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "an environment the shell says": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "module.exports = { testEnvironment: process.env.JEST_ENV || \"jsdom\" };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "an environment taken away": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.config.js": "const c = { testEnvironment: \"jsdom\" };\ndelete c.testEnvironment;\nmodule.exports = c;\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_second_run_of_jest": {
+  "in one script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.dom.js && jest api\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in one script, by ;": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.dom.js; jest api\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in two scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run test:dom && npm run test:node\", \"test:dom\": \"jest --config jest.dom.js\", \"test:node\": \"jest --testPathPattern api\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in two scripts, by ;": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"npm run test:dom; npm run test:node;\", \"test:dom\": \"jest --config jest.dom.js\", \"test:node\": \"jest --testPathPattern api\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by the test command": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config jest.config.js ui; cd api && npx jest\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "api/package.json": "{\"name\":\"api\",\"jest\":{\"testEnvironment\":\"node\"}}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by the test command, of an environment": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --env=jsdom ui && npx jest api\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "api/package.json": "{\"name\":\"api\",\"jest\":{\"testEnvironment\":\"node\"}}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "by the test command-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "ui/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --config jest.config.js ui; cd api && npx jest\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "api/package.json": "{\"name\":\"api\",\"jest\":{\"testEnvironment\":\"node\"}}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "one by the test command-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "api/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n",
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"npx jest --env=jsdom\"\n",
+    "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n",
+    "api/package.json": "{\"name\":\"api\",\"jest\":{\"testEnvironment\":\"node\"}}\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "none-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.dom.js\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "ui/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  },
+  "of the same-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.dom.js; jest --config jest.dom.js --ci\"}}",
+    "jest.dom.js": "module.exports = { testEnvironment: \"jsdom\", testPathIgnorePatterns: [\"/api/\"] };\n",
+    "src/p.js": "const { of } = require(\"rxjs\");\n\nexports.total = (a, b) => of(a + b);\n",
+    "ui/a.test.js": "const { total } = require(\"../src/p\");\n\ntest(\"total\", () => {\n  total(1, 2).subscribe((v) => {\n    expect(v).toBe(3);\n  });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:total"
+   ],
+   "tests": 1
+  }
  }
 }

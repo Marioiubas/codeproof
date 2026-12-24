@@ -292,26 +292,34 @@ fn a_secret_after_any_line_end_is_seen() {
 
 /// Scans what `make` writes for `n` and for `4n`, and checks that the larger
 /// scan takes less than twelve times as long: a linear one takes about four
-/// times, a quadratic one sixteen.
+/// times, a quadratic one sixteen. Each counts by its best run of two, or of
+/// up to four while that is over the limit: other work on the machine slows
+/// some runs, and what is quadratic all of them.
 fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
     static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _alone = TIMING.lock().unwrap_or_else(|e| e.into_inner());
-    let best = |size: usize| {
+    let repos = [n, 4 * n].map(|size| {
         let repo = Repo::new();
         make(&repo, size);
-        let run = || {
+        (repo, size)
+    });
+    let mut best = [Duration::MAX; 2];
+    let within = |best: &[Duration; 2]| best[1] < best[0].max(Duration::from_millis(100)) * 12;
+    for round in 0..4 {
+        for (best, (repo, size)) in best.iter_mut().zip(&repos) {
             let t = Instant::now();
             let report = repo.scan();
-            assert_eq!(report["test_cases_found"], size, "{what}");
-            t.elapsed()
-        };
-        run().min(run())
-    };
-    let small = best(n);
-    let large = best(4 * n);
+            *best = t.elapsed().min(*best);
+            assert_eq!(report["test_cases_found"], *size, "{what}");
+        }
+        if round > 0 && within(&best) {
+            break;
+        }
+    }
+    let [small, large] = best;
     eprintln!("{what}: n={n} {small:?}, 4n={} {large:?}", 4 * n);
     assert!(
-        large < small.max(Duration::from_millis(100)) * 12,
+        within(&best),
         "{what}: {small:?} at n={n} but {large:?} at 4n: super-linear growth"
     );
 }
@@ -396,8 +404,14 @@ fn nested_lambdas_and_chained_calls_are_linear() {
 // @req(CP-75)
 #[test]
 fn a_python_class_with_many_bases_is_linear() {
-    // Whether each base has a method of its own, or all of them the same.
-    for own in [true, false] {
+    // Whether each base has a method of its own, or all of them the same, and
+    // whether each base is known.
+    for (own, last) in [
+        (true, ""),
+        (false, ""),
+        (true, ", unittest.TestCase"),
+        (true, ", Other"),
+    ] {
         scales("python, bases", 500, |repo, n| {
             let method = |i: usize| if own { format!("m{i}") } else { "m".into() };
             let mut text = String::new();
@@ -409,7 +423,7 @@ fn a_python_class_with_many_bases_is_linear() {
                 );
             }
             let bases: Vec<String> = (0..n).map(|i| format!("B{i}")).collect();
-            let _ = writeln!(text, "class TestT({}):", bases.join(", "));
+            let _ = writeln!(text, "class TestT({}{last}):", bases.join(", "));
             for i in 0..n {
                 let m = method(i);
                 let _ = write!(text, "    def test_{i}(self):\n        self.{m}()\n\n");
@@ -590,6 +604,143 @@ fn subtests_and_gathered_arguments_are_read_in_linear_time() {
             );
         }
         repo.write("tests/test_a.py", &text);
+    });
+}
+
+// `payload = {"a": 1}; save(payload); assert payload["a"] == 1` holds whatever
+// `save` does, and was credited as if that had filled it.
+// @req(CP-75)
+#[test]
+fn what_holds_as_the_test_wrote_it_is_not_filled_by_a_call() {
+    cases("what_the_test_wrote_itself", 17);
+}
+
+// `two(*rows())` was said to check nothing where `two` asserts how many it was
+// given, though that is what `rows()` gives back.
+// @req(CP-75)
+#[test]
+fn arguments_that_are_spread_from_data_can_be_counted() {
+    cases("arguments_spread_from_data", 10);
+}
+
+// A subtest that checks something and then skips the rest was reported as one
+// that always skips.
+// @req(CP-75)
+#[test]
+fn a_subtest_that_checks_before_it_skips_is_not_skipped() {
+    cases("checked_before_the_skip", 7);
+}
+
+// What a test hands over is read once for each function, and what it holds
+// once for each assertion.
+// @req(CP-75)
+#[test]
+fn what_is_handed_over_is_followed_in_linear_time() {
+    scales("python, filled", 400, |repo, n| {
+        let mut text = String::from("from src.p import load, two\n\n\n");
+        for i in 0..n - 1 {
+            let _ = write!(
+                text,
+                "def test_{i}():\n    c{i} = {{}}\n    load({i}, c{i})\n    assert c{i}[{i}] == 1\n    two(*c{i})\n\n\n"
+            );
+        }
+        text.push_str("def test_long():\n    one = []\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "    d{i} = {{'a': {i}}}\n    load('a', d{i})\n    load({i}, one)\n    assert d{i}['a'] == 1\n    assert one\n    one = [{i}]\n"
+            );
+        }
+        repo.write("src/__init__.py", "");
+        repo.write(
+            "src/p.py",
+            "def load(k, into):\n    into[k] = 1\n\n\ndef two(*a):\n    assert len(a) == 2\n",
+        );
+        repo.write("tests/test_a.py", &text);
+    });
+}
+
+// `s.each(s.check)` was credited where any suite of the package had a `check`
+// that asserts, though that of its own does nothing.
+// @req(CP-75)
+#[test]
+fn a_function_that_is_handed_over_is_judged_by_its_definition() {
+    cases("a_function_that_is_only_named", 6);
+}
+
+// `s.req.Equal(3, n)` was no assertion, and what a mock checks after each test
+// none of the test, in a suite that embeds another: there no test was read
+// before.
+// @req(CP-75)
+#[test]
+fn an_assertion_object_that_a_suite_holds_asserts() {
+    cases("an_assertion_object_in_a_field", 32);
+}
+
+// A helper of a suite was one that checks something by the name of what it
+// calls: `s.Equal(n, n)`, an `Equal` of its own, or after it has skipped.
+// @req(CP-75)
+#[test]
+fn a_helper_of_a_suite_checks_what_a_test_would() {
+    cases("a_helper_of_a_suite", 13);
+}
+
+// `s := struct{ OrderSuite }{}; suite.Run(t, &s)` was read as if nothing ran
+// the suite.
+// @req(CP-75)
+#[test]
+fn a_suite_may_be_run_in_a_struct_without_a_name() {
+    cases("a_suite_in_a_struct_without_a_name", 2);
+}
+
+// The fields that hold an assertion object, the functions that are named, and
+// what a test holds of them, are noted once for each.
+// @req(CP-75)
+#[test]
+fn many_fields_with_an_assertion_object_are_linear() {
+    scales("go, fields", 400, |repo, n| {
+        let mut text = String::from(
+            "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\n",
+        );
+        for i in 0..n / 2 {
+            let _ = writeln!(
+                text,
+                "type S{i} struct {{\n\tsuite.Suite\n\treq{i} *require.Assertions\n}}\n\nfunc (s *S{i}) SetupTest() {{ s.req{i} = s.Require() }}\n\nfunc (s *S{i}) each(f func(int)) {{ f({i}) }}\n\nfunc (s *S{i}) check(n int) {{ r := s.req{i}; r.Equal({i}, n) }}\n\nfunc (s *S{i}) TestV{i}() {{ s.each(s.check); r := s.Require(); r.Equal({i}, f({i})) }}\n\nfunc TestS{i}(t *testing.T) {{ suite.Run(t, new(S{i})) }}\n"
+            );
+        }
+        repo.write("a_test.go", &text);
+    });
+}
+
+// What an RxJS subscriber throws under jsdom fails the test that is running
+// when a timer throws it again: that was left out where something waits.
+// @req(CP-75)
+#[test]
+fn a_subscriber_that_throws_is_seen_by_a_test_that_waits() {
+    cases("a_subscriber_in_a_file_that_waits", 14);
+}
+
+// `jest --config jest.dom.js && jest api` was read as if all ran in jsdom.
+// @req(CP-75)
+#[test]
+fn a_run_of_jest_without_a_configuration_is_one_of_its_own() {
+    cases("a_second_run_of_jest", 10);
+}
+
+// Where a file waits is found once.
+// @req(CP-75)
+#[test]
+fn many_waits_in_one_file_are_linear() {
+    scales("javascript, waits", 400, |repo, n| {
+        let mut text = String::from("import { total } from '../src/p';\n");
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "function w{i}() {{ return new Promise(r => setTimeout(r, {i})); }}\ntest('t{i}', async (done) => {{ total({i}).subscribe(v => {{ expect(v).toBe({i}); }}); server{i}.close(done); await w{i}(); }});"
+            );
+        }
+        repo.write("package.json", r#"{"scripts":{"test":"jest --env=jsdom"},"dependencies":{"rxjs":"7"},"devDependencies":{"jest":"29"}}"#);
+        repo.write("test/a.test.js", &text);
     });
 }
 
