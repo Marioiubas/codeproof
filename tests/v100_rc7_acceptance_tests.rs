@@ -3203,3 +3203,67 @@ fn a_count_that_is_no_number_is_not_zero() {
         assert_eq!(verdict(&r, id), want, "{case}: {r}");
     }
 }
+
+// A writer that died, and a clock that was wrong. Whatever such a log
+// makes later writers do, it never passes with an entry missing. That the
+// next append may still report success is a known defect, listed in
+// docs/THREAT_MODEL.md; this test holds with and without it.
+// @req(CP-60)
+#[test]
+fn a_log_left_by_a_dead_writer_or_a_wrong_clock_never_passes_with_an_entry_missing() {
+    use codeproof::accept::{evidence::sha256_hex, translog};
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    let record = |n: u32| format!("{{\"n\":{n}}}").into_bytes();
+    for n in 0..3 {
+        translog::append(&log, "policy", &record(n)).unwrap();
+    }
+    let whole = std::fs::read(&log).unwrap();
+    let text = std::str::from_utf8(&whole).unwrap();
+    let last = text.trim_end().rfind('\n').unwrap() + 1;
+    let end = text.trim_end().len();
+
+    // Half an entry: every command refuses the log and leaves it alone.
+    for cut in (last + 1..end).step_by(17).chain([end - 1]) {
+        std::fs::write(&log, &whole[..cut]).unwrap();
+        assert!(translog::verify(&log, None).is_err(), "cut at {cut}");
+        assert!(translog::append(&log, "policy", &record(3)).is_err());
+        assert_eq!(std::fs::read(&log).unwrap(), whole[..cut], "cut at {cut}");
+    }
+
+    // `held` entries are in the log. After one more append the log is
+    // refused, or it holds them all and the new one if that was reported.
+    let append_then_judge = |held: usize| {
+        let appended = translog::append(&log, "policy", &record(9)).is_ok();
+        match translog::verify(&log, None) {
+            Ok(v) if v.valid => assert_eq!(v.entries, held + usize::from(appended)),
+            Ok(_) | Err(_) => {}
+        }
+    };
+
+    // The entry without its newline.
+    std::fs::write(&log, &whole[..end]).unwrap();
+    append_then_judge(3);
+
+    // The last entry was written while the clock was an hour ahead.
+    std::fs::write(&log, &whole).unwrap();
+    let mut e = translog::read(&log).unwrap().pop().unwrap();
+    let ahead = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    (e.seq, e.prev, e.appended_at) = (3, e.hash.clone(), ahead);
+    e.hash = sha256_hex(
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            translog::SCHEMA,
+            e.seq,
+            e.prev,
+            e.kind,
+            e.record_sha256,
+            e.appended_at
+        )
+        .as_bytes(),
+    );
+    let line = serde_json::to_string(&e).unwrap();
+    std::fs::write(&log, format!("{text}{line}\n")).unwrap();
+    assert!(translog::verify(&log, None).unwrap().valid);
+    append_then_judge(4);
+}
