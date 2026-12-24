@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.0.0-rc.7] - 2026-12-24
+
+Sixth audit closure. The follow-up audit of rc.6, over the same four areas and with every finding re-checked by an independent verifier, confirmed 64 findings, 11 of them high. **rc.6 did not meet the first 1.0 criterion.** All 11 are fixed with regression tests; the others are fixed or documented ([docs/AUDIT_1.0_RC6.md](docs/AUDIT_1.0_RC6.md)). Independent reviewers then attacked the fixes (REVIEWS PENDING). rc.7 needs an audit of its own. The soak and the external review have not started.
+
+### Changed
+These are stricter than rc.6 and can change a verdict:
+- **`--diff`, `--affected` and `gate` refuse a base that could mean another commit** (exit 2): a tag named like a branch (`origin/main`), a name that only a look-alike has, and message searches (`:/text`). The message names the refs. Give a full ref or a commit id where names clash. The Buildkite hook asks the server for branches only.
+- **A tag above a subtest is about that subtest** (`t.Run`, `t.test`, `subTest`, `dynamicTest`, `s.Run`, table rows): it has to run and to assert something. Before, the whole test counted.
+- **A result of another class, suite or build is no result of this test:** an inherited test counts only for the classes that inherit it, Gradle's unnamed `[1] …` cases only for the source set they ran in, and a Go file only when Go builds it.
+- **A JavaScript title that code in another file may compute** is inconclusive when the output names no files.
+- **A run that only lists, compiles or plans tests is a run without tests**, also when a configuration file or `npm` script says so (`pytest --co`, `jest --listTests`, `go test -c`, `mvn -DskipTests`, …), and so is a results file in which every test was skipped.
+- **A set-up hook that always skips** (`setUp`, `before`, `[SetUp]`, a fixture, testify's `SetupTest`) skips every test it applies to: CP002 on each. Skips that Node's spec reporter, `unittest -v`, Minitest and RSpec print are read.
+- **A call is judged by the definition it names,** not by any helper of that name: the innermost scope, the test's class and what it extends, the file, its imports, the package. A test is refused for it only when that definition is certain.
+- **More tests that cannot fail are CP003 or CP004:** an `expect` in an RxJS subscriber under Jest with jsdom, chains that only describe, Rust task results that are waited for and dropped, `len(r) > -1`, `suite.Run` of a suite without tests. More tests that never run are CP002: `async def` without a plugin, files that pytest does not look for.
+- **A `codeproof:ignore` behind code covers its own line only.** It also silenced the next one, so hidden findings may appear. **Upgrade note:** put the marker on a line of its own above the code. `scan` names markers that cover nothing (`idle_suppressions` in JSON).
+- **`[protect]` paths protect a file of exactly that name too** (`app/api/[id]/route.ts`), in any letter case and Unicode form. A protected path that matches no file is named in a warning.
+- **Traces in which OpenTelemetry dropped attributes or events are inconclusive** for contracts about calls and disclosure. The reason names the limit to raise.
+- **`model.latency` and `model.cost` are inconclusive when some items have no figure.** `n` and `missing` are recorded.
+- **`remediation` compares the commits the two decisions were made against.** In CI it needs `fetch-depth: 0` when the base has moved, or a gate that runs again with `--diff <original base>`; for a rebased or force-pushed branch whose base also moved it is inconclusive until then. `--proposer-key` takes public keys only: PEM blocks, blank lines and `#` comments.
+- **`export intelos` binds the commit that was judged.** With another one checked out, or uncommitted files, the record is inconclusive.
+- **`check-decision` refuses evidence that names a key which did not verify.** An open ICMP rule is a violation of its own.
+- **The API and MCP refuse unknown fields and arguments,** and the API refuses a changed path that the repository neither has nor had.
+- **Settings beside `[workspace]`:** any but `name` and `exclude` is an error.
+- **V8 coverage of a file that a loader rewrote without a source map** (jiti) is an error.
+
+### Added
+- Decision format 1.2.0: `changed_paths_base`, `changed_paths_head`, `changed_paths_parents`, and for each evidence `key_verified` and `uncommitted`. Older decisions are read as before; an older CodeProof refuses a newer one, by version.
+- `--allow-open-icmp` for `infra` checks and `--repo` for `remediation`. `idle_suppressions` in the output of `scan`, `subject` and `other_subjects` in the fleet report.
+- Requirement CP-75 and its tests: `tests/v100_rc7_{execution,acceptance,outputs,static,tags}_tests.rs`, with the recorded output of real runners in `tests/data/rc7_outputs`.
+
+### Fixed (follow-up audit)
+- **High, execution:** a tag that stands in for the base branch (E1); runs that list tests or find none (E2).
+- **High, acceptance:** tool calls that OpenTelemetry dropped (A1).
+- **High, outputs:** a pass inherited by another class (O1, for Java new in rc.6); Gradle's unnamed cases (O2); computed titles (O3); Go files that are never built (O4, new in rc.6).
+- **High, static:** an emptied helper credited for its namesake (S1); RxJS subscribers under jsdom (S2); a tag on a subtest that did not run (T1); set-up hooks that always skip (T3).
+- **Valid work that was refused:** testify suites run under another name and jest-junit suites with a test of one name (both new in rc.6), testify's `AssertExpectations`, Spring's `MockRestServiceServer`, JavaScript helpers that throw, page objects outside a test directory, `assert send.called`, assertions in context managers, the verifiers of Roslyn, RuboCop, testscript, analysistest and others, and Python tests with `@pytest.mark.usefixtures`, which were not seen as tests at all.
+- Requests to `http://allowed\@evil.test/` are out of scope for `allowed`. A link from one workspace member into another is a dependency. Mutation workers that clash over a port are checked again alone. Credentials in test names are redacted everywhere. The middle of an output above 1 MiB is read for whether tests ran.
+- **Time and memory:** packages with thousands of Java or Kotlin files, Python classes with thousands of bases, and many requirements over many tests on one line no longer take time or memory by the square, or are bounded.
+
+Test suite growth: 1143 to TESTS PENDING tests, almost all of it regression tests for the six audits and the reviews of their fixes.
+
 ## [1.0.0-rc.6] - 2026-12-23
 
 Fifth audit closure. The follow-up audit of rc.5, over the same four areas and with every finding re-checked by an independent verifier, confirmed 66 findings, 17 of them high. **rc.5 did not meet the first 1.0 criterion.** All 17 are fixed with regression tests; the others are fixed or documented ([docs/AUDIT_1.0_RC5.md](docs/AUDIT_1.0_RC5.md)). Before release, six reviewers attacked the fixes and confirmed 69 more defects, 13 of them high; all are fixed, but nobody has reviewed those corrections. rc.6 needs an audit of its own. The soak and the external review have not started.

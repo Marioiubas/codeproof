@@ -990,13 +990,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The reviews of the fixes** confirmed 69 more defects (13 high, 36 medium, 20 low), all fixed with regression tests. No reviewer has looked at these corrections.
 - **Formats:** verification report 0.8.3 and acceptance report 1.1.0, with optional fields only. Older reports are read as before; an older CodeProof refuses a newer one, by version.
 - **Behaviour that is stricter than in rc.5** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file are inconclusive when two files have a test of the same title, and a `@req` tag must touch its test.
-- **Follow-up audit of rc.6, soak and external review:** not started.
+- **Follow-up audit of rc.6:** done; it did not meet criterion 1 either (rc.7). Soak and external review: not started.
+
+### v1.0.0-rc.7: Sixth audit closure
+
+**Theme.** Close the follow-up audit of rc.6 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.6, with the severities of the audits before, an independent verifier per area and a second auditor for the acceptance layer.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+
+**Acceptance criteria.** Requirement CP-75 and [AUDIT_1.0_RC6.md](AUDIT_1.0_RC6.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.6 did not meet criterion 1.** 64 findings were confirmed: 11 high, 26 medium and 27 low. 62 are fixed; A7 (`maximum` without `type`) and B6 (the output of `policy resolve` as a policy) are documented.
+- **The number of highs is 7, 11, 19, 17, 17, 11.** Ten of the eleven were in rc.5 already, where the last audit missed them. Another audit should be expected to find more.
+- **The reviews of the fixes** are not finished (REVIEWS PENDING).
+- **Valid tests were refused in the first round of fixes.** On 21 Python packages about 135 were. Rules that judge a call by its definition now fall back to the older answer wherever the definition is not certain.
+- **Formats:** acceptance decision 1.2.0, with optional fields only. Older decisions are read as before; an older CodeProof refuses a newer one, by version.
+- **Behaviour that is stricter than in rc.6** is listed under "Changed" in the changelog. The ones most likely to need action: a trailing `codeproof:ignore` covers its own line only, a tag on a subtest is about that subtest, and `remediation` in CI needs the history of the base.
+- **Follow-up audit of rc.7, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17) and rc.6 (17); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17) and rc.7 (11); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |
