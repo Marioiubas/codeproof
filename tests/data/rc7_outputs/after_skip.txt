@@ -1,0 +1,687 @@
+=== js: a failure after `t.skip()` (node22, ju)
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { beforeEach } from "node:test";
+// @req(N-1)
+it("in the body", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 6);
+});
+describe("orders", () => {
+  beforeEach((t) => {
+    if (!process.env.DB) t.skip("no db");
+  });
+  // @req(N-2)
+  it("in a hook", () => assert.equal(pay(5), 6));
+});
+// @req(N-3)
+it("still to be done", (t) => {
+  t.todo("later");
+  assert.equal(pay(5), 6);
+});
+// @req(N-4)
+it("holds after the skip", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 10);
+});
+describe("near", () => {
+  // @req(R-1)
+  it("in a hook", () => assert.equal(pay(5), 10));
+});
+// @req(R-2)
+it("holds", () => assert.equal(pay(5), 10));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="in the body" time="0.1" classname="test" failure="Expected values to be strictly equal:10 !== 6">
+		<skipped type="skipped" message="no db"/>
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:10 !== 6">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+10 !== 6
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.&lt;anonymous> (file:///p/a.test.mjs:8:10)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at Test.start (node:internal/test_runner/test:944:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="1" skipped="1">
+		<testcase name="in a hook" time="0.1" classname="test" failure="Expected values to be strictly equal:10 !== 6">
+			<skipped type="skipped" message="no db"/>
+			<failure type="testCodeFailure" message="Expected values to be strictly equal:10 !== 6">
+Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+10 !== 6
+
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.&lt;anonymous> (file:///p/a.test.mjs:15:32)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+			</failure>
+		</testcase>
+	</testsuite>
+	<testcase name="still to be done" time="0.1" classname="test" failure="Expected values to be strictly equal:10 !== 6">
+		<skipped type="todo" message="later"/>
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:10 !== 6">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+10 !== 6
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.&lt;anonymous> (file:///p/a.test.mjs:20:10)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+      at Suite.postRun (node:internal/test_runner/test:1173:19)
+      at Suite.run (node:internal/test_runner/test:1457:10)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="holds after the skip" time="0.1" classname="test">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="in a hook" time="0.1" classname="test"/>
+	</testsuite>
+	<testcase name="holds" time="0.1" classname="test"/>
+	<!-- tests 6 -->
+	<!-- suites 2 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 3 -->
+	<!-- todo 1 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a failure after `t.skip()` (node22, spec)
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+import { beforeEach } from "node:test";
+// @req(N-1)
+it("in the body", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 6);
+});
+describe("orders", () => {
+  beforeEach((t) => {
+    if (!process.env.DB) t.skip("no db");
+  });
+  // @req(N-2)
+  it("in a hook", () => assert.equal(pay(5), 6));
+});
+// @req(N-3)
+it("still to be done", (t) => {
+  t.todo("later");
+  assert.equal(pay(5), 6);
+});
+// @req(N-4)
+it("holds after the skip", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 10);
+});
+describe("near", () => {
+  // @req(R-1)
+  it("in a hook", () => assert.equal(pay(5), 10));
+});
+// @req(R-2)
+it("holds", () => assert.equal(pay(5), 10));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+﹣ in the body (0.1ms) # no db
+▶ orders
+  ﹣ in a hook (0.1ms) # no db
+✖ orders (0.1ms)
+✖ still to be done (0.1ms) # later
+﹣ holds after the skip (0.1ms) # no db
+▶ near
+  ✔ in a hook (0.1ms)
+✔ near (0.1ms)
+✔ holds (0.1ms)
+ℹ tests 6
+ℹ suites 2
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 3
+ℹ todo 1
+ℹ duration_ms 0.1
+
+✖ failing tests:
+
+test at a.test.mjs:6:1
+﹣ in the body (0.1ms) # no db
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.<anonymous> (file:///p/a.test.mjs:8:10)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at Test.start (node:internal/test_runner/test:944:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at a.test.mjs:15:3
+﹣ in a hook (0.1ms) # no db
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.<anonymous> (file:///p/a.test.mjs:15:32)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at a.test.mjs:18:1
+✖ still to be done (0.1ms) # later
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.<anonymous> (file:///p/a.test.mjs:20:10)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1047:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+      at Suite.postRun (node:internal/test_runner/test:1173:19)
+      at Suite.run (node:internal/test_runner/test:1457:10)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+=== js: a failure after `t.skip()` (node24, ju)
+no @N-1
+no @N-3
+no @N-4
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+it("in the body", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 6);
+});
+// @req(N-3)
+it("still to be done", (t) => {
+  t.todo("later");
+  assert.equal(pay(5), 6);
+});
+// @req(N-4)
+it("holds after the skip", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 10);
+});
+describe("near", () => {
+  // @req(R-1)
+  it("in a hook", () => assert.equal(pay(5), 10));
+});
+// @req(R-2)
+it("holds", () => assert.equal(pay(5), 10));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="in the body" time="0.1" classname="test" file="/p/a.test.mjs" failure="Expected values to be strictly equal:&#10;&#10;10 !== 6&#10;">
+		<skipped type="skipped" message="no db"/>
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;10 !== 6">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+10 !== 6
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.&lt;anonymous> (file:///p/a.test.mjs:7:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="still to be done" time="0.1" classname="test" file="/p/a.test.mjs" failure="Expected values to be strictly equal:&#10;&#10;10 !== 6&#10;">
+		<skipped type="todo" message="later"/>
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;10 !== 6">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+10 !== 6
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.&lt;anonymous> (file:///p/a.test.mjs:12:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="holds after the skip" time="0.1" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="no db"/>
+	</testcase>
+	<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="in a hook" time="0.1" classname="near" file="/p/a.test.mjs"/>
+	</testsuite>
+	<testcase name="holds" time="0.1" classname="test" file="/p/a.test.mjs"/>
+	<!-- tests 5 -->
+	<!-- suites 1 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 2 -->
+	<!-- todo 1 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a failure after `t.skip()` (node24, spec)
+no @N-1
+no @N-3
+no @N-4
+traced @R-1
+traced @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+it("in the body", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 6);
+});
+// @req(N-3)
+it("still to be done", (t) => {
+  t.todo("later");
+  assert.equal(pay(5), 6);
+});
+// @req(N-4)
+it("holds after the skip", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 10);
+});
+describe("near", () => {
+  // @req(R-1)
+  it("in a hook", () => assert.equal(pay(5), 10));
+});
+// @req(R-2)
+it("holds", () => assert.equal(pay(5), 10));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+﹣ in the body (0.1ms) # no db
+⚠ still to be done (0.1ms) # later
+﹣ holds after the skip (0.1ms) # no db
+▶ near
+  ✔ in a hook (0.1ms)
+✔ near (0.1ms)
+✔ holds (0.1ms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 1
+ℹ duration_ms 0.1
+
+✖ failing tests:
+
+test at a.test.mjs:5:1
+﹣ in the body (0.1ms) # no db
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.<anonymous> (file:///p/a.test.mjs:7:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at a.test.mjs:10:1
+⚠ still to be done (0.1ms) # later
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  10 !== 6
+
+      at TestContext.<anonymous> (file:///p/a.test.mjs:12:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 10,
+    expected: 6,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+=== js: a failure after `t.skip()` (node24, tap)
+no @N-1
+no @N-3
+no @N-4
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-1)
+it("in the body", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 6);
+});
+// @req(N-3)
+it("still to be done", (t) => {
+  t.todo("later");
+  assert.equal(pay(5), 6);
+});
+// @req(N-4)
+it("holds after the skip", (t) => {
+  if (!process.env.DB) t.skip("no db");
+  assert.equal(pay(5), 10);
+});
+describe("near", () => {
+  // @req(R-1)
+  it("in a hook", () => assert.equal(pay(5), 10));
+});
+// @req(R-2)
+it("holds", () => assert.equal(pay(5), 10));
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: in the body
+not ok 1 - in the body # SKIP no db
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  location: '/p/a.test.mjs:5:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    10 !== 6
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 6
+  actual: 10
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///p/a.test.mjs:7:10)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: still to be done
+not ok 2 - still to be done # TODO later
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  location: '/p/a.test.mjs:10:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    10 !== 6
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 6
+  actual: 10
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///p/a.test.mjs:12:10)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: holds after the skip
+ok 3 - holds after the skip # SKIP no db
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: near
+    # Subtest: in a hook
+    ok 1 - in a hook
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 4 - near
+  ---
+  duration_ms: 0.1
+  type: 'suite'
+  ...
+# Subtest: holds
+ok 5 - holds
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 1
+# duration_ms 0.1
+=== py: the only subtest was skipped (unittest)
+no @N-1
+no @N-2
+traced @R-1
+traced @R-2
+traced @R-3
+traced @R-4
+@@@ file p.py
+def pay(n):
+    return n * 2
+@@@ file test_a.py
+import os
+import unittest
+
+from p import pay
+
+
+class TestOrders(unittest.TestCase):
+    def later(self):
+        if not os.environ.get("DB"):
+            self.skipTest("no db")
+
+    def check(self):
+        self.assertEqual(pay(1), 2)
+
+    # @req(N-1)
+    def test_one(self):
+        with self.subTest():
+            self.later()
+            self.assertEqual(pay(1), 3)
+
+    # @req(N-2)
+    def test_named(self):
+        paid = pay(1)
+        with self.subTest("full", n=1):
+            self.later()
+            self.assertEqual(paid, 3)
+
+    # @req(R-1)
+    def test_own_check(self):
+        self.assertEqual(pay(1), 2)
+        with self.subTest():
+            self.later()
+            self.assertEqual(pay(1), 3)
+
+    # @req(R-2)
+    def test_helper(self):
+        self.check()
+        with self.subTest():
+            self.later()
+
+    # @req(R-3)
+    def test_rows(self):
+        for n in (1, 2):
+            with self.subTest():
+                if n == 1:
+                    self.later()
+                self.assertEqual(pay(n), 2 * n)
+
+
+class TestShared(unittest.TestCase):
+    def later(self):
+        self.skipTest("only below")
+
+    # @req(R-4)
+    def test_shared(self):
+        with self.subTest():
+            self.later()
+            self.assertEqual(pay(1), 2)
+
+
+class TestBelow(TestShared):
+    def later(self):
+        pass
+@@@ console
+test_shared (test_a.TestBelow.test_shared) ... ok
+test_helper (test_a.TestOrders.test_helper) ... 
+  test_helper (test_a.TestOrders.test_helper) (<subtest>) ... skipped 'no db'
+test_named (test_a.TestOrders.test_named) ... 
+  test_named (test_a.TestOrders.test_named) [full] (n=1) ... skipped 'no db'
+test_one (test_a.TestOrders.test_one) ... 
+  test_one (test_a.TestOrders.test_one) (<subtest>) ... skipped 'no db'
+test_own_check (test_a.TestOrders.test_own_check) ... 
+  test_own_check (test_a.TestOrders.test_own_check) (<subtest>) ... skipped 'no db'
+test_rows (test_a.TestOrders.test_rows) ... 
+  test_rows (test_a.TestOrders.test_rows) (<subtest>) ... skipped 'no db'
+test_shared (test_a.TestShared.test_shared) ... 
+  test_shared (test_a.TestShared.test_shared) (<subtest>) ... skipped 'only below'
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.01s
+
+OK (skipped=6)

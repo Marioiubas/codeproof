@@ -1,0 +1,1104 @@
+=== js: a table in a group, all skipped (node24, tap)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "a", n: 1 }, { name: "b", n: 2 }];
+// @req(N-1)
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("remote", async (t) => {
+    assert.equal(pay(3), 6);
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-2)
+test("rows", async (t) => {
+  await t.test("local", async (t) => {
+    for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n * 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rows
+    # Subtest: local
+        # Subtest: a
+        ok 1 - a
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - local
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 3 - rows
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..3
+# tests 12
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 4
+# todo 0
+# duration_ms 0.1
+=== js: a table in a group, all skipped (node22, tap)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "a", n: 1 }, { name: "b", n: 2 }];
+// @req(N-1)
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("remote", async (t) => {
+    assert.equal(pay(3), 6);
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-2)
+test("rows", async (t) => {
+  await t.test("local", async (t) => {
+    for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n * 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rows
+    # Subtest: local
+        # Subtest: a
+        ok 1 - a
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - local
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 3 - rows
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..3
+# tests 12
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 4
+# todo 0
+# duration_ms 0.1
+=== js: a table in a group, all skipped (node24, file)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "a", n: 1 }, { name: "b", n: 2 }];
+// @req(N-1)
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("remote", async (t) => {
+    assert.equal(pay(3), 6);
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-2)
+test("rows", async (t) => {
+  await t.test("local", async (t) => {
+    for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n * 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+			<testcase name="a" time="0.1" classname="orders.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+			<testcase name="b" time="0.1" classname="orders.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+			<testcase name="a" time="0.1" classname="credits.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+			<testcase name="b" time="0.1" classname="credits.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="rows" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="local" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="a" time="0.1" classname="rows.local" file="/p/a.test.mjs"/>
+			<testcase name="b" time="0.1" classname="rows.local" file="/p/a.test.mjs"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 12 -->
+	<!-- suites 0 -->
+	<!-- pass 8 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 4 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a table in a group, all skipped (node22, file)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const cases = [{ name: "a", n: 1 }, { name: "b", n: 2 }];
+// @req(N-1)
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("remote", async (t) => {
+    assert.equal(pay(3), 6);
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-2)
+test("rows", async (t) => {
+  await t.test("local", async (t) => {
+    for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n * 2));
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+			<testcase name="a" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+			<testcase name="b" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="credits" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+			<testcase name="a" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+			<testcase name="b" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="rows" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="local" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+			<testcase name="a" time="0.1" classname="test"/>
+			<testcase name="b" time="0.1" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 12 -->
+	<!-- suites 0 -->
+	<!-- pass 8 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 4 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== ts: a table in a group, all skipped (node24, tap)
+no @N-1
+ran @R-1
+ran @R-2
+@@@ file package.json
+{"type":"module"}
+@@@ file a.test.ts
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n: number) => n * 2;
+const cases: { name: string; n: number }[] = [{ name: "a", n: 1 }, { name: "b", n: 2 }];
+// @req(N-1)
+test("orders", async (t) => {
+  await t.test("remote", async (t) => {
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-1)
+test("credits", async (t) => {
+  await t.test("remote", async (t) => {
+    assert.equal(pay(3), 6);
+    for (const c of cases) {
+      await t.test(c.name, { skip: !process.env.DB }, () => assert.equal(pay(c.n), c.n * 2));
+    }
+  });
+});
+// @req(R-2)
+test("rows", async (t) => {
+  await t.test("local", async (t) => {
+    for (const c of cases) await t.test(c.name, () => assert.equal(pay(c.n), c.n * 2));
+  });
+});
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: credits
+    # Subtest: remote
+        # Subtest: a
+        ok 1 - a # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - credits
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: rows
+    # Subtest: local
+        # Subtest: a
+        ok 1 - a
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        # Subtest: b
+        ok 2 - b
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..2
+    ok 1 - local
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 3 - rows
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..3
+# tests 12
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 4
+# todo 0
+# duration_ms 0.1
+=== js: another subtest asserts, and not the group (node24, tap)
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const name = process.env.NAME ?? "local";
+// @req(N-1)
+test("a sibling", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  await t.test(name, { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+});
+// @req(N-2)
+test("a pattern", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!/rem/.test(name)) await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-3)
+test("the same name", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test("other", async (t) => {
+      await t.test("remote", async (t) => {
+        assert.equal(pay(1), 2);
+        await t.test("db", () => assert.equal(pay(1), 2));
+      });
+    });
+  }
+});
+// @req(N-4)
+test("a comment", async (t) => {
+  await t.test("remote", async (t) => {
+    // assert.equal(pay(1), 2);
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-5)
+test("a computed group", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test(name, async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+// @req(R-1)
+test("a group in a group", async (t) => {
+  await t.test("near", async (t) => {
+    await t.test("remote", async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+    });
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: a sibling
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: local
+    ok 2 - local # SKIP
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..2
+ok 1 - a sibling
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: a pattern
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 2 - a pattern
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: the same name
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 3 - the same name
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: a comment
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 4 - a comment
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: a computed group
+    # Subtest: remote
+        # Subtest: db
+        ok 1 - db # SKIP
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - remote
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 5 - a computed group
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: a group in a group
+    # Subtest: near
+        # Subtest: remote
+            # Subtest: db
+            ok 1 - db # SKIP
+              ---
+              duration_ms: 0.1
+              type: 'test'
+              ...
+            1..1
+        ok 1 - remote
+          ---
+          duration_ms: 0.1
+          type: 'test'
+          ...
+        1..1
+    ok 1 - near
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 6 - a group in a group
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..6
+# tests 20
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 7
+# todo 0
+# duration_ms 0.1
+=== js: another subtest asserts, and not the group (node24, file)
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const name = process.env.NAME ?? "local";
+// @req(N-1)
+test("a sibling", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  await t.test(name, { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+});
+// @req(N-2)
+test("a pattern", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!/rem/.test(name)) await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-3)
+test("the same name", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test("other", async (t) => {
+      await t.test("remote", async (t) => {
+        assert.equal(pay(1), 2);
+        await t.test("db", () => assert.equal(pay(1), 2));
+      });
+    });
+  }
+});
+// @req(N-4)
+test("a comment", async (t) => {
+  await t.test("remote", async (t) => {
+    // assert.equal(pay(1), 2);
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-5)
+test("a computed group", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test(name, async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+// @req(R-1)
+test("a group in a group", async (t) => {
+  await t.test("near", async (t) => {
+    await t.test("remote", async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+    });
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="a sibling" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="a sibling.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+		<testcase name="local" time="0.1" classname="a sibling" file="/p/a.test.mjs">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+	</testsuite>
+	<testsuite name="a pattern" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="a pattern.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="the same name" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="the same name.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a comment" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="a comment.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a computed group" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="a computed group.remote" file="/p/a.test.mjs">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a group in a group" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+				<testcase name="db" time="0.1" classname="a group in a group.near.remote" file="/p/a.test.mjs">
+					<skipped type="skipped" message="true"/>
+				</testcase>
+			</testsuite>
+		</testsuite>
+	</testsuite>
+	<!-- tests 20 -->
+	<!-- suites 0 -->
+	<!-- pass 13 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 7 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: another subtest asserts, and not the group (node22, file)
+no @N-1
+no @N-2
+no @N-3
+no @N-4
+no @N-5
+ran @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+const name = process.env.NAME ?? "local";
+// @req(N-1)
+test("a sibling", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  await t.test(name, { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+});
+// @req(N-2)
+test("a pattern", async (t) => {
+  await t.test("remote", async (t) => {
+    if (!/rem/.test(name)) await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-3)
+test("the same name", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test("other", async (t) => {
+      await t.test("remote", async (t) => {
+        assert.equal(pay(1), 2);
+        await t.test("db", () => assert.equal(pay(1), 2));
+      });
+    });
+  }
+});
+// @req(N-4)
+test("a comment", async (t) => {
+  await t.test("remote", async (t) => {
+    // assert.equal(pay(1), 2);
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+});
+// @req(N-5)
+test("a computed group", async (t) => {
+  await t.test("remote", async (t) => {
+    await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+  });
+  if (process.env.DB) {
+    await t.test(name, async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", () => assert.equal(pay(1), 2));
+    });
+  }
+});
+// @req(R-1)
+test("a group in a group", async (t) => {
+  await t.test("near", async (t) => {
+    await t.test("remote", async (t) => {
+      assert.equal(pay(1), 2);
+      await t.test("db", { skip: !process.env.DB }, () => assert.equal(pay(1), 2));
+    });
+  });
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="a sibling" time="0.1" disabled="0" errors="0" tests="2" failures="0" skipped="2">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+		<testcase name="local" time="0.1" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+	</testsuite>
+	<testsuite name="a pattern" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="the same name" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a comment" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a computed group" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testcase name="db" time="0.1" classname="test">
+				<skipped type="skipped" message="true"/>
+			</testcase>
+		</testsuite>
+	</testsuite>
+	<testsuite name="a group in a group" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+		<testsuite name="near" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+			<testsuite name="remote" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="1">
+				<testcase name="db" time="0.1" classname="test">
+					<skipped type="skipped" message="true"/>
+				</testcase>
+			</testsuite>
+		</testsuite>
+	</testsuite>
+	<!-- tests 20 -->
+	<!-- suites 0 -->
+	<!-- pass 13 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 7 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== go: a table in a group, all skipped
+no @N-1
+no @N-2
+ran @R-1
+@@@ file go.mod
+module x
+
+go 1.21
+@@@ file p.go
+package x
+
+func Pay(n int) int { return n * 2 }
+@@@ file p_test.go
+package x
+
+import (
+	"os"
+	"testing"
+)
+
+// @req(N-1)
+func TestOrders(t *testing.T) {
+	t.Run("remote", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			n    int
+		}{{"a", 1}, {"b", 2}} {
+			t.Run(c.name, func(t *testing.T) {
+				if os.Getenv("DB") == "" {
+					t.Skip("no db")
+				}
+				if Pay(c.n) != 2*c.n {
+					t.Fatal("no")
+				}
+			})
+		}
+	})
+}
+
+// @req(N-2)
+func TestSame(t *testing.T) {
+	t.Run("remote", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			n    int
+		}{{"a", 1}, {"b", 2}} {
+			t.Run(c.name, func(t *testing.T) {
+				if os.Getenv("DB") == "" {
+					t.Skip("no db")
+				}
+				if Pay(c.n) != 2*c.n {
+					t.Fatal("no")
+				}
+			})
+		}
+	})
+	if os.Getenv("DB") != "" {
+		t.Run("other", func(t *testing.T) {
+			t.Run("remote", func(t *testing.T) {
+				if Pay(1) != 2 {
+					t.Fatal("no")
+				}
+				t.Run("db", func(t *testing.T) {})
+			})
+		})
+	}
+}
+
+// @req(R-1)
+func TestCredits(t *testing.T) {
+	t.Run("remote", func(t *testing.T) {
+		if Pay(3) != 6 {
+			t.Fatal("no")
+		}
+		for _, c := range []struct {
+			name string
+			n    int
+		}{{"a", 1}, {"b", 2}} {
+			t.Run(c.name, func(t *testing.T) {
+				if os.Getenv("DB") == "" {
+					t.Skip("no db")
+				}
+				if Pay(c.n) != 2*c.n {
+					t.Fatal("no")
+				}
+			})
+		}
+	})
+}
+@@@ console
+=== RUN   TestOrders
+=== RUN   TestOrders/remote
+=== RUN   TestOrders/remote/a
+    p_test.go:17: no db
+=== RUN   TestOrders/remote/b
+    p_test.go:17: no db
+--- PASS: TestOrders (0.00s)
+    --- PASS: TestOrders/remote (0.00s)
+        --- SKIP: TestOrders/remote/a (0.00s)
+        --- SKIP: TestOrders/remote/b (0.00s)
+=== RUN   TestSame
+=== RUN   TestSame/remote
+=== RUN   TestSame/remote/a
+    p_test.go:36: no db
+=== RUN   TestSame/remote/b
+    p_test.go:36: no db
+--- PASS: TestSame (0.00s)
+    --- PASS: TestSame/remote (0.00s)
+        --- SKIP: TestSame/remote/a (0.00s)
+        --- SKIP: TestSame/remote/b (0.00s)
+=== RUN   TestCredits
+=== RUN   TestCredits/remote
+=== RUN   TestCredits/remote/a
+    p_test.go:68: no db
+=== RUN   TestCredits/remote/b
+    p_test.go:68: no db
+--- PASS: TestCredits (0.00s)
+    --- PASS: TestCredits/remote (0.00s)
+        --- SKIP: TestCredits/remote/a (0.00s)
+        --- SKIP: TestCredits/remote/b (0.00s)
+PASS
+ok  	x	(cached)
