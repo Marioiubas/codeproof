@@ -615,16 +615,19 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     // Where the decision is, once it is logged.
     let mut logged = None;
     if let Some(log) = &a.log {
-        // Nobody finds a decision there that is not in the log: neither that
-        // of an earlier run nor, if this one is killed, its own. And a full
-        // disk is found before the decision is logged.
-        let mut out = match &a.decision_out {
-            Some(p) => Some(
-                codeproof::output::prepare(p, written.into_bytes())
-                    .context("the decision was not logged")?,
-            ),
-            None => None,
+        // Nobody finds a decision there that is not in the log, not even if
+        // this gate is killed. And a full disk is found before the decision
+        // is logged. A pipe is opened before the log is taken and written
+        // after it is given back: its reader may take long, and other gates
+        // wait for the log.
+        let prepare = |p: &Path| {
+            codeproof::output::prepare(p, written.clone().into_bytes())
+                .context("the decision was not logged")
         };
+        let is_stream = |p: &&PathBuf| codeproof::output::is_stream(p);
+        let stream = a.decision_out.as_ref().filter(is_stream);
+        let file = a.decision_out.as_ref().filter(|_| stream.is_none());
+        let stream = stream.map(|p| prepare(p)).transpose()?;
         let allowed = |entries: &[translog::Entry]| {
             // Another gate may have logged a newer layer, or a revocation,
             // since this one read the log.
@@ -639,19 +642,30 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             }
             policy_layers::refuse_older(&decision.policy.layers, &floors(log, &entries[known..])?)
         };
-        // Of two gates with one --decision-out, the file has the decision
-        // that was logged last. A pipe is written afterwards: its reader may
-        // take long, and other gates wait for the log.
-        let (e, put) = translog::append_then(
+        // Everything else about the place happens while the log is this
+        // gate's: until then the last decision stays, and of two gates with
+        // one --decision-out, the file has the decision that was logged last.
+        let ready = |entries: &[translog::Entry]| {
+            let allowed = allowed(entries);
+            let hold =
+                codeproof::interrupt::hold().context("interrupted: the decision was not logged")?;
+            let file = match file {
+                // What it leads to may be another file by now.
+                Some(p) => translog::refuse_as_output(log, p)
+                    .context("the decision was not logged")
+                    .and_then(|()| prepare(p).map(Some)),
+                None => Ok(None),
+            };
+            // A refused gate leaves no decision, an older one neither.
+            allowed.and(file).map(|file| (file, hold))
+        };
+        let (e, (put, hold)) = translog::append_then(
             &translog::Disk::REAL,
             log,
             "decision",
             json.as_bytes(),
-            allowed,
-            |_| match out.take_if(|out| !out.is_stream()) {
-                Some(out) => out.put(),
-                None => Ok(()),
-            },
+            ready,
+            |_, (file, hold)| (file.map_or(Ok(()), |file| file.put()), hold),
         )?;
         let entry = format!(
             "entry {} of {} ({})",
@@ -661,7 +675,8 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         );
         // It is in the log, whether or not anybody can be told.
         eprintln!("logged decision as {entry}");
-        let put = put.and_then(|()| out.map_or(Ok(()), |out| out.put()));
+        drop(hold);
+        let put = put.and_then(|()| stream.map_or(Ok(()), |to| to.put()));
         put.with_context(|| format!("the decision is logged as {entry}, but only there"))?;
         logged = Some(entry);
     } else if let Some(p) = &a.decision_out {

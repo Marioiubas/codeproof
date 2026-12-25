@@ -156,8 +156,15 @@ fn write_beside(
 ///
 /// For content that counts only once something else has happened: a decision
 /// that has to be in the log first, which can then not be taken back because
-/// the disk is full. Whatever was at the path is gone from the start, and
-/// what is dropped without [`Prepared::put`] leaves nothing readable there.
+/// the disk is full. Whatever was at the path is gone once this is prepared,
+/// and what is dropped without [`Prepared::put`] leaves nothing readable
+/// there.
+///
+/// The general rule: the content belongs to the path as the user wrote it,
+/// not to the file that was there. If directories are moved or links are
+/// turned meanwhile, `put` writes where the path leads then, or fails. The
+/// time between the two should be short all the same: gates prepare when the
+/// log is theirs.
 pub struct Prepared {
     path: PathBuf,
     content: Vec<u8>,
@@ -173,6 +180,17 @@ enum Place {
     Itself(File),
     /// A pipe or a device takes what it is given at once.
     Stream(Option<File>),
+}
+
+/// Whether [`write_file`] would write to a pipe or a device (or fail, for a
+/// directory): that can take as long as its reader does.
+pub fn is_stream(path: &Path) -> bool {
+    let there = if is_link(path) && !is_in_checkout(path) {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    there.is_ok_and(|m| !m.is_file() && !m.is_symlink())
 }
 
 /// Prepares to write `content` to `path`, as [`write_file`] would.
@@ -268,34 +286,62 @@ fn turn(file: &File) -> Option<Turn> {
 }
 
 impl Prepared {
-    /// Whether it is written to a pipe or a device, which can take as long
-    /// as its reader does.
-    pub fn is_stream(&self) -> bool {
-        matches!(self.place, Some(Place::Stream(_)))
-    }
-
     /// Puts the content at its path.
     pub fn put(mut self) -> Result<()> {
         let put = match self.place.take() {
             Some(Place::Beside(tmp, _undo)) => match tmp.persist(&self.path) {
                 Ok(_) => Ok(()),
-                // Another one has come there that cannot be exchanged.
-                Err(_) if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file()) => {
-                    std::fs::write(&self.path, &self.content).map_err(Into::into)
-                }
-                Err(e) => Err(e.error.into()),
+                // Its directory is gone, or something has come there that
+                // cannot be exchanged.
+                Err(_) => afresh(&self.path, &self.content),
             },
             Some(Place::Itself(mut file)) => {
                 let _turn = turn(&file);
-                file.rewind()
+                let written = file
+                    .rewind()
                     .and_then(|()| file.write_all(&self.content))
-                    .and_then(|()| file.set_len(self.content.len() as u64))
-                    .map_err(Into::into)
+                    .and_then(|()| file.set_len(self.content.len() as u64));
+                match written {
+                    Ok(()) if leads_to(&self.path, &file, &self.content) => Ok(()),
+                    // The path leads elsewhere now.
+                    Ok(()) => afresh(&self.path, &self.content),
+                    Err(e) => {
+                        // Rather nothing than a part.
+                        let _ = file.set_len(0);
+                        Err(e.into())
+                    }
+                }
             }
             Some(Place::Stream(file)) => stream(&self.path, file, &self.content),
             None => Ok(()),
         };
         put.with_context(|| format!("Failed to write {}", self.path.display()))
+    }
+}
+
+/// Writes `content` to a file at `path`, whatever was there before.
+fn afresh(path: &Path, content: &[u8]) -> Result<()> {
+    if is_stream(path) {
+        anyhow::bail!("there is no longer a file there");
+    }
+    write(path, content)
+}
+
+/// Whether `path` leads to `file`, which holds `content`.
+fn leads_to(path: &Path, file: &File, content: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = content;
+        matches!(
+            (std::fs::metadata(path), file.metadata()),
+            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        std::fs::read(path).is_ok_and(|held| held == content)
     }
 }
 

@@ -14,7 +14,9 @@ Every command follows one convention, and this table is a contract (frozen in
 
 A reader that stops reading (`codeproof verify | head`) changes no exit code
 (1.0.0-rc.9). Output that cannot be written for another reason, such as a full
-disk, is an error: `2`. For `gate --log` and `audit append` see
+disk, is an error: `2`. Two exceptions: `api`, `lsp` and `mcp` answer a client,
+and exit `2` when it has gone before its answer is written; `--help` and
+`--version` always exit `0`. For `gate --log` and `audit append` see
 [OPERATIONS.md](OPERATIONS.md#what-the-exit-code-says): a decision that was
 logged before the error is named in the message.
 

@@ -184,7 +184,7 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<Entry>> {
 /// verified first: nothing is appended to a broken chain. An error means
 /// that the record is not in the log, unless it says otherwise.
 pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
-    append_then(&Disk::REAL, path, kind, bytes, |_| Ok(()), |_| ()).map(|(e, ())| e)
+    append_then(&Disk::REAL, path, kind, bytes, |_| Ok(()), |_, ()| ()).map(|(e, ())| e)
 }
 
 /// What a log asks of the disk. Tests have these fail.
@@ -204,18 +204,19 @@ impl Disk {
     };
 }
 
-/// [`append`], if `allowed` accepts the entries the log holds by then. No
+/// [`append`], if `ready` accepts the entries the log holds by then. No
 /// other writer can add one between that check and this entry, nor before
-/// `then` is done: what `then` leaves is that of the last entry. It must be
-/// short, because an interrupt waits for it.
+/// `then` is done: what `then` leaves is that of the last entry. It gets
+/// what `ready` has prepared, which is dropped if nothing is logged. Both
+/// must be short: an interrupt waits for `then`, and other writers for both.
 #[doc(hidden)]
-pub fn append_then<T>(
+pub fn append_then<P, T>(
     disk: &Disk,
     path: &Path,
     kind: &str,
     bytes: &[u8],
-    allowed: impl FnOnce(&[Entry]) -> Result<()>,
-    then: impl FnOnce(&Entry) -> T,
+    ready: impl FnOnce(&[Entry]) -> Result<P>,
+    then: impl FnOnce(&Entry, P) -> T,
 ) -> Result<(Entry, T)> {
     if !KINDS.contains(&kind) {
         bail!("log kind must be one of {KINDS:?}, not {kind:?}");
@@ -234,16 +235,6 @@ pub fn append_then<T>(
     let entries = parse(&text, path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
-    }
-    if kind != "revocation" {
-        let revoked = revocations(&entries);
-        for (what, id) in signing_keys(&parsed) {
-            if let Some(at) = revoked.get(&id) {
-                bail!(
-                    "refusing to log a record that relies on key {id} ({what}), revoked at entry {at}"
-                );
-            }
-        }
     }
     let (seq, prev) = match entries.last() {
         Some(e) => (e.seq + 1, e.hash.clone()),
@@ -266,7 +257,17 @@ pub fn append_then<T>(
     if let Err(why) = record_format_supported(&e) {
         bail!("refusing to log a record that this release could not read again: {why}");
     }
-    allowed(&entries)?;
+    let prepared = ready(&entries)?;
+    if kind != "revocation" {
+        let revoked = revocations(&entries);
+        for (what, id) in signing_keys(&parsed) {
+            if let Some(at) = revoked.get(&id) {
+                bail!(
+                    "refusing to log a record that relies on key {id} ({what}), revoked at entry {at}"
+                );
+            }
+        }
+    }
     let mut line = serde_json::to_string(&e)?;
     line.push('\n');
     // The last writer died before its newline. Its entry is whole.
@@ -280,7 +281,7 @@ pub fn append_then<T>(
         );
     };
     write_line(disk, path, text.len() as u64, &line, seq)?;
-    let done = then(&e);
+    let done = then(&e, prepared);
     // The command ends with the signal before it can say so.
     if crate::interrupt::signalled().is_some() {
         eprintln!(
