@@ -29,9 +29,24 @@ What a report counts for (1.0.0-rc.5):
 
 ## Which test a result is about (`1.0.0-rc.7`)
 
-A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a JavaScript result that names no file is not credited when a test of another file can have its title. The valid tests that are known to be refused all the same are listed below.
+A requirement is refused on proof only: the results say that its test or subtest was skipped or did not run, or the source shows that it checks nothing. What CodeProof cannot identify is not held against it, with one exception: a pass of which something else in the project can be the source credits no test (below). The valid tests that are known to be refused all the same are listed below.
 
-A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty or has a line break or a tab is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
+### A result is credited by what it is, not by how well it fits (`1.0.0-rc.9`)
+
+A pass credits a test only when nothing else in the project can have made it, going by what the result itself says: its file, package, module, class and suites. Tests that are not in the list, titles that are only known when the tests run, and other tests of the test's own file all count. When several can have made it, it credits none of them: the requirement is inconclusive, never failed, and the reason says what is in the way and what helps.
+
+- **A path** that exists from the root of the project is that file and no other: `tests/test_store.py` is not `svc/tests/test_store.py`. A path that does not exist there is the file whose path ends in it, if there is one alone. For a command that starts in a directory (`cd svc && pytest`), it is the file there. When a path can be both, as in reports of several packages that were put together, it is neither: run each package by a command of its own, or have the paths start at the root.
+- **A JavaScript result without a file** is a test's when no other call of the project can have its title in its suites. In the test's own file that is a second call, a row of a loop or of `each`, a constant, or a function that makes tests; the same goes for every other file. Under TAP a suite has a line like a test with subtests: a test with subtests whose title a `describe` of the project has is not credited. Two files with suites of different names are told apart, and so are results that name their file.
+- **An inherited test** is found by following the bases of the class that the result names, one import after the other: through `from a.b import C`, relative imports, `import a.b as x`, packages that pass a name on and `import *`, and in Java, Kotlin and C# by package and import. A class of the same name elsewhere is another class. A class is never taken for the module that it is in.
+- **A Rust test** is in the file that the crate declares for its module: `mod x;`, `#[path]`, every `cfg_attr(…, path = …)`, `include!`, with `test`, `unix`, `windows` and `target_os` worked out for the machine. A file that no declaration leads to has no results. When a macro can have declared it, the result is no proof.
+- **A Go result** without its package, or with only the last part of it, is a test's when no other package has a test of that name.
+- **A skip** that names the test exactly is not made up for by a pass that says less. A second run of the same test that passes, or a class that inherits it and passes, still counts.
+
+Titles that are a constant, a sum of texts, a template of constants, or a member of an object (`T.refunds`), in the same file or imported from one of the project, are read like written ones. When node's `spec` output says that a test was skipped whose title nothing in the source has, a mapped test with a title that cannot be read is inconclusive: it can be that one.
+
+### Subtests, computed titles and what is not seen
+
+A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty (Go calls it `#00`) or has a line break is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
 
 A test whose subtests were all skipped, those in its subtests too, counts only if its own body asserts something outside them. An assertion in the body of a subtest that has subtests of its own is not enough: that it is there does not show that it ran. Put an assertion in the test itself, or let one of the innermost subtests run. Where the output names no tests and the exit code is the evidence, as with node's `spec` reporter, such an assertion keeps the test at `traced`.
 
@@ -39,13 +54,13 @@ Node's JUnit has a test with subtests only as the suite around them, and does no
 
 When a command runs Node beside another runner that names its tests (`node --test && pytest -v`), the output of Node's `spec` reporter, and JUnit XML that it prints, is no evidence for Node's tests: they are not tested. Use `--test-reporter=tap`, which is read beside the other output, or let each runner write a results file of its own (`node --test --test-reporter=junit --test-reporter-destination=node.xml && pytest --junitxml=py.xml`, with both in `[project] results`; tests with subtests stay inconclusive in Node's file, and a TAP file in `results` is not read).
 
-The pass of a class that inherits a test counts for that test. When two classes of one name in different files have it, as `class TestStore(test_base.TestStore)` and its base do, it counts for neither: the result names the heir and its file, not the class that it extends. Give the classes different names.
+The pass of a class that inherits a test counts for that test, when its bases lead there (above).
 
 A title that is computed (`` `returns ${code}` ``) can be that of a result when its written parts fit, and
 
 - the source writes the values of the open part (a loop, `forEach`, `map` or `each` over a list of literals that nothing changes, in the same file or imported by name from a file of the project of up to 16 KB): one of these values fills it;
 - otherwise, the title is specific: its written parts have at least two telling words, of three letters or more, and at least half of the letters of the result's name;
-- otherwise, what would fill the open part is written somewhere in the project's test code or data.
+- otherwise, what would fill the open part is written somewhere in the project's test code or data, or the file takes values from outside the project: it runs a command, asks the network, or reads a data file that is not there (made by the run, or ignored by Git).
 
 Words that any title can have, such as `should`, `when`, `with` or `can`, are not telling. What `Object.keys(…)` or a `.map(…)` over other data gives, a default export, a re-export and a JSON file count as values that the source does not write.
 
@@ -53,7 +68,7 @@ So `` `returns ${code}` `` does not stand in the way of `returns nothing at all`
 
 What is not seen, so that a test or subtest which did not run can still be credited:
 
-- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce`, `toUpperCase`, a parameter of a function, or cases imported in another way than by name, when the title is not specific;
+- a title that other code puts together in a way that is not read: `concat`, `replace`, `reduce` or `toUpperCase`, when the title is not specific;
 - a skipped row of a table whose subtest has a name that a function computes (`fmt.Sprintf`, `strings.ToLower`);
 - a row's subtest that `unittest -v` names only by its message (`[refund] … skipped`), and a test of unittest whose checks are all in subtests that were skipped, unless the skip has no condition (`CP002` reports it);
 - in the output of node's `spec` reporter, or JUnit XML on the console, when no other runner in the command names its tests: a test that is not listed at all, or one that was skipped and has a line break in its title. In that JUnit XML also a test with subtests that called `t.skip()` after one, or is marked `todo`;
@@ -69,13 +84,16 @@ Valid tests that are not credited, or not matched:
 - in a JUnit file of Node, every test with subtests;
 - node's tests beside another runner that names its own, unless Node writes TAP or a results file;
 - a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
-- a test that only the heir of its class ran, when a class of the same name in another file has it too, also when base and heir are in one file (`del TestStore`, `pytest -k TestMem`);
+- a test that only an heir of its class ran, when the source does not lead from one to the other: a base that is a value, or an import of a name that several directories of `sys.path` can have;
+- the tests of a Rust file whose `mod` a macro writes, or stands behind a `cfg` that CodeProof does not know, when another file can be the module;
+- results of several packages in one report, with paths that the root has too;
 - on node's console, a test with subtests, when a subtest of another test has its name and was skipped, and the run has a `describe`: the reason then says that the test was skipped;
 - a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
 - tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
 - a Minitest test in a module that the test class includes;
 - with `pytest -v -s`, a test that prints text without a line end;
-- when a computed title of another file has values that are not written (`Object.keys`, say), a test whose name fits it in the way above.
+- when a computed title of the project has values that are not written (`Object.keys`, say), a test whose name fits it in the way above, in the same suites;
+- a test with subtests under TAP, when a suite of the project has its title.
 
 ## Diff Invalidation Rule (`CP014`)
 
