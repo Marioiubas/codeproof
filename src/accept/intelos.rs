@@ -443,13 +443,9 @@ fn by_file<'a>(
     let mut gone = vec![false; judged.len()];
     let (mut conflicts, mut replaced) = (BTreeSet::new(), BTreeSet::new());
     let differ = |a: &JudgedFile, b: &JudgedFile| a.of == b.of && a.digest != b.digest;
-    let mut inputs_from = 0;
     for (i, f) in judged.iter().enumerate().filter(|(_, f)| f.made) {
-        let exported = f.of == DigestOf::Bytes;
-        // A report converted in place comes right after what it was.
-        let before = i.checked_sub(1).filter(|&b| judged[b].made);
-        let inputs: Vec<usize> = (if exported { 0 } else { inputs_from }..i)
-            .chain(before.filter(|_| !exported))
+        let inputs: Vec<usize> = (0..i)
+            .filter(|&k| f.part.is_some() && judged[k].part == f.part)
             .filter(|&k| !gone[k] && names[k] == names[i])
             .filter(|&k| judged[k].of != f.of || judged[k].digest != f.digest)
             .collect();
@@ -460,7 +456,6 @@ fn by_file<'a>(
                 conflicts.insert(f.path);
             }
         }
-        inputs_from = i + 1;
     }
     let mut of_file: BTreeMap<String, Vec<JudgedFile>> = BTreeMap::new();
     for ((name, f), _) in names
@@ -484,8 +479,9 @@ struct JudgedFile<'a> {
     path: &'a str,
     digest: &'a str,
     of: DigestOf,
-    /// A report, made from the files listed before it: those since the
-    /// report before, or all if it is the one that is exported.
+    /// The report that it belongs to, by number: every report there was made
+    /// from the files listed before it. `None` if that is not known.
+    part: Option<usize>,
     made: bool,
 }
 
@@ -495,15 +491,17 @@ impl<'a> JudgedFile<'a> {
             path,
             digest,
             of: DigestOf::Bytes,
+            part: None,
             made: false,
         }
     }
 
-    fn source(s: &'a SourceRef) -> Self {
+    fn source(s: &'a SourceRef, part: Option<usize>) -> Self {
         Self {
             path: &s.path,
             digest: &s.digest,
             of: s.digest_of(),
+            part,
             made: s.digest_of() == DigestOf::Report,
         }
     }
@@ -536,8 +534,9 @@ fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
     let sources = report.sources.iter().enumerate();
     sources
         .filter(|(i, _)| Some(*i) != own)
-        .map(|(_, s)| JudgedFile::source(s))
+        .map(|(_, s)| JudgedFile::source(s, Some(0)))
         .chain(itself.map(|r| JudgedFile {
+            part: Some(0),
             made: true,
             ..JudgedFile::bytes(&r.path, &r.digest)
         }))
@@ -1280,8 +1279,21 @@ fn decision_base(
     };
 
     let policy = &decision.policy;
-    // The policies last: they are no input of the first report.
-    let mut judged: Vec<_> = decision.sources.iter().map(JudgedFile::source).collect();
+    // Each report's sources end with the report itself, as `evidence` names it.
+    let mut judged = Vec::new();
+    let mut rest = &decision.sources[..];
+    for (part, e) in decision.evidence.iter().enumerate() {
+        let itself = |s: &SourceRef| {
+            s.digest_of() == DigestOf::Report && s.path == e.path && s.digest == e.digest
+        };
+        let Some(end) = rest.iter().position(itself) else {
+            break;
+        };
+        let (own, others) = rest.split_at(end + 1);
+        judged.extend(own.iter().map(|s| JudgedFile::source(s, Some(part))));
+        rest = others;
+    }
+    judged.extend(rest.iter().map(|s| JudgedFile::source(s, None)));
     judged.push(JudgedFile::bytes(&policy.path, &policy.digest));
     let layers = policy.layers.iter();
     judged.extend(layers.map(|l| JudgedFile::bytes(&l.path, &l.digest)));

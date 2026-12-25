@@ -677,10 +677,24 @@ fn a_file_that_two_reports_judged_differently_is_a_conflict() {
     run("import opa c.json --output c.json");
     run("evidence --from c.json --output b.json");
     assert_eq!(status("a.json", "b.json", &[]), conflict);
+    // Also if one of them is gated itself, next to what was made from the
+    // other, and names no sources (as reports of `verify` do).
+    let bare = |name: &str| {
+        let mut r = software_report(CheckVerdict::Pass);
+        r.subject.name = name.into();
+        std::fs::write(d.join("c.json"), r.to_json().unwrap()).unwrap();
+    };
+    bare("one");
+    run("evidence --from c.json --output a.json");
+    bare("two");
+    assert_eq!(status("a.json", "c.json", &[]), conflict);
+    assert_eq!(status("c.json", "a.json", &[]), conflict);
     // The same version is none.
+    run("evidence --from c.json --output b.json");
     run("evidence --from c.json --output a.json");
     let pass = ("pass".to_string(), "pass".to_string());
     assert_eq!(status("a.json", "b.json", &["--bind", "c.json"]), pass);
+    assert_eq!(status("c.json", "a.json", &["--bind", "c.json"]), pass);
 }
 
 // A model evaluation and an agent's contracts have envelopes of their own.
