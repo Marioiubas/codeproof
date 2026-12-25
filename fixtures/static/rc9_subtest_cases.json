@@ -644,6 +644,106 @@
     "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\ntest(\"payments\", async (t) => {\n  const cases = [\n    [\"charge\", () => { assert.equal(charge(500), 500); }],\n    // @req(PAY-02)\n    [\"refund\", () => { assert.equal(refund(500, 900).ok, false); }],\n  ];\n  for (const [name, run] of cases) await t.test(name, run);\n});\n"
    }
   },
+  "go: a helper with a small interface of its own": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) { mustRefuse(t, 900) }\n\ntype T interface {\n\tHelper()\n\tErrorf(format string, args ...any)\n}\n\nfunc mustRefuse(t T, cents int) {\n\tt.Helper()\n\tif _, err := Refund(500, cents); err == nil {\n\t\tt.Errorf(\"refunded %d\", cents)\n\t}\n}\n"
+   }
+  },
+  "go: a helper with a small interface that only logs": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) { show(t, 900) }\n\ntype logger interface{ Logf(format string, args ...any) }\n\nfunc show(l logger, cents int) {\n\t_, err := Refund(500, cents)\n\tl.Logf(\"%v\", err)\n}\n"
+   }
+  },
+  "go: a helper in a file that does not import testing": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/check\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tleft, _ := Refund(500, 100)\n\tcheck.Same(t, left, 400)\n}\n",
+    "check/check.go": "package check\n\ntype T interface{ Fatalf(format string, args ...any) }\n\nfunc Same(t T, got, want any) {\n\tif got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}\n\nfunc Show(t T, got, want any) {}\n"
+   }
+  },
+  "go: one that checks nothing": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/check\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tleft, _ := Refund(500, 100)\n\tcheck.Show(t, left, 400)\n}\n",
+    "check/check.go": "package check\n\ntype T interface{ Fatalf(format string, args ...any) }\n\nfunc Same(t T, got, want any) {\n\tif got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}\n\nfunc Show(t T, got, want any) {}\n"
+   }
+  },
+  "go: a helper of another module": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.org/check\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tleft, _ := Refund(500, 100)\n\tcheck.Same(t, left, 400)\n}\n"
+   }
+  },
+  "go: a helper that panics": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\t_, err := Refund(500, 900)\n\tmustFail(err)\n}\n\nfunc mustFail(err error) {\n\tif err == nil {\n\t\tpanic(\"refunded\")\n\t}\n}\n"
+   }
+  },
+  "go: a helper that ends the run": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"log\"\n\t\"testing\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\t_, err := Refund(500, 900)\n\tmustFail(err)\n}\n\nfunc mustFail(err error) {\n\tif err == nil {\n\t\tlog.Fatalf(\"refunded\")\n\t}\n}\n"
+   }
+  },
+  "go: a handle in a literal": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\ntype checker struct{ t *testing.T }\n\nfunc (c checker) refused(cents int) {\n\tif _, err := Refund(500, cents); err == nil {\n\t\tc.t.Fatal(\"refunded\")\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tc := checker{t: t}\n\tc.refused(900)\n}\n"
+   }
+  },
+  "go: a handle under another name": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tx := t\n\tif _, err := Refund(500, 900); err == nil {\n\t\tx.Fatal(\"refunded\")\n\t}\n}\n"
+   }
+  },
+  "go: a handle in a context": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"context\"\n\t\"testing\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tctx := context.WithValue(context.Background(), \"t\", t)\n\tRun(ctx, 900)\n}\n\nfunc Run(ctx context.Context, cents int) {\n\tif _, err := Refund(500, cents); err == nil {\n\t\tctx.Value(\"t\").(*testing.T).Fatal(\"refunded\")\n\t}\n}\n"
+   }
+  },
+  "go: a wrapper that runs two": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { both(t, none, none) })\n}\n\nfunc none(t *testing.T) { Refund(500, 900) }\n\nfunc both(t *testing.T, a, b func(*testing.T)) {\n\ta(t)\n\tb(t)\n}\n"
+   }
+  },
+  "go: a wrapper that runs two, one of which checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { both(t, none, testRefund) })\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n\nfunc none(t *testing.T) { Refund(500, 900) }\n\nfunc both(t *testing.T, a, b func(*testing.T)) {\n\ta(t)\n\tb(t)\n}\n"
+   }
+  },
+  "go: a wrapper that runs any number": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { all(t, none, none) })\n}\n\nfunc none(t *testing.T) { Refund(500, 900) }\n\nfunc all(t *testing.T, fs ...func(*testing.T)) {\n\tfor _, f := range fs {\n\t\tf(t)\n\t}\n}\n"
+   }
+  },
+  "go: a chain that is too long": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { f0() })\n}\n\nfunc f0() { f1() }\nfunc f1() { f2() }\nfunc f2() { f3() }\nfunc f3() { f4() }\nfunc f4() { f5() }\nfunc f5() { f6() }\nfunc f6() { f7() }\nfunc f7() { f8() }\nfunc f8() { f9() }\nfunc f9() { f10() }\nfunc f10() { f11() }\nfunc f11() { f12() }\nfunc f12() { f13() }\nfunc f13() { f14() }\nfunc f14() { f15() }\nfunc f15() { f16() }\nfunc f16() { f17() }\nfunc f17() { f18() }\nfunc f18() { f19() }\nfunc f19() { f20() }\nfunc f20() { f21() }\nfunc f21() { f22() }\nfunc f22() { f23() }\nfunc f23() { f24() }\nfunc f24() { f25() }\nfunc f25() { f26() }\nfunc f26() { f27() }\nfunc f27() { f28() }\nfunc f28() { f29() }\nfunc f29() { f30() }\nfunc f30() { f31() }\nfunc f31() { f32() }\nfunc f32() { f33() }\nfunc f33() { f34() }\nfunc f34() { f35() }\nfunc f35() { f36() }\nfunc f36() { f37() }\nfunc f37() { f38() }\nfunc f38() { f39() }\nfunc f39() { f40() }\nfunc f40() { f41() }\nfunc f41() { f42() }\nfunc f42() { f43() }\nfunc f43() { f44() }\nfunc f44() { f45() }\nfunc f45() { f46() }\nfunc f46() { f47() }\nfunc f47() { f48() }\nfunc f48() { f49() }\nfunc f49() { f50() }\nfunc f50() { f51() }\nfunc f51() { f52() }\nfunc f52() { f53() }\nfunc f53() { f54() }\nfunc f54() { f55() }\nfunc f55() { f56() }\nfunc f56() { f57() }\nfunc f57() { f58() }\nfunc f58() { f59() }\nfunc f59() { f60() }\nfunc f60() { f61() }\nfunc f61() { f62() }\nfunc f62() { f63() }\nfunc f63() { f64() }\nfunc f64() { f65() }\nfunc f65() { f66() }\nfunc f66() { f67() }\nfunc f67() { f68() }\nfunc f68() { f69() }\nfunc f69() { f70() }\nfunc f70() { f71() }\nfunc f71() { f72() }\nfunc f72() { f73() }\nfunc f73() { f74() }\nfunc f74() { f75() }\nfunc f75() { f76() }\nfunc f76() { f77() }\nfunc f77() { f78() }\nfunc f78() { f79() }\nfunc f79() { f80() }\nfunc f80() { f81() }\nfunc f81() { f82() }\nfunc f82() { f83() }\nfunc f83() { f84() }\nfunc f84() { f85() }\nfunc f85() { f86() }\nfunc f86() { f87() }\nfunc f87() { f88() }\nfunc f88() { f89() }\nfunc f89() { f90() }\nfunc f90() { f91() }\nfunc f91() { f92() }\nfunc f92() { f93() }\nfunc f93() { f94() }\nfunc f94() { f95() }\nfunc f95() { f96() }\nfunc f96() { f97() }\nfunc f97() { f98() }\nfunc f98() { f99() }\nfunc f99() { f100() }\nfunc f100() { f101() }\nfunc f101() { f102() }\nfunc f102() { f103() }\nfunc f103() { f104() }\nfunc f104() { f105() }\nfunc f105() { f106() }\nfunc f106() { f107() }\nfunc f107() { f108() }\nfunc f108() { f109() }\nfunc f109() { f110() }\nfunc f110() { f111() }\nfunc f111() { f112() }\nfunc f112() { f113() }\nfunc f113() { f114() }\nfunc f114() { f115() }\nfunc f115() { f116() }\nfunc f116() { f117() }\nfunc f117() { f118() }\nfunc f118() { f119() }\nfunc f119() { f120() }\nfunc f120() { f121() }\nfunc f121() { f122() }\nfunc f122() { f123() }\nfunc f123() { f124() }\nfunc f124() { f125() }\nfunc f125() { f126() }\nfunc f126() { f127() }\nfunc f127() { f128() }\nfunc f128() { f129() }\nfunc f129() { f130() }\nfunc f130() { f131() }\nfunc f131() { f132() }\nfunc f132() { f133() }\nfunc f133() { f134() }\nfunc f134() { f135() }\nfunc f135() { f136() }\nfunc f136() { f137() }\nfunc f137() { f138() }\nfunc f138() { f139() }\nfunc f139() { f140() }\nfunc f140() { f141() }\nfunc f141() { f142() }\nfunc f142() { f143() }\nfunc f143() { f144() }\nfunc f144() { f145() }\nfunc f145() { f146() }\nfunc f146() { f147() }\nfunc f147() { f148() }\nfunc f148() { f149() }\nfunc f149() { f150() }\nfunc f150() { f151() }\nfunc f151() { f152() }\nfunc f152() { f153() }\nfunc f153() { f154() }\nfunc f154() { f155() }\nfunc f155() { f156() }\nfunc f156() { f157() }\nfunc f157() { f158() }\nfunc f158() { f159() }\nfunc f159() { f160() }\nfunc f160() { f161() }\nfunc f161() { f162() }\nfunc f162() { f163() }\nfunc f163() { f164() }\nfunc f164() { f165() }\nfunc f165() { f166() }\nfunc f166() { f167() }\nfunc f167() { f168() }\nfunc f168() { f169() }\nfunc f169() { f170() }\nfunc f170() { f171() }\nfunc f171() { f172() }\nfunc f172() { f173() }\nfunc f173() { f174() }\nfunc f174() { f175() }\nfunc f175() { f176() }\nfunc f176() { f177() }\nfunc f177() { f178() }\nfunc f178() { f179() }\nfunc f179() { f180() }\nfunc f180() { f181() }\nfunc f181() { f182() }\nfunc f182() { f183() }\nfunc f183() { f184() }\nfunc f184() { f185() }\nfunc f185() { f186() }\nfunc f186() { f187() }\nfunc f187() { f188() }\nfunc f188() { f189() }\nfunc f189() { f190() }\nfunc f190() { f191() }\nfunc f191() { f192() }\nfunc f192() { f193() }\nfunc f193() { f194() }\nfunc f194() { f195() }\nfunc f195() { f196() }\nfunc f196() { f197() }\nfunc f197() { f198() }\nfunc f198() { f199() }\nfunc f199() { f200() }\nfunc f200() { f201() }\nfunc f201() { f202() }\nfunc f202() { f203() }\nfunc f203() { f204() }\nfunc f204() { f205() }\nfunc f205() { f206() }\nfunc f206() { f207() }\nfunc f207() { f208() }\nfunc f208() { f209() }\nfunc f209() { f210() }\nfunc f210() { f211() }\nfunc f211() { f212() }\nfunc f212() { f213() }\nfunc f213() { f214() }\nfunc f214() { f215() }\nfunc f215() { f216() }\nfunc f216() { f217() }\nfunc f217() { f218() }\nfunc f218() { f219() }\nfunc f219() { f220() }\nfunc f220() { f221() }\nfunc f221() { f222() }\nfunc f222() { f223() }\nfunc f223() { f224() }\nfunc f224() { f225() }\nfunc f225() { f226() }\nfunc f226() { f227() }\nfunc f227() { f228() }\nfunc f228() { f229() }\nfunc f229() { f230() }\nfunc f230() { f231() }\nfunc f231() { f232() }\nfunc f232() { f233() }\nfunc f233() { f234() }\nfunc f234() { f235() }\nfunc f235() { f236() }\nfunc f236() { f237() }\nfunc f237() { f238() }\nfunc f238() { f239() }\nfunc f239() { f240() }\nfunc f240() { f241() }\nfunc f241() { f242() }\nfunc f242() { f243() }\nfunc f243() { f244() }\nfunc f244() { f245() }\nfunc f245() { f246() }\nfunc f246() { f247() }\nfunc f247() { f248() }\nfunc f248() { f249() }\nfunc f249() { f250() }\nfunc f250() { Refund(500, 900) }\n"
+   }
+  },
   "js: no function at all": {
    "lang": "js",
    "want": "unchecked",
@@ -847,6 +947,143 @@
    "want": "verified",
    "files": {
     "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { refund() },\n    )\n\n    fun refund() { assertEquals(-4, Pay.refund(5, 9)) }\n}\n"
+   }
+  },
+  "js: a run that is marked as failed": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() {\n  if (refund(500, 900).ok) process.exitCode = 1;\n}\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: an assertion under another name": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { equal as eq } from \"node:assert/strict\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { eq(refund(500, 900).ok, false); });\n});\n"
+   }
+  },
+  "js: an assertion under another name of a constant": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { equal as eq } from \"node:assert/strict\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { refund(500, 900); eq(1, 1); });\n});\n"
+   }
+  },
+  "js: a wrapper of two that check nothing": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction none() { refund(500, 900); }\nconst both = (a, b) => () => { a(); b(); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", both(none, none));\n});\n"
+   }
+  },
+  "js: a wrapper of two, one of which checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction none() { refund(500, 900); }\nfunction tooMuch() { assert.equal(refund(500, 900).ok, false); }\nconst both = (a, b) => () => { a(); b(); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", both(none, tooMuch));\n});\n"
+   }
+  },
+  "js: a helper that throws": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction refused(r) {\n  if (r.ok) throw new Error(\"refunded\");\n}\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { refused(refund(500, 900)); });\n});\n"
+   }
+  },
+  "js: a helper that another file passes on": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { refused } from \"./support/index.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { refused(refund(500, 900)); });\n});\n",
+    "test/support/index.js": "export * from \"./checks.js\";\n",
+    "test/support/checks.js": "import assert from \"node:assert/strict\";\n\nexport function refused(r) { assert.equal(r.ok, false); }\n"
+   }
+  },
+  "js: a helper that another file passes on and that checks nothing": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { refused } from \"./support/index.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { refused(refund(500, 900)); });\n});\n",
+    "test/support/index.js": "export * from \"./checks.js\";\n",
+    "test/support/checks.js": "export function refused(r) { console.log(r.ok); }\n"
+   }
+  },
+  "js: a printed total": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { console.log(refund(500, 900)); });\n});\n"
+   }
+  },
+  "java: a wrapper round an empty body": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", quiet(() -> { Pay.refund(5, 9); })));\n    }\n\n    static Executable quiet(Executable e) { return () -> { e.execute(); }; }\n}\n"
+   }
+  },
+  "java: a wrapper round one that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", quiet(() -> { assertEquals(-4, Pay.refund(5, 9)); })));\n    }\n\n    static Executable quiet(Executable e) { return () -> { e.execute(); }; }\n}\n"
+   }
+  },
+  "java: a helper that throws": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", () -> { refused(Pay.refund(5, 9)); }));\n    }\n\n    static void refused(int left) { if (left >= 0) throw new IllegalStateException(\"refunded\"); }\n}\n"
+   }
+  },
+  "java: a printed total": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", () -> { System.out.println(Pay.refund(5, 9)); }));\n    }\n}\n"
+   }
+  },
+  "kotlin: a wrapper round an empty body, f()": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", quiet { Pay.refund(5, 9) }),\n    )\n\n    private fun quiet(f: () -> Unit): () -> Unit = { f() }\n}\n"
+   }
+  },
+  "kotlin: a wrapper round one that checks, f()": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", quiet { assertEquals(-4, Pay.refund(5, 9)) }),\n    )\n\n    private fun quiet(f: () -> Unit): () -> Unit = { f() }\n}\n"
+   }
+  },
+  "kotlin: a wrapper round an empty body, f.invoke()": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", quiet { Pay.refund(5, 9) }),\n    )\n\n    private fun quiet(f: () -> Unit): () -> Unit = { f.invoke() }\n}\n"
+   }
+  },
+  "kotlin: a wrapper round one that checks, f.invoke()": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", quiet { assertEquals(-4, Pay.refund(5, 9)) }),\n    )\n\n    private fun quiet(f: () -> Unit): () -> Unit = { f.invoke() }\n}\n"
+   }
+  },
+  "kotlin: an infix assertion": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", ::refund),\n    )\n}\n\nfun refund() {\n    Pay.refund(5, 9) shouldBe -4\n}\n"
+   }
+  },
+  "kotlin: a helper that throws": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { refused(Pay.refund(5, 9)) },\n    )\n}\n\nfun refused(left: Int) { if (left >= 0) error(\"refunded\") }\n"
    }
   }
  }

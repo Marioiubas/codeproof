@@ -91,10 +91,11 @@ fn subtests(language: &str, at_least: usize) {
         let status = r["status"].as_str().unwrap();
         let has = |of: &str, text: &str| strings(&r[of]).iter().any(|l| l.contains(text));
         let none = has("reasons", "no check was found");
-        let unread = has(
-            "limitations",
-            "was not found, so it is not known whether it checks anything. Write its body in the subtest, or name one function of this project there",
-        );
+        // Whatever was not followed, the report says so and what to do.
+        let notes = strings(&r["limitations"]);
+        let unread = notes
+            .iter()
+            .any(|l| l.contains("it is not known whether") && l.contains(" in the subtest"));
         let got = match status {
             _ if none => "unchecked",
             "verified" if unread => "unknown",
@@ -110,25 +111,31 @@ fn subtests(language: &str, at_least: usize) {
 // to its definition: a function, a method value, a closure in a variable, a
 // field of a table's row, what a wrapper is given. One that checks something
 // stays verified, and one that is not found stays so too, with a note.
+//
+// Of what it runs, a test is refused only when nothing can fail it for
+// certain: a helper with a small interface of its own, or one that panics, was
+// taken for nothing, and a wrapper round an empty function for a check. Where
+// a handle goes out of sight (`x := t`, another module) the credit stays, with
+// the note.
 // @req(CP-76)
 #[test]
 fn what_a_go_subtest_runs_is_followed_to_its_definition() {
-    subtests("go", 50);
+    subtests("go", 65);
 }
 
 // The same for `t.test("refund", refund)` of node:test.
 // @req(CP-76)
 #[test]
 fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
-    subtests("js", 25);
+    subtests("js", 34);
 }
 
 // The same for JUnit's dynamic tests: `this::refund`, a variable, a supplier.
 // @req(CP-76)
 #[test]
 fn what_a_dynamic_test_runs_is_followed_to_its_definition() {
-    subtests("java", 15);
-    subtests("kotlin", 8);
+    subtests("java", 19);
+    subtests("kotlin", 14);
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -185,6 +192,52 @@ fn a_finding_was_there_before_only_if_the_base_has_it() {
         (shown != strings(&case["shown"]) || !hides || !noted)
             .then(|| format!("want {}, got {shown:?}: {said}", case["shown"]))
     });
+}
+
+// All that a comparison touches was kept in memory. Only a part of it is now,
+// and what comes after that is read when it is asked for: here `pytest.ini`.
+// @req(CP-76)
+#[test]
+fn a_large_comparison_still_reads_the_base_of_its_configuration() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let line = "\"a line of a large file\",\n".repeat(120_000);
+    let data = |end: &str| {
+        for i in 0..6 {
+            std::fs::write(root.join(format!("data{i}.json")), format!("[{line}{end}]")).unwrap();
+        }
+    };
+    let ini = |names: &str| serde_json::json!({ "pytest.ini": format!("[pytest]\npython_files = {names}\n") });
+    git(root, &["init", "-q", "-b", "main"]);
+    write(
+        root,
+        &serde_json::json!({
+            "price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+            "price.py": "def total(p):\n    return sum(p)\n",
+            "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+        }),
+    );
+    write(root, &ini("*_checks.py"));
+    data("1");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "base"]);
+    data("2");
+    let shown = || {
+        let args = ["scan", ".", "--no-cache", "--diff", "HEAD", "--format"];
+        let report = json(&codeproof(root, &[&args[..], &["json"]].concat()));
+        report["findings"].as_array().unwrap().len()
+    };
+    // Still collected.
+    write(root, &ini("*_checks.py *_more.py"));
+    assert_eq!(shown(), 0);
+    // The change leaves the file out, which it was not before.
+    write(root, &ini("*_more.py"));
+    assert_eq!(shown(), 1);
+    // It was left out before.
+    git(root, &["commit", "-qam", "base"]);
+    data("3");
+    write(root, &ini("*_other.py"));
+    assert_eq!(shown(), 0);
 }
 
 /// Scans every case of an item.
@@ -310,6 +363,36 @@ fn a_harness_of_another_go_package_is_found() {
     item("T7", 3);
 }
 
+// A test that hands on the error it is given (`Err(e) => Err(e.into())`, `if
+// let Err(e)`) says no more than `?`, and one that makes its own error, or its
+// own `bail!` that only prints, checks nothing: they passed as checks. What
+// says which result is wrong is one.
+// @req(CP-76)
+#[test]
+fn an_error_that_is_only_handed_on_is_no_check() {
+    item("H1", 3);
+}
+
+// A Rust helper that gives an error is a check where that error is used, and
+// was not seen as one. Of the code under test it says nothing. And what is
+// left out under Miri alone was reported as skipped.
+// @req(CP-76)
+#[test]
+fn a_helper_that_gives_an_error_is_a_check_where_it_is_used() {
+    item("M6", 2);
+}
+
+// The harness of T7 was found only in a directory that is named for tests, or
+// through `testing.T` itself. A table of the package, a `continue` before the
+// failure, a skip in a closure that is called under a condition and a suite
+// that is handed to a function were not understood.
+// @req(CP-76)
+#[test]
+fn a_go_harness_is_known_by_what_it_is_given() {
+    item("M5", 2);
+    item("M7", 4);
+}
+
 // T9: a Rust helper that is called by its path (`support::refunds::verify`)
 // was judged by another one of its name in the project. The path is followed
 // through `mod`, `use`, `pub use`, `#[path]` and the crates of the workspace;
@@ -426,6 +509,28 @@ fn what_is_followed_is_linear_in_the_size_of_a_repository() {
             files.iter().filter_map(|f| index.for_file(f)).count(),
             files.len()
         );
+        start.elapsed()
+    });
+    grows("helpers that give an error", |n| {
+        let helpers = rep(n, |i| {
+            format!(
+                "fn left{i}(n: i64) -> Result<(), String> {{\n    left{}(n)?;\n    Ok(())\n}}\n",
+                i + 1
+            )
+        });
+        let tests = rep(n, |i| {
+            format!(
+                "#[test]\nfn t{i}() -> Result<(), String> {{\n    left{i}(6)?;\n    Ok(())\n}}\n"
+            )
+        });
+        let source = format!(
+            "{helpers}fn left{n}(n: i64) -> Result<(), String> {{\n    if n != 6 {{ return Err(\"wrong\".into()); }}\n    Ok(())\n}}\n{tests}"
+        );
+        let start = Instant::now();
+        let found = analyze_source("tests/a.rs", Language::Rust, &source)
+            .unwrap()
+            .tests;
+        assert!(found.iter().all(|t| t.assertions > 0));
         start.elapsed()
     });
     grows("the base of a comparison", |n| {

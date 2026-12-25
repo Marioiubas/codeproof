@@ -449,7 +449,8 @@ describe('a', () => {
     assert!(test_named(&a, "other").skipped, "focus skips the others");
     let rust = "#[test]\n#[ignore = \"slow\"]\nfn slow() { assert_eq!(f(), 1); }\n#[test]\n#[cfg_attr(miri, ignore)]\nfn miri() { assert_eq!(f(), 1); }\n#[test]\n#[cfg_attr(test, derive(Debug))]\nfn runs() { assert_eq!(f(), 1); }\n";
     let a = analyze("tests/t.rs", Language::Rust, rust);
-    assert_eq!(count(&a, FindingKind::SkippedTest), 2, "{:?}", a.findings);
+    assert_eq!(count(&a, FindingKind::SkippedTest), 1, "{:?}", a.findings);
+    assert!(!test_named(&a, "miri").skipped, "an ordinary run has it");
     assert!(!test_named(&a, "runs").skipped);
     let cs = "using NUnit.Framework;\npublic class T {\n  [Test, Explicit]\n  public void A() { Assert.AreEqual(1, F()); }\n  [Test]\n  public void B() { Assert.AreEqual(1, F()); }\n}\n";
     let a = analyze("tests/T.cs", Language::CSharp, cs);

@@ -316,8 +316,8 @@ ok  	ex.com/pay	(cached)
 === go: control: a kit that only logs
 no @K-1
 ran @K-2
-no @K-3
-no @K-4
+noted @K-3
+noted @K-4
 no @K-5
 @@@ file go.mod
 module ex.com/pay
@@ -459,6 +459,63 @@ test_a.py::TestPay::test_all PASSED                                      [100%]
 
 ===================== 1 passed, 4 subtests passed in 0.00s =====================
 === python: control: helpers that only print
+noted @H-1
+noted @H-2
+noted @H-3
+noted @H-4
+@@@ file checks.py
+import unittest
+from store import twice
+
+def one_double(n):
+    print(twice(n))
+
+def all_double(ns):
+    for n in ns:
+        one_double(n)
+
+class Base(unittest.TestCase):
+    def pair(self, n, exp):
+        print(twice(n), exp)
+
+    def pairs(self, rows):
+        for n, exp in rows:
+            self.pair(n, exp)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import unittest
+from checks import Base, all_double, one_double
+from store import twice
+
+class TestPay(Base):
+    def test_all(self):
+        self.assertEqual(twice(1), 2)
+        # @req(H-1)
+        with self.subTest("pairs"):
+            self.pairs([(1, 2), (2, 4)])
+        # @req(H-2)
+        with self.subTest("function"):
+            all_double([1, 2])
+        # @req(H-3)
+        with self.subTest("control: one deep"):
+            one_double(3)
+        # @req(H-4)
+        with self.subTest("control: method one deep"):
+            self.pair(1, 2)
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collecting ... collected 1 item
+
+test_a.py::TestPay::test_all 
+test_a.py::TestPay::test_all PASSED                                      [100%]
+
+===================== 1 passed, 4 subtests passed in 0.00s =====================
+=== python: control: helpers that only print, of code that raises nothing
 no @H-1
 no @H-2
 no @H-3
@@ -483,8 +540,6 @@ class Base(unittest.TestCase):
             self.pair(n, exp)
 @@@ file store.py
 def twice(a):
-    if a is None:
-        raise ValueError('none')
     return 2 * a
 @@@ file test_a.py
 import unittest
