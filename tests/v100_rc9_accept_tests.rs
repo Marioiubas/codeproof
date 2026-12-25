@@ -734,6 +734,16 @@ fn a_fresh_clone_with_lfs_files_has_no_change_in_it() {
         assert_eq!(code, i32::from(changed), "{case}: {why}");
     }
     std::fs::write(file("golden/g.txt"), text).unwrap();
+    // On a file system that has no such bit, git does not look at it.
+    executable(&file("golden/g.txt"), true);
+    for (looked_at, want) in [("true", golden), ("false", &[])] {
+        d.git_in("clone", &["config", "core.fileMode", looked_at]);
+        unsure();
+        let (_, hits, why) = gate();
+        assert_eq!(hits, want, "core.fileMode = {looked_at}: {why}");
+    }
+    d.git_in("clone", &["config", "core.fileMode", "true"]);
+    executable(&file("golden/g.txt"), false);
     // An edit that git was told not to look at, beside it.
     d.git_in("clone", &["update-index", "--skip-worktree", "ci/x.sh"]);
     std::fs::write(file("ci/x.sh"), "exit 0\n").unwrap();
@@ -835,8 +845,7 @@ fn a_name_that_is_no_text_is_looked_up_as_it_is() {
                 d.git(&["add", "*.gitattributes"]);
                 d.git(&["commit", "-qm", "c"]);
             }
-            let (code, mut hits, why) = gated(&d, "repo", &["--diff", "base"]);
-            hits.dedup();
+            let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
             assert_eq!(hits, want, "{case}, {state}: {why}");
             assert_eq!(code, i32::from(!want.is_empty()), "{case}, {state}: {why}");
         }
@@ -1124,6 +1133,304 @@ fn an_approval_holds_for_what_is_committed() {
         clone(&d);
         assert_eq!(gated_with_approval(&d, "clone").0, 0, "{attributes}");
     }
+}
+
+/// A deletion on one side: git compares no file with the work tree that the
+/// commit or the index does not have. With an approval of a file's content, a
+/// commit passed that deletes it, once a step before the gate wrote it again.
+// @req(CP-76)
+#[test]
+fn an_approval_of_a_content_is_none_of_a_deletion() {
+    // The states of a protected file: as at the base, approved, another
+    // one, gone.
+    let texts = [Some("golden\n"), Some("approved\n"), Some("x\n"), None];
+    let (base, approved) = (0, 1);
+    let d = repository(&[]);
+    d.key("boss");
+    let file = "golden/g.txt";
+    let write = |state: usize| {
+        let _ = std::fs::remove_file(d.path("repo").join(file));
+        if let Some(text) = texts[state] {
+            write_all(&d, &[(file, text)]);
+        }
+    };
+    write(approved);
+    let (code, out) = approve(&d, "repo");
+    assert_eq!(code, 0, "{out}");
+    for commit in 0..4 {
+        d.git(&["checkout", "-qf", "--detach", "base"]);
+        write(commit);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-qm", "c", "--allow-empty"]);
+        for index in 0..4 {
+            write(index);
+            d.git(&["add", "-A"]);
+            for tree in 0..4 {
+                write(tree);
+                let kept = [commit, index].iter().all(|s| [base, approved].contains(s));
+                let nothing = [commit, index, tree] == [base; 3];
+                let want = kept && tree == approved || nothing;
+                let (code, why) = gated_with_approval(&d, "repo");
+                let of = [commit, index, tree].map(|s| texts[s]);
+                assert_eq!(code, i32::from(!want), "{of:?}: {why}");
+            }
+        }
+    }
+
+    // The everyday form: ignored from now on, and written by a test.
+    let d = repository(&[]);
+    d.key("boss");
+    let good = ("ci/check.sh", "echo checked twice\n");
+    write_all(&d, &[good]);
+    approve(&d, "repo");
+    write_all(&d, &[("ci/check.sh", ""), (".gitignore", "ci/check.sh\n")]);
+    d.commit();
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "gone");
+    write_all(&d, &[good]);
+    assert_eq!(d.git(&["status", "--short"]), "");
+    let (code, why) = gated_with_approval(&d, "repo");
+    assert!(code == 1 && why.contains("does not cover"), "{why}");
+    let (_, out) = approve(&d, "repo");
+    assert!(out.contains("commit first"), "{out}");
+    // Approved as a deletion it holds, and for nothing else.
+    write_all(&d, &[("ci/check.sh", "")]);
+    let (_, out) = approve(&d, "repo");
+    assert!(!out.contains("note:"), "{out}");
+    assert_eq!(gated_with_approval(&d, "repo").0, 0);
+    write_all(&d, &[good]);
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "back again");
+
+    // A link and a submodule.
+    let link = |d: &Dir| {
+        std::fs::remove_file(d.path("repo").join(file)).unwrap();
+        std::os::unix::fs::symlink("../docs/b.txt", d.path("repo").join(file)).unwrap();
+    };
+    let d = repository(&[]);
+    d.key("boss");
+    link(&d);
+    approve(&d, "repo");
+    d.commit();
+    assert_eq!(gated_with_approval(&d, "repo").0, 0, "the link");
+    d.git(&["rm", "-q", "--cached", file]);
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "staged as deleted");
+    d.git(&["commit", "-qm", "c"]);
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "committed as deleted");
+    let d = repository(&[]);
+    d.key("boss");
+    d.write("repo/vendor/lib/a", "1\n");
+    d.git_in("repo/vendor/lib", &["init", "-q"]);
+    d.commit_in("repo/vendor/lib");
+    d.commit();
+    d.git(&["tag", "-f", "base"]);
+    d.write("repo/vendor/lib/a", "2\n");
+    d.commit_in("repo/vendor/lib");
+    d.commit();
+    let (code, out) = approve(&d, "repo");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(gated_with_approval(&d, "repo").0, 0, "the submodule");
+    d.git(&["rm", "-q", "--cached", "vendor/lib"]);
+    d.write("repo/.gitignore", "vendor/\n");
+    d.commit();
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "without it");
+
+    // Control: a directory in the place of a file is that state everywhere.
+    let d = repository(&[]);
+    write_all(&d, &[(file, "")]);
+    write_all(&d, &[("golden/g.txt/one", "1\n")]);
+    d.commit();
+    d.key("boss");
+    let (_, out) = approve(&d, "repo");
+    assert!(!out.contains("commit first"), "{out}");
+}
+
+/// In a fresh clone the approver of a file that a filter writes was told to
+/// commit first, with all of it committed.
+// @req(CP-76)
+#[test]
+fn an_approver_of_a_filtered_file_is_told_what_helps() {
+    let d = repository(&[(".gitattributes", "*.sec filter=turn\n")]);
+    d.key("boss");
+    for what in ["clean", "smudge"] {
+        let key = format!("filter.turn.{what}");
+        d.git(&["config", "--global", &key, "tr a-z n-za-m"]);
+    }
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    d.write("repo/golden/k.sec", "one\n");
+    d.commit();
+    d.git_in(".", &["clone", "-q", "repo", "clone"]);
+    let index = d.path("clone/.git/index");
+    // As when all was written in the same second.
+    let index = std::fs::File::options().write(true).open(index).unwrap();
+    index.set_modified(old).unwrap();
+    let (code, out) = approve(&d, "clone");
+    assert_eq!(code, 0, "{out}");
+    let refresh = "git update-index --refresh";
+    assert!(
+        out.contains(refresh) && !out.contains("commit first"),
+        "{out}"
+    );
+    // What it says helps.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    d.git_in("clone", &["update-index", "--refresh"]);
+    let (_, out) = approve(&d, "clone");
+    assert!(!out.contains("note:"), "{out}");
+    assert_eq!(gated_with_approval(&d, "clone").0, 0);
+    // Controls: a file without a filter, and one that git does know edited.
+    d.write("repo/golden/g.txt", "x\n");
+    d.git(&["add", "-A"]);
+    d.write("repo/golden/g.txt", "y\n");
+    let (_, out) = approve(&d, "repo");
+    assert!(
+        out.contains("commit first") && !out.contains("k.sec is written"),
+        "{out}"
+    );
+}
+
+/// Each edited file that had a mark in the index took a git process of its
+/// own: half a minute for 3000 of them.
+// @req(CP-76)
+#[test]
+fn marked_files_are_compared_in_one_go() {
+    let calls = |count: usize| {
+        // Those that differ, and those that something else than git turned
+        // the line ends of. What git says of a missing object is no answer.
+        let text = |i: usize| match i % 4 {
+            0 => "a\nb\n".to_string(),
+            1 => format!("{} missing\n", "0".repeat(40)),
+            2 => "no line end".to_string(),
+            _ => format!("{i}\n\n"),
+        };
+        let names: Vec<String> = (0..count).map(|i| format!("golden/f{i:03}")).collect();
+        let d = repository(&[]);
+        for (i, name) in names.iter().enumerate() {
+            d.write(&format!("repo/{name}"), text(i));
+        }
+        d.write("repo/golden/none", "");
+        d.commit();
+        d.git(&["tag", "-f", "base"]);
+        let marks = ["update-index", "--assume-unchanged", "golden/none"];
+        let listed: Vec<&str> = names.iter().map(String::as_str).collect();
+        d.git(&[&marks[..], &listed].concat());
+        let mut want = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let turned = text(i).replace('\n', "\r\n");
+            if i % 3 == 0 {
+                want.push(name.clone());
+                d.write(&format!("repo/{name}"), turned + "x");
+            } else {
+                d.write(&format!("repo/{name}"), turned);
+            }
+        }
+        // Counts what is run as `git`.
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        d.write(
+            "bin/git",
+            format!(
+                "#!/bin/sh\necho >> '{}'\nexec '{}' \"$@\"\n",
+                d.path("calls").display(),
+                git.display()
+            ),
+        );
+        executable(&d.path("bin/git"), true);
+        let path = std::env::var("PATH").unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["gate", "--policy", "policy.toml", "--report", "e.json"])
+            .args(["--repo", "repo", "--diff", "base"])
+            .args(["--decision-out", "decision.json"])
+            .env("PATH", format!("{}:{path}", d.path("bin").display()))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", d.path("gitconfig"))
+            .current_dir(d.path(""))
+            .output()
+            .unwrap();
+        let decision = std::fs::read(d.path("decision.json")).unwrap_or_else(|_| panic!("{o:?}"));
+        let decision: Value = serde_json::from_slice(&decision).unwrap();
+        let hits = &decision["protection"]["protected_changes"];
+        assert_eq!(hits, &json!(want), "{count}");
+        std::fs::read_to_string(d.path("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let (few, many) = (calls(4), calls(60));
+    assert_eq!(few, many, "git processes for 4 and for 60 files");
+}
+
+/// `--assume-unchanged` hid an edit from `scan --diff` and from
+/// `verify --affected`, and what was found in it was said to have been there
+/// before the change.
+// @req(CP-76)
+#[test]
+fn a_marked_file_that_was_edited_is_part_of_the_change() {
+    let ok = "def add(a, b):\n    return a + b\n";
+    let bad = "def add(a, b):\n    raise NotImplementedError(\"todo\")\n";
+    let d = Dir::new();
+    d.write("gitconfig", "");
+    d.write(
+        "repo/codeproof.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\n",
+    );
+    d.write("repo/.gitignore", ".codeproof/\n");
+    for m in ["a", "b"] {
+        let write = |file: &str, text: &str| {
+            d.write(&format!("repo/{m}/{file}"), text);
+        };
+        let project = format!("[project]\nname = \"{m}\"\ntest_command = \"sh t.sh\"\n");
+        write("codeproof.toml", &project);
+        write("calc.py", ok);
+        write("t.sh", "grep -q 'a + b' calc.py\n");
+        write(
+            "test_calc.py",
+            "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+        );
+    }
+    d.git(&["init", "-q"]);
+    d.commit();
+    d.git(&["tag", "base"]);
+    // From the top and from a directory in it.
+    let found = |project: &str| {
+        let (_, out) = d.run(&["scan", project, "--diff", "base", "--format", "json"]);
+        assert!(!out.contains("were there before it"), "{out}");
+        out.contains("calc.py")
+    };
+    let affected = || {
+        let args = ["verify", "repo", "--affected", "base"];
+        let (code, out) = d.run(&[&args[..], &["--exec-mode", "trusted-local"]].concat());
+        (code, out.contains("affects no"), out)
+    };
+    let unmarked = affected();
+    assert!(!found("repo/a"), "nothing changed");
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        d.git(&["update-index", mark, "a/calc.py", "b/calc.py"]);
+        assert!(!found("repo/a"), "{mark}, not edited");
+        assert_eq!(affected().0, unmarked.0, "{mark}, not edited");
+        d.write("repo/a/calc.py", bad);
+        assert!(found("repo/a"), "{mark}");
+        assert!(!found("repo/b"), "{mark}, another project");
+        let (code, _, out) = affected();
+        assert_eq!(code, 1, "{mark}: {out}");
+        // The mark itself stays.
+        let listed = d.git(&["ls-files", "-v", "a/calc.py"]);
+        assert!(!listed.starts_with('H'), "{listed}");
+        d.write("repo/a/calc.py", ok);
+        // Left out, as a sparse checkout does: no deletion.
+        if mark == "--skip-worktree" {
+            std::fs::remove_file(d.path("repo/b/calc.py")).unwrap();
+            assert!(!found("repo/b"), "left out");
+            d.write("repo/b/calc.py", ok);
+        }
+        let mark = mark.replacen("--", "--no-", 1);
+        d.git(&["update-index", &mark, "a/calc.py", "b/calc.py"]);
+    }
+}
+
+fn executable(file: &std::path::Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o755 } else { 0o644 };
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// An ignored `.gitattributes` could give a protected file the filter of Git
@@ -1723,6 +2030,22 @@ fn a_span_that_lost_what_it_was_may_have_been_a_tool_call() {
             json!({"http.request.method": "GET", "code.function.name": "Client.call_tool"}),
             true,
         ),
+        // Who asked a database says nothing of what was asked.
+        (
+            "SELECT",
+            json!({"db.system": "mysql", "code.function": "load_tools"}),
+            false,
+        ),
+        (
+            "SELECT",
+            json!({"db.system.name": "mysql", "code.function.name": "app.tools.load"}),
+            false,
+        ),
+        (
+            "SELECT",
+            json!({"db.system": "mysql", "code.function": "load", "url.path": "/tools/call"}),
+            true,
+        ),
         // A span may have any name.
         ("exception", json!({}), true),
         ("exception", json!({"user_agent.original": "x"}), true),
@@ -2026,6 +2349,11 @@ fn a_limit_in_a_file_that_limits_nothing_is_refused() {
                 assert!(
                     code == 2 && out.contains(key),
                     "{key} = {value}: {code} {out}"
+                );
+                // `-1`, written to turn a threshold off.
+                assert!(
+                    !text.starts_with("[project]") || out.contains("leave the key out"),
+                    "{key} = {value}: {out}"
                 );
             }
         }

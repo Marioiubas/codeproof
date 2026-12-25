@@ -204,7 +204,7 @@ The list of `gate --changed-files` and the API's `changed_paths` and `changed_su
 
 What a gate judges is the commit as well as the work tree. With `--diff` a file counts as changed when it differs from the base in the commit that is checked out, in the index **or** in the work tree. Until 1.0.0-rc.9 only the work tree was looked at: a protected file that a commit replaced and that was then put back in the work tree was no change. Files marked `--assume-unchanged` or `--skip-worktree` are looked at too, unless a sparse checkout leaves them out; other line ends alone do not count for these.
 
-An approval binds the content in the work tree. Where the commit or the index holds a third content, it binds that as well, and `approve` says so; such an approval holds for this state only. Commit first, then approve.
+An approval binds the content in the work tree. Where the file in the commit or in the index is neither as at the base nor as in the work tree, it binds that state as well, and `approve` says so; such an approval holds for this state only. To be deleted is such a state: the approval of a content does not cover a commit that deletes the file, also when a step before the gate writes it again. Commit first, then approve.
 
 ### How a protected file is checked out
 
@@ -233,7 +233,7 @@ An approval of a file that changes in content and in how it is checked out binds
 - What a machine is told outside the repository is not part of a change: `core.autocrlf`, `.git/info/attributes`, the user's attributes file, and the program behind a `filter`.
 - The gate does not know the files in which other tools say what they fetch (DVC, git-annex, `.sops.yaml`). Protect them as well.
 - `export-ignore` and `export-subst` change archives (`git archive`), not a checkout, and are not compared.
-- A file made by another filter than Git LFS (git-crypt) can still count as changed in a fresh clone, or an approval of one be refused. `sleep 1; git update-index --refresh` before the gate settles it. Without the wait it does not: git trusts the time of a file only when the index is at least a second newer.
+- A file made by another filter than Git LFS (git-crypt) can still count as changed in a fresh clone, or an approval of one be refused. `sleep 1; git update-index --refresh` settles it, before `approve` in a fresh clone and before the gate. Without the wait it does not: git trusts the time of a file only when the index is at least a second newer.
 - The short names that Windows gives long ones (`GITATT~1`) are not known here.
 - In a partial clone (`--filter=blob:none`) the gate stops with an error when an attributes file that the change touches has not been fetched.
 
