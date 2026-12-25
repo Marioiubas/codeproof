@@ -100,6 +100,16 @@ fn how_the_code_called_a_mock_is_evidence() {
     cases("what_a_mock_was_called_with_says_something", 2);
 }
 
+// `patch("sys.stdout", new_callable=StringIO)`, what the code set on a mock or
+// how it called one, a stand-in that is gone, and one that runs the original
+// were taken for the test's own; an awaited call and `patch(f"{__name__}.f")`
+// were not.
+// @req(CP-76)
+#[test]
+fn only_what_is_certain_to_be_the_tests_own_is_reported() {
+    cases("only_what_is_certain_to_be_the_tests_own", 2);
+}
+
 // A chain of more than 200 bytes was read as no receiver at all:
 // `StepVerifier.create(…)….verify(…)` was refused as Mockito's bare `verify`.
 // @req(CP-76)
@@ -138,12 +148,12 @@ fn a_lost_failure_is_reported_with_what_to_do() {
         ),
         (
             "tests/test_a.py",
-            "def test_t(executor):\n    def check(i):\n        assert load(i) == i\n    executor.map(check, [1])\n",
+            "def test_t():\n    def check(i):\n        assert load(i) == i\n    executor = ThreadPoolExecutor()\n    executor.map(check, [1])\n",
             Some("`list(pool.map(…))`"),
         ),
         (
             "tests/test_a.py",
-            "def test_t(executor):\n    def check(i):\n        assert load(i) == i\n    list(executor.map(check, [1]))\n",
+            "def test_t():\n    def check(i):\n        assert load(i) == i\n    executor = ThreadPoolExecutor()\n    list(executor.map(check, [1]))\n",
             None,
         ),
         // No pool, so no word of one.
@@ -179,6 +189,16 @@ fn a_lost_failure_is_reported_with_what_to_do() {
     }
 }
 
+// `pool.map(check, items)` was refused where `check` is a function of the
+// module, and so were `runAsync(this::check).join()` and `WhenAll` over a
+// `Select`, though a check that fails there fails the test. One whose result
+// nobody reads stays lost.
+// @req(CP-76)
+#[test]
+fn what_a_pool_runs_counts_where_its_result_is_read() {
+    cases("what_a_pool_runs_counts_where_its_result_is_read", 4);
+}
+
 // `bus.subscribe(seen.append)` hands the list over as `lambda e:
 // seen.append(e)` does, and was refused as an assertion of the test's own data.
 // @req(CP-76)
@@ -201,6 +221,14 @@ fn a_check_that_is_given_by_name_is_a_check() {
 #[test]
 fn the_page_object_of_a_fixture_is_judged_by_its_methods() {
     cases("page_objects_of_a_fixture", 3);
+}
+
+// Page objects of a fixture that asks for another, of a `beforeEach` and
+// through a barrel (`export * from "./cart"`) were not known.
+// @req(CP-76)
+#[test]
+fn the_page_object_of_a_fixture_is_followed() {
+    cases("the_page_object_of_a_fixture_is_followed", 1);
 }
 
 // `cy.shouldShowTotal("3")` was no assertion, though its command makes one.
@@ -226,9 +254,10 @@ fn a_star_import_hands_on_what_python_does() {
     cases("a_package_that_hands_on_with_a_star", 1);
 }
 
-// A function that is only a docstring gives back `None` whatever it promises,
-// and `val fee get() = TODO()` throws; neither was reported. A command group of
-// click that only says `pass` was, and is meant to.
+// A function that is only a docstring gives back `None`, also where its
+// annotation, its docstring or who calls it says that it should not, and
+// `val fee get() = TODO()` throws; neither was reported. One that nothing says
+// that of is a hook that does nothing, and so is a command group of click.
 // @req(CP-76)
 #[test]
 fn a_body_that_only_says_what_it_does_is_a_placeholder() {
@@ -450,6 +479,64 @@ fn stand_ins_pools_and_references_are_linear() {
             );
         }
         repo.write("tests/test_stock.py", &text);
+    });
+    scales("python, a chain of the code", 1000, |repo, n| {
+        let mut text = String::from("from unittest.mock import patch\nfrom shop import q\n");
+        for i in 1..n {
+            let _ = writeln!(text, "\n\ndef test_{i}():\n    assert q.f({i}) == {i}");
+        }
+        let links = ".set(1)".repeat(n);
+        let _ = writeln!(
+            text,
+            "\n\n@patch(\"shop.q.run\")\ndef test_t(m):\n    q.start(){links}\n    assert m.called"
+        );
+        repo.write("tests/test_q.py", &text);
+    });
+    scales("python, fakes that are handed over", 300, |repo, n| {
+        let mut text = String::from(
+            "from unittest.mock import Mock\nfrom shop import auth\nfrom shop.auth import Limiter\n",
+        );
+        let mut one = String::from("\n\ndef test_all():\n");
+        for i in 1..n {
+            let _ = writeln!(
+                text,
+                "\n\nclass Fake{i}(Limiter):\n    def allow(self, k):\n        return {i}\n\n\ndef test_{i}():\n    assert Fake{i}().size() == 1"
+            );
+            let _ = writeln!(
+                one,
+                "    b{i} = Mock()\n    b{i}.load.return_value = {i}\n    auth.fill(b{i})\n    assert b{i}.load() == {i}"
+            );
+        }
+        repo.write("tests/test_auth.py", &(text + &one));
+    });
+    scales("python, functions that are a docstring", 600, |repo, n| {
+        let mut code = String::new();
+        let mut uses = String::from("from shop import hooks\n\n\ndef run(order):\n");
+        for i in 0..n {
+            let _ = writeln!(code, "def on_{i}(order):\n    \"\"\"Tell {i}.\"\"\"\n\n");
+            let _ = writeln!(uses, "    r{i} = hooks.on_{i}(order)\n    log(r{i})");
+        }
+        repo.write("shop/hooks.py", &code);
+        repo.write("shop/run.py", &uses);
+        let test = |i| format!("def test_{i}():\n    assert run({i}) == {i}\n\n\n");
+        repo.write("tests/test_run.py", &(0..n).map(test).collect::<String>());
+    });
+    scales("csharp, tasks", 300, |repo, n| {
+        let mut text = String::from(
+            "using Xunit;\npublic class StockTests {\n  void Check(int i) { Assert.Equal(i, Stock.Reserve(i)); }\n  [Fact] public async Task All() {\n",
+        );
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "    var t{i} = rows.Select(Check);\n    var u{i} = t{i};\n    await Task.WhenAll(u{i});"
+            );
+        }
+        text.push_str("  }\n");
+        for i in 1..n {
+            let _ = writeln!(text, "  [Fact] public void T{i}() {{ Check({i}); }}");
+        }
+        text.push_str("}\n");
+        repo.write("tests/StockTests.cs", &text);
     });
     scales("java, references", 400, |repo, n| {
         let mut text = String::from(

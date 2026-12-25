@@ -53,11 +53,11 @@ fn test_ignored() {
 
     let py_bad = r#"
 from unittest.mock import patch
-from app.billing import charge_card
+from app import billing
 
 @patch("app.billing.charge_card")
 def test_only_mocked(mock_charge):
-    out = charge_card(100)
+    out = billing.charge_card(100)
     assert out is True
 "#;
     let py = analyze_source("tests/test_billing.py", Language::Python, py_bad).unwrap();

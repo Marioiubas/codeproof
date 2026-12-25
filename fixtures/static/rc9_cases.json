@@ -149,7 +149,7 @@
    "files": {
     "shop/__init__.py": "",
     "shop/pay.py": "def send(x): return x\nclass Cart:\n    def add(self, x): return self.save(x)\n    def save(self, x): return x\n",
-    "tests/test_p.py": "from unittest.mock import patch, MagicMock\nfrom shop.pay import Cart\n@patch.object(Cart, \"save\")\ndef test_good3(m):\n    Cart().add(1)\n    assert m.call_args.args == (1,)\n@patch.object(Cart, \"save\")\ndef test_good4(m):\n    Cart().add(1)\n    assert m.call_args == ((1,), {})\ndef test_good5():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        assert m.call_args_list[0].args[0] == 1\n@patch.object(Cart, \"add\")\ndef test_bad6(m):\n    Cart().add(1)\n    assert m.call_args.args == (1,)\ndef test_good7():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        call = m.call_args\n        assert call.args[0] == 1\ndef test_good8():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        args, kwargs = m.call_args\n        assert args == (1,)\n"
+    "tests/test_p.py": "from unittest.mock import patch, MagicMock\nfrom shop.pay import Cart\n@patch.object(Cart, \"save\")\ndef test_good3(m):\n    Cart().add(1)\n    assert m.call_args.args == (1,)\n@patch.object(Cart, \"save\")\ndef test_good4(m):\n    Cart().add(1)\n    assert m.call_args == ((1,), {})\ndef test_good5():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        assert m.call_args_list[0].args[0] == 1\n@patch.object(Cart, \"add\")\ndef test_bad6(m):\n    Cart.add(None, 1)\n    assert m.call_args.args == (None, 1)\ndef test_good7():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        call = m.call_args\n        assert call.args[0] == 1\ndef test_good8():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        args, kwargs = m.call_args\n        assert args == (1,)\n"
    },
    "findings": [
     "critical_behavior_hidden_behind_mocks:test_bad6"
@@ -230,6 +230,48 @@
     "critical_behavior_hidden_behind_mocks:test_bad2"
    ],
    "tests": 9
+  }
+ },
+ "only_what_is_certain_to_be_the_tests_own": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/auth.py": "import json\ndef verify(t): return json.loads(t)\ndef show(t): print(verify(t))\ndef fill(box): box.total = 3\ndef install(box): box.load = lambda: 4\nasync def send(t): return t\nclass Limiter:\n    def __init__(self, n=1): self.n = n\n    def allow(self, k): return k\n    def size(self): return self.n\n",
+    "shop/app.py": "from shop.auth import verify\nclass Client:\n    def get(self, path): return verify(path)\n",
+    "tests/test_p.py": "from io import StringIO\nfrom unittest.mock import AsyncMock, MagicMock, Mock, patch\nimport pytest\nimport shop.auth\nfrom shop import auth\nfrom shop.app import Client\nfrom shop.auth import Limiter, send, verify\ndef helper(t):\n    return t\n@pytest.fixture\ndef client():\n    return Client()\n@pytest.fixture\ndef ready(client):\n    client.get(\"a\")\n# What takes its place is no mock, but where the code writes to.\ndef test_good01():\n    with patch(\"sys.stdout\", new_callable=StringIO) as out:\n        auth.show(\"3\")\n    assert out.getvalue() == \"3\\n\"\n@patch(\"sys.stdout\", new_callable=StringIO)\ndef test_good02(out):\n    auth.show(\"3\")\n    assert out.getvalue() == \"3\\n\"\n@patch(\"shop.auth.verify\", new_callable=Mock, return_value=3)\ndef test_bad03(m):\n    assert auth.verify(\"a\") == 3\n# Who called the mock: the code, or someone not known.\ndef test_good04(client):\n    with patch(\"shop.app.verify\") as m:\n        client.get(\"a\")\n        assert m.call_args.args[0] == \"a\"\ndef test_good05(ready):\n    with patch(\"shop.app.verify\") as m:\n        helper(1)\n        assert m.call_count == 1\nclass TestApp:\n    def setup_method(self):\n        self.app = Client()\n    @patch(\"shop.app.verify\", return_value=1)\n    def test_good06(self, m):\n        self.app.get(\"a\")\n        assert m.call_args_list[0].args == (\"a\",)\ndef test_bad07():\n    with patch(\"shop.auth.verify\") as m:\n        auth.verify(\"a\")\n        assert m.call_args.args[0] == \"a\"\ndef notify(m): m(1)\ndef drive(app): app.get(1)\ndef run(m): Client().get(m)\n@patch(\"shop.app.verify\")\ndef test_bad35(m):\n    notify(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_bad36(m):\n    assert not m.called\n    Client().get(\"a\")\n@patch(\"shop.app.verify\")\ndef test_good37(m):\n    run(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_good38(m, client):\n    client.run(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_good39(m, client):\n    m(\"a\")\n    drive(client)\n    assert m.call_count == 2\n# What the code put on it.\ndef test_good08():\n    box = MagicMock()\n    auth.fill(box)\n    assert box.total == 3\ndef test_good09():\n    box = Mock()\n    box.load.return_value = 3\n    auth.install(box)\n    assert box.load() == 4\ndef test_good10():\n    box = Mock(total=1)\n    auth.fill(box=box)\n    assert box.total == 3\ndef test_bad11():\n    with patch(\"shop.auth.Limiter\") as m:\n        m.return_value.size.return_value = 3\n        assert auth.Limiter().size() == 3\n# No longer in its place.\ndef test_good12():\n    p = patch(\"shop.auth.verify\", return_value=3)\n    p.start()\n    p.stop()\n    assert auth.verify(\"4\") == 4\ndef test_bad13():\n    p = patch(\"shop.auth.verify\", return_value=3)\n    p.start()\n    assert auth.verify(\"4\") == 3\n    p.stop()\ndef test_good14(monkeypatch):\n    monkeypatch.setattr(auth, \"verify\", lambda t: 3)\n    monkeypatch.undo()\n    assert auth.verify(\"4\") == 4\ndef test_good15():\n    with patch(\"shop.auth.verify\", return_value=3):\n        pass\n    assert auth.verify(\"4\") == 4\n# The original runs in it.\ndef test_good16():\n    with patch(\"shop.auth.verify\", wraps=auth.verify):\n        assert auth.verify(\"4\") == 4\ndef test_good17(monkeypatch):\n    real = auth.verify\n    monkeypatch.setattr(auth, \"verify\", lambda t: real(t) + 1)\n    assert auth.verify(\"4\") == 5\ndef test_good18():\n    with patch(\"shop.auth.verify\", side_effect=shop.auth.verify):\n        assert auth.verify(\"4\") == 4\ndef test_bad19(monkeypatch):\n    monkeypatch.setattr(auth, \"verify\", lambda t: 3)\n    assert auth.verify(\"4\") == 3\n# With `await`.\n@pytest.mark.asyncio\nasync def test_bad20():\n    with patch(\"shop.auth.send\", new=AsyncMock(return_value=3)):\n        assert await auth.send(1) == 3\n@pytest.mark.asyncio\nasync def test_good21():\n    with patch(\"shop.auth.verify\", new=AsyncMock(return_value=3)):\n        assert await auth.send(1) == 1\n# `from … import` keeps what was there.\ndef test_good22():\n    with patch(\"shop.auth.verify\", return_value=3):\n        assert verify(\"4\") == 4\ndef test_bad23():\n    with patch(\"shop.auth.verify\", return_value=3):\n        from shop.auth import verify as v\n        assert v(\"4\") == 3\n# A name of this module.\n@patch(f\"{__name__}.verify\", return_value=3)\ndef test_bad24(m):\n    assert verify(\"4\") == 3\n@patch(\"tests.test_p.verify\", return_value=3)\ndef test_bad25(m):\n    assert verify(\"4\") == 3\n@patch(\"tests.test_p.verify\", return_value=3)\ndef test_good26(m):\n    assert auth.verify(\"4\") == 4\n@patch(\"tests.test_q.verify\", return_value=3)\ndef test_good27(m):\n    assert verify(\"4\") == 4\n# Said by name.\ndef test_bad28():\n    with patch.object(target=auth, attribute=\"verify\", return_value=3):\n        assert auth.verify(\"4\") == 3\ndef test_good29():\n    with patch.object(target=auth, attribute=\"show\", return_value=3):\n        assert auth.verify(\"4\") == 4\n# A method of the test's own, over that of the code.\nclass Fake(Limiter):\n    def allow(self, k): return 3\nclass Counting(Limiter):\n    def allow(self, k): return super().allow(k)\n    def next(self): return self.size() + 1\ndef test_bad30():\n    assert Fake().allow(\"a\") == 3\ndef test_bad31():\n    class Local(Limiter):\n        def allow(self, k): return 3\n    limiter = Local()\n    assert limiter.allow(\"a\") == 3\ndef test_good32():\n    assert Fake(4).size() == 4\ndef test_good33():\n    assert Counting().allow(\"a\") == \"a\"\ndef test_good34():\n    assert Counting(4).next() == 5\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad03",
+    "critical_behavior_hidden_behind_mocks:test_bad07",
+    "critical_behavior_hidden_behind_mocks:test_bad11",
+    "critical_behavior_hidden_behind_mocks:test_bad13",
+    "critical_behavior_hidden_behind_mocks:test_bad19",
+    "critical_behavior_hidden_behind_mocks:test_bad20",
+    "critical_behavior_hidden_behind_mocks:test_bad23",
+    "critical_behavior_hidden_behind_mocks:test_bad24",
+    "critical_behavior_hidden_behind_mocks:test_bad25",
+    "critical_behavior_hidden_behind_mocks:test_bad28",
+    "critical_behavior_hidden_behind_mocks:test_bad30",
+    "critical_behavior_hidden_behind_mocks:test_bad31",
+    "critical_behavior_hidden_behind_mocks:test_bad35",
+    "critical_behavior_hidden_behind_mocks:test_bad36"
+   ],
+   "tests": 39
+  },
+  "js": {
+   "files": {
+    "package.json": "{\"name\":\"s\",\"scripts\":{\"test\":\"jest\"},\"devDependencies\":{\"jest\":\"29\"}}\n",
+    "src/pay.js": "export const send = (n) => n;\nexport const auth = (r) => { r.user = 1; };\nexport const install = (o) => { (o.api || o).load = () => 4; };\nexport class Svc { get(i) { return i; } size() { return this.get(1); } }\n",
+    "test/a.test.js": "import * as pay from \"../src/pay\";\nimport { Svc } from \"../src/pay\";\nimport sinon from \"sinon\";\n// Who called it, and what the code put on it.\ntest(\"good01\", () => { const r = { get: jest.fn(() => \"x\") }; pay.auth(r); expect(r.user).toBe(1); });\ntest(\"good02\", () => { const api = { load: jest.fn(() => 3) }; pay.install(api); expect(api.load()).toBe(4); });\ntest(\"good03\", () => { const api = { load: jest.fn(() => 3) }; pay.install({ api }); expect(api.load()).toBe(4); });\ntest(\"good04\", () => { const api = { load: jest.fn(() => 3) }; pay.install({ api: api }); expect(api.load()).toBe(4); });\n// No longer in its place.\ntest(\"good05\", () => { const spy = jest.spyOn(pay, \"send\").mockReturnValue(3); spy.mockRestore(); expect(pay.send(1)).toBe(1); });\ntest(\"good06\", () => { const old = pay.send; pay.send = () => 3; pay.send = old; expect(pay.send(1)).toBe(1); });\ntest(\"good07\", () => { jest.spyOn(pay, \"send\").mockReturnValueOnce(3); pay.send(1); expect(pay.send(1)).toBe(1); });\ntest(\"bad08\", () => { jest.spyOn(pay, \"send\").mockReturnValue(3); expect(pay.send(1)).toBe(3); });\ntest(\"bad09\", () => { jest.spyOn(pay, \"send\").mockReturnValueOnce(3); expect(pay.send(1)).toBe(3); });\n// The original runs in it.\ntest(\"good10\", () => { const old = pay.send; jest.spyOn(pay, \"send\").mockImplementation((n) => old(n) + 1); expect(pay.send(1)).toBe(2); });\ntest(\"good11\", () => { const s = new Svc(); s.get = jest.fn(s.get); expect(s.get(1)).toBe(1); });\ntest(\"good12\", () => { const s = new Svc(); jest.spyOn(s, \"get\").mockReturnValue(3); expect(s.size()).toBe(3); });\ntest(\"bad13\", () => { const s = new Svc(); s.get = jest.fn(() => 3); expect(s.get(1)).toBe(3); });\n// A module that is replaced from here on, and an object made of stubs.\ntest(\"bad14\", () => { jest.doMock(\"../src/pay\", () => ({ send: () => 3 })); const p = require(\"../src/pay\"); expect(p.send(1)).toBe(3); });\ntest(\"good15\", () => { jest.doMock(\"../src/pay\", () => ({ ...jest.requireActual(\"../src/pay\"), auth: () => 3 })); const p = require(\"../src/pay\"); expect(p.send(1)).toBe(1); });\ntest(\"bad16\", () => { const s = sinon.createStubInstance(Svc); s.get.returns(3); expect(s.get(1)).toBe(3); });\ntest(\"good17\", () => { const s = new Svc(); expect(s.get(1)).toBe(1); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad08",
+    "critical_behavior_hidden_behind_mocks:bad09",
+    "critical_behavior_hidden_behind_mocks:bad13",
+    "critical_behavior_hidden_behind_mocks:bad14",
+    "critical_behavior_hidden_behind_mocks:bad16"
+   ],
+   "tests": 17
   }
  },
  "a_long_text_is_not_an_absent_one": {
@@ -540,13 +582,23 @@
  "a_body_that_says_and_does_nothing": {
   "python": {
    "files": {
-    "shop/pay.py": "from abc import ABC, abstractmethod\nfrom typing import Protocol, overload\n\nimport click\nimport pluggy\n\nhookspec = pluggy.HookspecMarker(\"shop\")\n\n\ndef bad_refund(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n\n\ndef bad_refund_pass(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n    pass\n\n\nclass NullCache:\n    def set(self, key, value):\n        \"\"\"Discard the value; a disabled cache keeps nothing.\"\"\"\n\n    def clear(self):\n        \"\"\"Left empty on purpose.\"\"\"\n\n    def bad_flush(self):\n        \"\"\"Write all entries. Returns nothing.\"\"\"\n\n\nclass Card:\n    def bad_charge(self, cents):\n        \"\"\"Charge the card and return the receipt.\"\"\"\n\n\nclass Gateway(ABC):\n    @abstractmethod\n    def charge(self, cents):\n        \"\"\"Charge the card.\"\"\"\n\n\nclass Clock(Protocol):\n    def now(self) -> float:\n        \"\"\"The time.\"\"\"\n\n\nclass Base:\n    def on_start(self):\n        \"\"\"Hook: subclasses may override. Does nothing by default.\"\"\"\n\n\n@overload\ndef parse(x: int) -> int:\n    \"\"\"For numbers.\"\"\"\n\n\n@overload\ndef parse(x: str) -> str: ...\n\n\ndef parse(x):\n    return x\n\n\nclass NotFound(Exception):\n    \"\"\"No such order.\"\"\"\n\n\n@click.group()\ndef cli():\n    \"\"\"The shop's command line.\"\"\"\n\n\n@click.group()\ndef admin():\n    \"\"\"For the shop's staff.\"\"\"\n    pass\n\n\n@hookspec\ndef shop_order_paid(order):\n    \"\"\"The order was paid.\"\"\"\n"
+    "shop/pay.py": "from abc import ABC, abstractmethod\nfrom typing import TYPE_CHECKING, Optional, Protocol, overload\n\nimport click\nimport pluggy\n\nhookspec = pluggy.HookspecMarker(\"shop\")\n\n\ndef refund_in_prose(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n\n\ndef bad_refund(order, cents) -> \"Receipt\":\n    \"\"\"Refund `cents` of `order`.\"\"\"\n\n\ndef bad_receipts(order):\n    \"\"\"The receipts of `order`.\n\n    Yields:\n        Receipt: the next one.\n    \"\"\"\n\n\ndef bad_total(order):\n    \"\"\"Add up `order`.\n\n    Returns\n    -------\n    int\n        In cents.\n    \"\"\"\n\n\ndef bad_fee(order):\n    \"\"\"The fee of `order`.\n\n    :param order: what was bought\n    :returns: the fee in cents\n    \"\"\"\n\n\ndef bad_later(order):\n    \"\"\"TODO: send the invoice.\"\"\"\n\n\ndef bad_unwritten(order):\n    \"\"\"Not implemented yet.\"\"\"\n\n\nasync def bad_awaited(order):\n    \"\"\"Load the order.\"\"\"\n\n\ndef bad_used(order):\n    \"\"\"The price of `order`.\"\"\"\n\n\ndef bad_used_here(order):\n    \"\"\"The tax on `order`.\"\"\"\n\n\ndef gross(order):\n    return order.net + bad_used_here(order)\n\n\ndef log(order) -> None:\n    \"\"\"Log the order.\"\"\"\n\n\ndef tidy(order):\n    \"\"\"Tidy up.\n\n    Returns:\n        None\n    \"\"\"\n\n\ndef drop(todo):\n    \"\"\"Delete the todo.\"\"\"\n\n\ndef before(order) -> Optional[str]:\n    \"\"\"What to say first, if anything.\"\"\"\n\n\ndef begin(order):\n    \"\"\"Start with `order`.\"\"\"\n\n\nasync def later(order):\n    \"\"\"Load the order.\"\"\"\n\n\ndef shadowed(order):\n    \"\"\"Look at the order.\"\"\"\n\n\ndef bad_refund_pass(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n    pass\n\n\nclass NullCache:\n    def set(self, key, value):\n        \"\"\"Discard the value; a disabled cache keeps nothing.\"\"\"\n\n    def clear(self):\n        \"\"\"Left empty on purpose.\"\"\"\n\n    def flush(self):\n        \"\"\"Write all entries. Returns nothing.\"\"\"\n\n\nclass Card:\n    def bad_charge(self, cents):\n        \"\"\"Charge the card.\"\"\"\n\n    def bad_limit(self):\n        \"\"\"What the card may still pay.\"\"\"\n\n    def before_payment(self, cents):\n        \"\"\"Look at a payment.\"\"\"\n\n    def pay(self, cents):\n        early = self.before_payment(cents)\n        if early:\n            return early\n        return self.bad_limit() - cents\n\n\nclass IShop(Interface):\n    def open(day):\n        \"\"\"Whether the shop is open.\n\n        Returns: bool\n        \"\"\"\n\n\nif TYPE_CHECKING:\n\n    def typed(x) -> int:\n        \"\"\"For the type checker.\"\"\"\n\n\nclass Gateway(ABC):\n    @abstractmethod\n    def charge(self, cents):\n        \"\"\"Charge the card.\"\"\"\n\n\nclass Clock(Protocol):\n    def now(self) -> float:\n        \"\"\"The time.\"\"\"\n\n\nclass Base:\n    def on_start(self):\n        \"\"\"Hook: subclasses may override. Does nothing by default.\"\"\"\n\n\n@overload\ndef parse(x: int) -> int:\n    \"\"\"For numbers.\"\"\"\n\n\n@overload\ndef parse(x: str) -> str: ...\n\n\ndef parse(x):\n    return x\n\n\nclass NotFound(Exception):\n    \"\"\"No such order.\"\"\"\n\n\n@click.group()\ndef cli():\n    \"\"\"The shop's command line.\"\"\"\n\n\n@click.group()\ndef admin():\n    \"\"\"For the shop's staff.\"\"\"\n    pass\n\n\n@hookspec\ndef shop_order_paid(order):\n    \"\"\"The order was paid.\"\"\"\n",
+    "shop/pay.pyi": "def fee(order) -> int:\n    \"\"\"The fee.\"\"\"\n",
+    "shop/desk.py": "import asyncio\n\nfrom . import pay\nfrom .pay import Card, bad_awaited, begin, later, shadowed\nfrom shop.pay import drop\n\n\nasync def sell(order, shadowed):\n    begin(order)\n    if drop(order) is not None:\n        return drop(order)\n    known = shadowed(order)\n    asyncio.create_task(later(order))\n    loaded = await bad_awaited(order)\n    return [loaded.id, known, pay.bad_used(order), Card().bad_charge(3)]\n"
    },
    "findings": [
+    "placeholder_impl:bad_awaited",
     "placeholder_impl:bad_charge",
-    "placeholder_impl:bad_flush",
+    "placeholder_impl:bad_fee",
+    "placeholder_impl:bad_later",
+    "placeholder_impl:bad_limit",
+    "placeholder_impl:bad_receipts",
     "placeholder_impl:bad_refund",
-    "placeholder_impl:bad_refund_pass"
+    "placeholder_impl:bad_refund_pass",
+    "placeholder_impl:bad_total",
+    "placeholder_impl:bad_unwritten",
+    "placeholder_impl:bad_used",
+    "placeholder_impl:bad_used_here"
    ],
    "tests": 0
   },
@@ -632,6 +684,104 @@
     "ignored_production_return:pay"
    ],
    "tests": 3
+  }
+ },
+ "what_a_pool_runs_counts_where_its_result_is_read": {
+  "python": {
+   "files": {
+    "shop/bus.py": "def publish(t):\n    return t\n",
+    "tests/test_bus.py": "import asyncio\nimport functools\nfrom concurrent.futures import ThreadPoolExecutor, as_completed, wait\nfrom functools import partial\nfrom multiprocessing import Pool\n\nimport pytest\nfrom shop.bus import publish\n\n\ndef check(i):\n    assert publish(i) == i\n\n\ndef look(i):\n    publish(i)\n\n\ndef all_right(rows):\n    with ThreadPoolExecutor() as pool:\n        list(pool.map(check, rows))\n\n\ndef all_started(rows):\n    with ThreadPoolExecutor() as pool:\n        pool.map(check, rows)\n\n\ndef test_submitted():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(check, 1).result()\n\n\ndef test_kept():\n    with ThreadPoolExecutor() as pool:\n        first = pool.submit(check, 1)\n        first.result(timeout=3)\n\n\ndef test_collected():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        for f in as_completed(futures):\n            f.result()\n\n\ndef test_appended():\n    pool = ThreadPoolExecutor()\n    futures = []\n    for i in range(3):\n        futures.append(pool.submit(check, i))\n    [f.result() for f in futures]\n\n\ndef test_keyed():\n    with ThreadPoolExecutor() as pool:\n        futures = {pool.submit(check, i): i for i in range(3)}\n        done, _ = wait(futures)\n        for f in done:\n            f.result()\n\n\ndef test_mapped():\n    with ThreadPoolExecutor() as pool:\n        for _ in pool.map(check, range(3)):\n            pass\n\n\ndef test_mapped_later():\n    with ThreadPoolExecutor() as pool:\n        results = pool.map(check, range(3))\n    tuple(results)\n\n\ndef test_mapped_partly():\n    with ThreadPoolExecutor() as pool:\n        list(pool.map(partial(check), range(3)))\n\n\ndef test_processes():\n    with Pool(2) as pool:\n        pool.map(check, range(3))\n        pool.apply_async(look, (1,)).get()\n\n\ndef test_asked():\n    with Pool(2) as pool:\n        pool.apply_async(check, (1,)).get()\n\n\nasync def test_thread():\n    await asyncio.to_thread(check, 1)\n\n\nasync def test_threads():\n    await asyncio.gather(*[asyncio.to_thread(check, i) for i in range(3)])\n\n\nasync def test_loop():\n    loop = asyncio.get_running_loop()\n    await loop.run_in_executor(None, check, 1)\n\n\ndef test_partial():\n    functools.partial(check, 1)()\n\n\ndef test_by_a_helper():\n    all_right([1, 2])\n\n\ndef test_form(form):\n    form.submit(lambda: check(1))\n\n\ndef test_client(client):\n    client.submit(lambda: check(1))\n\n\ndef test_bad_dropped():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(check, 1)\n\n\ndef test_bad_unread():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        wait(futures)\n\n\ndef test_bad_lazy():\n    with ThreadPoolExecutor() as pool:\n        pool.map(check, range(3))\n\n\ndef test_bad_lambda():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(lambda: check(1))\n\n\ndef test_bad_no_check():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(look, 1).result()\n\n\ndef test_bad_partial():\n    partial(check, 1)\n\n\ndef test_bad_helper():\n    all_started([1, 2])\n\n\nasync def test_bad_exceptions():\n    await asyncio.gather(asyncio.to_thread(check, 1), return_exceptions=True)\n\n\ndef test_bad_counted():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        print(len(futures))\n\n\ndef test_bad_other(frame):\n    frame.map(check)\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_counted",
+    "assertionless_test:test_bad_dropped",
+    "assertionless_test:test_bad_exceptions",
+    "assertionless_test:test_bad_helper",
+    "assertionless_test:test_bad_lambda",
+    "assertionless_test:test_bad_lazy",
+    "assertionless_test:test_bad_no_check",
+    "assertionless_test:test_bad_other",
+    "assertionless_test:test_bad_partial",
+    "assertionless_test:test_bad_unread",
+    "ignored_production_return:wait"
+   ],
+   "tests": 27
+  },
+  "java": {
+   "files": {
+    "src/main/java/shop/Bus.java": "package shop;\npublic class Bus { public boolean publish(String t) { return true; } }\n",
+    "src/test/java/shop/BusTest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport org.junit.jupiter.api.*;\nclass BusTest {\n  private final Bus bus = new Bus();\n  private void check() { assertTrue(bus.publish(\"a\")); }\n  private void look() { bus.publish(\"a\"); }\n  @Test void joined() { CompletableFuture.runAsync(this::check).join(); }\n  @Test void got() throws Exception { CompletableFuture.runAsync(this::check).get(3, TimeUnit.SECONDS); }\n  @Test void submitted() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    pool.submit(this::check).get();\n  }\n  @Test void kept() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    Future<?> first = pool.submit(this::check);\n    first.get();\n  }\n  @Test void listed() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    List<Future<?>> all = new ArrayList<>();\n    for (int i = 0; i < 3; i++) all.add(pool.submit(this::check));\n    for (Future<?> f : all) f.get();\n  }\n  @Test void then() { CompletableFuture.runAsync(this::look).thenRun(this::check).join(); }\n  @Test void allOf() {\n    CompletableFuture.allOf(CompletableFuture.runAsync(this::check), CompletableFuture.runAsync(this::look)).join();\n  }\n  @Test void remaining() { List.of(\"a\").iterator().forEachRemaining(this::checkOne); }\n  private void checkOne(String t) { assertTrue(bus.publish(t)); }\n  @Test void badDropped() { CompletableFuture.runAsync(this::check); }\n  @Test void badUnread() {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    Future<?> first = pool.submit(this::check);\n    first.isDone();\n  }\n  @Test void badNoCheck() { CompletableFuture.runAsync(this::look).join(); }\n  @Test void badCaught() { CompletableFuture.runAsync(this::check).exceptionally(e -> null).join(); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badCaught",
+    "assertionless_test:badDropped",
+    "assertionless_test:badNoCheck",
+    "assertionless_test:badUnread",
+    "ignored_production_return:CompletableFuture.runAsync",
+    "ignored_production_return:CompletableFuture.runAsync(this::check).exceptionally(e -> null).join",
+    "ignored_production_return:CompletableFuture.runAsync(this::look).join",
+    "ignored_production_return:first.isDone"
+   ],
+   "tests": 12
+  },
+  "kotlin": {
+   "files": {
+    "src/main/kotlin/shop/Bus.kt": "package shop\nclass Bus { fun publish(t: String) = true }\n",
+    "src/test/kotlin/shop/BusTest.kt": "package shop\nimport java.util.concurrent.*\nimport kotlin.test.*\nclass BusTest {\n  private val bus = Bus()\n  private fun check1() { assertTrue(bus.publish(\"a\")) }\n  private fun look() { bus.publish(\"a\") }\n  @Test fun joined() { CompletableFuture.runAsync(::check1).join() }\n  @Test fun submitted() { Executors.newFixedThreadPool(2).submit(this::check1).get() }\n  @Test fun kept() {\n    val first = Executors.newFixedThreadPool(2).submit(::check1)\n    first.get()\n  }\n  @Test fun badDropped() { CompletableFuture.runAsync(::check1) }\n  @Test fun badNoCheck() { CompletableFuture.runAsync(::look).join() }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badDropped",
+    "assertionless_test:badNoCheck"
+   ],
+   "tests": 5
+  },
+  "csharp": {
+   "files": {
+    "src/Bus.cs": "public class Bus { public bool Publish(string t) { return true; } public async Task<bool> PublishA(string t) { return true; } }\n",
+    "tests/BusTests.cs": "using System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\nusing Xunit;\npublic class BusTests {\n  private readonly List<string> rows = new List<string> { \"a\" };\n  private void Check() { Assert.True(new Bus().Publish(\"a\")); }\n  private async Task CheckA(string t) { Assert.True(await new Bus().PublishA(t)); }\n  private async Task Look(string t) { await new Bus().PublishA(t); }\n  [Fact] public async Task All() { await Task.WhenAll(rows.Select(CheckA)); }\n  [Fact] public async Task AllKept() { var all = rows.Select(CheckA).ToList(); await Task.WhenAll(all); }\n  [Fact] public void Waited() { Task.WhenAll(rows.Select(CheckA)).Wait(); }\n  [Fact] public async Task OneByOne() { foreach (var t in rows.Select(CheckA)) await t; }\n  [Fact] public async Task Run() { await Task.Run(Check); }\n  [Fact] public void Parallel() { rows.AsParallel().ForAll(CheckOne); }\n  private void CheckOne(string t) { Assert.True(new Bus().Publish(t)); }\n  [Fact] public void badLazy() { rows.Select(CheckA); }\n  [Fact] public void badUnread() { var all = Task.WhenAll(rows.Select(CheckA)); }\n  [Fact] public async Task badNoCheck() { await Task.WhenAll(rows.Select(Look)); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badLazy",
+    "assertionless_test:badNoCheck",
+    "assertionless_test:badUnread"
+   ],
+   "tests": 9
+  }
+ },
+ "the_page_object_of_a_fixture_is_followed": {
+  "playwright-ways": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "e2e/pages/cart.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class CartPage {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.goto(\"/cart\"); }\n  hasItems(n: number) { return expect(this.page.locator(\"li\")).toHaveCount(n); }\n  hasTotal = (n: number) => expect(this.page.locator(\"b\")).toHaveText(String(n));\n  counts(n: number) { return expect(n).toBe(3); }\n}\n",
+    "e2e/pages/menu.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class Menu {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.click(\"nav\"); }\n  async hasItems(n: number) { await this.page.locator(\"li\").count(); }\n}\n",
+    "e2e/pages/index.ts": "export * from \"./cart\";\nexport { Menu } from \"./menu\";\n",
+    "e2e/checks.ts": "import { expect } from \"@playwright/test\";\nexport async function showsCart(page) { await expect(page.locator(\"h1\")).toHaveText(\"Cart\"); }\nexport async function goesHome(page) { await page.goto(\"/\"); }\n",
+    "e2e/support/index.ts": "export * from \"../checks\";\n",
+    "e2e/fixtures.ts": "import { test as base } from \"@playwright/test\";\nimport { CartPage, Menu } from \"./pages\";\nexport const test = base.extend<{ cart: CartPage; opened: CartPage; menu: Menu }>({\n  cart: async ({ page }, use) => { await use(new CartPage(page)); },\n  opened: async ({ cart }, use) => { await cart.open(); await use(cart); },\n  menu: async ({ page }, use) => { await use(new Menu(page)); },\n});\n",
+    "e2e/more.ts": "import { test as base } from \"./fixtures\";\nexport const test = base.extend({\n  cart: async ({ cart }, use) => { await cart.open(); await use(cart); },\n});\n",
+    "e2e/cart.spec.ts": "import { test } from \"./fixtures\";\nimport { goesHome, showsCart } from \"./support\";\ntest(\"barrel\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"arrow\", async ({ cart }) => { await cart.hasTotal(3); });\ntest(\"fixture on fixture\", async ({ opened }) => { await opened.hasItems(3); });\ntest(\"over at once\", async ({ cart }) => { cart.counts(3); });\ntest(\"function\", async ({ page }) => { await showsCart(page); });\ntest(\"bad_function\", async ({ page }) => { await goesHome(page); });\ntest(\"bad_unawaited\", async ({ cart }) => { cart.hasItems(3); });\ntest(\"bad_unawaited_arrow\", async ({ cart }) => { cart.hasTotal(3); });\ntest(\"bad_menu\", async ({ menu }) => { await menu.hasItems(3); });\ntest(\"bad_opened\", async ({ opened }) => { await opened.open(); });\ntest.describe(\"before\", () => {\n  let mine;\n  test.beforeEach(async ({ cart }) => { mine = cart; await mine.open(); });\n  test(\"kept\", async () => { await mine.hasItems(3); });\n  test(\"bad_kept\", async () => { await mine.open(); });\n});\ntest.describe(\"made before\", () => {\n  let own;\n  test.beforeEach(async ({ page }) => { own = new CartPage(page); });\n  test(\"bad_made\", async () => { await own.open(); });\n});\n",
+    "e2e/more.spec.ts": "import { test } from \"./more\";\ntest(\"same name\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_same_name\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/setup/index.ts": "export * from \"../more\";\nexport * from \"../checks\";\n",
+    "e2e/setup.spec.ts": "import { test } from \"./setup\";\ntest(\"through a barrel\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"base through a barrel\", async ({ opened }) => { await opened.hasItems(3); });\ntest(\"bad_through_a_barrel\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/index.ts": "export * from \"./more\";\n",
+    "e2e/index.spec.ts": "import { test } from \"./index\";\ntest(\"through the index\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_through_the_index\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/deep/a.spec.ts": "import { test } from \"..\";\ntest(\"from above\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_from_above\", async ({ cart }) => { await cart.open(); });\n"
+   },
+   "findings": [
+    "assertionless_test:bad_from_above",
+    "assertionless_test:bad_function",
+    "assertionless_test:bad_kept",
+    "assertionless_test:bad_made",
+    "assertionless_test:bad_menu",
+    "assertionless_test:bad_opened",
+    "assertionless_test:bad_same_name",
+    "assertionless_test:bad_through_a_barrel",
+    "assertionless_test:bad_through_the_index",
+    "assertionless_test:bad_unawaited",
+    "assertionless_test:bad_unawaited_arrow",
+    "ignored_production_return:goesHome"
+   ],
+   "tests": 22
   }
  }
 }
