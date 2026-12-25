@@ -628,6 +628,19 @@
    ],
    "tests": 11,
    "exit": 1
+  },
+  "a failure that a helper or a typed call lets through": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport kotlin.test.*\nimport org.junit.jupiter.api.Assertions\nimport org.junit.jupiter.api.fail\n\nclass PayTest {\n    private val failures = mutableListOf<Throwable>()\n\n    @Test\n    fun ok_typed() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { fail<Unit>(it) }\n    }\n\n    @Test\n    fun ok_named() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { Assertions.fail<Unit>(\"wrong\") }\n    }\n\n    @Test\n    fun ok_with() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { failWith(it.message) }\n    }\n\n    @Test\n    fun ok_reference() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure(::failWithCause)\n    }\n\n    @Test\n    fun ok_rethrow() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.getOrElse { rethrow(it) }\n    }\n\n    @Test\n    fun ok_type() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertIs<Int>(it) }\n    }\n\n    @Test\n    fun bad_added() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { failures.add(it) }\n    }\n\n    @Test\n    fun bad_text() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(\"fail<Unit>(it)\") }\n    }\n\n    @Test\n    fun bad_compared() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(fail < 3) }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:40",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:45",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:50"
+   ],
+   "tests": 9,
+   "exit": 1
   }
  },
  "L1b": {

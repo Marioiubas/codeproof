@@ -388,6 +388,8 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
             name,
             "fail" | "error" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
         ) || begins.iter().any(word)
+            // Helpers that throw say so: `failWith(it)`, `rethrow(it)`.
+            || ["fail", "throw", "rethrow"].iter().any(word)
             || helpers.asserting.contains(name)
     };
     let mut open = vec![n];
@@ -397,6 +399,7 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
             // `onSuccess(::assertPaid)`
             "callable_reference" => node_text(n, source).rsplit(':').next(),
             "infix_expression" => n.named_child(1).map(|c| node_text(c, source)),
+            "binary_expression" => typed_call(node_text(n, source)),
             _ => callee(n).and_then(|f| tail(f, source).rsplit('.').next()),
         };
         if name.is_some_and(|name| fails(name.trim())) {
@@ -405,6 +408,17 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         open.extend(named(n));
     }
     false
+}
+
+/// `Assertions.fail<Unit>(it)`: with one argument the grammar reads two
+/// comparisons. Written without spaces it is a call; gives its name.
+fn typed_call(text: &str) -> Option<&str> {
+    let (name, rest) = text.split_once('<')?;
+    let (types, _) = rest.split_once(">(")?;
+    let plain = |c: char| c.is_alphanumeric() || "_.".contains(c);
+    let kind = |c: char| plain(c) || "<>?*, ".contains(c);
+    (name.chars().all(plain) && !types.is_empty() && types.chars().all(kind))
+        .then(|| name.rsplit('.').next().unwrap_or(name))
 }
 
 /// `self.assertTrue(price(), 100)`, `assert.ok(price(), 100)`: the second
