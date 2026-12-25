@@ -664,7 +664,14 @@ fn marked(attrs: &Map<String, Value>) -> bool {
 /// (1.0.0-rc.8 audit). So a span that only does not look like a tool call
 /// may have been one, whatever else it says. `server.address` and its like
 /// are no sign either: requests to a model have them.
-fn is_of_another(name: &str, attrs: &Map<String, Value>) -> bool {
+///
+/// A tool can be called over any of these systems. So the values that name
+/// what was called, a method, a route or a queue, may not speak of a tool,
+/// and JSON-RPC, which MCP is, is no other system (1.0.0-rc.9 review).
+///
+/// `event` says that it is no span: the convention for an exception names
+/// the event, and any program can call a span that.
+fn is_of_another(name: &str, attrs: &Map<String, Value>, event: bool) -> bool {
     const ANOTHER: [&str; 6] = ["http.", "url.", "db.", "rpc.", "messaging.", "exception."];
     const EITHER: [&str; 15] = [
         "net.",
@@ -683,24 +690,32 @@ fn is_of_another(name: &str, attrs: &Map<String, Value>) -> bool {
         "otel.",
         "telemetry.",
     ];
+    const CALLED: [&str; 5] = ["http.", "url.", "rpc.", "messaging.", "code.function"];
     let of = |k: &str, prefixes: &[&str]| prefixes.iter().any(|p| k.starts_with(p));
+    let calls_tool = |(k, v): (&String, &Value)| {
+        let v = text_of(v);
+        (of(k, &CALLED) && names_tool(&v))
+            || k.starts_with("rpc.jsonrpc.")
+            || (k.starts_with("rpc.system") && v.eq_ignore_ascii_case("jsonrpc"))
+    };
     let mut keys = attrs.keys().map(String::as_str);
-    (name == "exception" || keys.clone().any(|k| of(k, &ANOTHER)))
+    ((event && name == "exception") || keys.clone().any(|k| of(k, &ANOTHER)))
         && keys.all(|k| of(k, &ANOTHER) || of(k, &EITHER))
         && !names_tool(name)
         && !attrs.keys().any(|k| names_tool(k))
+        && !attrs.iter().any(calls_tool)
         && !name.starts_with("gen_ai.")
 }
 
 /// What the SDK dropped of `sp` that may have been about the agent.
 fn lost_of(sp: &Span, root: bool) -> Option<Lost> {
-    let another = |e: &Event| is_of_another(&e.name, &e.attrs);
+    let another = |e: &Event| is_of_another(&e.name, &e.attrs, true);
     let speaks = |e: &Event| e.name.starts_with("gen_ai.") || marked(&e.attrs);
     let lost = sp.lost.is_some() || sp.events.iter().any(|e| e.lost.is_some());
     if !lost {
         return None;
     }
-    let whole = root || !is_of_another(&sp.name, &sp.attrs) || sp.events.iter().any(speaks);
+    let whole = root || !is_of_another(&sp.name, &sp.attrs, false) || sp.events.iter().any(speaks);
     let of_events = sp.events.iter().filter(|e| whole || !another(e));
     sp.lost
         .filter(|_| whole)

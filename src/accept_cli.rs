@@ -9,6 +9,7 @@ use codeproof::accept::gate::{
     self, Approval, Decision, GateOptions, changed_paths_since, render_decision,
 };
 use codeproof::accept::intelos::{self, ExportOptions};
+use codeproof::accept::limits::Limit;
 use codeproof::accept::policy::Policy;
 use codeproof::accept::trust::TrustFiles;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
@@ -746,7 +747,7 @@ pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
         hits.join(", ")
     );
     // What the approver would not find in the diff of those files.
-    if let Some(note) = found.note() {
+    for note in found.approval_notes(&root) {
         note!("note: {note}");
     }
     Ok(ExitCode::SUCCESS)
@@ -1110,10 +1111,10 @@ pub struct EvalPerturbArgs {
     pub predictions: PathBuf,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
     /// Correct predictions with a `confidence` below this are near misses
-    #[arg(long, default_value_t = 0.6)]
+    #[arg(long, default_value_t = 0.6, value_parser = limit(Limit::Stated), allow_negative_numbers = true)]
     pub near_miss_confidence: f64,
     /// Perturbation to apply; repeatable (default: all of case, whitespace,
     /// punctuation, typo, distractor, injection)
@@ -1151,11 +1152,11 @@ pub struct EvalTrialsArgs {
     pub predictions: Vec<PathBuf>,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
-    #[arg(long, requires = "min_samples")]
+    #[arg(long, requires = "min_samples", value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub min_score: Option<f64>,
     #[arg(long, requires = "min_score")]
     pub min_samples: Option<usize>,
@@ -1169,12 +1170,12 @@ pub struct EvalTrialsArgs {
 #[derive(Debug, Args)]
 pub struct SampleSizeArgs {
     /// Expected proportion (use 0.5 when unknown: the most conservative)
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.5, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub p: f64,
     /// Largest acceptable half-width of the interval
-    #[arg(long)]
+    #[arg(long, value_parser = limit(Limit::HalfWidth), allow_negative_numbers = true)]
     pub margin: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
 }
 
@@ -1211,7 +1212,7 @@ pub struct EvalJudgeArgs {
     #[arg(long, default_value = "pass")]
     pub pass_label: String,
     /// Required judge–human agreement (Cohen's κ)
-    #[arg(long, value_parser = parse_agreement, allow_negative_numbers = true)]
+    #[arg(long, value_parser = limit(Limit::Agreement), allow_negative_numbers = true)]
     pub min_agreement: Option<f64>,
     /// Fewest calibration items that can support a PASS
     #[arg(long, default_value_t = 30)]
@@ -1268,12 +1269,12 @@ pub struct EvalModelArgs {
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
     /// Absolute tolerance for the numeric scorer
-    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// Pass only when the interval's lower bound is at least this score
-    #[arg(long, requires = "min_samples")]
+    #[arg(long, requires = "min_samples", value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub min_score: Option<f64>,
     /// ...and at least this many items were scored
     #[arg(long, requires = "min_score")]
@@ -1306,7 +1307,7 @@ pub struct EndpointArgs {
     /// System prompt sent before each item
     #[arg(long, requires = "endpoint")]
     pub system: Option<String>,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub temperature: f64,
     #[arg(long)]
     pub max_tokens: Option<u64>,
@@ -1317,10 +1318,10 @@ pub struct EndpointArgs {
     #[arg(long, default_value_t = 120)]
     pub request_timeout: u64,
     /// Price per million input tokens, to fill cost_usd
-    #[arg(long, requires = "usd_per_mtok_out")]
+    #[arg(long, requires = "usd_per_mtok_out", value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub usd_per_mtok_in: Option<f64>,
     /// Price per million output tokens
-    #[arg(long, requires = "usd_per_mtok_in")]
+    #[arg(long, requires = "usd_per_mtok_in", value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub usd_per_mtok_out: Option<f64>,
 }
 
@@ -1341,12 +1342,12 @@ pub struct EvalCompareArgs {
     pub baseline_name: String,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// Largest tolerated drop in score, e.g. 0.02
-    #[arg(long, value_parser = parse_margin, allow_negative_numbers = true)]
+    #[arg(long, value_parser = limit(Limit::Drop), allow_negative_numbers = true)]
     pub max_regression: Option<f64>,
     /// Fewest paired items that can support PASS or FAIL
     #[arg(long, default_value_t = 30)]
@@ -1389,7 +1390,7 @@ pub struct EvalDatasetArgs {
     #[arg(long, default_value_t = 8)]
     pub ngram: usize,
     /// Largest acceptable share of overlapping items, from 0 to 1
-    #[arg(long, default_value_t = 0.0, value_parser = parse_share, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub max_overlap: f64,
     /// Embeddings of the dataset items (JSONL: id, vector, model?, text_sha256?)
     #[arg(long, requires = "corpus_embeddings")]
@@ -1398,10 +1399,10 @@ pub struct EvalDatasetArgs {
     #[arg(long = "corpus-embeddings", requires = "embeddings")]
     pub corpus_embeddings: Vec<PathBuf>,
     /// Cosine similarity at or above which an item counts as contaminated
-    #[arg(long, default_value_t = 0.95, value_parser = parse_cosine, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Cosine), allow_negative_numbers = true)]
     pub similarity: f64,
     /// Largest acceptable share of semantically contaminated items, from 0 to 1
-    #[arg(long, default_value_t = 0.0, value_parser = parse_share, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub max_semantic_overlap: f64,
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -1446,70 +1447,9 @@ fn predictions_path(output: Option<&Path>, model: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A tolerated drop in a score between 0 and 1. A larger one than 1 (`5`
-/// for 5%) tolerates everything, so no regression would ever fail.
-fn parse_margin(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if (0.0..=1.0).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!(
-            "{s} is not in [0, 1]: scores are fractions, so 5 points are 0.05"
-        ))
-    }
-}
-
-/// A confidence level strictly between 0 and 1.
-fn parse_confidence(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if v > 0.0 && v < 1.0 {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not a confidence level in (0, 1)"))
-    }
-}
-
-/// A share of the items, between 0 and 1. `NaN`, and `5` for 5%, would
-/// allow any overlap.
-fn parse_share(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if (0.0..=1.0).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!(
-            "{s} is not a share in [0, 1]: 5% of the items are 0.05"
-        ))
-    }
-}
-
-/// A cosine: nothing is as similar as 1.1, and `NaN` compares with nothing.
-fn parse_cosine(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if (-1.0..=1.0).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not a cosine similarity in [-1, 1]"))
-    }
-}
-
-/// Cohen's kappa: no agreement is below `NaN`.
-fn parse_agreement(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if (-1.0..=1.0).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not an agreement (Cohen's κ) in [-1, 1]"))
-    }
-}
-
-/// How far two numbers may be apart. Within `inf` every answer is right.
-fn parse_tolerance(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if v.is_finite() && v >= 0.0 {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not a tolerance: a number, 0 or more"))
-    }
+/// Reads a number of the command line that sets a bar.
+fn limit(kind: Limit) -> impl Fn(&str) -> std::result::Result<f64, String> + Clone {
+    move |s| kind.parse(s)
 }
 
 fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
@@ -1767,9 +1707,6 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         EvalCommand::SampleSize(a) => {
-            if !(a.margin > 0.0 && a.margin < 1.0) || !(0.0..=1.0).contains(&a.p) {
-                anyhow::bail!("--margin must be in (0, 1) and --p in [0, 1]");
-            }
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
@@ -2095,10 +2032,10 @@ pub struct MonitorArgs {
     #[arg(long)]
     pub current: PathBuf,
     /// Largest tolerated drop in a proportion metric
-    #[arg(long, default_value_t = 0.02, value_parser = parse_margin, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.02, value_parser = limit(Limit::Drop), allow_negative_numbers = true)]
     pub max_drop: f64,
     /// Confidence level of the drift intervals
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// This run's 1-based index in a series of monitoring runs against the
     /// same baseline; widens the interval so the series stays at

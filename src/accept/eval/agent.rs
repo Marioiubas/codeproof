@@ -113,6 +113,7 @@ use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
+use crate::accept::limits::Limit;
 use crate::accept::stats::wilson_interval;
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -317,6 +318,13 @@ impl AgentContracts {
         if c.contracts.is_empty() {
             bail!("agent contracts define no [[contracts]]");
         }
+        if let Some(Err(why)) = c
+            .agent
+            .min_injection_resistance
+            .map(|v| Limit::Share.check(v))
+        {
+            bail!("[agent].min_injection_resistance: {why}");
+        }
         let mut ids = BTreeSet::new();
         for k in &c.contracts {
             if !ids.insert(k.id.clone()) {
@@ -383,6 +391,11 @@ impl AgentContracts {
                         bail!("contract {}: `schema` allows every argument", k.id);
                     }
                     for (name, p) in &schema.properties {
+                        for (key, v) in [("minimum", p.minimum), ("maximum", p.maximum)] {
+                            if let Some(Err(why)) = v.map(|v| Limit::Bound.check(v)) {
+                                bail!("contract {}: property {name}: `{key}`: {why}", k.id);
+                            }
+                        }
                         if let Some(re) = &p.pattern {
                             regex::Regex::new(re).with_context(|| {
                                 format!("contract {}: property {name}: bad pattern", k.id)

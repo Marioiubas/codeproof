@@ -9,6 +9,7 @@
 //! the threshold) and is never treated as satisfied.
 
 use super::evidence::{AcceptanceReport, Check, CheckVerdict, EvidenceKind, SubjectKind};
+use super::limits::Limit;
 use crate::model::EvidenceLevel;
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobMatcher};
@@ -409,25 +410,19 @@ impl Policy {
                     r.id
                 );
             }
-            for (name, v) in [
-                ("min", r.min),
-                ("max", r.max),
-                ("min_agreement", r.min_agreement),
+            for (name, v, limit) in [
+                ("min", r.min, Limit::Bound),
+                ("max", r.max, Limit::Bound),
+                ("min_agreement", r.min_agreement, Limit::Agreement),
+                ("min_confidence", r.min_confidence, Limit::Confidence),
             ] {
-                if let Some(v) = v
-                    && !v.is_finite()
-                {
-                    anyhow::bail!("rule `{}`: `{name}` must be a finite number, not {v}", r.id);
+                if let Some(Err(why)) = v.map(|v| limit.check(v)) {
+                    anyhow::bail!("rule `{}`: `{name}`: {why}", r.id);
                 }
-            }
-            if let Some(c) = r.min_confidence
-                && !(c > 0.0 && c < 1.0)
-            {
-                anyhow::bail!("rule `{}`: min_confidence must be in (0, 1)", r.id);
             }
         }
         if let Some(a) = self.policy.family_alpha {
-            if !(a > 0.0 && a < 1.0) {
+            if Limit::Confidence.check(a).is_err() {
                 anyhow::bail!("[policy].family_alpha must be in (0, 1), not {a}");
             }
             if self.policy.multiplicity == Multiplicity::None {
