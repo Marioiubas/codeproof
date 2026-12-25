@@ -58,15 +58,16 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    Which subtest a tag in a test's body is about is decided in
    `analyzer::subtests`, and what the results say of it in
    `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
-   the body of a subtest and in the functions of the project that it calls,
-   up to 200 of them. A body that is handed over (`t.Run("a", testA)`, a field
+   the body of a subtest and in the functions of the project that it calls: at
+   any depth where each definition is certain, and else in up to 200 of them.
+   A body that is handed over (`t.Run("a", testA)`, a field
    of a table's row, a wrapper's argument) is read by `analyzer::subtest_bodies`
    and followed to its definition by `analyzer::subtest_judge`; one that is not
    found for certain is not held against the tag, and the report says so. A
    requirement is refused on proof only: the runner names the subtest, or one
    around it, as skipped or names its siblings and not it,
    or all that its body calls is known and none of it is a check. What is not identified, a
-   function from a library, a call past the 200th or a name that the source
+   function from a library, a function past the 200th or a name that the source
    does not give, is not held against it. `observed_match::titles` and
    `observed_match::rows` read which titles a file can give its tests.
    `observed_match::node_spec` reads what node's `spec` reporter prints, for

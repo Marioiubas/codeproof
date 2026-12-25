@@ -720,8 +720,8 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
         let last: &str = Box::leak(format!("@X-{}", n - 1).into_boxed_str());
         Case {
             name: "chain",
-            // Past the most that are looked into, it is not known.
-            tests: vec![("ran", "@X-0"), ("no", last)],
+            // Since 1.0.0-rc.9 the definitions are followed at any depth.
+            tests: vec![("no", "@X-0"), ("no", last)],
             files: vec![
                 ("a.js", "export const two = () => 2;\n".to_string()),
                 ("helpers.js", helpers),
