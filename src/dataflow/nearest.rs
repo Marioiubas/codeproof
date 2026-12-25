@@ -404,6 +404,22 @@ impl<'a> Engine<'a> {
                         .or_default()
                         .extend(ids.iter().map(|d| (i, *d)));
                 }
+                // Go: one of the package under test that checks something when
+                // it is given the test's handle, for the tests beside it.
+                let dir = f.group.strip_prefix('!');
+                if let Some(dir) = dir.filter(|_| f.defs.family == Some(Family::Go)) {
+                    let key = format!("go:{dir}:{}", f.defs.clause);
+                    for (name, ids) in &top.names {
+                        let checks = |d: &&u32| {
+                            let judged = f.defs.defs[**d as usize].judged.as_ref();
+                            judged.is_some_and(|j| j.checks_if_given(&|_| true))
+                        };
+                        for d in ids.iter().filter(checks) {
+                            let of = e.free.entry((key.clone(), name.as_str()));
+                            of.or_default().push((i, *d));
+                        }
+                    }
+                }
             }
             let mut locals: HashMap<&str, Vec<&Import>> = HashMap::new();
             for imp in f.imports {
@@ -2191,6 +2207,20 @@ impl<'a> Engine<'a> {
     /// found, or a function whose body was not read (a test, one without a
     /// body, one of the code under test).
     fn bodies(&self, from: From, callee: &'a str, args: u8, again: &mut usize) -> Option<Ran> {
+        self.bodies_given(from, callee, args, &|_| false, again)
+    }
+
+    /// The same for a call that gives the test's handle to the places for
+    /// which `given` holds. What fails a test through what it is given there
+    /// is a check wherever it is written.
+    fn bodies_given(
+        &self,
+        from: From,
+        callee: &'a str,
+        args: u8,
+        given: &dyn Fn(u8) -> bool,
+        again: &mut usize,
+    ) -> Option<Ran> {
         let name = last_segment(callee).trim_matches('`');
         let named = self.resolve(from, callee, args, STEPS * 2);
         let mut certain = self.certain_first(&named, name);
@@ -2200,7 +2230,8 @@ impl<'a> Engine<'a> {
         for d in named.defs {
             let def = self.def(d);
             let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
-            if def.judged.is_none() || foreign {
+            let judged = def.judged.as_ref()?;
+            if foreign && !judged.checks_if_given(given) {
                 return None;
             }
             // A mocked module.
@@ -2348,9 +2379,13 @@ pub(crate) fn verdicts<'a>(
     let e = Engine::new(files, mixed);
     let mut again = 0usize;
     // Every body that is reached, and its place in `nodes`.
-    let mut ids: HashMap<Node, usize> = HashMap::new();
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut id = |n: Node, nodes: &mut Vec<Node>| {
+    // Go: a function that is given the test's handle for a small interface is
+    // another than the same without it.
+    let mut ids: HashMap<(Node, bool), usize> = HashMap::new();
+    let mut nodes: Vec<(Node, bool)> = Vec::new();
+    let mut id_given = |n: Node, given: &dyn Fn(u8) -> bool, nodes: &mut Vec<(Node, bool)>| {
+        let judged = e.def(n.0).judged.as_ref();
+        let n = (n, judged.is_some_and(|j| j.checks_if_given(given)));
         *ids.entry(n).or_insert_with(|| {
             nodes.push(n);
             nodes.len() - 1
@@ -2381,7 +2416,8 @@ pub(crate) fn verdicts<'a>(
                 at: (i as u32, c.scope),
                 me: None,
             };
-            let mut found = e.bodies(from, &c.callee, c.args, &mut again);
+            let handed = |p: u8| c.handles.contains(&p);
+            let mut found = e.bodies_given(from, &c.callee, c.args, &handed, &mut again);
             if found.is_none() && f.defs.family == Some(Family::Python) {
                 found = e.entered(from, c);
             }
@@ -2397,11 +2433,16 @@ pub(crate) fn verdicts<'a>(
                 let mut certain = certain && !(c.spreads && e.counts(&ran));
                 for h in c.hands.iter().filter(|h| *h != LAMBDA) {
                     match e.bodies(from, h, ANY, &mut again) {
-                        Some(r) => given.extend(r.nodes.into_iter().map(|n| id(n, &mut nodes))),
+                        Some(r) => given.extend(
+                            r.nodes
+                                .into_iter()
+                                .map(|n| id_given(n, &|_| false, &mut nodes)),
+                        ),
                         None => certain &= way_to_fail(h).is_none(),
                     }
                 }
-                let ran = ran.into_iter().map(|n| id(n, &mut nodes)).collect();
+                let ran = ran.into_iter();
+                let ran = ran.map(|n| id_given(n, &handed, &mut nodes)).collect();
                 calls.push((i, c, ran, certain, given));
             }
         }
@@ -2416,14 +2457,19 @@ pub(crate) fn verdicts<'a>(
             }) = e.bodies(from, &given.0, ANY, &mut again)
                 && let [n] = ran[..]
             {
-                values.push((i, *span, id(n, &mut nodes), e.runs_given(from, given)));
+                values.push((
+                    i,
+                    *span,
+                    id_given(n, &|_| false, &mut nodes),
+                    e.runs_given(from, given),
+                ));
             }
         }
     }
     let mut reached: Vec<Reached> = Vec::new();
     let mut at = 0;
     while at < nodes.len() {
-        let (d, me) = nodes[at];
+        let ((d, me), handed) = nodes[at];
         at += 1;
         let def = e.def(d);
         let Some(j) = &def.judged else {
@@ -2445,7 +2491,10 @@ pub(crate) fn verdicts<'a>(
         // Named like an assertion, and not a call that can be looked up.
         let other = |c: &&String| !j.calls.iter().any(|(k, _)| k == *c);
         let mut r = Reached {
-            asserts: j.asserts || by_suite || j.named.iter().any(|c| other(&c)),
+            asserts: j.asserts
+                || by_suite
+                || handed && j.by_small
+                || j.named.iter().any(|c| other(&c)),
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
             open: j.leaves || !j.suite.is_empty() && !by_suite || given_calls.contains(&d),
             ..Reached::default()
@@ -2456,7 +2505,10 @@ pub(crate) fn verdicts<'a>(
                 continue;
             };
             r.open |= !ran.certain;
-            let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+            let ran = ran
+                .nodes
+                .into_iter()
+                .map(|n| id_given(n, &|_| false, &mut nodes));
             match runs {
                 true => r.calls.extend(ran),
                 false => r.hands.extend(ran),
@@ -2465,7 +2517,10 @@ pub(crate) fn verdicts<'a>(
         for h in &def.hands {
             match e.bodies(from, h, ANY, &mut again) {
                 Some(ran) => {
-                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    let ran = ran
+                        .nodes
+                        .into_iter()
+                        .map(|n| id_given(n, &|_| false, &mut nodes));
                     r.hands.extend(ran);
                 }
                 // `d.addCallback(self.assertEqual, 3)`
@@ -2480,14 +2535,20 @@ pub(crate) fn verdicts<'a>(
             // value with itself.
             let plain = j.ways.is_some() && way_to_fail(callee).is_none();
             let named = j.named.contains(callee);
-            let ran = e.bodies(from, callee, *args, &mut again);
+            // It gives on what it was given itself.
+            let given = |p: u8| {
+                let of = j.passes.range((callee.clone(), p, None)..);
+                of.take_while(|(c, at, _)| c == callee && *at == p)
+                    .any(|(_, _, own)| own.is_none() || handed)
+            };
+            let ran = e.bodies_given(from, callee, *args, &given, &mut again);
             let spread = j.spreads.contains(callee);
             let certain =
                 (ran.as_ref()).is_some_and(|r| r.certain && !(spread && e.counts(&r.nodes)));
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             for n in ran.into_iter().flat_map(|r| r.nodes) {
-                let n = id(n, &mut nodes);
+                let n = id_given(n, &given, &mut nodes);
                 r.calls.push(n);
                 if way || plain {
                     r.ways.push(n);
@@ -2513,7 +2574,10 @@ pub(crate) fn verdicts<'a>(
             match e.bodies(from, w, ANY, &mut again) {
                 Some(ran) => {
                     r.fails |= !ran.certain;
-                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    let ran = ran
+                        .nodes
+                        .into_iter()
+                        .map(|n| id_given(n, &|_| false, &mut nodes));
                     r.ways.extend(ran);
                 }
                 None => r.fails = true,
@@ -2542,7 +2606,7 @@ pub(crate) fn verdicts<'a>(
         // of Playwright's is over before what it does not await.
         let left = c.alone
             && (e.family(file as u32) != Family::JavaScript || e.imports_playwright(file as u32));
-        let runs = |n: &&usize| !(left && e.def(nodes[**n].0).lazy);
+        let runs = |n: &&usize| !(left && e.def(nodes[**n].0.0).lazy);
         let v = Verdict {
             asserts: found.iter().filter(runs).any(|n| asserts[*n]),
             fails: found.iter().filter(runs).any(|n| fails[*n]),

@@ -41,6 +41,14 @@ pub(crate) struct Judged {
     /// Go: the functions it names without calling them, what it gives them
     /// to, and at which place there.
     pub gives: BTreeSet<Given>,
+    /// Go: the places of its parameters whose type may have no more than
+    /// `Errorf`, as that of a logger has: what fails through one is a check
+    /// when a test's handle is given there. And whether it asserts by one.
+    pub small: BTreeSet<u8>,
+    pub by_small: bool,
+    /// Go: what it gives a test's handle to, and at which place; or one of
+    /// its own `small` parameters, and that one's place.
+    pub passes: BTreeSet<(String, u8, Option<u8>)>,
     /// Python: all it asserts is that it was given arguments (`assert found`,
     /// of `*found`). That is about the call as it is written, except where
     /// they are spread from something else: `has_rows(*load())`.
@@ -65,6 +73,13 @@ impl Judged {
             calls: sites.into_iter().map(|s| (s, ANY)).collect(),
             ..Self::default()
         }
+    }
+
+    /// Go: whether it asserts, or may by what it calls, when it is given a
+    /// test's handle at a place for which `given` holds.
+    pub(crate) fn checks_if_given(&self, given: &dyn Fn(u8) -> bool) -> bool {
+        let through = || self.passes.iter().any(|(_, _, own)| own.is_some());
+        self.small.iter().any(|p| given(*p)) && (self.by_small || through())
     }
 }
 
@@ -184,6 +199,8 @@ pub(crate) struct Call {
     pub spreads: bool,
     /// The functions it is given; [`LAMBDA`] for one written there.
     pub hands: Vec<String>,
+    /// Go: at which places it is given the test's handle.
+    pub handles: Vec<u8>,
 }
 
 /// Whether a Python call is given as many arguments as something holds that is
@@ -1164,6 +1181,7 @@ impl<'s> Reader<'s> {
             entered: at.entered,
             spreads: self.family == Family::Python && spreads(n),
             hands,
+            handles: Vec::new(),
         });
     }
 

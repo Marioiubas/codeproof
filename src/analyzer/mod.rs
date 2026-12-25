@@ -2226,7 +2226,6 @@ impl PackageIndex {
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
         let started = std::time::Instant::now();
-        let mut support: BTreeSet<String> = BTreeSet::new();
         // Stored once the calls are judged too, below.
         let mut unstored = None;
         let mixed = has_other_jvm(files);
@@ -2267,15 +2266,17 @@ impl PackageIndex {
                     Some(ix) => (ix, true),
                     None => {
                         let probes = crate::index::cache::Probes::default();
-                        let ix = crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
-                        support = supporting(&inputs);
+                        let mut ix =
+                            crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
+                        ix.test_code = supporting(&inputs);
                         unstored = Some((c, k.clone(), probes));
                         (ix, false)
                     }
                 },
                 _ => {
-                    support = supporting(&inputs);
-                    (crate::index::SymbolIndex::build(&inputs, jobs), false)
+                    let mut ix = crate::index::SymbolIndex::build(&inputs, jobs);
+                    ix.test_code = supporting(&inputs);
+                    (ix, false)
                 }
             }
         };
@@ -2401,7 +2402,7 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &support);
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()

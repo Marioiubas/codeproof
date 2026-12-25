@@ -272,13 +272,14 @@ pub(super) fn is_harmless_of_handle(c: &Call<'_>, suite: bool) -> bool {
     OF_HANDLES.contains(&c.name) || suite && OF_SUITES.contains(&c.name)
 }
 
-/// Whether a file is there for the tests, by its path.
-pub(super) fn is_support(path: &str) -> bool {
+/// Whether a file that is not test code may be there for the tests all the
+/// same, by its name: `helpers.js` beside what is tested. Something that cannot
+/// be followed in it is not known to check nothing.
+pub(super) fn may_be_for_tests(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
-    Language::is_test_file(std::path::Path::new(&path))
-        || [
-            "test", "spec", "helper", "support", "fixture", "util", "assert", "check", "common",
-        ]
-        .iter()
-        .any(|w| path.contains(w))
+    [
+        "test", "spec", "helper", "support", "fixture", "util", "assert", "check", "common",
+    ]
+    .iter()
+    .any(|w| path.contains(w))
 }

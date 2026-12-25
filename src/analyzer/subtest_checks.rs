@@ -8,13 +8,14 @@ use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
 use super::subtest_bodies::{Expr, Values, read as read_expr};
 use super::subtest_names::{
-    BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std, is_support,
+    BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std,
 };
 use super::subtests::{Named, has_word, literal};
+use crate::dataflow::helpers::{GoHandle, go_handle};
 use crate::language::Language;
 use regex::Regex;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 use tree_sitter::Node;
@@ -50,9 +51,13 @@ pub(super) struct Code<'s> {
     /// Go: those of parameters that fail a test like it by their type:
     /// `require.TestingT`, `interface{ Errorf(string, ...any) }`.
     pub fails: HashSet<&'s str>,
+    /// Go: those of them that can be a logger as well.
+    pub small: HashSet<&'s str>,
     /// Go: where a handle is put somewhere else than into a call:
     /// `Checker{T: t}`, `x := t`, `fail := t.Fatalf`.
     pub(super) loose: Vec<usize>,
+    /// Go: where one is put into a field of a struct, and the struct's type.
+    pub(super) fields: Vec<(usize, &'s str)>,
     /// Where it is not: in calls, and where it is declared.
     kept: HashSet<usize>,
     /// Go: where the parameters stand that fail a test, in order.
@@ -112,18 +117,10 @@ pub(super) enum Value {
 
 /// Whether a parameter in Go fails a test like its handle, by its type: one
 /// of the small interfaces that assertion libraries take.
-fn fails_a_test(n: Node<'_>, generic: &[&str], source: &str) -> bool {
-    let Some(of) = n.child_by_field_name("type") else {
-        return false;
-    };
-    let text = short(of, source);
-    if of.kind() == "interface_type" {
-        return ["Errorf(", "Error(", "Fatal", "Fail"]
-            .iter()
-            .any(|m| text.contains(m) && !text.contains("Error() string"));
-    }
-    let last = text.rsplit('.').next().unwrap_or(text);
-    !generic.contains(&text) && matches!(last, "T" | "TB" | "TestingT" | "TestingTB")
+fn fails_a_test(n: Node<'_>, generic: &[&str], source: &str) -> Option<GoHandle> {
+    let of = n.child_by_field_name("type")?;
+    let generic = generic.contains(&short(of, source));
+    go_handle(of, source).filter(|_| !generic)
 }
 
 /// Whether a parameter in Go is the handle of a test, by its type.
@@ -166,6 +163,7 @@ impl<'s> Code<'s> {
                     self.note_infix(n, left, name, read_expr(language, right, source, 0), source);
                 }
             }
+            "composite_literal" if go => self.note_fields(n, source),
             "identifier" if go && self.is_handle(short(n, source)) => {
                 if !self.kept.contains(&n.start_byte()) {
                     self.loose.push(n.start_byte());
@@ -192,18 +190,21 @@ impl<'s> Code<'s> {
                     true => &self.generic.1[..],
                     false => &[],
                 };
-                let fails = !handle && fails_a_test(n, generic, source);
+                let fails = fails_a_test(n, generic, source).filter(|_| !handle);
                 let mut w = n.walk();
                 for c in n.children_by_field_name("name", &mut w) {
                     self.give(c, Value::Given, source);
                     self.kept.insert(c.start_byte());
-                    if handle || fails {
+                    if handle || fails.is_some() {
                         self.taken_by.push(c.start_byte());
                     }
                     if handle {
                         self.handles.insert(text(c, source));
-                    } else if fails {
+                    } else if let Some(is) = fails {
                         self.fails.insert(text(c, source));
+                        if is == GoHandle::Small {
+                            self.small.insert(text(c, source));
+                        }
                     }
                 }
             }
@@ -284,6 +285,31 @@ impl<'s> Code<'s> {
             | "const_spec"
             | "property_declaration" => self.note_value(n, source),
             _ => {}
+        }
+    }
+
+    /// Go: a handle that a struct of the package keeps, `&Kit{tb: tb}`, is used
+    /// by its methods alone, and those are followed where they are called.
+    fn note_fields(&mut self, n: Node<'_>, source: &'s str) {
+        let parts = n
+            .child_by_field_name("type")
+            .zip(n.child_by_field_name("body"));
+        let Some((ty, body)) = parts.filter(|(t, _)| t.kind() == "type_identifier") else {
+            return;
+        };
+        for value in named(body) {
+            let value = match named(value)[..] {
+                [key, value] if value.kind() == "literal_element" => {
+                    self.kept.insert(key.start_byte());
+                    value
+                }
+                _ => value,
+            };
+            let value = bare(value);
+            if value.kind() == "identifier" && self.is_handle(short(value, source)) {
+                self.kept.insert(value.start_byte());
+                self.fields.push((value.start_byte(), text(ty, source)));
+            }
         }
     }
 
@@ -746,6 +772,7 @@ impl<'s> Code<'s> {
         self.throws.sort_unstable();
         self.asserts.sort_unstable();
         self.loose.sort_unstable();
+        self.fields.sort_unstable();
         self.values.finish();
     }
 
@@ -889,6 +916,8 @@ fn says_nothing(call: &str, is_handle: impl Fn(&str) -> bool) -> bool {
 pub(super) struct Helpers<'f> {
     pub language: Language,
     files: &'f [ScannedFile],
+    /// The files that are test code, for whole tests as for subtests.
+    test_code: &'f BTreeSet<String>,
     heads: OnceCell<Heads<'f>>,
     asked: RefCell<HashMap<String, Option<Says>>>,
     /// Those that were looked into, by their place and whether they are what
@@ -926,15 +955,25 @@ struct Body<'f> {
 }
 
 impl<'f> Helpers<'f> {
-    pub fn new(language: Language, files: &'f [ScannedFile]) -> Self {
+    pub fn new(
+        language: Language,
+        files: &'f [ScannedFile],
+        test_code: &'f BTreeSet<String>,
+    ) -> Self {
         Self {
             language,
             files,
+            test_code,
             heads: OnceCell::new(),
             asked: RefCell::default(),
             bodies: RefCell::default(),
             packages: RefCell::default(),
         }
+    }
+
+    /// Whether a file is there for the tests.
+    pub fn is_test_code(&self, file: usize) -> bool {
+        self.test_code.contains(&self.files[file].rel_path)
     }
 
     /// What the functions of this name can do to a test, with all that they
@@ -955,11 +994,7 @@ impl<'f> Helpers<'f> {
     pub fn product(&self, name: &str) -> Option<Vec<(usize, Span)>> {
         let all = self.heads().functions.get(name)?;
         let few = all.len() <= NAMESAKES;
-        let tested = |&(file, _): &(usize, usize)| {
-            let go = self.language == Language::Go;
-            !is_support(&self.files[file].rel_path)
-                && !(go && self.packages(file).contains_key("testing"))
-        };
+        let tested = |(file, _): &(usize, usize)| !self.is_test_code(*file);
         (few && all.iter().all(tested)).then(|| {
             let of = all.iter().map(|&(file, end)| {
                 let body = self.body(&self.files[file].source, end);
@@ -972,8 +1007,7 @@ impl<'f> Helpers<'f> {
     /// Whether a class of this name is there for the tests.
     pub fn is_class_of_tests(&self, name: &str) -> bool {
         let all = self.heads().classes.get(name).into_iter().flatten();
-        all.map(|(file, _)| &self.files[*file].rel_path)
-            .any(|p| is_support(p))
+        all.into_iter().any(|(file, _)| self.is_test_code(*file))
     }
 
     /// Whether nothing of the project runs when an object of this class is
@@ -1065,8 +1099,7 @@ impl<'f> Helpers<'f> {
                 }
                 // What the project ships is what is tested: an error that it
                 // raises is no check of it.
-                let tested = tested
-                    || self.language != Language::Go && !is_support(&self.files[file].rel_path);
+                let tested = tested || !self.is_test_code(file);
                 let body = self.look(file, end, tested);
                 match body.says {
                     Says::Fails => return Says::Fails,

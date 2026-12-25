@@ -10,9 +10,11 @@
 //! goes nowhere that was not followed. All between is *unknown*, and says
 //! what was not followed; the report has it as a limitation.
 //!
-//! What the project ships is what is tested: that something in it cannot be
-//! followed is not held for a check, and that it throws is not known to be
-//! none.
+//! What is test code is what it is for whole tests
+//! ([`crate::index::is_judged_as_test_code`]). All else is what is tested: that
+//! it throws, or that something in it cannot be followed, is no check, as a
+//! test that only calls it is none. Where the tests give it their handle or its
+//! name says that it checks, a throw in it is unknown.
 
 use super::ScannedFile;
 use super::inert::Span;
@@ -20,6 +22,7 @@ use super::subtest_bodies::{Body, Follow, Runs};
 use super::subtest_checks::{Call, Code, Helpers, Says, Value};
 use super::subtest_names as names;
 use super::subtests::{Checks, FileCode, Unread, can_skip, has_word, read_code};
+use crate::dataflow::helpers::says_it_checks;
 use crate::dataflow::nearest::Definitions;
 use crate::index::SymbolIndex;
 use crate::language::Language;
@@ -69,6 +72,12 @@ struct Part {
     /// Each function that it is given is followed where it is called: that
     /// it runs one says nothing more.
     given: bool,
+    /// The tests gave it their handle, or its name says that it checks: when
+    /// it is tested, what fails in it can be there for them.
+    said: bool,
+    /// Go: a call that gives it no handle and that is certain to check
+    /// nothing, as for a whole test: its `l.Errorf` is that of a logger.
+    plain: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,6 +131,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             within: of.test,
             is: Is::Own,
             given: false,
+            said: false,
+            plain: false,
         };
         let all = self.count(of.file, of.span);
         match of.body {
@@ -205,13 +216,6 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         self.found.get_or_init(self.lookup)
     }
 
-    /// Whether a file is there for the tests.
-    fn of_tests(&self, helpers: &Helpers<'f>, file: usize) -> bool {
-        let f = &self.files[file];
-        names::is_support(&f.rel_path)
-            || f.language == Language::Go && helpers.packages(file).contains_key("testing")
-    }
-
     /// The function that a definition is.
     fn function(
         &self,
@@ -227,11 +231,13 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             file,
             span,
             within: span,
-            is: match self.of_tests(helpers, file) {
+            is: match helpers.is_test_code(file) {
                 true => Is::Function,
                 false => Is::Tested,
             },
             given: false,
+            said: false,
+            plain: false,
         }
     }
 
@@ -259,6 +265,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let path = &self.files[file].rel_path;
         let place = |s: Span| (s.0 as u32, s.1 as u32);
         let (mut out, mut made) = (Vec::new(), Vec::new());
+        let said = from.is == Is::Tested && from.said;
         let mut checks = false;
         for span in &runs.here {
             let inside = from.within.0 <= span.0 && span.1 <= from.within.1;
@@ -272,6 +279,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 },
                 // A closure can call what the function around it was given.
                 given: from.given && inside,
+                said,
+                plain: false,
             });
         }
         for name in &runs.outer {
@@ -282,7 +291,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             checks |= known == Some(true);
             let found = self.lookup().definitions.named(path, place(call), name);
             match found.and_then(|d| self.function(helpers, d)) {
-                Some(part) => out.push(part),
+                Some(part) => out.push(Part {
+                    said: said || says_it_checks(name),
+                    ..part
+                }),
                 None => match self.variable_of_package(file, name) {
                     Some(part) => out.push(part),
                     None => runs.open = true,
@@ -293,7 +305,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             checks |= self.verdict(file, *at) == Some(true);
             let found = self.lookup().definitions.called(path, place(*at));
             match found.and_then(|d| self.function(helpers, d)) {
-                Some(part) => made.push(part),
+                Some(part) => made.push(Part { said, ..part }),
                 None => runs.open = true,
             }
         }
@@ -362,6 +374,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             within: span,
             is: Is::Function,
             given: false,
+            said: false,
+            plain: false,
         })
     }
 
@@ -416,13 +430,25 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 unknown.get_or_insert_with(|| Unread::Within(called(source, at)));
             };
             let asserts = within(&code.asserts).filter(|_| part.is != Is::Own);
-            match (within(&code.throws).or(asserts), part.is) {
-                (None, _) => {}
-                (Some(at), Is::Tested) => note(at),
-                (Some(_), _) => return Checks::Found,
+            let throws = within(&code.throws);
+            match part.is {
+                // An `assert` there can be one of the tests' (`helpers.py`).
+                Is::Tested => {
+                    if let Some(at) = asserts.or(throws.filter(|_| part.said)) {
+                        note(at);
+                    }
+                }
+                _ if throws.or(asserts).is_some() => return Checks::Found,
+                _ => {}
             }
             if let Some(at) = within(&code.loose) {
                 note(at);
+            }
+            let from = code.fields.partition_point(|(at, _)| *at < part.span.0);
+            let kept = code.fields[from..].iter();
+            let mut kept = kept.take_while(|(at, _)| *at < part.span.1);
+            if let Some((at, _)) = kept.find(|(at, ty)| !out(*at) && !helpers.is_type(ty)) {
+                note(*at);
             }
             let from = code.calls.partition_point(|c| c.at < part.span.0);
             let calls = code.calls[from..].iter().take_while(|c| c.at < part.span.1);
@@ -468,10 +494,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         // What it is given can be run: `rows.forEach(check)`.
         let (found, _, all_known) = follow(Follow::of(code, row, params, &c.args, true));
         open.extend(found);
+        let given_handle = (c.given.iter()).any(|g| code.is_handle(g) || *g == "self");
+        // `must.NoErr(err)`, `Checks.left(6)`
+        let of_checks = c.direct && !bare && says_it_checks(c.root);
+        let said =
+            tested && part.said || !tested && (given_handle || of_checks || says_it_checks(c.name));
         let given = |found: Vec<Part>| {
             let of = found.into_iter();
             of.map(move |p| Part {
                 given: p.given || all_known,
+                said: p.said || said,
                 ..p
             })
         };
@@ -493,17 +525,21 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             open.extend(given(found));
             return found_or(checks, known);
         }
-        let given_handle = (c.given.iter()).any(|g| code.is_handle(g) || *g == "self");
         // The last argument is what `t.Run` and `t.Cleanup` run.
         let runs_known = || {
             let last = c.args.last().map(std::slice::from_ref);
             last.is_some_and(|last| follow(Follow::of(code, row, params, last, true)).2)
         };
+        if go && !bare && names::fails_go_test(c) && (part.plain || tested && !part.said) {
+            return Does::Nothing;
+        }
         if code.is_handle(c.root) && !bare {
             return match () {
                 _ if go && names::fails_go_test(c) || !go && names::is_script_assertion(c.name) => {
                     match own {
                         true => Does::Nothing,
+                        // The call that gave it the test's was a check.
+                        false if code.small.contains(c.root) => Does::Unknown,
                         false => Does::Checks,
                     }
                 }
@@ -545,17 +581,27 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if held || bare && value.is_some() {
             return Does::Unknown;
         }
-        if self.verdict(part.file, call) == Some(true) {
-            return if tested { Does::Unknown } else { Does::Checks };
+        let checks = self.verdict(part.file, call) == Some(true);
+        if checks && !tested {
+            return Does::Checks;
         }
         if let Some(found) = self.called(helpers, part.file, call) {
             // It has to be seen there what becomes of the handle.
             let kept = !given_handle || self.code(found.file).code.takes_handle(found.span);
-            open.extend(given(vec![found]));
+            // What it gives on may be a handle that it was given.
+            let gives_on = c.given.iter().any(|g| code.parameters.contains(g));
+            let plain = go
+                && !given_handle
+                && (part.plain || part.is == Is::Own || !gives_on)
+                && self.verdict(part.file, call) == Some(false);
+            open.extend(given(vec![Part { plain, ..found }]));
             return found_or(
                 false,
                 kept && (go || !given_handle || found.is != Is::Tested),
             );
+        }
+        if checks {
+            return Does::Unknown;
         }
         // `e.execute()`
         if c.direct
@@ -567,7 +613,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return found_or(checks, known);
         }
         if names::ends_the_run(language, c, text) {
-            return fails;
+            return match tested && !part.said {
+                true => Does::Nothing,
+                false => fails,
+            };
         }
         let of_suite = go && code.suites.contains(c.root);
         let package = go && value.is_none() && !bare;
@@ -595,7 +644,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         // unless it asserts: `checks.js` may be there for them.
         if tested {
             let asserts = names::of_a_library(language, c).unwrap_or(true);
-            return found_or(false, !given_handle && !asserts);
+            let harmless = names::is_harmless(language, c)
+                || c.made
+                || !names::may_be_for_tests(&self.files[part.file].rel_path);
+            return found_or(false, !given_handle && !asserts && harmless);
         }
         if c.made {
             let of_tests = helpers.is_class_of_tests(c.name) && !helpers.makes_plainly(c.name);
@@ -619,7 +671,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         // One of several functions of the project, all of them tested.
         if let Some(all) = helpers.product(c.name) {
             let part = |(file, span)| self.part(helpers, file, span);
-            open.extend(all.into_iter().map(part));
+            open.extend(given(all.into_iter().map(part).collect()));
             return Does::Nothing;
         }
         if declared.is_some() {

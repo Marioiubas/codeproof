@@ -259,7 +259,10 @@ pub(crate) fn read(
     let mut out = Vec::new();
     for (i, f, marks, bodies) in &mut marked {
         if !helpers.iter().any(|(l, _)| *l == f.language) {
-            helpers.push((f.language, Helpers::new(f.language, files)));
+            helpers.push((
+                f.language,
+                Helpers::new(f.language, files, &index.test_code),
+            ));
         }
         let helpers = helpers.iter().find(|(l, _)| *l == f.language);
         // Where nothing is known, nothing is held against them.
