@@ -1710,6 +1710,15 @@ fn is_side_effect_name(name: &str) -> bool {
         || matches!(name, "forEach" | "forEachIndexed" | "onEach")
 }
 
+/// The local whose method is handed over: `seen` of `seen::add`.
+fn referenced(n: Node<'_>, source: &str) -> Option<String> {
+    let (of, _) = node_text(n, source).rsplit_once("::")?;
+    matches!(n.kind(), "callable_reference" | "navigation_expression")
+        .then(|| of.trim().trim_matches('`'))
+        .filter(|of| !of.is_empty() && of.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .map(str::to_string)
+}
+
 /// Locals mutated or handed to other code within the test (see
 /// [`St::escaped`]): increments, compound assignments, assignments inside
 /// lambdas, call arguments and receivers of calls that are not assertions
@@ -1749,6 +1758,9 @@ fn collect_escaped<'t>(cx: &Kt<'_>, body: Node<'t>, links: &Links<'t>, out: &mut
                 {
                     out.insert(r);
                 }
+                // `bus.onEvent = seen::add`
+                let given = n.child_by_field_name("right");
+                out.extend(given.and_then(|r| referenced(r, source)));
             }
             // An assertion reads its operands.
             "call_expression" if !in_assert && !cx.is_assertion(n) => {
@@ -1757,6 +1769,7 @@ fn collect_escaped<'t>(cx: &Kt<'_>, body: Node<'t>, links: &Links<'t>, out: &mut
                     if a.kind() == "identifier" {
                         out.insert(node_text(a, source).trim().to_string());
                     }
+                    out.extend(referenced(a, source));
                 }
                 if let Some((name, Some(_))) = call_parts(n, source)
                     && !PURE_METHODS.contains(&name)

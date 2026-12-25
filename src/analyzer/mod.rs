@@ -9,7 +9,7 @@ mod flushed;
 pub mod go;
 mod go_main;
 pub(crate) mod guards;
-mod hollow;
+pub(crate) mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
@@ -17,6 +17,7 @@ mod jest;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
+mod pools;
 pub mod python;
 pub mod ruby;
 pub mod rust;
@@ -25,6 +26,7 @@ pub mod setup;
 mod subtest_checks;
 pub(crate) mod subtests;
 mod tags;
+pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
@@ -1994,6 +1996,8 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// What other files use of a Python file, by its path.
+    py_used: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The hooks and base classes that skip the tests of other files.
     parked: parked::Repository,
     /// Go constructors of mocks that check themselves.
@@ -2060,6 +2064,7 @@ impl PackageIndex {
         let mut go_checked: BTreeMap<String, String> = BTreeMap::new();
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
+        let mut py_uses: Vec<(&str, BTreeSet<String>)> = Vec::new();
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
@@ -2267,6 +2272,9 @@ impl PackageIndex {
                 }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
+                if !h.used.is_empty() {
+                    py_uses.push((&f.rel_path, std::mem::take(&mut h.used)));
+                }
                 // Go's are its package's.
                 if f.language != Language::Go {
                     parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
@@ -2328,12 +2336,19 @@ impl PackageIndex {
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         parked.settle();
+        let py_files: Vec<&str> = files
+            .iter()
+            .filter(|f| f.language == Language::Python)
+            .map(|f| f.rel_path.as_str())
+            .collect();
+        let py_used = unwritten::across(&py_files, &py_uses);
         Self {
             scopes,
             typed_void,
             typed_value,
             py_overridden,
             py_coroutines,
+            py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
@@ -2450,6 +2465,9 @@ impl PackageIndex {
                     .map(|(_, _, local)| local.to_string()),
             );
         }
+        if let Some(used) = self.py_used.get(&file.rel_path) {
+            out.used.extend(used.iter().cloned());
+        }
         if file.language != Language::Go {
             *out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
         } else if !self.go_checked.is_empty() {
@@ -2531,7 +2549,10 @@ struct Calls<'a> {
 fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTreeSet<String> {
     inputs
         .iter()
-        .filter(|i| crate::index::is_judged_as_test_code(i))
+        .filter(|i| {
+            // `cypress/support/commands.js`: only a test runs these.
+            crate::index::is_judged_as_test_code(i) || i.helpers.defs.commands.is_some()
+        })
         .map(|i| i.rel_path.to_string())
         .collect()
 }
@@ -2901,6 +2922,9 @@ impl CommentSpans {
 struct Head {
     rows: (usize, usize),
     name: String,
+    /// The lines within a list of an argument there, from 0: what is said on
+    /// one is about the row of the table it holds, not about the test.
+    tables: Vec<(usize, usize)>,
 }
 
 /// The declarations of a file that begin on a line above their name.
@@ -2919,6 +2943,25 @@ fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
             _ if !n.is_named() => return crate::walk::Visit::Descend,
             _ => {}
         }
+        let table = matches!(
+            n.kind(),
+            "array"
+                | "array_expression"
+                | "collection_literal"
+                | "dictionary"
+                | "element_value_array_initializer"
+                | "initializer_expression"
+                | "list"
+                | "set"
+                | "tuple"
+        );
+        let last = n.end_position().row;
+        if table
+            && last > row + 1
+            && let Some(head) = out.last_mut().filter(|h| last <= h.rows.1)
+        {
+            head.tables.push((row + 1, last - 1));
+        }
         let from = attributes.take().unwrap_or(row);
         let of = n.child_by_field_name("definition").unwrap_or(n);
         let kind = of.kind();
@@ -2934,6 +2977,7 @@ fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
                 rows: (from, name.start_position().row),
                 // Kotlin: a name of several words is written in backticks.
                 name: node_text(name, source).trim().trim_matches('`').to_string(),
+                tables: Vec::new(),
             });
         }
         crate::walk::Visit::Descend
@@ -2989,9 +3033,11 @@ impl<'s> Markers<'s> {
         if let Some(h) = self.head_of(finding) {
             let (from, to) = self.heads[h].rows;
             if self.of_head[h].is_none() {
-                let with: Vec<usize> = (from..=to)
+                let mut with: Vec<usize> = (from..=to)
                     .filter(|&i| self.at(i, comments).is_some())
                     .collect();
+                let tables = &self.heads[h].tables;
+                with.retain(|i| !tables.iter().any(|t| (t.0..=t.1).contains(i)));
                 self.of_head[h] = Some(with);
             }
             at.push((from.checked_sub(1), true));
@@ -3017,7 +3063,8 @@ impl<'s> Markers<'s> {
 /// in a comment on the finding's line, or in one that has the line above it
 /// to itself. Behind code a marker is about that code: it says nothing of
 /// the line below. One behind an attribute or a decorator of a test, or above
-/// the first of them, is about the test.
+/// the first of them, is about the test; one behind a row of a table there is
+/// about that row.
 fn apply_inline_suppressions(
     root: Node<'_>,
     source: &str,

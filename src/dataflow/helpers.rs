@@ -223,6 +223,11 @@ pub struct FileHelpers {
     /// Calling one runs nothing until it is awaited. Per file.
     #[serde(default)]
     pub coroutines: BTreeSet<String>,
+    /// Python: the functions whose result is used. A file's own are what it
+    /// uses; a package's are what other files use of this one. See
+    /// [`crate::analyzer::unwritten::used`].
+    #[serde(default)]
+    pub used: BTreeSet<String>,
     /// Python: classes that are `unittest.TestCase`s and no more, whose
     /// `async` tests nobody awaits.
     #[serde(default)]
@@ -713,6 +718,7 @@ impl FileHelpers {
             .extended
             .extend(other.collection.extended.iter().cloned());
         self.coroutines.extend(other.coroutines.iter().cloned());
+        self.used.extend(other.used.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
         self.owners.extend(&other.owners);
@@ -949,12 +955,57 @@ impl FileHelpers {
         }
     }
 
+    /// Whether `n` names a function that checks something, and is given to
+    /// what runs it: `this::check` in `orders.forEach(this::check)`.
+    pub fn runs_check(&self, n: Node<'_>) -> bool {
+        !self.calls_to.is_empty()
+            && matches!(
+                n.kind(),
+                "attribute"
+                    | "callable_reference"
+                    | "identifier"
+                    | "member_access_expression"
+                    | "member_expression"
+                    | "method_reference"
+                    | "navigation_expression"
+            )
+            && self.verdict(n).is_some_and(|v| v.asserts)
+    }
+
     /// [`FileHelpers::is_hollow_call`], in the same way.
     pub fn hollow_at(&self, callee: &str, call: Node<'_>) -> bool {
         match self.verdict(call) {
             Some(v) => !v.fails && !self.pack_checks.contains(callee.trim()),
             None => self.is_hollow_call(callee),
         }
+    }
+
+    /// JavaScript: whether the project itself defines the `assert` or `expect`
+    /// that `call`, or the chain it ends, starts with, and left it empty.
+    pub fn emptied(&self, call: Node<'_>) -> bool {
+        if self.calls_to.is_empty() {
+            return false;
+        }
+        let mut n = call;
+        // Longer than any chain that is written.
+        for _ in 0..64 {
+            let Some(f) = n.child_by_field_name("function") else {
+                return false;
+            };
+            if f.kind() == "identifier" {
+                return self.verdict(n).is_some_and(|v| !v.asserts && !v.fails);
+            }
+            // `expect(x).not.toBe(3)`
+            let mut of = f;
+            while let Some(o) = of.child_by_field_name("object") {
+                of = o;
+            }
+            if of.kind() != "call_expression" {
+                return false;
+            }
+            n = of;
+        }
+        false
     }
 
     /// The same for a Rust macro.
@@ -1010,6 +1061,7 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.plain_cases.is_empty()
             && self.coroutines.is_empty()
+            && self.used.is_empty()
             && self.collection.bare.is_empty()
             && self.collection.extended.is_empty()
             && self.collection.refused.is_empty()
@@ -2436,12 +2488,18 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
     };
     crate::walk::preorder(root, |n, _| {
         match n.kind() {
-            "field_declaration" | "local_variable_declaration" | "formal_parameter" => {
+            // `try (MockedStatic<Clock> clock = mockStatic(Clock.class))`
+            "field_declaration"
+            | "local_variable_declaration"
+            | "formal_parameter"
+            | "resource" => {
                 let ty = n.child_by_field_name("type").map_or("", text);
+                let ty = ty.split('<').next().unwrap_or(ty);
                 let ty = ty.rsplit('.').next().unwrap_or(ty);
                 let value = n
                     .child_by_field_name("declarator")
-                    .and_then(|d| d.child_by_field_name("value"));
+                    .unwrap_or(n)
+                    .child_by_field_name("value");
                 let made = value.and_then(|v| v.child_by_field_name("name")).map(text);
                 // Spring's `MockRestServiceServer`: it has the requests it
                 // expects, and says whether they came when it is asked to.
@@ -2450,14 +2508,20 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                 };
                 let server =
                     is_server(ty) || (ty == "var" && value.map(text).is_some_and(is_server));
-                let checker = matches!(ty, "ExpectedException" | "InOrder")
-                    || (ty == "var" && made == Some("inOrder"));
+                let checker = matches!(ty, "ExpectedException" | "InOrder" | "MockedStatic")
+                    || (ty == "var" && matches!(made, Some("inOrder" | "mockStatic")));
+                // JUnit's rule, which fails the test at its end.
+                let collector = ty == "ErrorCollector";
                 let mut w = n.walk();
                 let names = n
                     .children_by_field_name("declarator", &mut w)
                     .filter_map(|d| d.child_by_field_name("name"))
                     .chain(n.child_by_field_name("name"));
                 for name in names.map(text) {
+                    if collector {
+                        let ways = ["addError", "checkSucceeds", "checkThat", "checkThrows"];
+                        out.extend(ways.iter().map(|w| format!("{name}.{w}")));
+                    }
                     if checker {
                         out.insert(name.to_string());
                     } else {
@@ -2630,6 +2694,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     }
                     let args = super::defs::count_args(c.child_by_field_name("arguments"), false);
                     s.calls.insert((written.clone(), args));
+                    s.hands_over(c, source, super::assertion::Family::Java);
                     s.sites.insert(written);
                     s.callees.insert(m);
                 }
@@ -3346,6 +3411,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let (mut counts, mut spreads) = (false, BTreeSet::new());
                 let mut callees = BTreeSet::new();
                 let mut sites = BTreeSet::new();
+                let mut gives = BTreeSet::new();
                 let gathered = match way_to_fail(&name) {
                     // `assert_any(*found)` is there to look at them.
                     Some(_) => BTreeSet::new(),
@@ -3385,6 +3451,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                     None => by_itself = true,
                                 }
                             }
+                            let family = super::assertion::Family::Python;
+                            let given = super::references::given(c, source, family);
+                            gives.extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
                             if let Some(f) = c.child_by_field_name("function") {
                                 by_itself |= imported.contains(node_text(f, source).trim());
                                 asserts |= imported.contains(node_text(f, source).trim());
@@ -3415,6 +3484,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         named,
                         counts,
                         spreads,
+                        gives,
                         ..Judged::plain(by_itself, sites.clone())
                     },
                 );
@@ -3452,6 +3522,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.coroutines.retain(|c| !called_plainly.contains(c));
     note_receivers(&mut h, root, source);
     h.defs = Defs::read(super::assertion::Family::Python, root, source, judged);
+    h.used = crate::analyzer::unwritten::used(root, &fam, source);
     h
 }
 
@@ -4016,6 +4087,14 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             )
         {
             found.push((node_text(name, source).trim().to_string(), body));
+        } else if n.kind() == "call_expression"
+            && n.child_by_field_name("function")
+                .is_some_and(|f| node_text(f, source).starts_with("Cypress.Commands."))
+        {
+            // `Cypress.Commands.add("showsTotal", (total) => { … })`
+            let args = n.child_by_field_name("arguments");
+            let last = args.and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?));
+            unnamed.extend(last.and_then(js_function_body));
         } else if let Some(body) = match n.kind() {
             "export_statement" => ["value", "declaration"]
                 .iter()
@@ -4057,6 +4136,13 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         root,
         &bodies,
         |c, s: &mut crate::analyzer::common::CallSummary| {
+            // Without any of these it is empty, and cannot fail.
+            if matches!(
+                c.kind(),
+                "await_expression" | "call_expression" | "new_expression" | "throw_statement"
+            ) {
+                s.fails();
+            }
             // `if (a !== b) throw new Error("not the same")`
             if c.kind() == "throw_statement"
                 && let Some(guards) = &guards
@@ -4081,6 +4167,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
                 s.callees.insert(base_name(text).to_string());
                 s.sites.insert(as_written(text));
+                s.hands_over(c, source, super::assertion::Family::JavaScript);
             }
         },
         crate::analyzer::common::CallSummary::merge,
@@ -4088,7 +4175,14 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut judged = BTreeMap::new();
     for body in all {
         let s = &summaries[&body.id()];
-        judged.insert(body.start_byte(), Judged::plain(s.asserts, s.sites.clone()));
+        judged.insert(
+            body.start_byte(),
+            Judged {
+                gives: s.gives.clone(),
+                ways: s.ways.is_empty().then(BTreeSet::new),
+                ..Judged::plain(s.asserts, s.sites.clone())
+            },
+        );
     }
     for (name, body) in found {
         let s = &summaries[&body.id()];

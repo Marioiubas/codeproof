@@ -381,7 +381,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     if matches!(name, "Verify" | "VerifyLog")
         && c.child_by_field_name("arguments")
             .and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?))
-            .is_some_and(|last| super::inert::short(last, source).ends_with("Times.AtLeast(0)"))
+            .is_some_and(|last| super::inert::tail(last, source).ends_with("Times.AtLeast(0)"))
     {
         return Link::Done(false);
     }
@@ -405,8 +405,9 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         && recv.is_some_and(|r| {
             r.kind() == "object_creation_expression"
                 && r.child_by_field_name("type").is_some_and(|t| {
-                    let ty = super::inert::short(t, source);
-                    ty.split('<').next().is_some_and(is_roslyn_test)
+                    super::inert::short(t, source)
+                        .and_then(|ty| ty.split('<').next())
+                        .is_some_and(is_roslyn_test)
                 })
         })
     {
@@ -787,6 +788,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let args = c.child_by_field_name("arguments");
                 let args = crate::dataflow::defs::count_args(args, false);
                 s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::CSharp);
                 s.sites.insert(w);
             }
         }

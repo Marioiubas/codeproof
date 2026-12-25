@@ -41,8 +41,9 @@ Before 0.24.0 a defective case counted as one TP as long as its expected rule fi
 | regression (1.0.0-rc.2, 210 cases) | 114 | 0 | 96 | 0 | 100% | 100% |
 | dev | 41 | 16 | 39 | 0 | 71.9% | 100% |
 | dev (1.0.0-rc.2, 80 cases) | 41 | 0 | 39 | 0 | 100% | 100% |
+| dev (1.0.0-rc.9, 80 cases) | 40 | 1 | 39 | 1 | 97.6% | 97.6% |
 
-The wrong-rule detections are rules that co-occur on the same fixture: CP003 (no assertion) next to an expected CP004 (tautological assertion), and CP009 or CP003/CP004 next to an expected CP012. Whether a co-occurring finding is a defect in its own right is a labelling question the fixtures do not answer, so until they do, the detection counts against precision.
+The wrong-rule detections are rules that co-occur on the same fixture: CP003 (no assertion) next to an expected CP004 (tautological assertion), and CP009 or CP003/CP004 next to an expected CP012. Since 1.0.0-rc.9 it is CP013 next to an expected CP008 (`DEV-D19`, which asserts what its own `jest.fn()` gives back). The miss is `DEV-D28`: it calls the name that `from app.billing import charge_card` bound before `app.billing.charge_card` was patched, which is the original. Whether a co-occurring finding is a defect in its own right is a labelling question the fixtures do not answer, so until they do, the detection counts against precision.
 
 ## Undefined ratios are `null`
 

@@ -3,7 +3,7 @@
 //! about `x`, `with pytest.raises(Exception)` around an assertion whose own
 //! failure it takes for the expected one.
 
-use super::inert::{callee, named, short, tail};
+use super::inert::{callee, is, named, short, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
@@ -110,7 +110,7 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
                 "pytest.raises" | "self.assertRaises"
             ) && !by_name
                 && types.len() == 1
-                && short(types[0], source)
+                && node_text(types[0], source)
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
                     .any(|t| matches!(t, "Exception" | "BaseException"))
         });
@@ -135,6 +135,25 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
         if asserts { Visit::Stop } else { Visit::Descend }
     });
     asserts
+}
+
+/// The names of a mock's checks with the `assert_` left out.
+pub(crate) fn looks_like_a_check(name: &str) -> bool {
+    matches!(
+        name,
+        "called_once_with"
+            | "called_with"
+            | "called_once"
+            | "not_called"
+            | "has_calls"
+            | "any_call"
+            | "awaited_with"
+            | "awaited_once"
+            | "awaited_once_with"
+            | "not_awaited"
+            | "has_awaits"
+            | "any_await"
+    )
 }
 
 /// `assert m.called_once_with(3)`: any attribute of a mock is a mock, and
@@ -168,22 +187,7 @@ fn asserts_on_a_mock(assert: Node<'_>, source: &str, helpers: &FileHelpers) -> b
             && receiver
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|w| w.starts_with("mock_") || w.ends_with("_mock") || w == "mock"));
-    is_mock
-        && matches!(
-            name,
-            "called_once_with"
-                | "called_with"
-                | "called_once"
-                | "not_called"
-                | "has_calls"
-                | "any_call"
-                | "awaited_with"
-                | "awaited_once"
-                | "awaited_once_with"
-                | "not_awaited"
-                | "has_awaits"
-                | "any_await"
-        )
+    is_mock && looks_like_a_check(name)
 }
 
 /// The links of a fluent assertion that say what is looked at, or how, or
@@ -285,9 +289,16 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         })
         .map(named)
         .unwrap_or_default();
+    // Java names the receiver, Kotlin has it in the callee. One that is too
+    // long to read is one all the same: `verify` is then its method, not
+    // Mockito's.
     let object = call
         .child_by_field_name("object")
-        .map_or("", |o| short(o, source));
+        .or_else(|| (f.kind() == "navigation_expression").then(|| f.named_child(0))?);
+    let of_library = object.is_none_or(|o| {
+        let last = short(o, source).map(|o| o.rsplit('.').next().unwrap_or(o).trim());
+        matches!(last, Some("Assertions" | "Truth" | "Mockito"))
+    });
     // Imports come before the first class.
     let header = &source[..source.find("class ").unwrap_or(source.len())];
     // assertk's `assertThat(x, "total")`; Hamcrest's second is the matcher.
@@ -295,10 +306,27 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         && header.contains("import assertk.")
         && !header.contains("org.hamcrest.")
         && name == "assertThat";
+    // Without a receiver it is what the file imports under that name.
+    // WireMock has a `verify` too.
+    let wire = name == "verify" && object.is_none() && {
+        let by_name = header.lines().find_map(|l| {
+            let l = l.trim().trim_end_matches(';');
+            l.strip_prefix("import ")
+                .and_then(|l| l.trim().strip_suffix(".verify"))
+        });
+        match by_name {
+            Some(from) => !from.contains("org.mockito."),
+            None => arguments.first().is_some_and(|a| {
+                let asked = callee(*a).map_or("", |f| tail(f, source));
+                asked.ends_with("RequestedFor") || asked.ends_with("newRequestPattern")
+            }),
+        }
+    };
     let easy = name == "verify" && header.contains("easymock");
     (arguments.len() == 1 || named_too)
         && !easy
-        && matches!(object, "" | "Assertions" | "Truth" | "Mockito")
+        && !wire
+        && of_library
         && !helpers.asserting.contains(name)
         && named(call)
             .last()
@@ -309,14 +337,14 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 /// `runCatching { assertEquals(…) }.getOrNull()` as a statement: what the
 /// block threw is asked for and dropped. `repeat(0) { … }` never runs it.
 fn drops_result(call: Node<'_>, source: &str) -> bool {
-    if callee(call).is_some_and(|c| short(c, source) == "repeat(0)") {
+    if callee(call).is_some_and(|c| is(c, source, "repeat(0)")) {
         return true;
     }
     let mut n = call;
     let mut asked = false;
     while let Some(f) = callee(n) {
         if f.kind() != "navigation_expression" {
-            return asked && short(f, source) == "runCatching";
+            return asked && is(f, source, "runCatching");
         }
         let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
         let drops = match method {
@@ -386,8 +414,10 @@ pub(super) fn misplaced<'s>(
                 node_text(o, source).contains(['=', '<', '>', '&', '|'])
                     || matches!(node_text(o, source), "in" | "instanceof")
             }));
-    (is_value(message, source) && !is_condition)
-        .then(|| (short(subject, source), short(message, source)))
+    (is_value(message, source) && !is_condition).then(|| {
+        let shown = |n| short(n, source).unwrap_or("…");
+        (shown(subject), shown(message))
+    })
 }
 
 /// `isinstance(v, int)`, `path.is_file()`, `s.startsWith("a")`: comparing one

@@ -534,6 +534,14 @@ fn walk<'t>(
                 production_fun(node, &name, hits, source, file, out);
             }
         }
+        // One within a function is read with it.
+        "property_declaration"
+            if !is_test_file
+                && !ctx.in_interface
+                && links.parent(node).is_none_or(|p| p.kind() != "block") =>
+        {
+            production_property(node, source, file, out);
+        }
         _ => {}
     }
     Some(ctx)
@@ -592,6 +600,39 @@ fn production_candidate(n: Node<'_>, source: &str) -> bool {
         "jump_expression" | "throw_expression" | "catch_block" => true,
         _ => false,
     }
+}
+
+/// A property whose value nobody has written: `val total: Int get() = TODO()`,
+/// `by lazy { TODO() }`, `= TODO()`.
+fn production_property(n: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    if !node_text(n, source).contains("TODO") {
+        return;
+    }
+    let mut w = n.walk();
+    let name = n
+        .named_children(&mut w)
+        .find(|c| c.kind() == "variable_declaration")
+        .and_then(|v| v.named_child(0))
+        .map_or("", |v| node_text(v, source).trim_matches('`'));
+    crate::walk::preorder(n, |c, _| {
+        match c.kind() {
+            // Read by themselves.
+            "class_body" | "function_declaration" => return crate::walk::Visit::Skip,
+            "call_expression" if production_candidate(c, source) => {
+                out.findings.push(make_finding(
+                    FindingKind::PlaceholderImpl,
+                    Severity::Critical,
+                    file,
+                    c,
+                    name,
+                    format!("`TODO()` placeholder in `{name}`"),
+                    source,
+                ));
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
 }
 
 fn production_fun<'t>(
@@ -799,6 +840,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
                 let (args, _) = crate::dataflow::defs::kotlin_args(c);
                 s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::Kotlin);
                 s.sites.insert(w);
             }
         },

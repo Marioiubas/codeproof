@@ -370,8 +370,8 @@ fn extract_js_test<'t>(
         .iter()
         .any(|f| f.kind == FindingKind::UnawaitedAssertion);
     let message = match lost.first() {
-        Some(first) if assertions == 0 => Some(format!(
-            "Test `{test_name}` has no assertion that can fail it: `{}` (line {}) runs in a promise that is neither awaited, returned nor passed on",
+        Some((first, why)) if assertions == 0 => Some(format!(
+            "Test `{test_name}` has no assertion that can fail it: `{}` (line {}) runs in {why}",
             first.snippet, first.line
         )),
         _ if assertions == 0 && !only_unawaited => Some(format!(
@@ -392,7 +392,7 @@ fn extract_js_test<'t>(
     }
     // The test checks something else: these are the checks it lost.
     if assertions > 0 {
-        out.findings.append(&mut lost);
+        out.findings.extend(lost.into_iter().map(|(f, _)| f));
     }
 
     TestCase {
@@ -509,6 +509,10 @@ fn collect_request_builders(root: Node<'_>, source: &str, out: &mut BTreeSet<Str
     });
 }
 
+/// Why an assertion cannot fail its test, as the findings say it.
+const DROPPED: &str = "a promise that is neither awaited, returned nor passed on";
+const SETTLED: &str = "`Promise.allSettled`, which never rejects, and nothing reads what it gives back (use `Promise.all`)";
+
 #[allow(clippy::too_many_arguments)]
 fn count_js_assertions<'t>(
     node: Node<'t>,
@@ -518,29 +522,40 @@ fn count_js_assertions<'t>(
     test_name: &str,
     ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
-    lost: &mut Vec<Finding>,
+    lost: &mut Vec<(Finding, &'static str)>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    // Where the last `Promise.allSettled(…)` that was met ends.
+    let mut settled = 0;
     let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
     preorder(node, |n, _| {
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
         let credited = inert.credit(n, here);
         count += credited;
+        if super::chains::settles(n, source) {
+            settled = settled.max(n.end_byte());
+        }
         if here > credited && super::decl::encloses(&ctx.helpers.lost, n, false) {
-            lost.push(make_finding(
+            let why = if n.start_byte() < settled {
+                SETTLED
+            } else {
+                DROPPED
+            };
+            let finding = make_finding(
                 FindingKind::UnawaitedAssertion,
                 Severity::Medium,
                 file,
                 n,
                 test_name,
                 format!(
-                    "Assertion `{}` in `{test_name}` runs in a promise that is neither awaited, returned nor passed on, so its failure does not reach the test",
+                    "Assertion `{}` in `{test_name}` runs in {why}, so its failure does not reach the test",
                     super::clip_chars(node_text(n, source), 120)
                 ),
                 source,
-            ));
+            );
+            lost.push((finding, why));
         }
         if inside { Visit::Descend } else { Visit::Skip }
     });
@@ -563,10 +578,18 @@ fn js_assertions_at<'t>(
 ) -> (usize, bool) {
     let mut count = 0;
 
+    if ctx.helpers.runs_check(node) {
+        return (1, false);
+    }
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
     {
         let raw_fn_text = node_text(func, source).trim();
+        if (raw_fn_text.starts_with("assert") || raw_fn_text.starts_with("expect"))
+            && ctx.helpers.emptied(node)
+        {
+            return (0, true);
+        }
         // `equal(a, b)` destructured from `node:assert` reads as
         // `assert.equal(a, b)`.
         let fn_text_owned =

@@ -19,6 +19,7 @@ pub(crate) mod go_tables;
 pub mod helpers;
 mod java;
 pub mod js_names;
+mod js_stand_ins;
 mod kotlin;
 pub mod library_types;
 pub(crate) mod nearest;
@@ -26,11 +27,15 @@ mod outcome;
 pub mod owners;
 mod py_filled;
 pub mod py_names;
+mod py_stand_ins;
 mod python;
+pub(crate) mod references;
 mod ruby;
 mod rust;
 pub(crate) mod shared;
+mod stand_in;
 mod ts;
+mod waited;
 
 pub use csharp::*;
 pub use go::*;
@@ -721,11 +726,11 @@ def test_b():
 
         let bad_mock = r#"
 from unittest.mock import patch
-from app.billing import charge_card
+from app import billing
 
 @patch("app.billing.charge_card")
 def test_mocked(mock_charge):
-    res = charge_card(100)
+    res = billing.charge_card(100)
     assert res == True
 "#;
         let m = analyze_source("tests/test_mock.py", Language::Python, bad_mock).unwrap();
