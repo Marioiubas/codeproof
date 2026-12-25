@@ -62,6 +62,8 @@ struct LockFile {
     file: File,
     /// Not so for one that another user left behind.
     writable: bool,
+    /// This writer has just made it.
+    made: bool,
 }
 
 impl Lock {
@@ -419,7 +421,11 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
         Err(e) => return Err(e),
     };
     match system_lock(&file) {
-        Ok(()) => Ok(Some(LockFile { file, writable })),
+        Ok(()) => Ok(Some(LockFile {
+            file,
+            writable,
+            made,
+        })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => {
             // No lock of the system can be had here, by nobody.
@@ -445,7 +451,9 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
         .and_then(|()| file.take(4096).read_to_end(&mut text));
     read.with_context(|| format!("cannot read {}", path.display()))?;
     let text = String::from_utf8_lossy(&text).into_owned();
-    if text == me.line {
+    // One that this writer made is its own even if the disk was too full for
+    // the name.
+    if text == me.line || lock.made && text.is_empty() {
         return Ok(Found::Free(lock));
     }
     if text.is_empty() {

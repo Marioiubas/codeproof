@@ -204,6 +204,16 @@ Integrity holds only up to the last checkpoint stored out of the writer's reach.
 
 `audit append --kind decision` refuses a file that is not an intact decision record, so a log entry of that kind always names a record whose digest checked out when it was logged.
 
+### What the exit code says
+
+- `0` from `audit append`, or a decision (`0`, `1`, `3`) from `gate --log`: the record is in the log, and the log verifies.
+- `2`: the record is not in the log, and the log is as it was. An entry that cannot be written whole (a full disk, a file-size limit, an error of the disk) is taken back.
+- `2` with a message that says otherwise (1.0.0-rc.9): `the record is in …` or `the decision is logged as entry N …`. The disk refused to take the entry back, or the decision was logged and could then not be written to standard output or to a pipe or device given as `--decision-out`. Do not log it again.
+
+An interrupt (SIGINT, SIGTERM, SIGHUP, SIGQUIT) while the entry is being written waits until it is whole, for five seconds at most; stderr then says that the record is in the log. An interrupt before that logs nothing.
+
+`--decision-out` never holds a decision that is not in the log. The file is written beside its place first, so a full disk is found before anything is logged, and moved there once the decision is logged. An older decision at that place is removed at the start. A file that cannot be exchanged (one behind a link outside the repository, or mounted on its own into a container) is filled with blanks until then. Gates that share a log and a `--decision-out` leave the decision that was logged last.
+
 ### Concurrent writers
 
 Writers on one host are serialised by a lock of the operating system on `audit.jsonl.lock`, which is there while a writer works. The log needs a file system that supports file locks. Do not put it on a network filesystem shared by several hosts. Instead, send decisions to one writer.
@@ -269,7 +279,9 @@ echo '{"revoked_key_ids": ["3095abbcefcde69c"], "reason": "laptop lost"}' > rev.
 codeproof audit append audit.jsonl --kind revocation rev.json
 ```
 
-Ids are the 16 hex characters CodeProof prints; any other length is refused. From that entry on:
+Ids are the 16 hex characters CodeProof prints; any other length is refused. A record with one `"key_id": "<id>"` instead of the list works as well. Other fields (a reason, a ticket) are free, but `audit append` refuses a record that names a key where it would not be read (1.0.0-rc.9): `key_id` beside the list, a list that holds anything but ids, a field twice, a name such as `revoked_key`, or a list of revoked keys in a record of another `--kind`. It prints the ids it has revoked, and those that the record only names. A log that holds such a record from an earlier release is read as before: the ids outside `revoked_key_ids` were never revoked, so check old records and append a new one if need be.
+
+From that entry on:
 
 - `audit append` refuses a record that relies on the key (its decision signature, approver, a policy layer, a piece of evidence, or the signer of an approval or attestation);
 - `audit checkpoint` and `audit cosign` refuse to sign with it, and `verify-log` does not accept it as the key of a checkpoint that covers the revocation, nor count it as a witness;
@@ -297,7 +309,7 @@ codeproof audit cosign witness-copy.jsonl --checkpoint cp.json --sign-key witnes
 codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --witness-key witness.pub.pem --witnesses 1
 ```
 
-`cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once. A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
+`cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once, however its file is written (a comment above the key, DER). A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
 
 ### A log that is refused
 
@@ -305,7 +317,7 @@ codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --
 
 | Message | Likely cause | Repair |
 |---|---|---|
-| `not a log entry: EOF while parsing …` on the last line | A writer died halfway through its entry. It had not reported success. | Remove that incomplete last line, and nothing else |
+| `not a log entry: EOF while parsing …` on the last line | A writer was killed (SIGKILL, a power cut) halfway through its entry, or the disk refused to take back what was written of one, which the writer said. It had not reported success. | Remove that incomplete last line, and nothing else |
 | `the clock says …, but the last entry was appended at …` | The clock is behind, or was ahead when the last entry was written. Nothing was logged | Correct the clock. If the last entry's time is wrong, remove that entry and append its record again. Not possible for an entry that a checkpoint covers: start a new log, append the revocations again, and keep the old log with its checkpoints |
 | `not a log entry: trailing characters …` | A writer up to 1.0.0-rc.7 wrote its entry on the line of one that had died before the newline | Put a newline between the two entries, before the second `{"schema":` |
 | `appended before the entry it follows` on the last entry | A writer up to 1.0.0-rc.7 wrote it while its clock was behind | Correct the clock. Remove the last entry if it is the only one with this message, and append its record again once the clock is past the entry before it. Not possible for an entry that a checkpoint covers |
@@ -333,7 +345,7 @@ codeproof fleet report --repos repos.txt --format markdown
 
 - Each repository is summarised by its latest report.
 - Which report is latest (0.34):
-  - with `--log audit.jsonl`, the report cited by the latest decision in the transparency log (the log must verify). A report no logged decision cites is listed but can never be latest;
+  - with `--log audit.jsonl`, the report that was the last to be cited by a decision in the transparency log for the first time (the log must verify). A later decision about an older report does not make that one the latest: after a release that failed, gating the report of the previous one again, for a rollback, leaves the repository at FAIL until there is a new report. A report no logged decision cites is listed but can never be latest;
   - with `--evidence-key KEY`, the report with the latest signed time among reports whose seal verifies against `KEY`. Unsigned reports are listed but can never be latest;
   - otherwise, by the report's own `generated_at` (as before 0.34), and the output says so (`latest_basis: self-reported`).
 - A repository whose reports are all unanchored shows `NO ANCHORED REPORT` and counts as inconclusive.

@@ -16,6 +16,15 @@
 //! the usual status (130 for SIGINT, 143 for SIGTERM in a shell). A second
 //! signal during the cleanup exits at once.
 //!
+//! What must not end halfway, an entry of the transparency log, is written
+//! under a [`hold`]: a signal waits until it is whole, or taken back, but no
+//! longer than [`HOLD_AT_MOST`].
+//!
+//! SIGXFSZ, which ends a process that writes beyond its file-size limit
+//! (`ulimit -f`), does nothing: the write fails instead, like one on a full
+//! disk. It is handled rather than ignored, because the programs CodeProof
+//! starts would inherit that it is ignored; a handler is reset for them.
+//!
 //! SIGKILL cannot be handled: see docs/ISOLATED_EXECUTION.md for what is
 //! left then and how the next isolated run removes stale containers.
 //!
@@ -25,7 +34,8 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// Something to undo if CodeProof is interrupted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +49,8 @@ pub enum Cleanup {
     Command(PathBuf, Vec<String>),
     /// A directory tree to remove (made writable first).
     Tree(PathBuf),
+    /// A temporary file to remove.
+    Temporary(PathBuf),
     /// A file set aside for the run, to write back if it is not there.
     File(crate::paths::SavedFile),
 }
@@ -46,6 +58,32 @@ pub enum Cleanup {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static REGISTRY: Mutex<Vec<(u64, Cleanup)>> = Mutex::new(Vec::new());
 static SIGNALLED: AtomicI32 = AtomicI32::new(0);
+/// How many [`Hold`]s there are, and whether the watcher still waits for them.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+static GIVEN_UP: AtomicBool = AtomicBool::new(false);
+/// How long an interrupt waits for a [`Hold`]: a disk may never answer.
+pub const HOLD_AT_MOST: Duration = Duration::from_secs(5);
+
+/// Keeps an interrupt from ending CodeProof until it is dropped.
+#[derive(Debug)]
+#[must_use = "the interrupt goes on when this is dropped"]
+pub struct Hold(());
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Holds an interrupt up, for something short that must not end halfway.
+/// `None` if there has been one: do not begin.
+pub fn hold() -> Option<Hold> {
+    // Counted before the look at the signal, and the watcher looks at the
+    // count after the signal: one of the two sees the other.
+    HELD.fetch_add(1, Ordering::SeqCst);
+    let hold = Hold(());
+    signalled().is_none().then_some(hold)
+}
 
 /// Removes its entry from the registry when dropped: the run is over and
 /// cleaned up by its owner.
@@ -159,6 +197,9 @@ pub fn run_cleanups() {
         if let Cleanup::Tree(p) = c {
             crate::confined::remove_tree(p);
         }
+        if let Cleanup::Temporary(p) = c {
+            let _ = std::fs::remove_file(p);
+        }
         if let Cleanup::File(f) = c {
             f.restore();
         }
@@ -167,7 +208,7 @@ pub fn run_cleanups() {
 
 #[cfg(unix)]
 mod imp {
-    use super::SIGNALLED;
+    use super::{GIVEN_UP, HELD, HOLD_AT_MOST, SIGNALLED};
     use std::sync::Once;
     use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -180,6 +221,10 @@ mod imp {
             .compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
+            // Whatever is held is over soon, and must not end halfway.
+            if HELD.load(Ordering::SeqCst) > 0 && !GIVEN_UP.load(Ordering::SeqCst) {
+                return;
+            }
             // A second signal while cleaning up: stop waiting.
             // SAFETY: `_exit` is async-signal-safe.
             unsafe { libc::_exit(128 + sig) };
@@ -195,8 +240,47 @@ mod imp {
         }
     }
 
+    extern "C" fn do_nothing(_: libc::c_int) {}
+
+    /// Handles `sig`, unless it was ignored when CodeProof started (`nohup`,
+    /// a background job of a non-interactive shell): then it stays ignored,
+    /// as with the default handling.
+    fn handle(sig: libc::c_int, handler: extern "C" fn(libc::c_int)) {
+        // SAFETY: a zeroed sigaction with a valid handler and an empty mask
+        // is a valid argument.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0
+                && old.sa_sigaction == libc::SIG_IGN
+            {
+                return;
+            }
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = handler as usize;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+
+    /// Until nothing is held any more, or for as long as may be.
+    fn wait_for_holds() {
+        let since = std::time::Instant::now();
+        while HELD.load(Ordering::SeqCst) > 0 {
+            if since.elapsed() >= HOLD_AT_MOST {
+                GIVEN_UP.store(true, Ordering::SeqCst);
+                eprintln!(
+                    "interrupted while an entry of the log was being written: it may be there, or a part of it; check with `codeproof audit verify-log`"
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     pub fn install() {
         INSTALL.call_once(|| {
+            handle(libc::SIGXFSZ, do_nothing);
             let mut fds = [0 as libc::c_int; 2];
             // SAFETY: `fds` is valid for two descriptors.
             if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -225,6 +309,7 @@ mod imp {
                         }
                     }
                     let sig = SIGNALLED.load(Ordering::SeqCst);
+                    wait_for_holds();
                     super::run_cleanups();
                     // SAFETY: restore the default action and re-raise, so the
                     // process ends with the signal's usual status.
@@ -239,31 +324,15 @@ mod imp {
                 return;
             }
             for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-                // SAFETY: a zeroed sigaction with a valid handler and an
-                // empty mask is a valid argument.
-                unsafe {
-                    // A signal ignored when CodeProof started (`nohup`, a
-                    // background job of a non-interactive shell) stays
-                    // ignored, as with the default handling.
-                    let mut old: libc::sigaction = std::mem::zeroed();
-                    if libc::sigaction(sig, std::ptr::null(), &mut old) == 0
-                        && old.sa_sigaction == libc::SIG_IGN
-                    {
-                        continue;
-                    }
-                    let mut sa: libc::sigaction = std::mem::zeroed();
-                    sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-                    sa.sa_flags = libc::SA_RESTART;
-                    libc::sigemptyset(&mut sa.sa_mask);
-                    libc::sigaction(sig, &sa, std::ptr::null_mut());
-                }
+                handle(sig, on_signal);
             }
         });
     }
 }
 
-/// Handles SIGINT and SIGTERM by cleaning up what is registered and then
-/// exiting with the signal (see the module documentation). Idempotent.
+/// Handles SIGINT, SIGTERM, SIGHUP and SIGQUIT by cleaning up what is
+/// registered and then exiting with the signal, and lets a write beyond the
+/// file-size limit fail (see the module documentation). Idempotent.
 /// Does nothing on Windows.
 pub fn install() {
     #[cfg(unix)]

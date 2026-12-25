@@ -611,19 +611,21 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         decision.sign(key)?;
     }
     let json = serde_json::to_string_pretty(&decision)?;
+    let written = format!("{json}\n");
+    // Where the decision is, once it is logged.
+    let mut logged = None;
     if let Some(log) = &a.log {
         // Nobody finds a decision there that is not in the log: neither that
-        // of an earlier run nor, if this one is killed, its own. And a file
-        // that cannot be written is found before the decision is logged.
-        // (A pipe would end for its reader.)
-        let out = a
-            .decision_out
-            .as_deref()
-            .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
-        if let Some(p) = out {
-            write_file(p, "")?;
-        }
-        let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {
+        // of an earlier run nor, if this one is killed, its own. And a full
+        // disk is found before the decision is logged.
+        let mut out = match &a.decision_out {
+            Some(p) => Some(
+                codeproof::output::prepare(p, written.into_bytes())
+                    .context("the decision was not logged")?,
+            ),
+            None => None,
+        };
+        let allowed = |entries: &[translog::Entry]| {
             // Another gate may have logged a newer layer, or a revocation,
             // since this one read the log.
             let known = seen.as_ref().map_or(0, |(n, _)| *n);
@@ -636,28 +638,43 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 );
             }
             policy_layers::refuse_older(&decision.policy.layers, &floors(log, &entries[known..])?)
-        });
-        if let (Err(_), Some(p)) = (&logged, out)
-            && fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
-        {
-            let _ = fs::remove_file(p);
-        }
-        let e = logged?;
-        let place = codeproof::term::sanitize(&log.display().to_string());
-        // It is in the log, whether or not anybody can be told.
-        let _ = writeln!(
-            std::io::stderr(),
-            "logged decision as entry {} of {place} ({})",
+        };
+        // Of two gates with one --decision-out, the file has the decision
+        // that was logged last. A pipe is written afterwards: its reader may
+        // take long, and other gates wait for the log.
+        let (e, put) = translog::append_then(
+            &translog::Disk::REAL,
+            log,
+            "decision",
+            json.as_bytes(),
+            allowed,
+            |_| match out.take_if(|out| !out.is_stream()) {
+                Some(out) => out.put(),
+                None => Ok(()),
+            },
+        )?;
+        let entry = format!(
+            "entry {} of {} ({})",
             e.seq,
+            codeproof::term::sanitize(&log.display().to_string()),
             e.hash
         );
-    }
-    if let Some(p) = &a.decision_out {
-        write_file(p, format!("{json}\n"))?;
+        // It is in the log, whether or not anybody can be told.
+        eprintln!("logged decision as {entry}");
+        let put = put.and_then(|()| out.map_or(Ok(()), |out| out.put()));
+        put.with_context(|| format!("the decision is logged as {entry}, but only there"))?;
+        logged = Some(entry);
+    } else if let Some(p) = &a.decision_out {
+        write_file(p, written)?;
     }
     match a.format {
         GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
         GateFormat::Json => println!("{}", crate::term::json_visible(&json)),
+    }
+    if let (Some(entry), Some(e)) = (&logged, codeproof::term::stdout_error()) {
+        anyhow::bail!(
+            "the decision is logged as {entry}, but cannot be written to standard output: {e}"
+        );
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))
 }
@@ -2745,6 +2762,13 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             let e = translog::append(&log, &kind, &bytes)?;
             // It is in the log, whether or not anybody can be told.
             let _ = writeln!(std::io::stdout(), "appended entry {} ({})", e.seq, e.hash);
+            if kind == "revocation" {
+                let record: serde_json::Value = serde_json::from_slice(&bytes)?;
+                note!("revoked: {}", translog::revoked_ids(&record).join(", "));
+                for (field, id) in keys::named_only(&record).iter().take(20) {
+                    note!("not revoked by this record: {id}, named in {field:?}");
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         AuditCommand::VerifyLog {

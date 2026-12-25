@@ -12,6 +12,12 @@ Every command follows one convention, and this table is a contract (frozen in
 - `3`: the evidence was not enough to decide (INCONCLUSIVE, escalate). Treat it
   as a failure in CI unless you deliberately accept partial evidence.
 
+A reader that stops reading (`codeproof verify | head`) changes no exit code
+(1.0.0-rc.9). Output that cannot be written for another reason, such as a full
+disk, is an error: `2`. For `gate --log` and `audit append` see
+[OPERATIONS.md](OPERATIONS.md#what-the-exit-code-says): a decision that was
+logged before the error is named in the message.
+
 No command uses any other code. The test suite reads the table below
 (`tests/v350_contracts_tests.rs`). It checks that every command has a row and
 exits `2` on a bad argument. It then runs a scenario for most of the listed

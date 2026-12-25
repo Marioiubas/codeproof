@@ -30,6 +30,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+// These take the place of the standard macros in the whole program, which
+// panic when nobody reads the output any more: that hid the verdict behind
+// exit 2 (1.0.0-rc.8 audit). See `codeproof::term::print`.
+macro_rules! print {
+    ($($arg:tt)*) => { codeproof::term::print(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { codeproof::term::tell(format_args!($($arg)*)) };
+}
+
 /// Prints one message on one line of standard output. Names in it come from
 /// the change under review: their line breaks and control characters are
 /// shown, not obeyed.
@@ -692,6 +705,10 @@ fn main() -> ExitCode {
     // Interrupted: an error caused by the cleanup (a removed copy) is not
     // reported; the cleanup ends the process with the signal.
     codeproof::interrupt::park_if_interrupted();
+    let outcome = outcome.and_then(|code| match term::stdout_error() {
+        Some(e) => Err(anyhow::anyhow!("cannot write to standard output: {e}")),
+        None => Ok(code),
+    });
     match outcome {
         Ok(code) => code,
         Err(err) => {
@@ -1457,7 +1474,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     last_verdict = report.verdict;
                     print!("{}", term::paint(&render_terminal(&report)));
 
-                    if max_cycles > 0 && cycle >= max_cycles {
+                    if max_cycles > 0 && cycle >= max_cycles || term::stdout_gone() {
                         break;
                     }
                 }
