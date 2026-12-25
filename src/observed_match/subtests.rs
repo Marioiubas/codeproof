@@ -153,6 +153,9 @@ fn add_those_around(of: &mut Vec<Reported>) {
 impl Children {
     /// Makes the lists of names, for the paths that the source writes.
     fn index(&mut self, written: &[Path], go: bool) {
+        for path in written.iter().filter_map(|p| joined(p, go)) {
+            *self.times.entry(path).or_default() += 1;
+        }
         for (i, c) in self.of.iter().enumerate() {
             let mut add = |key: String| {
                 let of = self.exact.entry(key).or_default();
@@ -162,15 +165,17 @@ impl Children {
             };
             add(c.path.clone());
             if go && c.path.contains('#') {
-                add(without_numbers(&c.path));
+                // `t.Run("a#01")` is no second `a`, unless there are two.
+                let name = without_numbers(&c.path);
+                let twice = self.times.get(&name).is_some_and(|n| *n > 1);
+                if twice || !self.times.contains_key(&c.path) {
+                    add(name);
+                }
             }
             let loose = letters(&c.path);
             if !loose.is_empty() {
                 self.loose.entry(loose).or_default().push(i);
             }
-        }
-        for path in written.iter().filter_map(|p| joined(p, go)) {
-            *self.times.entry(path).or_default() += 1;
         }
         self.written = vec![false; self.of.len()];
         for (path, times) in &self.times {
