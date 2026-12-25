@@ -17,8 +17,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
-/// The largest file kept: no reader wants a larger one.
+/// The largest file read: no reader wants a larger one.
 const LARGEST: u64 = 4 << 20;
+/// How much of all files is kept in memory. Of the many that a change can
+/// touch only a few are asked for: git is asked again for one of the rest.
+const MOST_KEPT: u64 = 16 << 20;
 
 #[derive(Debug, Clone)]
 enum Was {
@@ -26,11 +29,15 @@ enum Was {
     /// There, and too large or not readable.
     Unread,
     File(Vec<u8>),
+    /// The object that git has it as, and its size.
+    Stored(String, u64),
 }
 
 /// The files that a change touches, as they were before it.
 #[derive(Debug, Default)]
 pub struct Earlier {
+    /// Where git is asked for an object.
+    root: PathBuf,
     files: BTreeMap<PathBuf, Was>,
     /// Changed submodules, whose files are all among `files`.
     replaced: Vec<PathBuf>,
@@ -100,7 +107,11 @@ impl Earlier {
     /// Reads the `changed` files, by their paths from `root`, as `commit` had
     /// them. A link that was there is followed as reading it would.
     pub fn read(root: &Path, commit: &str, changed: &[&str]) -> Result<Self> {
-        let mut out = Self::default();
+        let mut out = Self {
+            root: root.to_path_buf(),
+            ..Self::default()
+        };
+        let mut kept = 0;
         // One git for all of them, which is asked for a file on each line.
         let (asked, odd): (Vec<&str>, Vec<&str>) =
             changed.iter().partition(|p| !p.contains(['\n', '\r']));
@@ -126,7 +137,7 @@ impl Earlier {
                 let _ = input.write_all(lines.as_bytes());
             });
             for p in &asked {
-                let was = answer(&mut output)
+                let was = answer(&mut output, &mut kept)
                     .with_context(|| format!("git did not say what {p} was at {commit}"))?;
                 out.files.insert(plain(&root.join(p)), was);
             }
@@ -176,8 +187,9 @@ impl Earlier {
     }
 }
 
-/// One answer of `git cat-file --batch --follow-symlinks`.
-fn answer(from: &mut impl std::io::BufRead) -> Result<Was> {
+/// One answer of `git cat-file --batch --follow-symlinks`; `kept` counts the
+/// bytes that are kept of them.
+fn answer(from: &mut impl std::io::BufRead, kept: &mut u64) -> Result<Was> {
     let mut line = String::new();
     from.read_line(&mut line)?;
     let line = line.trim_end();
@@ -191,7 +203,8 @@ fn answer(from: &mut impl std::io::BufRead) -> Result<Was> {
         .parse()
         .with_context(|| format!("not understood: {}", crate::term::sanitize(line)))?;
     let kind = words[words.len().saturating_sub(2)];
-    if kind == "blob" && size <= LARGEST {
+    if kind == "blob" && size <= LARGEST && *kept + size <= MOST_KEPT {
+        *kept += size;
         let mut bytes = vec![0; size as usize];
         from.read_exact(&mut bytes)?;
         from.read_exact(&mut [0])?;
@@ -201,8 +214,21 @@ fn answer(from: &mut impl std::io::BufRead) -> Result<Was> {
     Ok(match kind {
         // A submodule or a directory was no file.
         "commit" | "tree" => Was::Absent,
+        "blob" if size <= LARGEST => Was::Stored(words[0].to_string(), size),
         _ => Was::Unread,
     })
+}
+
+/// The text of an object of git's.
+fn stored(root: &Path, object: &str, size: u64) -> Option<String> {
+    let out = crate::git::hardened_git(root)
+        .args(["cat-file", "blob", object])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let whole = out.status.success() && out.stdout.len() as u64 == size;
+    whole.then(|| String::from_utf8(out.stdout).ok()).flatten()
 }
 
 /// `a/b/../c` → `a/c`
@@ -227,6 +253,7 @@ pub fn read_text(path: &Path, most: u64) -> Option<String> {
     {
         return match was {
             Was::File(bytes) if bytes.len() as u64 <= most => String::from_utf8(bytes.clone()).ok(),
+            Was::Stored(object, size) if *size <= most => stored(&earlier.root, object, *size),
             _ => None,
         };
     }
