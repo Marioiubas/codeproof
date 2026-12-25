@@ -194,11 +194,17 @@ The API has no base to read from: it refuses a touched `evidence_key` or `approv
 
 `[protect] paths` are normalised when the policy loads: a leading `./` or `/` is dropped, and a pattern that ends in `/` or has no glob metacharacter also covers everything under it (`golden`, `golden/`, `./golden/**` and `/golden/**` all protect `golden/data.jsonl`; `golden.lock` still protects that file).
 
-A changed path that differs from a protected one only in upper and lower case is protected too (ASCII letters since 1.0.0-rc.6, any since 1.0.0-rc.7): on Windows and macOS `Golden/data.jsonl` is written over `golden/data.jsonl`. So is one that differs only in how an accented letter is written, as one character or as a letter with an accent after it (1.0.0-rc.7): macOS takes the two for one name. Which letter the two parts make is not worked out: another accented letter in the same place counts as the same, so at worst a path too many is protected. `?` and a class (`[…]`) match such a letter as well as a plain one; a class that has one in it matches any single character where a name has letters outside ASCII.
+A changed path that differs from a protected one only in upper and lower case is protected too (ASCII letters since 1.0.0-rc.6, any since 1.0.0-rc.7): on Windows and macOS `Golden/data.jsonl` is written over `golden/data.jsonl`. So is one that differs in what they leave out of a name (1.0.0-rc.9): dots and spaces at its end (`golden./x`), and code points that are not seen. So is one that differs only in how an accented letter is written, as one character or as a letter with an accent after it (1.0.0-rc.7): macOS takes the two for one name. Which letter the two parts make is not worked out: another accented letter in the same place counts as the same, so at worst a path too many is protected. `?` and a class (`[…]`) match such a letter as well as a plain one; a class that has one in it matches any single character where a name has letters outside ASCII.
 
 Since 1.0.0-rc.7 a pattern with brackets or braces is read both ways, as a glob and as the name it spells: `app/[id]/route.ts` protects the file of that name and, as before, `app/i/route.ts`. To mean the brackets only, write `app/[[]id[]]/route.ts`. The gate warns when a protected path matches no file of the repository and none of the change in any of its readings, as a misspelt one does. Only the repository's own policy is looked at: an organisation's layer protects paths that some repositories do not have.
 
 The list of `gate --changed-files` and the API's `changed_paths` and `changed_submodules` are read alike: one path per entry, from the top of the repository, as git prints it, quoted or not. They are normalised as `[protect] paths` are (`golden//x`, `golden/./x`), for the trust files as well, and a directory (`golden/`) counts as a change of everything below it. One that is no longer there needs the `/` at the end to be known as a directory by a pattern such as `*.lock`. An absolute path, one with `..`, one that names the repository itself (`.`) and a line of `git status` are refused.
+
+### Which states are compared
+
+What a gate judges is the commit as well as the work tree. With `--diff` a file counts as changed when it differs from the base in the commit that is checked out, in the index **or** in the work tree. Until 1.0.0-rc.9 only the work tree was looked at: a protected file that a commit replaced and that was then put back in the work tree was no change. Files marked `--assume-unchanged` or `--skip-worktree` are looked at too, unless a sparse checkout leaves them out; other line ends alone do not count for these.
+
+An approval binds the content in the work tree. Where the commit or the index holds a third content, it binds that as well, and `approve` says so; such an approval holds for this state only. Commit first, then approve.
 
 ### How a protected file is checked out
 
@@ -207,22 +213,28 @@ Since 1.0.0-rc.9 a protected file counts as changed when its content, **or anyth
 `gate --diff` and `approve` ask git what it does with each protected file at the base and now, in the commit, the index and the work tree. They compare:
 
 - the attributes `text`, `eol`, `crlf`, `working-tree-encoding`, `ident` and `filter`, whichever `.gitattributes` or macro they come from, and also when one is taken away;
-- the same with patterns read without regard to letter case, and any `.gitattributes` whose name or directory only Windows or macOS take for the real one (`.GitAttributes`), or that is a symbolic link, which git followed before 2.32;
-- `.lfsconfig`, for a file that has a filter;
+- the same with patterns read without regard to letter case, and any `.gitattributes` whose name or directory only Windows or macOS take for the real one (`.GitAttributes`, `golden./.gitattributes`), or that is a symbolic link, which git followed before 2.32;
+- the same as git reads it from a file and from the index: it skips a byte order mark and reads on after a NUL only in a file;
+- the settings in `.lfsconfig`, for a file that has a filter. A comment there changes nothing; any other setting counts, also one that is about other files;
 - for a submodule its `path`, `url`, `branch` and `update` in `.gitmodules`.
 
 An edit of these files that changes nothing for a protected file is no protected change. The decision lists the affected files and names the file that decides. Take that edit back or have it approved: `approve` lists the same files, and the approval holds for this way of checking them out.
 
-With `--changed-files`, and with the API, what `.gitattributes` said before is not known. Every protected file below a changed one then counts, for `.gitmodules` every protected submodule, and for `.lfsconfig` every protected file with a filter. Use `--diff`, or give the API `changed_paths_base` (the commit the list was made against) together with `repo_root`. Without `repo_root` the changed `.gitattributes` itself counts when a protected file can lie below it.
+With `--changed-files`, and with the API, what `.gitattributes` said before is not known. Every protected file below a changed one then counts, for `.gitmodules` every protected submodule, and for `.lfsconfig` every protected file with a filter. Use `--diff`, or give the API `changed_paths_base` (the commit the list was made against) together with `repo_root`. If the list names a file such as `.gitattributes` that is at that base as it is now, the base is not the one the list was made against, and it is left out of account. Without `repo_root` the changed `.gitattributes` itself counts when a protected file can lie below it.
 
-In a fresh clone git compares a file with its content in the repository when their times do not tell whether it was edited. The gate runs no filter, so it checks such a file itself: one that is what a checkout writes, or that has the size and SHA-256 in its Git LFS pointer, is not changed.
+In a fresh clone git compares a file with its content in the repository when their times do not tell whether it was edited. The gate runs no filter, so it checks such a file itself: one that is what a checkout writes, or that has the size and SHA-256 in its Git LFS pointer, is not changed. This holds for the work tree only, and only for a file that a tracked `.gitattributes` gives to Git LFS.
+
+An approval of a file that changes in content and in how it is checked out binds the bytes in the approver's work tree. If those need not be what a clone has, `approve` says so. Commit the change and approve it in a fresh clone.
+
+*When you upgrade:* a change that adds `* text=auto` to the top `.gitattributes` blocks every protected text file, because Windows then checks them out with other line ends. Have it approved once, or leave the protected files out of it with a line below (`golden/** !text`).
 
 *Limits:*
 
 - What a machine is told outside the repository is not part of a change: `core.autocrlf`, `.git/info/attributes`, the user's attributes file, and the program behind a `filter`.
 - The gate does not know the files in which other tools say what they fetch (DVC, git-annex, `.sops.yaml`). Protect them as well.
 - `export-ignore` and `export-subst` change archives (`git archive`), not a checkout, and are not compared.
-- A file made by another filter than Git LFS (git-crypt) can still count as changed in a fresh clone. `git update-index --refresh` before the gate settles it.
+- A file made by another filter than Git LFS (git-crypt) can still count as changed in a fresh clone, or an approval of one be refused. `sleep 1; git update-index --refresh` before the gate settles it. Without the wait it does not: git trusts the time of a file only when the index is at least a second newer.
+- The short names that Windows gives long ones (`GITATT~1`) are not known here.
 - In a partial clone (`--filter=blob:none`) the gate stops with an error when an attributes file that the change touches has not been fetched.
 
 ## Compare

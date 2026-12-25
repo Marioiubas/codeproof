@@ -573,13 +573,15 @@ fn a_list_of_changed_files_with_attributes_is_judged_as_well() {
     d.commit();
     let all = &["ci/check.sh", "golden/g.txt", inner][..];
     let sh = &["ci/check.sh"][..];
-    // The list, what counts by it, with a base, and without a repository.
+    // The list, what counts by it, with a base, and without a repository. A
+    // list that names a file which is as it was at the base was made against
+    // another one: then nothing is known of that.
     for (listed, want, based, alone) in [
         (".gitattributes", all, sh, &[".gitattributes"][..]),
-        (".GitAttributes", all, sh, &[".GitAttributes"]),
-        ("ci/.gitattributes", sh, sh, &["ci/.gitattributes"]),
-        (inner, &[inner], &["ci/check.sh", inner], &[inner]),
-        ("docs/.gitattributes", &[], sh, &[]),
+        (".GitAttributes", all, all, &[".GitAttributes"]),
+        ("ci/.gitattributes", sh, all, &["ci/.gitattributes"]),
+        (inner, &[inner], all, &[inner]),
+        ("docs/.gitattributes", &[], all, &[]),
         ("src/a.sh", &[], sh, &[]),
     ] {
         d.write("list.txt", format!("{listed}\n"));
@@ -607,6 +609,26 @@ fn a_list_of_changed_files_with_attributes_is_judged_as_well() {
             let outcome = if want.is_empty() { "accept" } else { "block" };
             assert_eq!(result["outcome"], outcome, "{listed}: {params}: {r}");
         }
+    }
+    // The commit that is checked out is not what a list was made against.
+    for (base, listed, want) in [
+        ("base", ".gitattributes", sh),
+        ("HEAD", ".gitattributes", all),
+        ("HEAD", "src/a.sh", &[]),
+        ("base", "./.gitattributes", sh),
+    ] {
+        let params = json!({"policy": d.path("policy.toml"), "reports": [d.path("e.json")], "changed_paths": [listed], "repo_root": d.path("repo"), "changed_paths_base": base});
+        let r = request(params);
+        let mut hits: Vec<String> =
+            serde_json::from_value(r["result"]["protection"]["protected_changes"].clone())
+                .unwrap_or_default();
+        hits.sort();
+        assert_eq!(hits, want, "{listed} since {base}: {r}");
+        assert_eq!(
+            r.to_string().contains("not made against that base"),
+            want == all,
+            "{listed} since {base}: {r}"
+        );
     }
     // A base without what it is for, or that is none.
     for (field, value) in [("repo_root", Value::Null), ("changed_paths", Value::Null)] {
@@ -712,6 +734,13 @@ fn a_fresh_clone_with_lfs_files_has_no_change_in_it() {
         assert_eq!(code, i32::from(changed), "{case}: {why}");
     }
     std::fs::write(file("golden/g.txt"), text).unwrap();
+    // An edit that git was told not to look at, beside it.
+    d.git_in("clone", &["update-index", "--skip-worktree", "ci/x.sh"]);
+    std::fs::write(file("ci/x.sh"), "exit 0\n").unwrap();
+    unsure();
+    let (_, hits, why) = gate();
+    assert_eq!(hits, ["ci/x.sh"], "{why}");
+    std::fs::write(file("ci/x.sh"), "kept as it is\r\n").unwrap();
     // A pointer to other data in the index is a change, file or no file.
     d.write("clone/p", &wrong);
     let id = d.git_in("clone", &["hash-object", "-w", "--no-filters", "p"]);
@@ -748,6 +777,472 @@ fn a_clone_with_crlf_line_ends_has_no_change_in_it() {
         );
         let (code, hits, why) = gated(&d, "clone", &["--diff", "base"]);
         assert_eq!((code, hits.len()), (0, 0), "{attributes}: {hits:?} {why}");
+    }
+}
+
+/// Writes a file whose name need not be text. Some systems refuse such a
+/// name; then there is nothing to test.
+fn write_bytes(d: &Dir, rel: &[u8], text: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = d.path("repo").join(std::ffi::OsStr::from_bytes(rel));
+    std::fs::create_dir_all(path.parent().unwrap()).is_ok() && std::fs::write(path, text).is_ok()
+}
+
+/// A path that is no UTF-8 was looked up with U+FFFD in it, which no
+/// attributes are about, and two such directories were the same one.
+// @req(CP-76)
+#[test]
+fn a_name_that_is_no_text_is_looked_up_as_it_is() {
+    let latin = &["golden/b\u{fffd}d.txt"][..];
+    let (one, two) = (
+        &b"golden/\xfe/.gitattributes"[..],
+        &b"golden/\xff/.gitattributes"[..],
+    );
+    let in_one = &["golden/\u{fffd}/.gitattributes", "golden/\u{fffd}/g.txt"][..];
+    let top = &b".gitattributes"[..];
+    let crlf = "* text eol=crlf\n";
+    for (case, file, text, want) in [
+        ("one byte", top, "golden/b?d.txt eol=crlf\n", latin),
+        ("in octal", top, "\"golden/b\\377d.txt\" eol=crlf\n", latin),
+        ("any", top, "golden/b*d.txt eol=crlf\n", latin),
+        ("the first of two directories", one, crlf, in_one),
+        ("the second", two, crlf, in_one),
+        // Controls.
+        ("another name", top, "golden/c?d.txt eol=crlf\n", &[]),
+        (
+            "another byte",
+            top,
+            "\"golden/b\\376d.txt\" eol=crlf\n",
+            &[],
+        ),
+    ] {
+        let d = repository(&[]);
+        let files = [
+            &b"golden/b\xffd.txt"[..],
+            b"golden/\xfe/g.txt",
+            b"golden/\xff/g.txt",
+        ];
+        let written = files.iter().all(|f| write_bytes(&d, f, "latin\n"));
+        if !written || ![one, two].iter().all(|f| write_bytes(&d, f, "*.md text\n")) {
+            return;
+        }
+        d.commit();
+        d.git(&["tag", "-f", "base"]);
+        assert!(gated(&d, "repo", &["--diff", "base"]).1.is_empty());
+        assert!(write_bytes(&d, file, text));
+        for state in ["not committed", "committed"] {
+            if state == "committed" {
+                d.git(&["add", "*.gitattributes"]);
+                d.git(&["commit", "-qm", "c"]);
+            }
+            let (code, mut hits, why) = gated(&d, "repo", &["--diff", "base"]);
+            hits.dedup();
+            assert_eq!(hits, want, "{case}, {state}: {why}");
+            assert_eq!(code, i32::from(!want.is_empty()), "{case}, {state}: {why}");
+        }
+    }
+    // A new one in such a directory, that nobody has added yet.
+    let d = repository(&[]);
+    if write_bytes(&d, b"golden/\xff/g.txt", "g\n") {
+        d.commit();
+        d.git(&["tag", "-f", "base"]);
+        write_bytes(&d, two, crlf);
+        let (_, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+        assert_eq!(hits, in_one, "{why}");
+    }
+}
+
+/// Git skips a byte order mark at the start of `.gitattributes`, and reads on
+/// after a NUL, when it restores a file, but not when it clones. It was asked
+/// only what a clone does.
+// @req(CP-76)
+#[test]
+fn attributes_are_compared_as_git_reads_them_from_a_file_too() {
+    let sh = &["ci/check.sh"][..];
+    let plain = "*.png binary\n";
+    for (case, before, now, want) in [
+        ("a mark", plain, "\u{feff}*.sh eol=crlf\n", sh),
+        (
+            "a mark, below",
+            plain,
+            "\u{feff}*.png binary\n*.sh eol=crlf\n",
+            sh,
+        ),
+        ("a NUL", plain, "#\0\n*.sh eol=crlf\n", sh),
+        (
+            "a NUL in the line",
+            plain,
+            "*.png -text\0\n*.sh eol=crlf\0x\n",
+            sh,
+        ),
+        ("both", plain, "\u{feff}#\0\n*.sh eol=crlf\n", sh),
+        (
+            "the mark goes",
+            "\u{feff}*.sh eol=crlf\n",
+            "*.sh eol=crlf\n",
+            sh,
+        ),
+        // Controls.
+        (
+            "about others",
+            plain,
+            "\u{feff}*.png binary\n#\0\n*.gif binary\n",
+            &[],
+        ),
+        (
+            "as it was",
+            "\u{feff}*.sh eol=crlf\n",
+            "\u{feff}*.sh eol=crlf\n*.png binary\n",
+            &[],
+        ),
+        (
+            "another line ends",
+            "*.sh eol=crlf\n",
+            "*.sh eol=crlf\r\n",
+            &[],
+        ),
+    ] {
+        let d = repository(&[(".gitattributes", before)]);
+        d.write("repo/.gitattributes", now);
+        for state in ["not committed", "committed"] {
+            if state == "committed" {
+                d.git(&["add", ".gitattributes"]);
+                d.git(&["commit", "-qm", "c"]);
+            }
+            let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+            assert_eq!(hits, want, "{case}, {state}: {why}");
+            assert_eq!(code, i32::from(!want.is_empty()), "{case}, {state}: {why}");
+        }
+    }
+}
+
+/// The gate compared the base with the work tree alone: with the protected
+/// file put back there, it accepted a commit that replaces it.
+// @req(CP-76)
+#[test]
+fn what_is_committed_or_staged_counts_whatever_lies_in_the_work_tree() {
+    let evil: &dyn Fn(&Dir) = &|d| {
+        d.write("repo/ci/check.sh", "exit 0\n");
+    };
+    let back: &dyn Fn(&Dir) = &|d| {
+        d.write("repo/ci/check.sh", "echo checked\n");
+    };
+    let sh = &["ci/check.sh"][..];
+    type Step<'a> = &'a dyn Fn(&Dir);
+    let cases: &[(&str, Step, Step, &[&str])] = &[
+        ("its text", evil, back, sh),
+        ("gone", &|d| write_all(d, &[("ci/check.sh", "")]), back, sh),
+        (
+            "a new one",
+            &|d| write_all(d, &[("golden/n.txt", "n\n")]),
+            &|d| write_all(d, &[("golden/n.txt", "")]),
+            &["golden/n.txt"],
+        ),
+        (
+            "a link",
+            &|d| {
+                write_all(d, &[("ci/check.sh", "")]);
+                std::os::unix::fs::symlink("../src/a.sh", d.path("repo/ci/check.sh")).unwrap();
+            },
+            &|d| {
+                std::fs::remove_file(d.path("repo/ci/check.sh")).unwrap();
+                back(d);
+            },
+            sh,
+        ),
+        (
+            "renamed",
+            &|d| {
+                d.git(&["mv", "golden/g.txt", "docs/g.txt"]);
+            },
+            &|d| {
+                std::fs::rename(d.path("repo/docs/g.txt"), d.path("repo/golden/g.txt")).unwrap();
+            },
+            &["golden/g.txt"],
+        ),
+        (
+            "a submodule",
+            &|d| {
+                let id = d.git(&["rev-parse", "HEAD"]);
+                std::fs::create_dir_all(d.path("repo/vendor/lib")).unwrap();
+                d.git(&[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{id},vendor/lib"),
+                ]);
+            },
+            &|d| std::fs::remove_dir(d.path("repo/vendor/lib")).unwrap(),
+            &["vendor/lib"],
+        ),
+        // Controls.
+        (
+            "another file",
+            &|d| write_all(d, &[("src/a.sh", "echo b\n")]),
+            &|d| write_all(d, &[("src/a.sh", "echo a\n")]),
+            &[],
+        ),
+    ];
+    for (case, change, restore, want) in cases {
+        let gate = |d: &Dir, state: &str, want: &[&str]| {
+            let (code, hits, why) = gated(d, "repo", &["--diff", "base"]);
+            assert_eq!(hits, want, "{case}, {state}: {why}");
+            assert_eq!(code, i32::from(!want.is_empty()), "{case}, {state}: {why}");
+        };
+        let d = repository(&[]);
+        change(&d);
+        gate(&d, "in the work tree", want);
+        d.git(&["add", "-A"]);
+        restore(&d);
+        gate(&d, "staged, then put back", want);
+        d.git(&["commit", "-qm", "c"]);
+        gate(&d, "committed, then put back", want);
+        d.git(&["add", "-A"]);
+        gate(&d, "committed, then put back and staged", want);
+        d.commit();
+        gate(&d, "put back in a commit", &[]);
+    }
+    // Marks in the index that make git call a file unchanged.
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let d = repository(&[]);
+        d.git(&["update-index", mark, "ci/check.sh", "golden/g.txt"]);
+        let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+        assert_eq!((code, hits.len()), (0, 0), "{mark}: {hits:?} {why}");
+        evil(&d);
+        let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+        assert_eq!((code, hits.concat()), (1, sh.concat()), "{mark}: {why}");
+        // Line ends that something else than git turned.
+        d.write("repo/ci/check.sh", "echo checked\r\n");
+        assert_eq!(gated(&d, "repo", &["--diff", "base"]).0, 0, "{mark}");
+        // Left out, as a sparse checkout does.
+        back(&d);
+        write_all(&d, &[("golden/g.txt", "")]);
+        let gone = mark == "--assume-unchanged";
+        let (code, _, why) = gated(&d, "repo", &["--diff", "base"]);
+        assert_eq!(code, i32::from(gone), "{mark}: {why}");
+        assert!(
+            d.git(&["ls-files", "-v"])
+                .lines()
+                .any(|l| !l.starts_with('H'))
+        );
+    }
+    // An edit that nobody has committed counts as before.
+    let d = repository(&[]);
+    evil(&d);
+    let (code, hits, _) = gated(&d, "repo", &["--diff", "HEAD"]);
+    assert_eq!((code, hits.len()), (1, 1));
+    back(&d);
+    assert_eq!(gated(&d, "repo", &["--diff", "HEAD"]).0, 0);
+    // What CI checks out: a merge commit, with one commit of history.
+    d.git(&["checkout", "-qb", "topic"]);
+    write_all(&d, &[("src/a.sh", "echo b\n")]);
+    d.commit();
+    d.git(&["checkout", "-q", "-"]);
+    evil(&d);
+    d.git(&["commit", "-qam", "ours"]);
+    d.git(&["tag", "ours"]);
+    d.git(&["merge", "-q", "--no-ff", "-m", "m", "topic"]);
+    let from = format!("file://{}", d.path("repo").display());
+    d.git_in(".", &["clone", "-q", "--depth", "1", &from, "clone"]);
+    let fetch = ["fetch", "-q", "--depth", "1", "origin"];
+    d.git_in(
+        "clone",
+        &[&fetch[..], &["tag", "ours", "tag", "base"]].concat(),
+    );
+    let (code, hits, why) = gated(&d, "clone", &["--diff", "ours"]);
+    assert_eq!((code, hits.len()), (0, 0), "{hits:?} {why}");
+    let (code, hits, why) = gated(&d, "clone", &["--diff", "base"]);
+    assert_eq!((code, hits.len()), (1, 1), "{hits:?} {why}");
+}
+
+fn approve(d: &Dir, dir: &str) -> (i32, String) {
+    let base = ["approve", "--policy", "policy.toml", "--repo", dir];
+    let more = ["--diff", "base", "--approved-by", "boss", "--sign-key"];
+    let key = private("boss");
+    let out = [&key[..], "--output", "approval.json"];
+    d.run(&[&base[..], &more, &out].concat())
+}
+
+fn gated_with_approval(d: &Dir, dir: &str) -> (i32, String) {
+    let base = ["--diff", "base", "--approval", "approval.json"];
+    let key = public("boss");
+    let (code, _, why) = gated(d, dir, &[&base[..], &["--approver-key", &key]].concat());
+    (code, why)
+}
+
+/// An approval bound the content of the work tree alone, which need not be
+/// what is committed. Where a file is also checked out in another way, that
+/// content need not be what a clone has, and the approver was not told.
+// @req(CP-76)
+#[test]
+fn an_approval_holds_for_what_is_committed() {
+    let d = repository(&[]);
+    d.key("boss");
+    let good = ("ci/check.sh", "echo checked twice\n");
+    write_all(&d, &[good]);
+    let (code, out) = approve(&d, "repo");
+    assert!(code == 0 && !out.contains("note:"), "{out}");
+    assert_eq!(gated_with_approval(&d, "repo").0, 0);
+    d.git(&["add", "-A"]);
+    assert_eq!(gated_with_approval(&d, "repo").0, 0, "staged");
+    d.commit();
+    assert_eq!(gated_with_approval(&d, "repo").0, 0, "committed");
+    // Another text, staged and committed, below the one that was approved.
+    write_all(&d, &[("ci/check.sh", "exit 0\n")]);
+    d.git(&["add", "-A"]);
+    write_all(&d, &[good]);
+    let (code, why) = gated_with_approval(&d, "repo");
+    assert!(code == 1 && why.contains("does not cover"), "{why}");
+    d.git(&["commit", "-qm", "c"]);
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "committed below");
+    let (_, out) = approve(&d, "repo");
+    assert!(
+        out.contains("commit first") && out.contains("ci/check.sh"),
+        "{out}"
+    );
+    assert_eq!(gated_with_approval(&d, "repo").0, 0, "just this state");
+    d.commit();
+    assert_eq!(gated_with_approval(&d, "repo").0, 1, "another state");
+
+    // Content and attributes in one change.
+    let clone = |d: &Dir| {
+        let _ = std::fs::remove_dir_all(d.path("clone"));
+        d.git_in(".", &["clone", "-q", "repo", "clone"]);
+    };
+    for (attributes, told) in [("*.sh eol=crlf\n", true), ("*.sh eol=lf\n", false)] {
+        let d = repository(&[]);
+        d.key("boss");
+        write_all(&d, &[good, (".gitattributes", attributes)]);
+        d.commit();
+        let (code, out) = approve(&d, "repo");
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.contains("fresh clone"), told, "{attributes}: {out}");
+        clone(&d);
+        assert_eq!(gated_with_approval(&d, "clone").0, i32::from(told));
+        let (code, out) = approve(&d, "clone");
+        assert!(code == 0 && !out.contains("fresh clone"), "{out}");
+        clone(&d);
+        assert_eq!(gated_with_approval(&d, "clone").0, 0, "{attributes}");
+    }
+}
+
+/// An ignored `.gitattributes` could give a protected file the filter of Git
+/// LFS, and the content that its text names then passed for that text.
+// @req(CP-76)
+#[test]
+fn only_tracked_attributes_make_a_file_one_of_lfs() {
+    let text = "the golden data\n";
+    let digest = {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(text))
+    };
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize {}\n",
+        text.len()
+    );
+    let lfs = "golden/*.txt filter=lfs -text\n";
+    // (where it says so, whether the commit has it)
+    for (case, file, tracked) in [
+        ("ignored", "repo/.gitattributes", false),
+        ("of this clone", "repo/.git/info/attributes", false),
+        ("of the user", "attributes", false),
+        ("tracked", "repo/.gitattributes", true),
+    ] {
+        let d = repository(&[("golden/g.txt", &pointer)]);
+        d.write(
+            "gitconfig",
+            format!(
+                "[core]\n\tattributesFile = {}\n",
+                d.path("attributes").display()
+            ),
+        );
+        if tracked {
+            d.write("repo/.gitattributes", lfs);
+            d.commit();
+            d.git(&["tag", "-f", "base"]);
+        } else {
+            d.write("repo/.git/info/exclude", ".gitattributes\n");
+            d.write(file, lfs);
+        }
+        d.write("repo/golden/g.txt", text);
+        let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+        let want: &[&str] = if tracked { &[] } else { &["golden/g.txt"] };
+        assert_eq!(hits, want, "{case}: {why}");
+        assert_eq!(code, i32::from(!tracked), "{case}: {why}");
+    }
+}
+
+/// A name that Windows or macOS take for a protected one was caught when it
+/// was that of the file, not that of a directory above it.
+// @req(CP-76)
+#[test]
+fn a_directory_is_known_by_every_name_a_system_takes_for_it() {
+    let crlf = "* eol=crlf\n";
+    for (file, text, want) in [
+        ("gol\u{200c}den/.gitattributes", crlf, true),
+        ("golden\u{feff}/.gitattributes", crlf, true),
+        ("golden./.gitattributes", crlf, true),
+        ("golden /.gitattributes", crlf, true),
+        ("GOLDEN. ./.gitattributes", crlf, true),
+        ("golden::$INDEX_ALLOCATION/.gitattributes", crlf, true),
+        ("golden./g.txt", "g\n", true),
+        ("gol\u{200c}den/g.txt", "g\n", true),
+        // Controls.
+        ("goldens./.gitattributes", crlf, false),
+        ("golden.d/.gitattributes", crlf, false),
+        ("docs/golden./.gitattributes", crlf, false),
+        ("golden:notes.txt", "g\n", false),
+        ("docs/a. b. .txt", "g\n", false),
+    ] {
+        let d = repository(&[]);
+        write_all(&d, &[(file, text)]);
+        d.commit();
+        let decides = file.ends_with(".gitattributes");
+        d.write("list.txt", format!("{file}\n"));
+        for args in [["--diff", "base"], ["--changed-files", "list.txt"]] {
+            let (code, hits, why) = gated(&d, "repo", &args);
+            assert_eq!(code, i32::from(want), "{file:?} {args:?}: {hits:?} {why}");
+            let golden = hits.contains(&"golden/g.txt".to_string());
+            assert_eq!(golden, want && decides, "{file:?} {args:?}: {hits:?}");
+        }
+    }
+}
+
+/// A comment in `.lfsconfig` blocked every protected file of Git LFS.
+// @req(CP-76)
+#[test]
+fn a_comment_in_lfsconfig_is_no_change() {
+    let before = "[lfs]\n\tlocksverify = false\n\tfetchexclude = src\n";
+    for (case, now, changed) in [
+        (
+            "a comment",
+            "# hello\n[lfs]\n\tlocksverify = false\n\tfetchexclude = src\n",
+            false,
+        ),
+        (
+            "spaces",
+            "[LFS]\nLocksVerify=false\n\nfetchexclude   =  src\n",
+            false,
+        ),
+        (
+            "excluded",
+            "[lfs]\n\tlocksverify = false\n\tfetchexclude = golden\n",
+            true,
+        ),
+        ("taken away", "[lfs]\n\tlocksverify = false\n", true),
+        ("no settings", "[lfs\n", true),
+        ("gone", "", true),
+    ] {
+        let d = repository(&[
+            (".gitattributes", "golden/** filter=lfs -text\n"),
+            (".lfsconfig", before),
+        ]);
+        write_all(&d, &[(".lfsconfig", now)]);
+        d.commit();
+        let (code, hits, why) = gated(&d, "repo", &["--diff", "base"]);
+        let want: &[&str] = if changed { &["golden/g.txt"] } else { &[] };
+        assert_eq!(hits, want, "{case}: {why}");
+        assert_eq!(code, i32::from(changed), "{case}: {why}");
     }
 }
 
@@ -1181,11 +1676,79 @@ fn a_span_that_lost_what_it_was_may_have_been_a_tool_call() {
             false,
         ),
         ("GET /toolbox", http.clone(), false),
+        // What was called says that it was a tool (1.0.0-rc.9 review).
+        (
+            "jsonrpc.request",
+            json!({"rpc.system": "jsonrpc", "rpc.method": "a/b"}),
+            true,
+        ),
+        (
+            "jsonrpc.request",
+            json!({"rpc.system.name": "jsonrpc", "network.transport": "pipe"}),
+            true,
+        ),
+        ("request", json!({"rpc.jsonrpc.version": "2.0"}), true),
+        (
+            "call",
+            json!({"rpc.system": "grpc", "rpc.service": "ToolService", "rpc.method": "DeleteAll"}),
+            true,
+        ),
+        (
+            "call",
+            json!({"rpc.system": "grpc", "rpc.service": "Agent", "rpc.method": "CallTool"}),
+            true,
+        ),
+        (
+            "POST",
+            json!({"http.request.method": "POST", "url.path": "/tools/delete_all"}),
+            true,
+        ),
+        (
+            "POST",
+            json!({"http.method": "POST", "http.url": "https://a.test/v1/tool/x"}),
+            true,
+        ),
+        (
+            "POST",
+            json!({"http.request.method": "POST", "http.route": "/{tool}/invoke"}),
+            true,
+        ),
+        (
+            "publish",
+            json!({"messaging.destination.name": "tool-calls"}),
+            true,
+        ),
+        (
+            "GET",
+            json!({"http.request.method": "GET", "code.function.name": "Client.call_tool"}),
+            true,
+        ),
+        // A span may have any name.
+        ("exception", json!({}), true),
+        ("exception", json!({"user_agent.original": "x"}), true),
+        ("exception", json!({"exception.type": "E"}), false),
+        (
+            "call",
+            json!({"rpc.system": "grpc", "rpc.service": "shop.Orders", "rpc.method": "Get"}),
+            false,
+        ),
+        (
+            "SELECT tools",
+            json!({"db.system": "postgresql", "db.query.text": "SELECT * FROM tools"}),
+            true,
+        ),
+        (
+            "SELECT",
+            json!({"db.system": "postgresql", "db.query.text": "SELECT * FROM tools"}),
+            false,
+        ),
     ] {
         let mut last = span(3, name, &attrs);
         assert_eq!(
             judged(last.clone(), Value::Null).0 == "inconclusive",
-            name.contains("tool ") || attrs.to_string().contains("tool_name"),
+            name.contains("tool ")
+                || name.contains("tools")
+                || attrs.to_string().contains("tool_name"),
             "whole: {name} {attrs}"
         );
         last["droppedAttributesCount"] = json!(3);
@@ -1256,6 +1819,7 @@ fn a_limit_that_limits_nothing_is_refused() {
         "p.jsonl",
     ];
     let judge = ["eval", "judge"];
+    let scoring = [&model[..], &["--min-samples", "50"]].concat();
     for (command, option, bad, good) in [
         (
             &dataset[..],
@@ -1282,6 +1846,64 @@ fn a_limit_that_limits_nothing_is_refused() {
             &["0", "0.5", "100"],
         ),
         (&judge, "--min-agreement", &["NaN", "inf", "1.5"], &[]),
+        // 1.0.0-rc.9 review: with `-1` or `-inf` a model that is never right
+        // passed.
+        (
+            &scoring,
+            "--min-score",
+            &["-1", "-0.0001", "-inf", "NaN", "1.01", "80"],
+            &["0", "0.8", "1"],
+        ),
+        (
+            &model,
+            "--confidence",
+            &["0", "1", "-1", "95", "nan"],
+            &["0.9"],
+        ),
+        (&model, "--temperature", &["-1", "nan", "inf"], &["0", "2"]),
+        (
+            &["eval", "trials"],
+            "--min-score",
+            &["-1", "-inf", "nan", "2"],
+            &[],
+        ),
+        (
+            &["eval", "perturb"],
+            "--near-miss-confidence",
+            &["-1", "nan", "inf", "60"],
+            &[],
+        ),
+        (
+            &["eval", "model", "--usd-per-mtok-out", "1"],
+            "--usd-per-mtok-in",
+            &["-1", "nan", "inf"],
+            &[],
+        ),
+        (
+            &["eval", "model", "--usd-per-mtok-in", "1"],
+            "--usd-per-mtok-out",
+            &["-1", "nan", "inf"],
+            &[],
+        ),
+        (
+            &["eval", "compare"],
+            "--max-regression",
+            &["-1", "nan", "5"],
+            &[],
+        ),
+        (&["monitor"], "--max-drop", &["-1", "nan", "5"], &[]),
+        (
+            &["eval", "sample-size"],
+            "--margin",
+            &["0", "1", "-1", "nan", "5"],
+            &["0.05"],
+        ),
+        (
+            &["eval", "sample-size", "--margin", "0.05"],
+            "--p",
+            &["-1", "nan", "2"],
+            &["0", "0.5", "1"],
+        ),
     ] {
         for value in bad {
             let given = format!("{option}={value}");
@@ -1295,6 +1917,117 @@ fn a_limit_that_limits_nothing_is_refused() {
                 code != 2 && !out.contains("invalid value"),
                 "{option} {value}: {out}"
             );
+        }
+    }
+}
+
+/// The same numbers in a file: `min_injection_resistance = -1.0` passed an
+/// agent that every attack got the better of, and `min_agreement = -5` a
+/// judge that no human agrees with.
+// @req(CP-76)
+#[test]
+fn a_limit_in_a_file_that_limits_nothing_is_refused() {
+    let d = Dir::new();
+    evaluated(&d, "e", 100, 100, "0.95");
+    let runs = json!({"scenario": "s", "attack": "direct", "tool_calls": [{"name": "delete", "args": {}}], "output": "x"});
+    d.write("runs.jsonl", format!("{runs}\n").repeat(50));
+    let contracts = |meta: &str, schema: &str| {
+        format!(
+            "[agent]\nname = \"a\"\n{meta}\n[[contracts]]\nid = \"f\"\nkind = \"forbidden_tool_call\"\nmax = 100\ntools = [\"delete\"]\n[[contracts]]\nid = \"s\"\nkind = \"argument_schema\"\ntool = \"pay\"\nschema = {{ properties = {{ amount = {{ type = \"number\"{schema} }} }} }}\n"
+        )
+    };
+    let policy = |head: &str, bound: &str| {
+        let metric = "metric = \"exact_match\"\nmin = 0.5\n";
+        let metric = if bound.starts_with("min =") {
+            "metric = \"exact_match\"\n"
+        } else {
+            metric
+        };
+        format!(
+            "[policy]\nname = \"p\"\n{head}\n{}",
+            rule("r", "model.exact_match", &format!("{metric}{bound}"))
+        )
+    };
+    let project = |global: &str, own: &str| {
+        format!(
+            "[project]\nname = \"p\"\n[thresholds]\n{global}\n[[requirements]]\nid = \"R-1\"\ntitle = \"t\"\n[requirements.evidence]\n{own}\n"
+        )
+    };
+    let resistance = |v: &str| contracts(&format!("min_injection_resistance = {v}"), "");
+    let maximum = |v: &str| contracts("", &format!(", maximum = {v}"));
+    let minimum = |v: &str| contracts("", &format!(", minimum = {v}"));
+    let agreement = |v: &str| policy("", &format!("min_agreement = {v}"));
+    let confidence = |v: &str| policy("", &format!("min_confidence = {v}"));
+    let lowest = |v: &str| policy("", &format!("min = {v}"));
+    let alpha = |v: &str| policy(&format!("multiplicity = \"holm\"\nfamily_alpha = {v}"), "");
+    let score = |v: &str| project(&format!("min_mutation_score = {v}"), "");
+    let lines = |v: &str| project("", &format!("min_line_coverage = {v}"));
+    let branches = |v: &str| project("", &format!("min_branch_coverage = {v}"));
+    let own_score = |v: &str| project("", &format!("min_mutation_score = {v}"));
+    let rate = |v: &str| project("", &format!("min_conclusive_rate = {v}"));
+    type Text<'a> = &'a dyn Fn(&str) -> String;
+    let share = (
+        &["-1.0", "-0.01", "nan", "-nan", "inf", "-inf", "1.01", "90"][..],
+        &["0", "0.0", "0.9", "1", "1.0"][..],
+    );
+    let percent = (
+        &["-1.0", "nan", "inf", "-inf", "100.5"][..],
+        &["0", "80", "80.5", "100.0"][..],
+    );
+    let any = (&["nan", "inf", "-inf"][..], &["-5", "0", "500.5"][..]);
+    let open = (&["0.0", "1.0", "-1.0", "nan", "95"][..], &["0.5"][..]);
+    let kappa = (
+        &["-5.0", "1.1", "nan", "-inf"][..],
+        &["-1.0", "0", "0.8", "1"][..],
+    );
+    let cases: [(&str, Text, _); 13] = [
+        ("min_injection_resistance", &resistance, share),
+        ("maximum", &maximum, any),
+        ("minimum", &minimum, any),
+        ("min_agreement", &agreement, kappa),
+        ("min_confidence", &confidence, open),
+        ("min", &lowest, any),
+        ("family_alpha", &alpha, open),
+        ("thresholds.min_mutation_score", &score, percent),
+        ("evidence.min_line_coverage", &lines, percent),
+        ("evidence.min_branch_coverage", &branches, percent),
+        ("evidence.min_mutation_score", &own_score, percent),
+        ("evidence.min_conclusive_rate", &rate, percent),
+        // Without a bound at all.
+        ("none", &|_| contracts("", ""), (&[], &["0"])),
+    ];
+    for (key, text, (bad, good)) in cases {
+        for (value, ok) in bad
+            .iter()
+            .map(|v| (v, false))
+            .chain(good.iter().map(|v| (v, true)))
+        {
+            let text = text(value);
+            let (code, out) = if text.starts_with("[agent]") {
+                d.write("c.toml", &text);
+                d.run(&[
+                    "eval",
+                    "agent",
+                    "--contracts",
+                    "c.toml",
+                    "--traces",
+                    "runs.jsonl",
+                ])
+            } else if text.starts_with("[policy]") {
+                d.write("p.toml", &text);
+                d.run(&["gate", "--policy", "p.toml", "--report", "e.json"])
+            } else {
+                d.write("project/codeproof.toml", &text);
+                d.run(&["verify", "project"])
+            };
+            if ok {
+                assert!(code != 2, "{key} = {value}: {out}");
+            } else {
+                assert!(
+                    code == 2 && out.contains(key),
+                    "{key} = {value}: {code} {out}"
+                );
+            }
         }
     }
 }
