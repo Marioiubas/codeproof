@@ -2807,6 +2807,10 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
     let class = format!(
         "{head}class TestAdd(unittest.TestCase):\n    # @req(R-1)\n    @pytest.mark.xfail\n    def test_add(self):\n        for n in [1, 2]:\n            with self.subTest(n=n):\n                self.assertEqual(add(n, 0), n)\n"
     );
+    let two = format!(
+        "{own}\n@pytest.mark.xfail(reason=\"k\")\ndef test_known():\n    assert add(1, 2) == 3\n"
+    );
+    let maybe = "may have failed as expected";
     let strict = format!(
         "{head}{TAGGED}\nclass TestAdd(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_bad(self):\n        self.assertEqual(add(1, 2), 4)\n"
     );
@@ -2896,6 +2900,33 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
             format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}"),
             "verified",
             "",
+        ),
+        // `-q` in the second run: the subtest failed there, or passed.
+        (
+            &own,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}yX      [100%]\n1 xfailed, 1 xpassed in 0.02s\n"),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &own,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}XX      [100%]\n2 xpassed in 0.02s\n"),
+            "verified",
+            maybe,
+        ),
+        // The second run had one of two tests with a mark, maybe not this one.
+        (
+            &two,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}{workers}"),
+            "verified",
+            maybe,
+        ),
+        // Printed without the end of a line.
+        (
+            &own,
+            "test_calc.py::test_add XPASS (x)\ntest_k.py::test_known doneXPASS (k)\n==== 2 xpassed in 0.03s ====\n".into(),
+            "inconclusive",
+            unclear,
         ),
         // `-vv` breaks a long reason.
         (

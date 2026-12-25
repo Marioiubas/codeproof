@@ -157,7 +157,7 @@ pattern!(XPASS, r"^XPASS (.+?\.py)::(.+)$");
 // The line of `-v`, `tests/test_a.py::test_b XPASS (why)`,
 // is read with the results. This is its end where a test printed something.
 pattern!(STRAY, r"^(XPASS|XFAIL)(?: \(.*\))?(?: +\[ *\d+%\])?$");
-pattern!(PASSED_WORD, r"\bXPASS\b");
+pattern!(PASSED_WORD, r"XPASS\b");
 pattern!(SESSION, r"^=+ test session starts =+$");
 
 impl Run {
@@ -538,13 +538,18 @@ impl Expected {
             let runs = self.run.sessions.iter().zip(&self.by_line);
             let (its, others): (Vec<_>, Vec<_>) = runs.partition(|(_, l)| l.contains_key(&at));
             let its: Vec<&Session> = its.into_iter().map(|(s, _)| s).collect();
-            let mut others = others.iter().map(|(s, _)| *s).filter(unnamed);
-            let hidden = others.any(|s| !s.counts_by_points());
+            // Another run can have had it too, and must have if as many were to
+            // fail there as have a mark. With `-q`, a subtest that fails shows.
+            let others: Vec<&Session> = others.iter().map(|(s, _)| *s).filter(unnamed).collect();
+            let shows = |s: &Session| s.points && s.quiet && s.failed == 0;
+            let had_all = |s: &Session| s.failed + s.passed >= self.of_pytest;
+            let hidden = others.iter().any(|s| !shows(s) && had_all(s));
+            let perhaps = others.iter().any(|s| !shows(s) || speaks && !s.subtests);
             // One that failed and has no line is a subtest, of this test or of
             // another.
             let unseen = its.iter().any(|s| s.failed > s.failed_lines);
             if !its.is_empty() && !unseen && !hidden && its.iter().all(|s| s.counts_subtests()) {
-                return None;
+                return perhaps.then_some(Failure::Perhaps);
             }
             let of_others = || self.xpassed.keys().any(|t| self.with_subtests.contains(t));
             return if speaks || unseen && !of_others() {
