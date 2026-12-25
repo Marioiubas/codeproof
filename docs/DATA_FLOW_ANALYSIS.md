@@ -6,7 +6,7 @@
 
 - **`CP009` (`DisconnectedAssertion`) — Test A**: Asserts only pure local constants, arithmetic/tuples/arrays, pure local closures, or pure fixture helpers (`ValueOrigin::LocalPure`) with no data-flow dependency on production code (excluding `CP004` tautologies and isolated Rust snippets without production imports/siblings).
 - **`CP012` (`IgnoredProductionReturn`) — Test B**: Invokes a production function/method (`verifyToken(...)`, `let _ = charge(...)`, `_ = billing.Charge(100)`, `AuthService.verify(...)`) discarding its return value without asserting production-derived or mutated/callback state elsewhere in the test.
-- **`CP013` (`CriticalBehaviorHiddenBehindMocks`)**: the test puts a stand-in in the place of the very member it calls (`vi.mock`, `spyOn(…).mockReturnValue(…)`, `@patch`, `patch.object`, `monkeypatch.setattr`, an assigned mock) and asserts only what that gives back (`ValueOrigin::MockedProduction`). Python, JavaScript and TypeScript read the replacement from the syntax tree and follow it and the asserted call to their owners before they are compared (`dataflow::stand_in`). How the code called a mock is `ProductionDerived`.
+- **`CP013` (`CriticalBehaviorHiddenBehindMocks`)**: the test puts a stand-in in the place of the very member it calls (`vi.mock`, `spyOn(…).mockReturnValue(…)`, `@patch`, `patch.object`, `monkeypatch.setattr`, an assigned mock) and asserts only what that gives back (`ValueOrigin::MockedProduction`). Python, JavaScript and TypeScript read the replacement from the syntax tree and follow it and the asserted call to their owners before they are compared (`dataflow::stand_in`). It is `MockedProduction` only when that is certain: the stand-in is still in place, nothing of the original can run in it, and the code did not get it to change. Anything not known on the way is `Unknown` and ends in no finding. How the code called a mock is `ProductionDerived`.
 - **Test C (Clean Behavioral Assertion)**: Asserts production-derived outputs, destructured async values, `.rejects`/`.toThrow()`, `with pytest.raises(...)`, `&mut`/receiver-mutated Rust buffers, callback-captured state, Go `if got := Fn(); got != want { t.Fatal(...) }` / `assert.*`, or Java `new Service()` / `assertThrows(...)`.
 
 ## Assertion Helpers (all languages)
@@ -73,7 +73,7 @@ Some placeholder-shaped code says why it is that way. In those cases it is not r
 - **Python expected conditions**: an `except` catching only `ImportError`, `ModuleNotFoundError`, `StopIteration` or `StopAsyncIteration`.
 - **Rust trait implementations (CP001)**: an empty method in an `impl Trait for Type` block.
 - **Python protocol methods**: a dunder method that only passes.
-- **Python documented no-ops**: a docstring saying the method does nothing, is a hook or is meant for overriding. A docstring that promises something else, with no code behind it, is a placeholder.
+- **Python documented no-ops**: a docstring saying the method does nothing, is a hook or is meant for overriding. A function that is only a docstring is a placeholder where something says that it should do more (`analyzer::unwritten`): a return annotation of a value, a `Returns` or `Yields` section, words such as `TODO` or `not implemented`, or a result that the project uses.
 - **Python explained refusals**: `raise NotImplementedError("...")` with a message that is not itself a placeholder phrase.
 
 ## Conditions and Completion (CP002, CP003, CP004)
