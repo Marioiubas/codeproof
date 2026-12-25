@@ -307,16 +307,18 @@ fn items(text: &str) -> Vec<Item> {
     }
     let tokens = tokens(text);
     let mut out: Vec<Item> = Vec::new();
-    let mut open: Vec<(Around, Built)> = vec![(Around::Module, Some(true))];
+    // The braces that are open. Each knows whether it is that of a module: a
+    // second list of those got out of step with this one.
+    let mut open: Vec<(Around, Built, bool)> = vec![(Around::Module, Some(true), false)];
     let mut around: Vec<(String, Option<String>)> = Vec::new();
     let mut said = Said::default();
     let mut i = 0;
     while let Some(t) = tokens.get(i) {
-        let &(here, built) = open.last().expect("the file itself");
+        let &(here, built, _) = open.last().expect("the file itself");
         i += 1;
         if here == Around::Other {
             match t {
-                Token::Sign('{') => open.push((here, built)),
+                Token::Sign('{') => open.push((here, built, false)),
                 Token::Sign('}') => drop(open.pop()),
                 _ => {}
             }
@@ -375,7 +377,7 @@ fn items(text: &str) -> Vec<Item> {
                         let path = Some(path).filter(|p| !p.is_empty());
                         around.push((name, path));
                         let is = add(&said, &around, Kind::Inline);
-                        open.push((here, is));
+                        open.push((here, is, true));
                         i += 2;
                     }
                     _ => {}
@@ -409,7 +411,7 @@ fn items(text: &str) -> Vec<Item> {
                     }
                     i = end;
                 } else if tokens[from] == Token::Sign('{') {
-                    open.push((Around::Macro, both(built, said.built())));
+                    open.push((Around::Macro, both(built, said.built()), false));
                     i = from + 1;
                 } else {
                     i = end;
@@ -422,14 +424,11 @@ fn items(text: &str) -> Vec<Item> {
                 } else {
                     Around::Other
                 };
-                // One of a module has a name around it; a block has none.
-                around.push((String::new(), None));
-                open.push((next, built));
+                open.push((next, built, false));
                 said = Said::default();
             }
             Token::Sign('}') => {
-                if open.len() > 1 {
-                    open.pop();
+                if open.len() > 1 && open.pop().is_some_and(|(.., module)| module) {
                     around.pop();
                 }
                 said = Said::default();
@@ -444,7 +443,6 @@ fn items(text: &str) -> Vec<Item> {
         return Vec::new();
     }
     for item in &mut out {
-        item.around.retain(|(name, _)| !name.is_empty());
         item.built = both(item.built, whole);
     }
     out
@@ -784,6 +782,54 @@ mod tests {
                 &[("src/pay.rs", "pay")],
             ),
             ("mod r#gen;", &[("src/gen/mod.rs", "gen")]),
+            ("mod x { pub fn f() {} } mod pay;", &[("src/pay.rs", "pay")]),
+            (
+                "mod x { struct A { a: u8 } impl A { fn f() { if a { b } } } } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { mod y { fn f() { {} } } } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            ("m! { { a } { b } } mod pay;", &[("src/pay.rs", "pay")]),
+            ("mod x { m! { { a } } } mod pay;", &[("src/pay.rs", "pay")]),
+            ("m!({ a }); m![{ a }]; mod pay;", &[("src/pay.rs", "pay")]),
+            (
+                "mod x { const A: &str = \"}{{\"; const B: char = '}'; } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { const A: &str = r#\"}\"}\"#; const B: &[u8] = b\"{\"; const C: u8 = b'{'; } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { fn f<'a>(a: &'a str) { 'b: loop { break 'b; } } } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { /* } /* { */ } */ // {\n fn f() {} } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { const A: char = '\\''; const B: char = '\\u{7b}'; fn f() {} } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod x { const A: char = 'é'; const B: &str = \"é€😀}\"; } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "macro_rules! m { () => { { } } } mod x { fn f() {} } mod pay;",
+                &[("src/pay.rs", "pay")],
+            ),
+            (
+                "mod pay { fn f() { {} } m! { { a } } mod deep; }",
+                &[("src/pay/deep.rs", "pay::deep")],
+            ),
+            (
+                "mod x { fn f() {} } mod pay { fn f() {} mod deep; }",
+                &[("src/pay/deep.rs", "pay::deep")],
+            ),
         ] {
             let lib = swap(lib);
             let trees = trees(&[
