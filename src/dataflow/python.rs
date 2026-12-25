@@ -209,7 +209,7 @@ impl<'a> PyTestState<'a, '_> {
     fn certain(&self, says: Option<Says>, at: usize) -> Option<bool> {
         Some(match says? {
             Says::Yes => true,
-            Says::No => false,
+            Says::No | Says::Lost => false,
             Says::Since(from) => {
                 let next = self.ran.partition_point(|r| *r < from);
                 self.ran.get(next).is_none_or(|r| *r >= at)

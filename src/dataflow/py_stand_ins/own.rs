@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 /// Builtins that run nothing they are not given.
-const BUILTINS: &[&str] = &[
+pub(super) const BUILTINS: &[&str] = &[
     "abs",
     "all",
     "any",
@@ -187,6 +187,16 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if n.kind() == "class_definition" && !around.of_own {
             return None;
         }
+        // Asked for once a function, not in the walk.
+        if matches!(n.kind(), "class_definition" | "function_definition")
+            && let Some(above) = n.parent().filter(|p| p.kind() == "decorated_definition")
+        {
+            let mut w = above.walk();
+            let mut all = above.named_children(&mut w);
+            if !all.all(|d| d.kind() != "decorator" || self.is_known_decorator(d)) {
+                return None;
+            }
+        }
         preorder(n, |c, _| {
             if matches!(c.kind(), "function_definition" | "class_definition")
                 && let Some(name) = c.child_by_field_name("name")
@@ -216,7 +226,12 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             let is_called = called == c.id();
             let says = match c.kind() {
-                "type" | "decorator" | "comment" => return Visit::Skip,
+                "type" | "comment" => return Visit::Skip,
+                // What it makes of a function is not known, but for these.
+                "decorator" => match self.is_known_decorator(c) {
+                    true => return Visit::Skip,
+                    false => None,
+                },
                 "nonlocal_statement" | "global_statement" => {
                     steady = false;
                     return Visit::Skip;
@@ -254,8 +269,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
                                 None => None,
                             }
                         }
-                        // `User(1).name()` runs the code, `"".join(x)` not.
-                        "call" if is_called => {
+                        // `User(1).name` is of the code, called or not,
+                        // `"".join(x)` not.
+                        "call" => {
                             let f = of.child_by_field_name("function");
                             let root = self.roots.of(f.unwrap_or(of), source);
                             match self.code.contains(root) {
@@ -282,6 +298,91 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
         });
         ok.then_some(steady)
+    }
+
+    /// Whether a decorator leaves a function what it is: one of Python's own.
+    fn is_known_decorator(&self, n: Node<'t>) -> bool {
+        let Some(d) = n.named_child(0) else {
+            return false;
+        };
+        let root = self.roots.of(d, self.source);
+        matches!(root, "classmethod" | "property" | "staticmethod")
+            || node_text(d, self.source).trim().ends_with(".setter")
+            || (self.imports.contains_key(root)
+                && !self.code.contains(root)
+                && !self.of_tests.contains(root))
+    }
+
+    /// Whether a value is one that nothing can change: a number, a text, a
+    /// member of an enumeration, but no list and no object.
+    pub(super) fn is_fixed(
+        &self,
+        n: Node<'t>,
+        scope: &Scope<'t, 's>,
+        at: usize,
+        depth: usize,
+    ) -> bool {
+        if depth > DEEP {
+            return false;
+        }
+        let all = |n: Node<'t>| {
+            let mut w = n.walk();
+            let mut all = n.named_children(&mut w);
+            all.all(|c| self.is_fixed(c, scope, at, depth + 1))
+        };
+        let text = |n: Node<'_>| node_text(n, self.source).trim();
+        match n.kind() {
+            "comparison_operator" | "not_operator" | "ellipsis" | "comment" => true,
+            "tuple"
+            | "expression_list"
+            | "unary_operator"
+            | "binary_operator"
+            | "parenthesized_expression" => all(n),
+            "identifier" if is_class_name(text(n)) => true,
+            "identifier" => match self.bound(n, scope, at) {
+                Some((when, Bound::Is(v))) => self.is_fixed(*v, scope, *when, depth + 1),
+                Some(_) => false,
+                None if scope.params.contains(text(n)) => false,
+                None => self
+                    .vars
+                    .get(text(n))
+                    .is_some_and(|v| self.is_fixed(*v, &Scope::default(), 0, depth + 1)),
+            },
+            // `Status.OK`
+            "attribute" => n
+                .child_by_field_name("object")
+                .map(|o| o.child_by_field_name("attribute").unwrap_or(o))
+                .is_some_and(|o| is_class_name(text(o))),
+            "call" => {
+                let Some(f) = n.child_by_field_name("function") else {
+                    return false;
+                };
+                let name = f.child_by_field_name("attribute").unwrap_or(f);
+                matches!(
+                    text(name),
+                    "Decimal"
+                        | "Fraction"
+                        | "Path"
+                        | "PurePath"
+                        | "UUID"
+                        | "bool"
+                        | "bytes"
+                        | "date"
+                        | "datetime"
+                        | "encode"
+                        | "float"
+                        | "format"
+                        | "frozenset"
+                        | "int"
+                        | "len"
+                        | "round"
+                        | "str"
+                        | "time"
+                        | "timedelta"
+                )
+            }
+            _ => is_one_value(n),
+        }
     }
 
     /// Something written out, or made by a builtin or the standard library.

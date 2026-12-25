@@ -5,7 +5,7 @@
 //! suite or file, or by a hook.
 
 use super::node_text;
-use super::stand_in::{Index, Kind, LOCAL, Place, SEP, Says};
+use super::stand_in::{Index, Kind, LOCAL, Place, SEP, Says, only_called, other_names};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,8 +33,13 @@ struct Scope<'t, 's> {
     index: Index,
     /// Stand-ins for so many calls only: `mockReturnValueOnce`.
     once: BTreeMap<String, usize>,
-    /// What it hands to code, which may change it.
-    handed: BTreeSet<String>,
+    /// Those that may run the code for some calls, whatever they are told
+    /// for all: `mockImplementationOnce(real)`.
+    mixed: BTreeSet<String>,
+    /// The calls whose spy is known by a name, or thrown away.
+    kept: BTreeSet<usize>,
+    /// Where the modules are loaded anew: only what mocks a module is left.
+    fresh: Option<usize>,
     /// The statements of a file or suite, whose variables the tests see.
     top: bool,
     /// So are those a hook sets that are not its own.
@@ -57,6 +62,10 @@ pub(super) struct FileStandIns<'t, 's> {
     vars: BTreeMap<&'s str, Node<'t>>,
     functions: BTreeMap<&'s str, Node<'t>>,
     everywhere: Index,
+    /// Of these, what mocks a module, however often that is loaded.
+    mocked: Index,
+    /// The names that the file, a suite or a hook knows a stand-in by.
+    links: Index,
     /// The modules that are mocked as a whole for every test.
     pub(super) modules: BTreeSet<String>,
     /// Whether a hook runs the code.
@@ -74,7 +83,7 @@ pub(super) struct TestStandIns<'f, 't, 's> {
     pub(super) modules: BTreeSet<String>,
     /// The function of the test, and whether it runs any of the code.
     callback: Node<'t>,
-    calls: OnceCell<Calls>,
+    calls: OnceCell<(Calls, Vec<usize>)>,
 }
 
 /// What a test calls.
@@ -90,6 +99,8 @@ struct Calls {
 struct Mocked {
     whole: bool,
     parts: Vec<(String, Kind)>,
+    /// An export, and the variable of the file that it calls or is.
+    links: Vec<(String, String)>,
 }
 
 impl Mocked {
@@ -97,6 +108,7 @@ impl Mocked {
         Self {
             whole,
             parts: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -113,6 +125,8 @@ struct Spy {
     kind: Option<Kind>,
     /// For how many calls, when not for all.
     once: Option<usize>,
+    /// The code may run for some calls.
+    mixed: bool,
 }
 
 /// `../src/auth.js` and `../src/auth` are one module.
@@ -236,6 +250,30 @@ fn says_what(name: &str) -> Option<bool> {
     .then_some(once)
 }
 
+/// Whether a method of a mock is for some calls of it only.
+fn is_for_some(name: &str) -> bool {
+    name == "withArgs"
+        || name == "withExactArgs"
+        || (name.starts_with("on") && name.ends_with("Call"))
+}
+
+/// Whether a method of a mock asks it for something, and changes nothing.
+fn asks_a_mock(name: &str) -> bool {
+    name.starts_with("called")
+        || matches!(
+            name,
+            "apply"
+                | "call"
+                | "getCall"
+                | "getCalls"
+                | "getMockImplementation"
+                | "getMockName"
+                | "mockClear"
+                | "mockName"
+                | "resetHistory"
+        )
+}
+
 impl<'t, 's> FileStandIns<'t, 's> {
     pub(super) fn new(root: Node<'t>, source: &'s str) -> Self {
         let mut out = Self {
@@ -245,7 +283,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         };
         let text = |n: Node<'_>| node_text(n, source).trim();
         // The hooks, and the bodies of suites, each with the range it is for.
-        let mut hooks: Vec<(Node<'t>, (usize, usize))> = Vec::new();
+        let mut hooks: Vec<(Node<'t>, (usize, usize), bool)> = Vec::new();
         let mut suites: Vec<(Node<'t>, (usize, usize))> = vec![(root, (0, source.len()))];
         preorder_with(root, ((0, source.len()), true), |n, &(range, outside)| {
             match n.kind() {
@@ -294,7 +332,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
                             )
                         };
                         if outside && (is_hook(word) || is_hook(last)) {
-                            hooks.push((g, range));
+                            let once = |w: &str| matches!(w, "beforeAll" | "before" | "suiteSetup");
+                            hooks.push((g, range, !once(word) && !once(last)));
                             return Some((range, false));
                         }
                         if outside
@@ -328,7 +367,35 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 outside && !(is_function(n) && range.0 != n.start_byte()),
             ))
         });
-        let mut all = Index::new(source.len());
+        let mut mocked = Index::new(source.len());
+        // By suite: what is in place when a test of it begins. What a hook
+        // sets is new, with all its members.
+        let mut by_range: BTreeMap<(usize, usize), BTreeMap<String, Kind>> = BTreeMap::new();
+        let mut leaves = |range: (usize, usize), mut index: Index, links: &mut Index| {
+            for a in index.named() {
+                for b in other_names(&[&index], &a, usize::MAX - 1, false).unwrap_or_default() {
+                    if !a.contains('@') && !b.contains('@') {
+                        links.link(&a, &b, 0, usize::MAX);
+                    }
+                }
+            }
+            index.close();
+            let of = by_range.entry(range).or_default();
+            for (path, kind) in index.active(usize::MAX - 1) {
+                if path.starts_with(LOCAL) && path.contains('@') {
+                    continue;
+                }
+                let first = format!("{path}{SEP}");
+                let members = of.range(first.clone()..);
+                let members = members.take_while(|(p, _)| p.starts_with(&first));
+                let members: Vec<String> = members.map(|(p, _)| p.clone()).collect();
+                for m in members {
+                    of.remove(&m);
+                }
+                of.insert(path, kind);
+            }
+        };
+        let mut links = Index::new(source.len());
         for (body, range) in suites {
             let mut scope = Scope {
                 index: Index::new(usize::MAX),
@@ -338,34 +405,41 @@ impl<'t, 's> FileStandIns<'t, 's> {
             out.read(body, &mut scope, false);
             for (spec, how) in out.mocked_modules(body, false) {
                 let whole = how.is_whole();
-                replaces(&mut all, &module_path(&spec), how, range);
+                replaces(&mut mocked, &mut links, &module_path(&spec), how, range);
                 if whole && range.0 == 0 {
                     out.modules.insert(spec);
                 }
             }
-            scope.index.close();
-            for (path, kind) in scope.index.active(usize::MAX - 1) {
-                all.put(&path, kind, range);
-            }
+            leaves(range, scope.index, &mut links);
         }
-        out.set_up_runs = hooks.iter().any(|(h, _)| out.runs_code(*h));
-        for (hook, range) in hooks {
+        out.set_up_runs = hooks.iter().any(|(h, ..)| out.runs_code(*h));
+        // `beforeAll` goes first, else they run as they are written.
+        hooks.sort_by_key(|(_, _, each)| *each);
+        out.links = links;
+        for (hook, range, _) in hooks {
             let mut scope = Scope {
                 index: Index::new(usize::MAX),
                 hook: true,
                 ..Scope::default()
             };
             out.read(hook, &mut scope, true);
+            let mut links = std::mem::take(&mut out.links);
             for (spec, how) in out.mocked_modules(hook, true) {
-                replaces(&mut all, &module_path(&spec), how, range);
+                replaces(&mut mocked, &mut links, &module_path(&spec), how, range);
             }
-            scope.index.close();
-            for (path, kind) in scope.index.active(usize::MAX - 1) {
+            leaves(range, scope.index, &mut links);
+            out.links = links;
+        }
+        let mut all = Index::new(source.len());
+        for (range, of) in by_range {
+            for (path, kind) in of {
                 all.put(&path, kind, range);
             }
         }
         all.close();
+        mocked.close();
         out.everywhere = all;
+        out.mocked = mocked;
         out
     }
 
@@ -519,6 +593,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let mut real = false;
         let mut objects: Vec<Node<'t>> = Vec::new();
         let mut parts = Vec::new();
+        let mut links = Vec::new();
+        let mut calls_what = |name: &str, value: Node<'t>| {
+            let all = self.stand_ins_of(value, &empty, usize::MAX);
+            links.extend(all.into_iter().map(|own| (name.to_string(), own)));
+        };
         preorder(factory, |c, _| {
             match c.kind() {
                 "call_expression" => {
@@ -543,6 +622,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     ) && let Some(name) = l.child_by_field_name("property")
                     {
                         let kind = self.put_by(r, &empty, usize::MAX);
+                        calls_what(node_text(name, source), r);
                         parts.push((node_text(name, source).to_string(), kind));
                     }
                 }
@@ -561,6 +641,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             end = o.end_byte();
             for (name, value) in members(o, source) {
+                calls_what(name, value);
                 parts.push((name.to_string(), self.put_by(value, &empty, usize::MAX)));
             }
         }
@@ -571,6 +652,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             Mocked {
                 whole: !real,
                 parts,
+                links,
             },
         ))
     }
@@ -585,7 +667,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         for (spec, how) in self.mocked_modules(callback, true) {
             let range = (callback.start_byte(), callback.end_byte());
             let whole = how.is_whole();
-            replaces(&mut scope.index, &module_path(&spec), how, range);
+            let mut links = Index::new(0);
+            let module = module_path(&spec);
+            replaces(&mut scope.index, &mut links, &module, how, range);
+            for a in links.named() {
+                for b in other_names(&[&links], &a, 0, false).unwrap_or_default() {
+                    scope.index.link(&a, &b, 0, usize::MAX);
+                }
+            }
             if whole {
                 modules.insert(spec);
             }
@@ -605,7 +694,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
     /// do, which it calls or hands on.
     fn read(&self, body: Node<'t>, scope: &mut Scope<'t, 's>, inside: bool) {
         let text = |n: Node<'_>| node_text(n, self.source).trim();
+        // The blocks that end what `using` declares in them.
+        let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
+        let mut around: Vec<usize> = Vec::new();
         preorder(body, |n, _| {
+            while let Some((end, start, mark)) = blocks.pop_if(|b| b.0 <= n.start_byte()) {
+                scope.index.undo(mark, start, end);
+            }
+            while around.pop_if(|end| *end <= n.start_byte()).is_some() {}
             if n.id() != body.id() && is_function(n) {
                 if !inside {
                     return Visit::Skip;
@@ -616,12 +712,38 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     }
                 }
             }
+            let at = n.end_byte();
             match n.kind() {
+                "statement_block" => around.push(at),
+                "lexical_declaration" | "using_declaration" | "variable_declaration"
+                    if text(n).starts_with("using ") || text(n).starts_with("await using ") =>
+                {
+                    let end = around.last().copied().unwrap_or(body.end_byte());
+                    blocks.push((end, n.start_byte(), scope.index.mark()));
+                }
+                // Thrown away, or given to whoever runs the hook.
+                "expression_statement" | "return_statement" => {
+                    scope.kept.extend(n.named_child(0).map(|c| bare(c).id()));
+                }
+                "arrow_function" => {
+                    let gives = n.child_by_field_name("body");
+                    scope.kept.extend(gives.map(|c| bare(c).id()));
+                }
+                "unary_expression" | "update_expression" | "augmented_assignment_expression" => {
+                    let changes = n.kind() != "unary_expression"
+                        || n.child_by_field_name("operator")
+                            .is_some_and(|o| o.kind() == "delete");
+                    let of = n
+                        .child_by_field_name("argument")
+                        .or_else(|| n.child_by_field_name("left"));
+                    if let Some(of) = of.filter(|_| changes) {
+                        self.changes_what(bare(of), scope, at);
+                    }
+                }
                 "variable_declarator" => {
                     let Some(name) = n.child_by_field_name("name") else {
                         return Visit::Descend;
                     };
-                    let at = n.end_byte();
                     match n.child_by_field_name("value") {
                         Some(value) if name.kind() == "identifier" => {
                             let own = scope.local(text(name), at);
@@ -642,6 +764,19 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     if let Some(l) = n.child_by_field_name("left") {
                         self.binds(l, n.start_byte(), scope);
                     }
+                    // `for (const m of [send, load])`
+                    let from = n.child_by_field_name("right").map(bare);
+                    let calls = || {
+                        let name = n.child_by_field_name("left")?;
+                        let body = n.child_by_field_name("body")?;
+                        let name = node_text(name, self.source).trim();
+                        Some(only_called(body, name, self.source))
+                    };
+                    if let Some(from) = from.filter(|f| f.kind() == "array")
+                        && !calls().unwrap_or(false)
+                    {
+                        self.gives_away(from, scope, from.end_byte());
+                    }
                 }
                 "assignment_expression" => self.assigns(n, scope),
                 // The calls a chain goes on from are read with it.
@@ -650,6 +785,147 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             Visit::Descend
         });
+        while let Some((end, start, mark)) = blocks.pop() {
+            scope.index.undo(mark, start, end);
+        }
+    }
+
+    /// The variables that hold a mock and that `value` is, or calls when it
+    /// is called.
+    fn stand_ins_of(&self, value: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let value = bare(value);
+        if value.kind() != "identifier" && !is_function(value) {
+            return out;
+        }
+        let mut left = 512;
+        preorder(value, |n, _| {
+            if n.kind() == "identifier"
+                && let Some(p) = self.place(n, scope, at, 0)
+                && p.own.starts_with(LOCAL)
+                && !p.own.starts_with(NEW)
+            {
+                let mock = || match self.vars.get(node_text(n, self.source).trim()) {
+                    Some(v) if self.bound(n, scope, at).is_none() => {
+                        self.kind_of_mock(*v, scope, at).is_some()
+                            || self.spies(*v, scope, at).is_some()
+                    }
+                    _ => false,
+                };
+                if n.id() == value.id()
+                    || self.now(&p, scope, at).is_some_and(Kind::is_stand_in)
+                    || self.spied(n, scope, at).is_some()
+                    || mock()
+                {
+                    out.push(p.own);
+                }
+            }
+            left -= 1;
+            if left == 0 {
+                Visit::Stop
+            } else {
+                Visit::Descend
+            }
+        });
+        out
+    }
+
+    /// `value` is known as `path` too.
+    fn shares(&self, value: Node<'t>, path: &str, scope: &mut Scope<'t, 's>, at: usize) {
+        for own in self.stand_ins_of(value, scope, at) {
+            scope.index.link(path, &own, at, usize::MAX);
+        }
+    }
+
+    /// All other names of `path`, those of a hook too.
+    fn others(
+        &self,
+        path: &str,
+        scope: &Scope<'t, 's>,
+        at: usize,
+        members: bool,
+    ) -> Option<Vec<String>> {
+        other_names(&[&scope.index, &self.links], path, at, members)
+    }
+
+    /// From `at` on `path` is this, under all its names.
+    fn changes(&self, path: &str, kind: Kind, scope: &mut Scope<'t, 's>, at: usize) {
+        let members = matches!(kind, Kind::Lost | Kind::Open);
+        match self.others(path, scope, at, members) {
+            Some(all) => {
+                for p in all {
+                    let kind = scope.index.with(&p, kind);
+                    scope.index.change(&p, kind, at);
+                }
+                scope.index.change(path, kind, at);
+            }
+            // Too many to follow.
+            None => {
+                scope.index.end_all(at);
+                scope.restored.get_or_insert(at);
+            }
+        }
+    }
+
+    /// `path` is used in a way that may change what is in place there.
+    fn loses(&self, path: &str, scope: &mut Scope<'t, 's>, at: usize) {
+        if !path.starts_with(NEW) {
+            self.changes(path, Kind::Lost, scope, at);
+        }
+    }
+
+    /// `delete limiter.allow`, `limiter.count += 1`, `table[key] = fake`.
+    fn changes_what(&self, n: Node<'t>, scope: &mut Scope<'t, 's>, at: usize) {
+        if !matches!(n.kind(), "member_expression" | "subscript_expression") {
+            return;
+        }
+        match self.place(n, scope, at, 0) {
+            Some(p) => self.loses(&p.own, scope, at),
+            None => {
+                if let Some(of) = n.child_by_field_name("object") {
+                    self.gives_away(of, scope, at);
+                }
+            }
+        }
+    }
+
+    /// All that `n` names may be changed from here on: it is handed to
+    /// something not known, or kept under a name that is not followed.
+    fn gives_away(&self, n: Node<'t>, scope: &mut Scope<'t, 's>, at: usize) {
+        let mut given = Vec::new();
+        preorder(n, |a, _| match a.kind() {
+            "identifier" | "member_expression" | "shorthand_property_identifier" => {
+                given.push(a);
+                Visit::Skip
+            }
+            "subscript_expression" => {
+                given.extend(a.child_by_field_name("object"));
+                Visit::Skip
+            }
+            // `Object.assign(limiter, fakes)` gives `limiter`.
+            "call_expression" => {
+                if self.place(a, scope, at, 0).is_some() {
+                    given.push(a);
+                }
+                Visit::Skip
+            }
+            "new_expression" | "template_string" | "string" => Visit::Skip,
+            _ if is_function(a) => Visit::Skip,
+            _ => Visit::Descend,
+        });
+        for a in given {
+            if let Some(p) = self.place(a, scope, at, 0) {
+                self.loses(&p.own, scope, at);
+            }
+        }
+    }
+
+    /// What is in the place of `place` as far as `scope` was read, or what a
+    /// hook left there.
+    fn now(&self, place: &Place, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
+        let here = scope.index.now(place, at);
+        here.or_else(|| self.everywhere.kind(place, at))
+            .or_else(|| self.mocked.kind(place, at))
     }
 
     fn binds(&self, pattern: Node<'t>, at: usize, scope: &mut Scope<'t, 's>) {
@@ -667,24 +943,39 @@ impl<'t, 's> FileStandIns<'t, 's> {
         at: usize,
         scope: &mut Scope<'t, 's>,
     ) {
+        // A variable that the tests see holds something new.
+        let shared = !own.contains('@');
+        if shared {
+            scope.index.unlink(own);
+        }
         if let Some(spy) = self.spies(value, scope, at) {
+            scope.kept.insert(bare(value).id());
+            scope.index.link(own, &spy.path, at, usize::MAX);
             bind(scope, name, at, Bound::Spy(spy.path));
             return;
         }
         if let Some(kind) = self.kind_of_mock(value, scope, at) {
             bind(scope, name, at, Bound::Other);
-            scope.index.begin(own, kind, at);
+            scope.index.change(own, kind, at);
             return;
+        }
+        if shared {
+            scope.index.change(own, Kind::Made, at);
         }
         // `{ allow: jest.fn() } as unknown as RateLimiter`
         let made = bare(value);
         if made.kind() == "object" {
             for (member, v) in members(made, self.source) {
-                if let Some(kind) = self.kind_of_mock(v, scope, at) {
-                    let path = format!("{own}{SEP}{member}");
-                    scope.index.begin(&path, kind, at);
+                let path = format!("{own}{SEP}{member}");
+                match self.kind_of_mock(v, scope, at) {
+                    Some(kind) => scope.index.begin(&path, kind, at),
+                    None => self.shares(v, &path, scope, at),
                 }
             }
+        } else if is_function(made) {
+            self.shares(made, own, scope, at);
+        } else if made.kind() == "array" {
+            self.gives_away(made, scope, at);
         }
         bind(scope, name, at, Bound::Is(value));
     }
@@ -710,27 +1001,49 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 self.gives(name, &own, right, at, scope);
                 scope.top = top;
             }
-            "member_expression" | "subscript_expression" => {
-                if let Some(p) = self.place(left, scope, at, 0) {
-                    self.sets(&p.own, right, at, scope);
-                }
-            }
+            "member_expression" | "subscript_expression" => match self.place(left, scope, at, 0) {
+                Some(p) => self.sets(&p.own, right, at, scope),
+                None => self.changes_what(left, scope, at),
+            },
             _ => {}
         }
     }
 
     /// A member is given a value.
     fn sets(&self, path: &str, value: Node<'t>, at: usize, scope: &mut Scope<'t, 's>) {
+        scope.index.unlink(path);
+        if let Some(spy) = self.spies(value, scope, at) {
+            scope.kept.insert(bare(value).id());
+            self.changes(path, spy.kind.unwrap_or(Kind::Open), scope, at);
+            scope.index.link(path, &spy.path, at, usize::MAX);
+            return;
+        }
         let kind = self.put_by(value, scope, at);
-        scope.index.end(path, at);
-        scope.index.begin(path, kind, at);
+        self.changes(path, kind, scope, at);
+        self.shares(value, path, scope, at);
+        if bare(value).kind() == "array" {
+            self.gives_away(value, scope, at);
+        }
     }
 
     fn put_by(&self, value: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Kind {
         let kind = self.stands_in(value, scope, at, 0);
+        let made = bare(value);
+        let of_code = made.kind() == "new_expression" && self.code.contains(self.root(made));
         kind.unwrap_or_else(|| match self.own(value, scope, at, 0) {
+            _ if of_code => Kind::Made,
             Some(_) => Kind::Set,
             None => Kind::Open,
+        })
+    }
+
+    /// What a mock is that gives back `value`: what the code can change, it
+    /// may have changed once it ran.
+    fn gives_kind(&self, value: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
+        self.own(value, scope, at, 0)?;
+        Some(match self.is_fixed(value, scope, at, 0) {
+            true => Kind::Whole,
+            false => Kind::Fake,
         })
     }
 
@@ -750,7 +1063,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             "mockImplementation" | "callsFake" | "callFake" | "get" => {
                 self.does(value, scope, at, 0)
             }
-            _ => self.own(value, scope, at, 0).map(|_| Kind::Whole),
+            _ => self.gives_kind(value, scope, at),
         }
     }
 
@@ -763,8 +1076,15 @@ impl<'t, 's> FileStandIns<'t, 's> {
         };
         if let Some(spy) = self.spies(n, scope, at) {
             if let Some(kind) = spy.kind {
-                scope.index.end(&spy.path, at);
-                scope.index.begin(&spy.path, kind, at);
+                // One that goes where it is not followed may be told more.
+                let kind = match scope.kept.contains(&n.id()) {
+                    true => kind,
+                    false => Kind::Open,
+                };
+                if spy.mixed {
+                    scope.mixed.insert(spy.path.clone());
+                }
+                scope.index.change(&spy.path, kind, at);
                 match spy.once {
                     Some(times) => drop(scope.once.insert(spy.path, times)),
                     None => drop(scope.once.remove(&spy.path)),
@@ -776,7 +1096,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if !scope.once.is_empty()
             && let Some(p) = self.place(f, scope, at, 0)
         {
-            for path in std::iter::once(p.own).chain(p.class) {
+            let others = self.others(&p.own, scope, at, false).unwrap_or_default();
+            for path in std::iter::once(p.own).chain(p.class).chain(others) {
                 if let Some(left) = scope.once.get_mut(&path) {
                     *left -= 1;
                     if *left == 0 {
@@ -810,15 +1131,18 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     scope.index.end_all(at);
                     scope.restored.get_or_insert(at);
                 }
+                // What is loaded from here on is another object.
+                "resetModules" | "isolateModules" | "isolateModulesAsync" => {
+                    scope.index.end_all(f.end_byte());
+                    scope.fresh.get_or_insert(f.end_byte());
+                    return false;
+                }
                 "restore" | "mockRestore" | "mockReset" | "callThrough" => {
                     let of = self.place(told, scope, at, 0).map(|p| p.own);
                     let known = of.filter(|p| scope.index.is_open(p).is_some());
                     match self.spied(told, scope, at).or(known) {
                         // What was there before it.
-                        Some(path) => {
-                            scope.index.end(&path, at);
-                            scope.index.begin(&path, Kind::Open, at);
-                        }
+                        Some(path) => self.changes(&path, Kind::Open, scope, at),
                         // `auth.verify.mockRestore()` of a hook's, `sinon.restore()`
                         None if name != "mockReset" => {
                             scope.index.end_all(at);
@@ -829,6 +1153,23 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     return false;
                 }
                 _ => {}
+            }
+            // What it says for some calls is read with those it says it for.
+            if says_what(name).is_some() {
+                let (base, links) = chain(n, source);
+                let some = base
+                    .child_by_field_name("function")
+                    .and_then(|f| f.child_by_field_name("property"));
+                if some.is_some_and(|p| is_for_some(node_text(p, source))) {
+                    let own = links.iter().all(|(link, call)| {
+                        let first = arguments(*call).first().copied();
+                        is_for_some(link) || self.told(link, first, scope, at).is_some()
+                    });
+                    if own {
+                        scope.kept.insert(base.id());
+                        scope.kept.extend(links.iter().map(|(_, call)| call.id()));
+                    }
+                }
             }
             // `spy.mockReturnValue(1)`, `auth.verify.mockReturnValue(1)`,
             // `spy.and.returnValue(1)`.
@@ -845,15 +1186,37 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     a_mock.then_some(path)
                 });
                 if let Some(path) = path {
-                    let before = scope.index.is_open(&path).is_some();
-                    if !once || kind.is_none() {
-                        scope.index.end(&path, at);
+                    if once && kind.is_none() {
+                        scope.mixed.insert(path.clone());
                     }
-                    scope.index.begin(&path, kind.unwrap_or(Kind::Open), at);
-                    // What comes after is that of before.
-                    if once && kind.is_some() && !before {
-                        scope.once.insert(path, 1);
+                    let kind = kind.filter(|_| !scope.mixed.contains(&path));
+                    let kind = kind.unwrap_or(Kind::Open);
+                    if !once || kind == Kind::Open {
+                        self.changes(&path, kind, scope, at);
+                        return false;
                     }
+                    let all = self.others(&path, scope, at, false).unwrap_or_default();
+                    for path in std::iter::once(path).chain(all) {
+                        let before = scope.index.is_open(&path).is_some();
+                        scope.index.begin(&path, kind, at);
+                        // What comes after is that of before.
+                        if !before {
+                            scope.once.insert(path, 1);
+                        }
+                    }
+                }
+                return false;
+            }
+            // `send.withArgs(1).returns(2)`
+            if is_for_some(name)
+                && let Some(path) = self.spied(told, scope, at).or_else(|| {
+                    let p = self.place(told, scope, at, 0)?;
+                    self.now(&p, scope, at)?.is_stand_in().then_some(p.own)
+                })
+            {
+                if !scope.kept.contains(&n.id()) {
+                    scope.mixed.insert(path.clone());
+                    self.changes(&path, Kind::Open, scope, at);
                 }
                 return false;
             }
@@ -863,7 +1226,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 let Some(of) = of else { return false };
                 match (name, &args[1..]) {
                     ("assign", all) => {
-                        for o in all.iter().filter(|o| o.kind() == "object") {
+                        for o in all {
+                            if o.kind() != "object" {
+                                self.loses(&of.own, scope, at);
+                                continue;
+                            }
                             for (member, v) in members(*o, source) {
                                 self.sets(&of.clone().member(member).own, v, at, scope);
                             }
@@ -871,6 +1238,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     }
                     (_, [name, how, ..]) if how.kind() == "object" => {
                         let Some(name) = string(*name, source) else {
+                            self.loses(&of.own, scope, at);
                             return false;
                         };
                         let path = of.member(name).own;
@@ -884,46 +1252,66 @@ impl<'t, 's> FileStandIns<'t, 's> {
                             }
                         }
                     }
-                    _ => {}
+                    _ => self.loses(&of.own, scope, at),
                 }
                 return false;
             }
         }
-        // What the code is given it may change: a mock too.
+        self.uses(n, f, &args, scope, at);
+        false
+    }
+
+    /// What a call may do to a stand-in: to those it is given, and to those
+    /// of the object it is a method of. A call of the stand-in itself does
+    /// nothing.
+    fn uses(
+        &self,
+        n: Node<'t>,
+        f: Node<'t>,
+        args: &[Node<'t>],
+        scope: &mut Scope<'t, 's>,
+        at: usize,
+    ) {
+        let source = self.source;
         let callee = node_text(f, source);
         if callee.starts_with("expect") || callee.starts_with("assert") {
-            return false;
+            return;
         }
-        let of_code = self.code.contains(self.root(f));
-        let mut given: Vec<Node<'t>> = Vec::new();
-        for a in args {
-            match a.kind() {
-                "identifier" => given.push(a),
-                // `install({ api })`
-                "object" | "array" if of_code => preorder(a, |c, _| match c.kind() {
-                    "identifier" | "shorthand_property_identifier" => {
-                        given.push(c);
-                        Visit::Skip
-                    }
-                    "call_expression" => Visit::Skip,
-                    _ if is_function(c) => Visit::Skip,
-                    _ => Visit::Descend,
-                }),
-                _ => {}
-            }
+        let object = match f.kind() {
+            "member_expression" => f.child_by_field_name("object").map(bare),
+            _ => None,
+        };
+        let name = f.child_by_field_name("property");
+        let name = name.map_or("", |p| node_text(p, source).trim());
+        let place = self.place(f, scope, at, 0);
+        let now = place.and_then(|p| self.now(&p, scope, at));
+        let changes = matches!(name, "setPrototypeOf" | "defineProperties");
+        if now.is_some_and(Kind::is_stand_in) || (self.is_a_tool(self.root(n), scope) && !changes) {
+            return;
         }
-        for a in given {
-            if let Some(p) = self.place(a, scope, at, 0)
-                && p.own.starts_with(LOCAL)
-            {
-                match of_code {
-                    true => drop(scope.index.end_with_members(&p.own, at)),
-                    false => scope.index.end(&p.own, at),
+        let of = object.and_then(|o| self.place(o, scope, at, 0));
+        match (object, of) {
+            // Of a module nothing but its functions is called.
+            (Some(_), Some(of)) if of.own.starts_with(LOCAL) || of.own.contains(SEP) => {
+                if !asks_a_mock(name) {
+                    self.loses(&of.own, scope, at);
                 }
-                scope.handed.insert(p.own);
             }
+            (Some(o), None) if o.kind() != "call_expression" => self.gives_away(o, scope, at),
+            _ => {}
         }
-        false
+        for a in args {
+            self.gives_away(*a, scope, at);
+        }
+    }
+
+    /// Whether `name` is a tool of the test or the language, and no variable
+    /// called like one: `const t = new Till()`.
+    fn is_a_tool(&self, name: &str, scope: &Scope<'t, 's>) -> bool {
+        let made = self.vars.get(name);
+        own::is_no_code(name)
+            && !scope.locals.contains_key(name)
+            && made.is_none_or(|v| v.kind() != "new_expression")
     }
 
     /// What the spy in a variable is on.
@@ -985,6 +1373,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         };
         let mut says = replaces;
         let mut once = 0;
+        let mut mixed = false;
         for (link, call) in &links {
             if matches!(
                 *link,
@@ -994,6 +1383,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             } else if let Some(o) = says_what(link) {
                 let first = arguments(*call).first().copied();
                 let told = self.told(link, first, scope, at);
+                mixed |= o && told.is_none();
                 does = does.zip(told).map(|(a, b)| a.max(b));
                 once += usize::from(o);
                 says |= !o;
@@ -1004,13 +1394,15 @@ impl<'t, 's> FileStandIns<'t, 's> {
             || links.iter().any(|(l, _)| *l == "get");
         let kind = match () {
             () if !(says || once > 0) => None,
+            () if mixed => Some(Kind::Open),
             () if property => does.map(|_| Kind::Read),
             () => does,
         };
         Some(Spy {
             path,
             kind,
-            once: (!says && once > 0).then_some(once),
+            once: (!says && once > 0 && !mixed).then_some(once),
+            mixed,
         })
     }
 
@@ -1175,7 +1567,10 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 // `jest.mocked(auth.verify)`
                 None => {
                     let f = n.child_by_field_name("function")?;
-                    if !matches!(node_text(f, source), "jest.mocked" | "vi.mocked" | "mocked") {
+                    if !matches!(
+                        node_text(f, source),
+                        "jest.mocked" | "vi.mocked" | "mocked" | "Object.assign"
+                    ) {
                         return None;
                     }
                     self.place(*arguments(n).first()?, scope, at, depth + 1)?
@@ -1232,7 +1627,16 @@ fn local(name: &str, at: usize) -> String {
     format!("{LOCAL}{name}@{at}")
 }
 
-fn replaces(index: &mut Index, module: &str, how: Mocked, range: (usize, usize)) {
+fn replaces(
+    index: &mut Index,
+    links: &mut Index,
+    module: &str,
+    how: Mocked,
+    range: (usize, usize),
+) {
+    for (name, own) in how.links {
+        links.link(&format!("{module}{SEP}{name}"), &own, 0, usize::MAX);
+    }
     // What a factory gives that is not known is not that of before.
     let kind = if how.whole { Kind::Whole } else { Kind::Open };
     if how.whole || how.parts.is_empty() {
@@ -1337,34 +1741,58 @@ impl<'t> TestStandIns<'_, 't, '_> {
     fn certain(&self, says: Says) -> bool {
         match says {
             Says::Yes => true,
-            Says::No => false,
-            Says::Since(_) => {
-                let calls = self.what_it_calls();
-                !calls.code && !calls.other
+            Says::No | Says::Lost => false,
+            // Also after the assertion, which may be in a loop.
+            Says::Since(from) => {
+                let ran = &self.reads_calls().1;
+                ran.last().is_none_or(|last| *last < from)
             }
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.scope.index.is_empty() && self.file.everywhere.is_empty()
+        self.scope.index.is_empty()
+            && self.file.everywhere.is_empty()
+            && self.file.mocked.is_empty()
     }
 
-    fn asks(&self, n: Node<'t>, ask: fn(&Index, &Place, usize) -> Option<Says>) -> Option<Says> {
+    fn asks(&self, n: Node<'t>, ask: Ask) -> Option<Says> {
         if self.is_empty() {
             return None;
         }
         let at = n.start_byte();
         let place = self.file.place(n, &self.scope, at, 0)?;
         // What the test itself does is the last word.
-        if let Some(here) = ask(&self.scope.index, &place, at) {
-            return Some(here);
+        match ask(&self.scope.index, &place, at) {
+            // It is another object, but of a class that may be mocked.
+            Some(Says::Lost) => {
+                let class = place.class.clone();
+                let class = class.filter(|_| self.scope.index.is_new(&place, at));
+                let class = class.and_then(|c| self.outside(&Place::of(c), at, ask));
+                class.or_else(|| self.outside(&place, at, ask).map(|_| Says::No))
+            }
+            None => self.outside(&place, at, ask),
+            here => here,
         }
-        let hooks = ask(&self.file.everywhere, &place, at)?;
-        let root = place.own.split(SEP).next().unwrap_or("");
-        let changed = self.scope.handed.contains(root)
-            || self.scope.restored.is_some_and(|r| r <= at)
-            || (hooks != Says::Yes && self.file.set_up_runs);
-        Some(if changed { Says::No } else { hooks })
+    }
+
+    /// The same by what was in place before the test.
+    fn outside(&self, place: &Place, at: usize, ask: Ask) -> Option<Says> {
+        let hooks = ask(&self.file.everywhere, place, at);
+        let module = || ask(&self.file.mocked, place, at).filter(|s| *s != Says::Lost);
+        let all = match hooks {
+            Some(Says::Lost) => module().map(|_| Says::No),
+            Some(_) if self.scope.fresh.is_some_and(|f| f <= at) => Some(Says::No),
+            Some(says) => Some(says),
+            None => module(),
+        }?;
+        let restored = self.scope.restored.is_some_and(|r| r <= at);
+        Some(match all {
+            _ if restored => Says::No,
+            Says::Since(_) if self.file.set_up_runs => Says::No,
+            Says::Since(_) => Says::Since(0),
+            says => says,
+        })
     }
 
     /// Whether a mock of the test may have been called by the code: the test
@@ -1376,11 +1804,17 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 
     fn what_it_calls(&self) -> Calls {
-        *self.calls.get_or_init(|| self.reads_calls())
+        self.reads_calls().0
     }
 
-    fn reads_calls(&self) -> Calls {
+    /// With where the calls are that may run the code.
+    fn reads_calls(&self) -> &(Calls, Vec<usize>) {
+        self.calls.get_or_init(|| self.read_calls())
+    }
+
+    fn read_calls(&self) -> (Calls, Vec<usize>) {
         let mut out = Calls::default();
+        let mut ran = Vec::new();
         // The calls of a chain begin at one place, and with one name.
         let mut last: Option<(usize, Node<'t>)> = None;
         preorder(self.callback, |n, _| {
@@ -1402,23 +1836,27 @@ impl<'t> TestStandIns<'_, 't, '_> {
                 let name = match root.kind() {
                     "identifier" => node_text(root, self.file.source).trim(),
                     _ => {
-                        out.other |= f.kind() == "member_expression";
+                        if f.kind() == "member_expression" {
+                            out.other = true;
+                            ran.push(n.start_byte());
+                        }
                         return Visit::Descend;
                     }
                 };
                 let says = self.asks(f, Index::answers);
                 let replaced = self.mocks(name) || says.is_some_and(|s| s != Says::No);
                 out.mocks |= replaced && !self.is_about_calls(f);
-                out.code |= !replaced && (self.file.code.contains(name) || self.is_of_code(f));
-                out.other |= !replaced && !own::is_no_code(name);
+                let code = !replaced && (self.file.code.contains(name) || self.is_of_code(f));
+                let other = !replaced && !self.file.is_a_tool(name, &self.scope);
+                out.code |= code;
+                out.other |= other;
+                if code || other {
+                    ran.push(n.start_byte());
+                }
             }
-            if out.code {
-                Visit::Stop
-            } else {
-                Visit::Descend
-            }
+            Visit::Descend
         });
-        out
+        (out, ran)
     }
 
     fn part(&self, n: Node<'t>, field: &str) -> &str {
@@ -1520,3 +1958,5 @@ impl<'t> TestStandIns<'_, 't, '_> {
         })
     }
 }
+
+type Ask = fn(&Index, &Place, usize) -> Option<Says>;

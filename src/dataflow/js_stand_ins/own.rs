@@ -205,8 +205,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
                             None => None,
                         },
                         "this" if is_called => None,
-                        // `new Service().get(i)`
-                        "call_expression" | "new_expression" if is_called => {
+                        // `new Service().get`, called or not
+                        "call_expression" | "new_expression" => {
                             let root = self.root(of);
                             match self.code.contains(root) {
                                 true => None,
@@ -262,6 +262,50 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
         }
         root
+    }
+
+    /// Whether a value is one that nothing can change: a number, a text, a
+    /// member of an enumeration, but no array and no object.
+    pub(super) fn is_fixed(
+        &self,
+        n: Node<'t>,
+        scope: &Scope<'t, 's>,
+        at: usize,
+        depth: usize,
+    ) -> bool {
+        let n = bare(n);
+        if depth > DEEP {
+            return false;
+        }
+        let text = |n: Node<'_>| node_text(n, self.source).trim();
+        let side = |f| {
+            let of = n.child_by_field_name(f);
+            of.is_none_or(|c| self.is_fixed(c, scope, at, depth + 1))
+        };
+        match n.kind() {
+            "template_string" | "unary_expression" => true,
+            "binary_expression" => side("left") && side("right"),
+            "ternary_expression" => side("consequence") && side("alternative"),
+            "identifier" if is_class_name(text(n)) => true,
+            "identifier" => match self.bound(n, scope, at) {
+                Some((when, Bound::Is(v))) => self.is_fixed(*v, scope, *when, depth + 1),
+                Some(_) => false,
+                None => self
+                    .vars
+                    .get(text(n))
+                    .is_some_and(|v| self.is_fixed(*v, &Scope::default(), 0, depth + 1)),
+            },
+            // `Status.OK`
+            "member_expression" => n
+                .child_by_field_name("object")
+                .map(|o| o.child_by_field_name("property").unwrap_or(o))
+                .is_some_and(|o| is_class_name(text(o))),
+            // An error is thrown as it is.
+            "new_expression" => n
+                .child_by_field_name("constructor")
+                .is_some_and(|c| text(c).ends_with("Error")),
+            _ => is_one_value(n),
+        }
     }
 
     /// Something written out, or made by the language or a tool of the test.
