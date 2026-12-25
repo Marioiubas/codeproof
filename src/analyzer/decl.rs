@@ -325,24 +325,64 @@ fn js_name_text(node: Node<'_>, source: &str) -> String {
     let inner = raw.strip_prefix(quotes).unwrap_or(raw);
     let inner = inner.strip_suffix(quotes).unwrap_or(inner);
     let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('0') => out.push('\0'),
-            // A line continuation joins the lines.
-            Some('\n') => {}
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
+    let mut rest = inner;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let (c, len) = js_escape(&rest[at + 1..]);
+        out.extend(c);
+        rest = &rest[at + 1 + len..];
     }
-    out
+    out + rest
+}
+
+/// What a backslash in a JavaScript string stands for with the text after it,
+/// and how long that text is. `None` for one that joins two lines.
+pub(crate) fn js_escape(after: &str) -> (Option<char>, usize) {
+    let Some(c) = after.chars().next() else {
+        return (Some('\\'), 0);
+    };
+    let digits = |from: usize, len: usize, radix: u32| {
+        let of = after.get(from..from + len)?;
+        let all = of.chars().all(|c| c.is_digit(radix));
+        all.then(|| u32::from_str_radix(of, radix).ok()).flatten()
+    };
+    let code = match c {
+        'x' => digits(1, 2, 16).map(|n| (n, 3)),
+        'u' if after[1..].starts_with('{') => after
+            .find('}')
+            .and_then(|end| Some((digits(2, end.checked_sub(2)?, 16)?, end + 1))),
+        'u' => digits(1, 4, 16).map(|high| {
+            // Two halves of one character.
+            let low = (after.get(5..7) == Some("\\u")).then(|| digits(7, 4, 16));
+            match low.flatten() {
+                Some(low)
+                    if (0xD800..0xDC00).contains(&high) && (0xDC00..0xE000).contains(&low) =>
+                {
+                    (0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), 11)
+                }
+                _ => (high, 5),
+            }
+        }),
+        '0'..='7' => (1..=3)
+            .rev()
+            .find_map(|len| Some((digits(0, len, 8).filter(|n| *n < 256)?, len))),
+        _ => None,
+    };
+    if let Some((n, len)) = code {
+        return (Some(char::from_u32(n).unwrap_or('\u{fffd}')), len);
+    }
+    let of = match c {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        '\r' if after.starts_with("\r\n") => return (None, 2),
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => return (None, c.len_utf8()),
+        other => other,
+    };
+    (Some(of), c.len_utf8())
 }
 
 /// The names a plain JS/TS test or suite declaration starts with; the
@@ -2644,6 +2684,34 @@ impl GoTestNames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_escape_is_the_letter_that_it_stands_for() {
+        for (after, is) in [
+            ("n", (Some('\n'), 1)),
+            ("u00e9 x", (Some('\u{e9}'), 5)),
+            ("u{1F600}x", (Some('\u{1f600}'), 8)),
+            ("uD83D\\uDE00x", (Some('\u{1f600}'), 11)),
+            // Half of a character, and what is no escape at all.
+            ("uD83Dx", (Some('\u{fffd}'), 5)),
+            ("u{}", (Some('u'), 1)),
+            ("u{", (Some('u'), 1)),
+            ("u12", (Some('u'), 1)),
+            ("u{fffffffff}", (Some('u'), 1)),
+            ("x4", (Some('x'), 1)),
+            ("x41", (Some('A'), 3)),
+            ("0", (Some('\0'), 1)),
+            ("1012", (Some('A'), 3)),
+            ("777", (Some('?'), 2)),
+            ("\"", (Some('"'), 1)),
+            ("\u{e9}", (Some('\u{e9}'), 2)),
+            ("\r\nx", (None, 2)),
+            ("\u{2028}", (None, 3)),
+            ("", (Some('\\'), 0)),
+        ] {
+            assert_eq!(js_escape(after), is, "{after:?}");
+        }
+    }
 
     #[test]
     fn rust_attributes() {

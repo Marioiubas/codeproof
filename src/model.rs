@@ -735,6 +735,10 @@ pub struct ResultHints {
     /// TAP that says of each result whether it is a test, `type: 'test'`: the
     /// suites are not among them.
     pub without_suites: bool,
+    /// pytest's ids can be of another directory than they say: it writes those
+    /// of tests outside its `rootdir` as if they were in it. Not so when it
+    /// says that this is the root of the project.
+    pub moved_ids: bool,
 }
 
 /// One test result with where the runner says the test is.

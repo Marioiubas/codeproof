@@ -132,6 +132,9 @@ struct Pytest {
     /// Skips that are listed, and those that the last line counts.
     listed: usize,
     counted: usize,
+    /// Results without a header before them that puts the `rootdir` at the
+    /// root of the project.
+    moved: bool,
 }
 
 impl Found {
@@ -167,8 +170,9 @@ impl Found {
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
         let mut modules: Option<Vec<(String, String)>> = None;
-        // pytest: ids are relative to its `rootdir`.
+        // pytest: its `rootdir`, and whether it is that of the project.
         let mut prefix = String::new();
+        let mut at_root = false;
         let mut nesting = Tap::default();
         // Go tests that were seen to start, and what libtest has begun to say.
         let mut started: BTreeSet<&str> = BTreeSet::new();
@@ -244,10 +248,12 @@ impl Found {
                 prefix = root
                     .and_then(|r| below(r, Path::new(dir)))
                     .unwrap_or_default();
+                at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
             } else if let Some(sub) = parse_subtest(line) {
-                self.pytest_subtest(&prefix, &sub);
+                self.pytest_subtest(root, &prefix, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
-                let name = format!("{prefix}{name}");
+                let name = pytest_id(root, &prefix, name);
+                self.pytest.moved |= !at_root;
                 // pytest does not count an expected failure as a skip.
                 let expected = line.split_whitespace().any(|w| w == "XFAIL");
                 if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") && !expected {
@@ -258,7 +264,7 @@ impl Found {
                 }
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
-                self.pytest.open = Some(format!("{prefix}{id}"));
+                self.pytest.open = Some(pytest_id(root, &prefix, id));
             } else if let Some(n) = pytest_skipped_modules(line) {
                 self.pytest.listed += n;
             } else if let Some(n) = pytest_skips(line) {
@@ -275,18 +281,18 @@ impl Found {
         self.typed.1 += nesting.untyped;
     }
 
-    fn pytest_subtest(&mut self, prefix: &str, sub: &Subtest<'_>) {
+    fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
         if sub.outcome == Outcome::Ignored {
             self.pytest.listed += sub.times;
         }
         let nowhere = Place::default();
         let id = match (sub.id, sub.at) {
-            (Some(id), _) => format!("{prefix}{id}"),
+            (Some(id), _) => pytest_id(root, prefix, id),
             (None, Some((file, line))) => {
                 self.formats.insert("pytest");
                 self.skipped_at.push(LocatedResult {
                     name: format!("[subtest {}]", sub.title),
-                    file: format!("{prefix}{file}"),
+                    file: pytest_id(root, prefix, file),
                     within: Vec::new(),
                     suites: Vec::new(),
                     outcome: sub.outcome.word().to_string(),
@@ -349,10 +355,16 @@ impl Found {
                 .collect(),
             hints: ResultHints {
                 without_suites: self.typed.0 > 0 && self.typed.1 == 0,
+                moved_ids: self.pytest.moved,
                 ..ResultHints::default()
             },
         })
     }
+}
+
+/// Whether two paths lead to one directory.
+fn is_same(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// `dir` relative to `root` as the start of a path, `None` when it is not
@@ -363,6 +375,28 @@ fn below(root: &Path, dir: &Path) -> Option<String> {
     let rel = dir.strip_prefix(&root).ok()?;
     let rel = rel.to_string_lossy().replace('\\', "/");
     (!rel.is_empty()).then(|| format!("{rel}/"))
+}
+
+/// An id that pytest prints, from the root of the project. `prefix` is its
+/// `rootdir`, and the id starts where pytest was started: there, or above it.
+fn pytest_id(root: Option<&Path>, prefix: &str, id: &str) -> String {
+    let file = |id: &str| id.split("::").next().unwrap_or_default().to_string();
+    let is_there = |id: &str| root.is_none_or(|r| r.join(file(id)).is_file());
+    // From a directory beside the `rootdir`.
+    if id.starts_with("../") {
+        return id.to_string();
+    }
+    let below = format!("{prefix}{id}");
+    if prefix.is_empty() || is_there(&below) {
+        return below;
+    }
+    let starts = prefix.match_indices('/').map(|(at, _)| at + 1);
+    let above = std::iter::once(0).chain(starts);
+    above
+        .filter_map(|at| id.strip_prefix(prefix.get(at..).filter(|p| !p.is_empty())?))
+        .map(|rest| format!("{prefix}{rest}"))
+        .next()
+        .unwrap_or(below)
 }
 
 /// `test path::to::name ... ok` (also `FAILED`, `ignored`, `ignored, reason`).

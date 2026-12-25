@@ -296,6 +296,10 @@ fn after_group(tokens: &[Token], i: usize) -> usize {
     tokens.len()
 }
 
+/// Modules in more others than these are not read: each has the names of all
+/// that are around it.
+pub(super) const DEEPEST: usize = 64;
+
 /// Reads one file.
 fn items(text: &str) -> Vec<Item> {
     #[derive(Clone, Copy, PartialEq)]
@@ -331,7 +335,7 @@ fn items(text: &str) -> Vec<Item> {
             } else {
                 is
             };
-            if is != Some(false) {
+            if is != Some(false) && around.len() <= DEEPEST {
                 out.push(Item {
                     around: around.to_vec(),
                     built: is,
@@ -537,7 +541,10 @@ impl Trees {
         let mut tests: Vec<(Vec<String>, String, Found)> = Vec::new();
         let mut done: HashSet<(String, Vec<String>)> = HashSet::new();
         while let Some(of) = open.pop() {
-            if placed.len() > MOST_PLACES || of.from.contains(&of.file) || of.modules.len() > 64 {
+            if placed.len() > MOST_PLACES
+                || of.from.contains(&of.file)
+                || of.modules.len() > DEEPEST
+            {
                 continue;
             }
             let Some(items) = load(known, &of.file) else {
@@ -708,6 +715,12 @@ fn join(dir: &[String], path: &str) -> Option<Vec<String>> {
         }
     }
     Some(out)
+}
+
+/// Reads a file that no other leads to.
+#[cfg(test)]
+pub(super) fn read_each(text: &str) {
+    items(text);
 }
 
 #[cfg(test)]

@@ -224,7 +224,8 @@ test("refunds", () => { expect(refund(2)).toBe(-2); });
 
 === jest: a path that the root has too
 no @P-1
-ran @P-2
+no @P-2
+why do not tell which of them ran
 command npx jest --rootDir=. test/pay.test.js --testPathIgnorePatterns=svc
 @@@ file pay.js
 exports.refund = (n) => 0 - n;

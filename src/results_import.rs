@@ -302,20 +302,9 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
         }
     }
     if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
-        // A package that the report is in has a file of that path too: the
-        // report does not say whose it is.
-        let nearer = |n: &String| {
-            std::iter::successors(results.rsplit_once('/'), |(d, _)| d.rsplit_once('/'))
-                .any(|(dir, _)| is(&format!("{dir}/{n}")))
-        };
-        let by_path = |n: &String| crate::observed_match::is_js_file(n) || n.ends_with(".py");
-        if names.iter().any(|n| by_path(n) && nearer(n)) {
-            place.file = String::new();
-            place.class = None;
-            place
-                .suites
-                .retain(|s| !crate::observed_match::is_js_file(s));
-        }
+        // Where the report is in a package that has a file of that path too,
+        // the command says whose it is, or nothing does: see
+        // `crate::observed_match`.
         return;
     }
     // Two modules of a build may each have a class of this name, and each
@@ -461,6 +450,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             }
             let mut hints = a.hints;
             hints.without_suites |= b.hints.without_suites;
+            hints.moved_ids |= b.hints.moved_ids;
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);

@@ -1,45 +1,27 @@
 //! The project's source files, and which of them a result names.
 
 use super::classes::dotted;
-use super::paths::{Meant, Paths};
-use super::{class_parts, parts};
+use super::parts;
+use super::paths::{Meant, Paths, Starts, starts_of};
 use crate::language::Language;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-/// A directory that has one of these can be a project of its own: a runner
-/// that is started for it takes its paths from there.
-const MANIFESTS: &[&str] = &[
-    "pytest.ini",
-    ".pytest.ini",
-    "pytest.toml",
-    ".pytest.toml",
-    "pyproject.toml",
-    "tox.ini",
-    "setup.cfg",
-    "setup.py",
-    "package.json",
-    "Gemfile",
-    "go.mod",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "deno.json",
-    ".rspec",
-];
-
-fn is_manifest(name: &str) -> bool {
-    MANIFESTS.contains(&name)
-        || name.ends_with(".csproj")
-        || [
-            "jest.config.",
-            "vitest.config.",
-            "vite.config.",
-            ".mocharc.",
-        ]
+/// A configuration of Vitest, which can put the root of all paths elsewhere.
+fn is_vite_config(name: &str) -> bool {
+    ["vitest.config.", "vite.config.", "vitest.workspace."]
         .iter()
         .any(|start| name.starts_with(start))
+}
+
+/// Whether it names a root: `root: "svc"`, `{ root }`.
+fn moves_root(text: &str) -> bool {
+    text.match_indices("root").any(|(at, word)| {
+        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '-' | '/');
+        let after = text[at + word.len()..].trim_start_matches(['"', '\'']);
+        !text[..at].ends_with(is_word) && after.trim_start().starts_with([':', ',', '}'])
+    })
 }
 
 /// Read when a result asks for them.
@@ -47,6 +29,7 @@ fn is_manifest(name: &str) -> bool {
 pub(super) struct Files<'a> {
     root: Option<&'a Path>,
     command: String,
+    moved_ids: bool,
     /// The files of the tests in the list.
     own: BTreeSet<&'a str>,
     /// The paths and Python modules that the results of the run name.
@@ -69,12 +52,14 @@ impl<'a> Files<'a> {
     pub fn new<'r>(
         root: Option<&'a Path>,
         command: Option<&str>,
+        moved_ids: bool,
         own: BTreeSet<&'a str>,
         named: impl Iterator<Item = (&'r str, &'r [String])>,
     ) -> Self {
         let mut out = Self {
             root,
             command: command.unwrap_or_default().to_string(),
+            moved_ids,
             own,
             ..Self::default()
         };
@@ -97,12 +82,16 @@ impl<'a> Files<'a> {
 
     /// A path without the project's root, and whether it is of a machine.
     fn relative<'p>(&self, path: &'p str) -> (&'p str, bool) {
-        let root = self.root.and_then(Path::to_str);
-        let below = root
-            .filter(|r| Path::new(r).is_absolute())
-            .and_then(|r| path.strip_prefix(r))
-            .and_then(|p| p.strip_prefix(['/', '\\']));
         let drive = path.as_bytes().get(1) == Some(&b':');
+        let below = |root: &Path| {
+            let root = root.to_str().filter(|_| root.is_absolute())?;
+            path.strip_prefix(root)?.strip_prefix(['/', '\\'])
+        };
+        // It can have the path without the links in it: `/private/tmp/x`.
+        let below = self
+            .root
+            .filter(|_| path.starts_with('/') || drive)
+            .and_then(|r| below(r).or_else(|| below(&r.canonicalize().ok()?)));
         match below {
             Some(p) => (p, false),
             None => (path, path.starts_with(['/', '\\']) || drive),
@@ -115,28 +104,48 @@ impl<'a> Files<'a> {
                 Language::from_path(p).is_some()
                     || p.file_name()
                         .and_then(|n| n.to_str())
-                        .is_some_and(is_manifest)
+                        .is_some_and(is_vite_config)
             };
             let found = self.root.map(|r| super::places::files(r, wanted));
             let mut all: BTreeSet<String> = self.own.iter().map(|f| (*f).to_string()).collect();
-            let mut projects: HashSet<String> = HashSet::new();
+            let mut starts = starts_of(&self.command);
+            if let Starts::In {
+                several, pattern, ..
+            } = &mut starts
+                && !self.moved_ids
+            {
+                *pattern = false;
+                several.clear();
+            }
             for f in found.into_iter().flatten() {
-                let (dir, name) = f.rsplit_once('/').unwrap_or(("", &f));
-                if is_manifest(name) {
-                    projects.insert(dir.to_string());
+                let name = f.rsplit_once('/').map_or(f.as_str(), |(_, name)| name);
+                if is_vite_config(name) && self.command.contains("vitest") {
+                    let text = self.root.and_then(|r| super::places::read(r, &f));
+                    if text.is_none_or(|t| moves_root(&t)) {
+                        starts = Starts::Unsaid;
+                    }
                 }
                 if Language::from_path(Path::new(&f)).is_some() {
                     all.insert(f);
                 }
             }
-            // A run can have files that the project ignores.
+            // A run can have files that the project ignores, below the root or
+            // where the command starts it.
+            let mut dirs = BTreeSet::from([String::new()]);
+            if let Starts::In { dirs: at, .. } = &starts {
+                dirs.extend(at.iter().cloned());
+            }
             let made = self.modules.iter().flat_map(|m| {
                 let p: Vec<&str> = m.split('.').collect();
                 let of = (1..=p.len()).map(|n| format!("{}.py", p[..n].join("/")));
                 of.collect::<Vec<_>>()
             });
-            for path in self.reported.iter().cloned().chain(made) {
-                let path = parts(&path).join("/");
+            let named = self.reported.iter().cloned().chain(made);
+            let named = named.flat_map(|path| {
+                let at = |d: &String| [&parts(d)[..], &parts(&path)].concat().join("/");
+                dirs.iter().map(at).collect::<Vec<_>>()
+            });
+            for path in named {
                 let inside = !path.is_empty() && !path.split('/').any(|p| p == "..");
                 if inside
                     && !all.contains(&path)
@@ -148,31 +157,15 @@ impl<'a> Files<'a> {
             }
             let all: Vec<String> = all.into_iter().collect();
             let split: Vec<Vec<&str>> = all.iter().map(|f| parts(f)).collect();
-            let is_project = |dir: &[&str]| projects.contains(&dir.join("/"));
-            let mut paths = Paths::new(&split, &self.command, &is_project);
-            paths.learn(
-                self.reported
-                    .iter()
-                    .filter(|p| !self.relative(p).1)
-                    .map(|p| parts(p)),
-            );
+            let whole = self.root.and_then(|r| r.canonicalize().ok());
+            let whole = whole.unwrap_or_default().to_string_lossy().into_owned();
+            let whole: Vec<String> = parts(&whole).into_iter().map(String::from).collect();
+            let paths = Paths::new(&split, starts.clone(), &self.command, whole.clone());
             let python: Vec<usize> = (0..all.len())
                 .filter(|&i| all[i].ends_with(".py"))
                 .collect();
             let split: Vec<Vec<&str>> = python.iter().map(|&i| dotted(&all[i])).collect();
-            let projects: HashSet<String> = projects.iter().map(|d| d.replace('/', ".")).collect();
-            let is_project = |dir: &[&str]| projects.contains(&dir.join("."));
-            let mut modules = Paths::new(&split, &self.command, &is_project);
-            let said: Vec<Vec<&str>> = self
-                .modules
-                .iter()
-                .filter_map(|m| {
-                    let m = class_parts(std::slice::from_ref(m));
-                    let n = (1..=m.len()).rev().find(|n| modules.knows(&m[..*n]))?;
-                    Some(m[..n].to_vec())
-                })
-                .collect();
-            modules.learn(said.into_iter());
+            let modules = Paths::new(&split, starts, &self.command, whole);
             Read {
                 numbers: all.iter().cloned().zip(0..).collect(),
                 all,
@@ -199,6 +192,12 @@ impl<'a> Files<'a> {
             return Meant::default();
         }
         let (path, absolute) = self.relative(path);
+        // Reports of the JVM name no file. The path is that of the module
+        // whose build wrote the report: see `crate::results_import`.
+        let of_jvm = [".java", ".kt"].iter().any(|end| path.ends_with(end));
+        if let Some(i) = self.number(path).filter(|_| of_jvm) {
+            return vec![i].into();
+        }
         self.read().paths.meant(&parts(path), absolute, report)
     }
 

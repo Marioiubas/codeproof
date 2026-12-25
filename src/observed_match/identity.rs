@@ -441,7 +441,11 @@ impl Tree<'_> {
             if own.is_empty() {
                 // It is of a class that has no test in the list.
                 if said.named() == Named::Declared {
-                    out.get_or_insert_with(|| (Fit::default(), Named::Declared));
+                    let fit = Fit {
+                        explained: !all.is_empty(),
+                        ..Fit::default()
+                    };
+                    out.get_or_insert((fit, Named::Declared));
                 }
                 continue;
             }
@@ -455,6 +459,7 @@ impl Tree<'_> {
                 weak,
                 heir,
                 guess: false,
+                ..Fit::default()
             };
             match &mut out {
                 Some((before, _)) if !before.tests.is_empty() => {

@@ -5,6 +5,9 @@
 //! the network answers, or a file that is not there. That the file of the
 //! test does such things elsewhere says nothing of the title. A step that
 //! cannot be followed is `unknown`, and counts for all that the file does.
+//!
+//! The name of a data file counts where something on the way reads a file.
+//! `path.basename(f, ".json")` reads none.
 
 use super::titles::{Token, is_imported, path_of_data};
 use std::cell::{Cell, RefCell};
@@ -19,11 +22,15 @@ pub(super) struct Flow {
     pub outside: bool,
     /// A step that cannot be followed.
     pub unknown: bool,
-    /// The ends of the paths of data that it is read from.
+    /// The ends of the paths of data that it is read from, if it `reads`.
     pub needed: BTreeSet<String>,
+    pub reads: bool,
     /// The modules that it comes from, and what it takes of each: all of it,
     /// when that is empty.
     pub imports: BTreeSet<(String, String)>,
+    /// The members that it calls: functions which an object of another file
+    /// only holds count when they are called.
+    pub called: BTreeSet<String>,
 }
 
 type Range = (usize, usize);
@@ -41,6 +48,7 @@ struct Def<'t> {
     params: Option<usize>,
     /// The function of this file whose nth parameter it is.
     calls: Option<(usize, usize)>,
+    class: bool,
     unknown: bool,
 }
 
@@ -52,6 +60,25 @@ struct Direct {
     /// The members that it calls, and the functions that its objects hold.
     called: BTreeSet<String>,
     held: Vec<(String, Range)>,
+    /// What else it is made of.
+    then: Vec<Range>,
+}
+
+/// A member of a class.
+#[derive(Clone, Copy)]
+enum Member {
+    /// A function that is called by its name.
+    Method,
+    /// A value, or what runs without a call: a getter, a constructor.
+    Value,
+}
+
+/// What a name is made of, to the last step: the functions that objects on
+/// the way hold are listed.
+#[derive(Clone, Default)]
+struct Reach {
+    flow: Flow,
+    held: BTreeSet<(String, Range)>,
 }
 
 /// The names of a file and what each is made of.
@@ -72,7 +99,13 @@ pub(super) struct Flows<'a, 't> {
     exported: BTreeSet<String>,
     /// `export * from "./a"`.
     passed_on: Vec<String>,
+    /// The bodies of the classes, and the members of each by name.
+    classes: Vec<Range>,
+    members: HashMap<(usize, &'t str), Vec<(Member, Range)>>,
+    /// Where a member begins and has its value.
+    members_at: HashMap<usize, (Member, Range)>,
     known: RefCell<HashMap<Range, Rc<Direct>>>,
+    reached: RefCell<HashMap<usize, Rc<Reach>>>,
     arguments: RefCell<HashMap<usize, Option<Rc<Vec<Range>>>>>,
     /// How many tokens may still be looked at.
     left: Cell<usize>,
@@ -114,7 +147,11 @@ impl<'a, 't> Flows<'a, 't> {
             exports: Vec::new(),
             exported: BTreeSet::new(),
             passed_on: Vec::new(),
+            classes: Vec::new(),
+            members: HashMap::new(),
+            members_at: HashMap::new(),
             known: RefCell::default(),
+            reached: RefCell::default(),
             arguments: RefCell::default(),
             left: Cell::new(64 * tokens.len() + 10_000),
         };
@@ -280,22 +317,33 @@ impl<'a, 't> Flows<'a, 't> {
                 "class" => {
                     let body = (i + 1..all.min(i + 40)).find(|&b| self.sign(b) == Some('{'));
                     if let (Some(name), Some(body)) = (self.word(i + 1), body) {
+                        let new = self.read_class(body);
+                        self.declared.insert(i + 1);
                         let of = vec![(i + 2, self.pairs[body])];
-                        let scope = block;
-                        self.define(
-                            name,
-                            Def {
-                                scope,
-                                of,
-                                ..Def::default()
-                            },
+                        let def = Def {
+                            scope: block,
+                            of,
+                            params: new,
+                            class: true,
+                            ..Def::default()
+                        };
+                        let exported = matches!(
+                            self.word(i.wrapping_sub(1)),
+                            Some("export" | "default" | "abstract")
                         );
+                        let d = self.define(name, def);
+                        if let Some(new) = new {
+                            self.read_params(new, d, exported);
+                        }
+                    } else if let Some(body) = body {
+                        self.read_class(body);
                     }
                 }
                 "import" => self.read_import(i),
                 "export" => self.read_export(i),
                 // `run(title) {` in an object or a class, `catch (e) {`.
                 _ if self.sign(i + 1) == Some('(')
+                    && !self.named.contains(&(i + 1))
                     && self.word(i.wrapping_sub(1)) != Some("function")
                     && !matches!(
                         word,
@@ -328,6 +376,80 @@ impl<'a, 't> Flows<'a, 't> {
         for of in self.by_name.values_mut() {
             of.sort_by_key(|&d| self.defs[d].scope.0);
         }
+    }
+
+    /// Reads the members of the class with this body, and tells where the
+    /// parameters of its constructor are.
+    fn read_class(&mut self, body: usize) -> Option<usize> {
+        let class = self.classes.len();
+        let end = self.pairs[body].min(self.tokens.len());
+        self.classes.push((body, end));
+        let mut new = None;
+        let mut at = body + 1;
+        let mut getter = false;
+        while at < end {
+            let next = self.sign(at + 1);
+            let Some(name) = self.word(at) else {
+                if matches!(self.sign(at), Some('(' | '[' | '{')) {
+                    at = self.pairs[at];
+                }
+                at += 1;
+                continue;
+            };
+            // `a?: Row[] = …`, `a: Row`.
+            let typed = matches!(next, Some(':' | '?' | '!'));
+            let far = end.min(at + 60);
+            let set = match next {
+                Some('=') => Some(at + 1),
+                _ if typed => (at + 1..far)
+                    .take_while(|&e| self.sign(e) != Some(';'))
+                    .find(|&e| self.sign(e) == Some('=')),
+                _ => None,
+            };
+            if next == Some('(') {
+                let close = self.pairs[at + 1];
+                let far = end.min(close + 12);
+                let begins = match self.sign(close + 1) {
+                    Some('{') => Some(close + 1),
+                    Some(':') => (close + 2..far).find(|&b| self.sign(b) == Some('{')),
+                    _ => None,
+                };
+                let Some(begins) = begins else {
+                    at = close.max(at) + 1;
+                    continue;
+                };
+                let of = (at + 1, self.pairs[begins].min(end));
+                let kind = match getter || name == "constructor" {
+                    true => Member::Value,
+                    false => Member::Method,
+                };
+                if name == "constructor" {
+                    new = Some(at + 1);
+                }
+                self.declared.insert(at);
+                self.members_at.insert(at, (kind, of));
+                let all = self.members.entry((class, name)).or_default();
+                all.push((kind, of));
+                at = of.1 + 1;
+            } else if let Some(set) = set {
+                let of = (set + 1, self.end_of(set + 1).min(end));
+                let kind = match self.params_at(of.0) {
+                    Some(_) => Member::Method,
+                    None => Member::Value,
+                };
+                self.declared.insert(at);
+                self.members_at.insert(at, (kind, of));
+                let all = self.members.entry((class, name)).or_default();
+                all.push((kind, of));
+                at = of.1.max(at + 1);
+            } else {
+                getter = name == "get";
+                at += 1;
+                continue;
+            }
+            getter = false;
+        }
+        new
     }
 
     /// Gives every name of a list of parameters the same values.
@@ -824,7 +946,10 @@ impl<'a, 't> Flows<'a, 't> {
                             || matches!(self.sign(at - 1), Some('(' | ','))
                                 && self.call_around(at - 1).is_some());
                 if let Some(end) = path_of_data(path).filter(|_| given) {
-                    out.flow.needed.insert(end.to_string());
+                    if !self.is_of_text(at) {
+                        out.flow.needed.insert(end.to_string());
+                    }
+                    out.flow.reads |= is_imported(self.tokens, at);
                 } else if is_imported(self.tokens, at) && t.open.is_empty() {
                     let taken = self.sign(at + 2) == Some('.');
                     let key = taken.then(|| self.word(at + 3)).flatten().unwrap_or("");
@@ -834,8 +959,21 @@ impl<'a, 't> Flows<'a, 't> {
             Token::Word(word) => {
                 let calls = self.sign(at + 1) == Some('(');
                 let member = self.is_member(at);
-                if is_source(word, calls, member) {
+                out.flow.reads |= calls && is_reading(word);
+                if let Some(&(kind, of)) = self.members_at.get(&at).filter(|m| m.1.1 <= to) {
+                    if let Member::Method = kind {
+                        out.held.push((word.to_string(), of));
+                        *i = of.1.max(at + 1) - 1;
+                    } else {
+                        *i = of.0 - 1;
+                    }
+                } else if is_source(word, calls, member) {
                     out.flow.outside = true;
+                } else if *word == "this" && !member {
+                    match self.of_this(at) {
+                        Some(of) => out.then.extend(of),
+                        None => out.flow.unknown = true,
+                    }
                 } else if member {
                     if calls {
                         out.called.insert(word.to_string());
@@ -875,6 +1013,67 @@ impl<'a, 't> Flows<'a, 't> {
                 }
             }
         }
+    }
+
+    /// Whether the text at `at` is given to a call that only works on text.
+    /// `.json` alone is the end of a name.
+    fn is_of_text(&self, at: usize) -> bool {
+        const OF_TEXT: &str = "basename extname replace replaceAll endsWith startsWith includes \
+            indexOf lastIndexOf slice split trimEnd trimStart padEnd padStart match localeCompare \
+            test it describe suite log";
+        let is_end = self
+            .string(at)
+            .is_some_and(|s| s.starts_with('.') && !s.contains('/') && !s[1..].contains('.'));
+        let open = at.checked_sub(1).and_then(|b| self.call_around(b));
+        let called = open.and_then(|o| self.word(o.checked_sub(1)?));
+        is_end || called.is_some_and(|w| OF_TEXT.split_whitespace().any(|t| t == w))
+    }
+
+    /// What `this.name` at `at` is made of, where its class says all of it.
+    fn of_this(&self, at: usize) -> Option<Vec<Range>> {
+        let name = self
+            .word(at + 2)
+            .filter(|_| self.sign(at + 1) == Some('.'))?;
+        let around = |&(_, c): &(usize, &Range)| c.0 < at && at < c.1;
+        let all = self.classes.iter().enumerate().rev();
+        let (class, &(from, to)) = all.take(1_000).find(around)?;
+        let own = self.members.get(&(class, name)).into_iter().flatten();
+        let mut out: Vec<Range> = own.map(|m| m.1).collect();
+        let uses = self.refs.get("this").map_or(&[][..], Vec::as_slice);
+        let uses = &uses[uses.partition_point(|&i| i < from)..];
+        let uses = &uses[..uses.partition_point(|&i| i < to)];
+        if !self.may_read(uses.len()) {
+            return None;
+        }
+        let same = uses.iter().filter(|&&i| self.word(i + 2) == Some(name));
+        out.extend(same.filter_map(|&i| self.given_at(i)));
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// What the name at `i` or a part of it is given: `rows = …`,
+    /// `rows.a = …`, `rows[0] = …`, `rows += …`, `rows.push(…)`.
+    fn given_at(&self, i: usize) -> Option<Range> {
+        let mut at = i + 1;
+        loop {
+            match self.sign(at) {
+                Some('.') if self.word(at + 1).is_some() => at += 2,
+                Some('[') => at = self.pairs[at] + 1,
+                _ => break,
+            }
+        }
+        let sign = usize::from(matches!(self.sign(at), Some('+' | '?' | '|')));
+        let sign = sign + usize::from(sign == 1 && matches!(self.sign(at + 1), Some('?' | '|')));
+        let set = at + sign;
+        if self.sign(set) == Some('=') && self.sign(set + 1) != Some('=') {
+            return Some((set + 1, self.end_of(set + 1)));
+        }
+        let adds = self.sign(at) == Some('(')
+            && matches!(
+                self.word(at - 1),
+                Some("push" | "unshift" | "splice" | "set" | "add" | "append" | "fill")
+            )
+            && at > i + 1;
+        adds.then(|| (at + 1, self.pairs[at]))
     }
 
     /// Passes over `() => …` in a list: `["a refund", () => refund(1)]`.
@@ -919,6 +1118,10 @@ impl<'a, 't> Flows<'a, 't> {
                         out.extend(parts.get(nth));
                     }
                 } else {
+                    // `S.all` of a class is no call of it.
+                    if self.defs[function].class && self.sign(i + 1) == Some('.') {
+                        continue;
+                    }
                     // Given to something that can call it, or to who knows.
                     let open = i.checked_sub(1).and_then(|b| self.call_around(b))?;
                     let alone = matches!(self.sign(i + 1), Some(',' | ')'))
@@ -935,29 +1138,8 @@ impl<'a, 't> Flows<'a, 't> {
             return Some(out);
         }
         for i in self.uses_of(d)? {
-            // `rows = …`, `rows.a = …`, `rows[0] = …`, `rows += …`.
-            let mut at = i + 1;
-            loop {
-                match self.sign(at) {
-                    Some('.') if self.word(at + 1).is_some() => at += 2,
-                    Some('[') => at = self.pairs[at] + 1,
-                    _ => break,
-                }
-            }
-            let sign = usize::from(matches!(self.sign(at), Some('+' | '?' | '|')));
-            let sign =
-                sign + usize::from(sign == 1 && matches!(self.sign(at + 1), Some('?' | '|')));
-            let set = at + sign;
-            if self.sign(set) == Some('=') && self.sign(set + 1) != Some('=') {
-                out.push((set + 1, self.end_of(set + 1)));
-            } else if self.sign(at) == Some('(')
-                && matches!(
-                    self.word(at - 1),
-                    Some("push" | "unshift" | "splice" | "set" | "add" | "append" | "fill")
-                )
-                && at > i + 1
-            {
-                out.push((at + 1, self.pairs[at]));
+            if let Some(given) = self.given_at(i) {
+                out.push(given);
             } else if matches!(self.sign(i + 1), Some(',' | ')'))
                 && i > 0
                 && matches!(self.sign(i - 1), Some(',' | '('))
@@ -988,44 +1170,77 @@ impl<'a, 't> Flows<'a, 't> {
         Some(of.filter(|&i| self.meaning(name, i) == Some(d)).collect())
     }
 
+    /// Adds what a range says itself, and gives the names in it.
+    fn add(&self, range: Range, out: &mut Reach, open: &mut Vec<Range>) -> Rc<Direct> {
+        let direct = self.scan(range);
+        let size = direct.defs.len() + direct.held.len() + direct.then.len() + 1;
+        out.flow.unknown |= !self.may_read(size);
+        out.flow.add(&direct.flow);
+        out.flow.called.extend(direct.called.iter().cloned());
+        out.held.extend(direct.held.iter().cloned());
+        open.extend(&direct.then);
+        direct
+    }
+
+    /// What the definition `d` is made of. Many titles ask for the same.
+    fn reach(&self, d: usize) -> Rc<Reach> {
+        if let Some(known) = self.reached.borrow().get(&d) {
+            return known.clone();
+        }
+        let mut out = Reach::default();
+        let (mut open, mut left) = (Vec::new(), vec![d]);
+        let (mut seen, mut defs) = (HashSet::new(), HashSet::from([d]));
+        while let Some(d) = left.pop() {
+            let known = self.reached.borrow().get(&d).cloned();
+            if let Some(known) = known {
+                out.add(&known);
+                let size = known.held.len() + known.flow.called.len() + 1;
+                out.flow.unknown |= !self.may_read(size);
+                continue;
+            }
+            out.flow.imports.extend(self.defs[d].module.clone());
+            match self.ranges_of(d) {
+                Some(of) => open.extend(of.iter()),
+                None => out.flow.unknown = true,
+            }
+            while let Some(range) = open.pop() {
+                if seen.insert(range) {
+                    let direct = self.add(range, &mut out, &mut open);
+                    left.extend(direct.defs.iter().filter(|&&d| defs.insert(d)));
+                }
+            }
+            if self.left.get() == 0 {
+                out.flow.unknown = true;
+                break;
+            }
+        }
+        let out = Rc::new(out);
+        self.reached.borrow_mut().insert(d, out.clone());
+        out
+    }
+
     /// What these ranges are made of, to the last step.
     pub fn of(&self, ranges: &[Range]) -> Flow {
-        let mut out = Flow::default();
+        self.with_held(ranges).flow
+    }
+
+    fn with_held(&self, ranges: &[Range]) -> Reach {
+        let mut out = Reach::default();
         let mut open: Vec<Range> = ranges.to_vec();
-        let mut seen: HashSet<Range> = HashSet::new();
-        let mut defs: HashSet<usize> = HashSet::new();
-        let mut called: BTreeSet<String> = BTreeSet::new();
-        let mut held: Vec<(String, Range)> = Vec::new();
+        let (mut seen, mut defs) = (HashSet::new(), HashSet::new());
         loop {
             while let Some(range) = open.pop() {
                 if !seen.insert(range) {
                     continue;
                 }
-                let direct = self.scan(range);
-                let size = direct.defs.len() + direct.held.len() + 1;
-                if !self.may_read(size) || out.unknown && out.outside {
-                    out.unknown = true;
-                    return out;
-                }
-                out.outside |= direct.flow.outside;
-                out.unknown |= direct.flow.unknown;
-                out.needed.extend(direct.flow.needed.iter().cloned());
-                out.imports.extend(direct.flow.imports.iter().cloned());
-                called.extend(direct.called.iter().cloned());
-                held.extend(direct.held.iter().cloned());
-                for &d in direct.defs.iter() {
-                    if !defs.insert(d) {
-                        continue;
-                    }
-                    out.imports.extend(self.defs[d].module.clone());
-                    match self.ranges_of(d) {
-                        Some(of) => open.extend(of.iter()),
-                        None => out.unknown = true,
-                    }
+                let direct = self.add(range, &mut out, &mut open);
+                for &d in direct.defs.iter().filter(|&&d| defs.insert(d)) {
+                    out.add(&self.reach(d));
                 }
             }
             // The functions that objects hold, where they are called.
-            held.retain(|(name, range)| {
+            let called = &out.flow.called;
+            out.held.retain(|(name, range)| {
                 let is = called.contains(name);
                 open.extend(is.then_some(range));
                 !is
@@ -1034,7 +1249,14 @@ impl<'a, 't> Flows<'a, 't> {
                 break;
             }
         }
-        out.imports.retain(|(module, _)| !is_of_files(module));
+        let Flow { imports, reads, .. } = &mut out.flow;
+        *reads |= imports
+            .iter()
+            .any(|(module, key)| is_of_files(module) && is_reading(key));
+        imports.retain(|(module, _)| !is_of_files(module));
+        if !*reads && imports.is_empty() {
+            out.flow.needed.clear();
+        }
         out
     }
 
@@ -1058,9 +1280,15 @@ impl<'a, 't> Flows<'a, 't> {
         for (name, of) in &self.exports {
             names.entry(name.clone()).or_default().push(*of);
         }
+        let mut held: BTreeSet<(String, Range)> = BTreeSet::new();
+        let mut of = |ranges: &[Range]| {
+            let reach = self.with_held(ranges);
+            held.extend(reach.held);
+            reach.flow
+        };
         let mut names: BTreeMap<String, Flow> = names
             .into_iter()
-            .map(|(name, of)| (name, self.of(&of)))
+            .map(|(name, ranges)| (name, of(&ranges)))
             .collect();
         let all = (0, self.tokens.len());
         for name in &self.exported {
@@ -1069,7 +1297,7 @@ impl<'a, 't> Flows<'a, 't> {
                 continue;
             };
             let mut flow = match self.ranges_of(d) {
-                Some(of) => self.of(&of),
+                Some(ranges) => of(&ranges),
                 None => Flow {
                     unknown: true,
                     ..Flow::default()
@@ -1078,18 +1306,69 @@ impl<'a, 't> Flows<'a, 't> {
             flow.imports.extend(self.defs[d].module.clone());
             names.insert(name.clone(), flow);
         }
+        let mut functions: BTreeMap<String, Flow> = BTreeMap::new();
+        for (name, range) in held.iter().filter(|(name, _)| !name.is_empty()) {
+            let flow = self.of(&[*range]);
+            functions.entry(name.clone()).or_default().add(&flow);
+        }
         Exports {
             names,
+            functions,
             passed_on: self.passed_on.clone(),
         }
+    }
+}
+
+impl Flow {
+    fn add(&mut self, other: &Flow) {
+        self.outside |= other.outside;
+        self.unknown |= other.unknown;
+        self.reads |= other.reads;
+        self.needed.extend(other.needed.iter().cloned());
+        self.imports.extend(other.imports.iter().cloned());
+        self.called.extend(other.called.iter().cloned());
+    }
+}
+
+impl Reach {
+    fn add(&mut self, other: &Reach) {
+        self.flow.add(&other.flow);
+        self.held.extend(other.held.iter().cloned());
     }
 }
 
 /// What a file gives to those that import it.
 pub(super) struct Exports {
     pub names: BTreeMap<String, Flow>,
+    /// The functions that its objects hold, by the name they are called by.
+    pub functions: BTreeMap<String, Flow>,
     /// Modules of which it passes names on.
     pub passed_on: Vec<String>,
+}
+
+/// Modules that run commands or ask the network.
+const OUTSIDE: &str = "child_process http https http2 net tls dgram dns dns/promises execa zx \
+    shelljs cross-spawn axios got node-fetch cross-fetch undici ky superagent supertest needle \
+    pg mysql mysql2 mysql2/promise sqlite3 better-sqlite3 mongodb mongoose redis ioredis knex \
+    @prisma/client";
+
+/// Whether what a module gives is made when it is called, by a command or
+/// the network. Another package gives the same each time.
+pub(super) fn is_outside(module: &str) -> bool {
+    let module = module.strip_prefix("node:").unwrap_or(module);
+    OUTSIDE.split_whitespace().any(|m| m == module)
+}
+
+/// Whether a call of this name can read a file. `readdir` reads names.
+pub(super) fn is_reading(word: &str) -> bool {
+    const NAMES: [&str; 7] = [
+        "read", "load", "fetch", "open", "require", "import", "axios",
+    ];
+    let word = word.to_ascii_lowercase();
+    !word.starts_with("readdir")
+        && !word.starts_with("readlink")
+        && (NAMES.iter().any(|n| word.contains(n))
+            || matches!(word.as_str(), "got" | "request" | "file"))
 }
 
 /// What runs a command or asks the network. `/a/.exec(text)` does not.
@@ -1179,7 +1458,59 @@ mod tests {
                 "const { all: rows } = require('./cases');\nrows.forEach((c) => test(c.name, () => {}));",
                 "./cases#all",
             ),
+            // The members of a class, where they are used.
+            (
+                "class S { constructor(n) { this.n = n; } name() { return 'a ' + this.n; } run() { test(this.name(), () => { cli('ls'); }); } }\nnew S(1).run();",
+                "",
+            ),
+            (
+                "class S { static all = [['a', 1]]; static made = cli('ls'); }\nfor (const [t] of S.all) test(t, () => {});",
+                "out",
+            ),
+            (
+                "class S { static all: Row[] = [{ t: 'a' }]; load() { return get('/a'); } }\nfor (const { t } of S.all) test(t, () => {});",
+                "",
+            ),
+            (
+                "class S { load() { return get('/a'); } }\nfor (const t of new S().load()) test(t, () => {});",
+                "out",
+            ),
+            (
+                "class S { constructor(t) { this.t = t; } run() { test(this.t, () => {}); } }\nnew S('a').run(); new S(cli('b')).run();",
+                "out",
+            ),
+            (
+                "class S { get t() { return cli('b'); } run() { test(this.t, () => {}); } }\nnew S().run();",
+                "out",
+            ),
+            (
+                "class S extends B { run() { test(this.t, () => {}); } }\nnew S().run();",
+                "?",
+            ),
+            // The end of a name is no file, and neither is one that nothing
+            // reads.
+            (
+                "for (const f of fs.readdirSync('fx')) test(path.basename(f, '.json'), () => { fs.readFileSync(f); });\nconst fs = require('fs'), path = require('path');",
+                "",
+            ),
+            (
+                "const names = fs.readdirSync('fx').filter((f) => f.endsWith('.txt'));\nconst fs = require('fs');\nnames.forEach((f) => test(f.replace('.txt', ''), () => {}));",
+                "",
+            ),
+            ("for (const f of ['fx/one.txt']) test(f, () => {});", ""),
+            (
+                "import { load } from './load';\nfor (const t of load('./made.json')) test(t, () => {});",
+                "made.json ./load#load",
+            ),
+            (
+                "const FILE = './made.json';\nfor (const t of JSON.parse(readFileSync(FILE))) test(t, () => {});\nconst { readFileSync } = require('fs');",
+                "made.json",
+            ),
             // What is taken from outside, however far.
+            (
+                "const run = execSync;\ntest(run('ls').toString(), () => {});",
+                "child_process#execSync",
+            ),
             (
                 "for (const n of cli('ls').split(' ')) test(n, () => {});",
                 "out",

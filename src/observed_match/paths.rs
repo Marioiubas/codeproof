@@ -1,17 +1,17 @@
 //! Which file of the project a path in a result can name.
 //!
-//! The rule: a path that exists as it is reported names that file and no
-//! other. A longer path that ends in it is only meant when the reported one
-//! does not exist, or when the run can have started in the directory in
-//! between. What rules that out is the command alone, and only where it names
-//! the directories in plain words: behind a pattern, a variable, another
-//! command or a script there can be any. Where both can be meant, each of
-//! them is a candidate, and a result with several candidates credits no test.
+//! The rule: every file whose path ends in the reported one is a candidate,
+//! and a result credits a test only if one candidate is left. A command that
+//! says in plain words where it starts its runners leaves out those that no
+//! run from there reports so; nothing else does. A pattern, a variable, `make`
+//! or a script says nothing, and that a directory has no configuration of a
+//! runner proves nothing: a run can start there all the same.
 
 use super::parts;
 use super::places::joined_commands;
+use globset::{GlobBuilder, GlobMatcher};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The files that a reported path can name, each by its place in the list
@@ -65,12 +65,12 @@ impl Ends {
         self.ending_in(path).map(|(_, i)| i).collect()
     }
 
-    /// The longest that `path` ends in.
-    fn end_of(&self, path: &[&str]) -> Vec<usize> {
+    /// Those that `path` ends in. The directory of the project can have the
+    /// name of one in it: `/ci/svc/tests/a.py` is `tests/a.py`, too.
+    fn ends_of(&self, path: &[&str]) -> Vec<usize> {
         (1..path.len())
-            .map(|from| self.exactly(&path[from..]))
-            .find(|of| !of.is_empty())
-            .unwrap_or_default()
+            .flat_map(|from| self.exactly(&path[from..]))
+            .collect()
     }
 }
 
@@ -92,68 +92,70 @@ pub(super) enum Starts {
     In {
         dirs: BTreeSet<String>,
         given: Given,
+        /// The files and directories that they are given, from the root, when
+        /// there are several.
+        several: BTreeSet<String>,
+        /// One of them is no plain word, so it can be several.
+        pattern: bool,
+        /// All that they are given, from the root, patterns as they are
+        /// written. None if one of them can be anything.
+        within: Vec<String>,
     },
-    /// It goes to a directory that it does not write out: `cd $DIR`.
-    Anywhere,
-    /// Something else starts them: a script or `make`.
+    /// It goes to a directory that it does not write out, `cd $DIR`, or
+    /// something else starts them: a script, `make`.
     Unsaid,
 }
 
 /// The paths of one kind: files, or Python modules by their dotted names.
 pub(super) struct Paths {
     ends: Ends,
-    /// The directory of each, where a run of its own can start: it has a
-    /// manifest or a configuration of a test runner.
-    apart: Vec<Vec<bool>>,
     /// The paths themselves, with `/` between the parts.
     all: Vec<String>,
+    /// The directories at the root.
+    tops: HashSet<String>,
     starts: Starts,
-    /// Some results have paths that exist only below the root, and none has
-    /// one that exists at the root alone.
-    below: bool,
+    /// What the patterns of `starts` leave, if that is known.
+    within: Option<Vec<GlobMatcher>>,
     command: String,
+    /// The path of the project itself.
+    root: Vec<String>,
     known: RefCell<HashMap<(String, bool), Meant>>,
 }
 
 impl Paths {
-    /// `all` are the paths, in parts; `is_project` says whether a directory,
-    /// by its first parts, can be a project of its own.
-    pub fn new(all: &[Vec<&str>], command: &str, is_project: &dyn Fn(&[&str]) -> bool) -> Self {
-        Self {
-            ends: Ends::new(all.iter().cloned()),
-            apart: all
+    /// `all` are the paths, in parts.
+    pub fn new(all: &[Vec<&str>], starts: Starts, command: &str, root: Vec<String>) -> Self {
+        let within = match &starts {
+            Starts::In { within, .. } if !within.is_empty() => within
                 .iter()
-                .map(|p| (0..p.len()).map(|n| n > 0 && is_project(&p[..n])).collect())
+                .map(|w| Some(GlobBuilder::new(w).build().ok()?.compile_matcher()))
                 .collect(),
+            _ => None,
+        };
+        Self {
+            within,
+            root,
+            ends: Ends::new(all.iter().cloned()),
             all: all.iter().map(|p| p.join("/")).collect(),
-            starts: starts_of(command),
-            below: false,
-            command: command.to_string(),
+            tops: all
+                .iter()
+                .filter(|p| p.len() > 1)
+                .map(|p| p[0].to_string())
+                .collect(),
+            starts,
+            command: without_ignored(command),
             known: RefCell::default(),
         }
     }
 
-    /// Learns from the relative paths that the results of a run give.
-    pub fn learn<'r>(&mut self, reported: impl Iterator<Item = Vec<&'r str>>) {
-        let (mut root, mut below) = (false, false);
-        for path in reported {
-            let (same, longer): (Vec<_>, Vec<_>) =
-                self.ends.ending_in(&path).partition(|(same, _)| *same);
-            root |= !same.is_empty() && longer.is_empty();
-            below |= same.is_empty() && !longer.is_empty();
-        }
-        // That others are at the root says nothing: `make` can start several
-        // runs, and each result is of one of them.
-        self.below = below && !root;
-    }
-
-    /// Whether any can be meant by `path` as it is.
-    pub fn knows(&self, path: &[&str]) -> bool {
-        self.ends.ending_in(path).next().is_some()
-    }
-
     fn exactly(&self, path: &[&str]) -> Vec<usize> {
         self.ends.exactly(path)
+    }
+
+    /// Whether the path of the project ends so.
+    fn is_root(&self, end: &[&str]) -> bool {
+        let from = self.root.len().checked_sub(end.len());
+        from.is_some_and(|from| self.root[from..].iter().eq(end))
     }
 
     /// The files that `path` can name. `absolute`: it starts at the root of
@@ -176,50 +178,92 @@ impl Paths {
         if absolute {
             let same = self.exactly(path);
             return if same.is_empty() {
-                self.ends.end_of(path)
+                self.ends.ends_of(path)
             } else {
                 same
             };
         }
-        let (same, longer): (Vec<_>, Vec<_>) =
-            self.ends.ending_in(path).partition(|(same, _)| *same);
-        let longer = || longer.iter().map(|(_, i)| *i);
-        let mut out: Vec<usize> = match &self.starts {
-            Starts::In { dirs, .. } => dirs
-                .iter()
-                .flat_map(|dir| self.exactly(&[&parts(dir)[..], path].concat()))
-                .collect(),
-            _ => Vec::new(),
+        // `../lib/tests/test_a.py`, from where the runner started.
+        let up = path.iter().take_while(|p| **p == "..").count();
+        let below = &path[up..];
+        // A run that starts above the project names its directory first.
+        let above = (1..below.len())
+            .filter(|&n| self.is_root(&below[..n]))
+            .flat_map(|n| self.exactly(&below[n..]));
+        let ends = || {
+            let mut of = self.ends.at_the_end(below);
+            of.extend(above.clone());
+            of
         };
-        if out.is_empty() {
-            out.extend(same.iter().map(|(_, i)| *i));
-        }
-        if out.is_empty() {
-            out.extend(longer());
-        } else {
-            let first: BTreeSet<usize> = out.iter().copied().collect();
-            let others = longer().filter(|i| !first.contains(i));
-            out.extend(others.filter(|&i| {
-                // A runner takes the paths in its report from where the
-                // configuration of what it was given is.
-                let is_apart = self.apart[i][self.apart[i].len() - path.len()];
-                match &self.starts {
-                    Starts::Anywhere => true,
-                    Starts::Unsaid => is_apart || self.below,
-                    Starts::In { dirs, given } => {
-                        report && is_apart && dirs.iter().any(|d| self.is_given(i, d, *given))
-                    }
+        let out = match &self.starts {
+            Starts::Unsaid => ends(),
+            Starts::In {
+                dirs,
+                given,
+                several,
+                pattern,
+                ..
+            } => {
+                let mut at: BTreeSet<usize> = dirs
+                    .iter()
+                    .filter_map(|dir| {
+                        let dir = parts(dir);
+                        let from = dir.len().checked_sub(up)?;
+                        Some(self.exactly(&[&dir[..from], below].concat()))
+                    })
+                    .flatten()
+                    .collect();
+                let is_sure = !at.is_empty() && !report;
+                if at.is_empty() {
+                    at.extend(ends());
                 }
-            }));
-        }
-        if out.is_empty() {
-            out = self.ends.end_of(path);
+                let other = |to: &String| self.moved(below, to);
+                at.extend(several.iter().flat_map(other));
+                if *pattern {
+                    let last = &below[below.len().saturating_sub(1)..];
+                    let same = self.ends.at_the_end(last).into_iter();
+                    at.extend(same.filter(|i| self.is_within(*i)));
+                }
+                if !is_sure {
+                    // A runner takes the paths in its report from where the
+                    // configuration of what it was given is.
+                    let is_given = |i: &usize| dirs.iter().any(|d| self.is_given(*i, d, *given));
+                    at.extend(ends().into_iter().filter(is_given));
+                }
+                at.into_iter().collect()
+            }
+        };
+        // One that starts above the project. A directory that the project
+        // has can have a file that is not known here, which no other one is.
+        if out.is_empty() && !below.first().is_some_and(|d| self.tops.contains(*d)) {
+            return self.ends.ends_of(below);
         }
         out
     }
 }
 
 impl Paths {
+    /// The files below `to` that pytest can name by `path`: see
+    /// [`crate::model::ResultHints::moved_ids`].
+    fn moved(&self, path: &[&str], to: &str) -> Vec<usize> {
+        let to = parts(to);
+        (1..path.len())
+            .flat_map(|from| self.exactly(&[&to[..], &path[from..]].concat()))
+            .collect()
+    }
+
+    /// Whether the patterns of the command can have given the path `i`, or a
+    /// directory that it is in. `*` goes over `/` here, as `**` can in a shell.
+    fn is_within(&self, i: usize) -> bool {
+        let path = &self.all[i];
+        self.within.as_ref().is_none_or(|within| {
+            let mut above = std::iter::successors(Some(path.as_str()), |p| {
+                p.rsplit_once('/').map(|(dir, _)| dir)
+            });
+            above.any(|p| within.iter().any(|w| w.is_match(p)))
+        })
+    }
+
     /// Whether a runner that starts in `dir` can have been given the
     /// directory there that the path `i` is in.
     fn is_given(&self, i: usize, dir: &str, given: Given) -> bool {
@@ -232,10 +276,33 @@ impl Paths {
         let first = below.and_then(|p| p.split('/').next());
         match given {
             Given::Named => first.is_some_and(|d| self.command.contains(d)),
-            Given::Below => first.is_some(),
+            Given::Below => below.is_some_and(|p| p.contains('/')),
             Given::Any => true,
         }
     }
+}
+
+/// A command without the paths that it tells its runners to leave out:
+/// `pytest --ignore=svc` names `svc`, and gives it to none.
+fn without_ignored(command: &str) -> String {
+    const IGNORE: &[&str] = &[
+        "--ignore",
+        "--ignore-glob",
+        "--exclude",
+        "--testPathIgnorePatterns",
+    ];
+    let mut ignored = false;
+    let left = command.split_whitespace().filter(|word| {
+        let (flag, value) = match word.split_once('=') {
+            Some((flag, _)) => (flag, true),
+            None => (*word, false),
+        };
+        let is_flag = IGNORE.contains(&flag);
+        let drop = is_flag || ignored;
+        ignored = is_flag && !value;
+        !drop
+    });
+    left.collect::<Vec<_>>().join(" ")
 }
 
 /// The signs of a shell that make several names, or any, of a word.
@@ -254,8 +321,9 @@ fn given_by(word: &str) -> Given {
         // The configuration says where the paths start.
         let (flag, value) = flag.split_once('=').unwrap_or((flag, ""));
         let is_config = flag == "c" || flag.contains("config") || flag.contains("ini-file");
-        return match flag.contains(['$', '`']) || (is_config && !is_plain(value)) {
+        return match flag.contains(['$', '`']) {
             true => Given::Any,
+            false if is_config && !value.is_empty() => given_by(value),
             false => Given::Named,
         };
     }
@@ -275,6 +343,18 @@ fn given_by(word: &str) -> Given {
     }
 }
 
+/// The directory that `to` is, from `here`, if that is in the project.
+fn go(here: &[String], to: &str) -> Option<Vec<String>> {
+    let mut there = here.to_vec();
+    for p in parts(to) {
+        match p {
+            ".." => drop(there.pop()?),
+            _ => there.push(p.to_string()),
+        }
+    }
+    Some(there)
+}
+
 /// The commands of a line, with the signs before each: `2>&1` is of one.
 fn joined(command: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -289,9 +369,29 @@ fn joined(command: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The directories, from the root, in which a command starts test runners.
-pub(super) fn starts_of(command: &str) -> Starts {
-    /// What starts a runner where it is itself.
+/// The name of a tool that a word starts, unless it can be a file of the
+/// project: `pytest`, `.venv/bin/pytest`, `node_modules/jest/bin/jest.js`.
+fn tool(word: &str) -> Option<&str> {
+    let (dir, name) = word.rsplit_once('/').unwrap_or(("", word));
+    if word.contains(COMPUTED) || word.contains(PATTERN) {
+        return None;
+    }
+    if dir.split('/').any(|d| d == "node_modules") {
+        let is_script = |end: &&str| ["js", "mjs", "cjs"].contains(end);
+        let split = name.rsplit_once('.').filter(|(_, end)| is_script(end));
+        return Some(split.map_or(name, |(name, _)| name));
+    }
+    let is_installed = dir.is_empty()
+        || (dir.ends_with("/bin") || dir == "/bin")
+            && (dir.starts_with('/') || dir.contains("venv/") || dir.starts_with("vendor/"));
+    is_installed.then_some(name)
+}
+
+/// The words that a command gives to a test runner that it starts by itself,
+/// in the directory it is in. All words before the runner's name must be known: `python3 run.py svc
+/// pytest` and `yarn workspace svc jest` start it wherever they want.
+fn given_to_runner<'w, 's>(words: &'w [&'s str]) -> Option<&'w [&'s str]> {
+    /// What runs tests, or goes on as the command after it.
     const RUNNERS: &[&str] = &[
         "pytest",
         "py.test",
@@ -305,15 +405,115 @@ pub(super) fn starts_of(command: &str) -> Starts {
         "jasmine",
         "rspec",
         "phpunit",
-        "go",
         "gotestsum",
-        "cargo",
     ];
-    const BEFORE: &[&str] = &[
-        "python", "python3", "uv", "uvx", "poetry", "pipenv", "pdm", "hatch", "npx", "bunx",
-        "pnpm", "yarn", "bundle", "coverage", "node", "bun", "deno", "ruby", "env", "time", "nice",
-        "timeout",
+    /// These start any command, script or task by their other words.
+    const BUILDERS: &[(&str, &[&str])] = &[
+        ("go", &["test", "vet", "build", "mod", "version"]),
+        (
+            "cargo",
+            &[
+                "test", "t", "nextest", "build", "b", "check", "clippy", "fmt",
+            ],
+        ),
     ];
+    /// What starts the command after it, and the word that it needs before.
+    /// `yarn jest` and `pdm run pytest` can be a script of the project.
+    const BEFORE: &[(&str, &[&str])] = &[
+        ("npx", &[]),
+        ("bunx", &[]),
+        ("uvx", &[]),
+        ("env", &[]),
+        ("time", &[]),
+        ("nice", &[]),
+        ("timeout", &[]),
+        ("exec", &[]),
+        ("command", &[]),
+        ("uv", &["run"]),
+        ("poetry", &["run"]),
+        ("coverage", &["run"]),
+        ("bundle", &["exec"]),
+        ("npm", &["exec", "x"]),
+        ("pnpm", &["exec", "dlx"]),
+        ("yarn", &["exec", "dlx"]),
+        ("bun", &["x"]),
+    ];
+    /// Options with a value of their own.
+    const VALUES: &[&str] = &[
+        "-X",
+        "-W",
+        "-p",
+        "-n",
+        "-k",
+        "-s",
+        "-u",
+        "--source",
+        "--with",
+        "--extra",
+        "--group",
+        "--python",
+        "--package",
+        "--import",
+        "--require",
+        "--loader",
+        "--signal",
+    ];
+    let mut words = words.iter();
+    let mut module = false;
+    loop {
+        let name = tool(words.next()?)?;
+        if RUNNERS.contains(&name) {
+            return Some(words.as_slice());
+        }
+        if let Some((_, tasks)) = BUILDERS.iter().find(|(n, _)| *n == name) {
+            let task = words.find(|w| !w.starts_with('+'))?;
+            return (!module && tasks.contains(task)).then_some(words.as_slice());
+        }
+        let is_python = name == "py" || name.starts_with("python");
+        let is_node = ["node", "deno"].contains(&name);
+        let before = BEFORE.iter().find(|(n, _)| *n == name).map(|(_, w)| *w);
+        if !is_python && !is_node && before.is_none() {
+            return None;
+        }
+        let mut needs = before.unwrap_or_default();
+        module = false;
+        loop {
+            let mut rest = words.clone();
+            let word = *rest.next()?;
+            let runs_module = is_python || name == "coverage" && needs.is_empty();
+            if word == "-m" && runs_module {
+                words = rest;
+                module = true;
+                break;
+            }
+            if is_node && word == "--test" {
+                return Some(rest.as_slice());
+            }
+            if word.starts_with('-') {
+                if VALUES.contains(&word) {
+                    rest.next();
+                }
+            } else if needs.contains(&word) {
+                needs = &[];
+            } else if name == "env" && word.contains('=')
+                || ["timeout", "nice"].contains(&name)
+                    && word.starts_with(|c: char| c.is_ascii_digit())
+            {
+            } else if !needs.is_empty()
+                || name == "coverage"
+                || (is_python || is_node) && !word.contains('/')
+            {
+                return None;
+            } else {
+                break;
+            }
+            words = rest;
+        }
+    }
+}
+
+/// The directories, from the root, in which a command starts test runners.
+pub(super) fn starts_of(command: &str) -> Starts {
     /// What goes on in the same directory and runs no test.
     const OTHERS: &[&str] = &[
         "export", "set", "exit", "false", "echo", "printf", "true", ":", "mkdir", "rm", "cp", "mv",
@@ -353,6 +553,10 @@ pub(super) fn starts_of(command: &str) -> Starts {
     };
     let mut out = BTreeSet::new();
     let mut given = Given::Named;
+    let mut several = BTreeSet::new();
+    let mut within = Vec::new();
+    let mut anything = false;
+    let mut pattern = false;
     let mut unsaid = false;
     let mut here: Vec<String> = Vec::new();
     // `[ -d svc ] && cd svc; pytest`: after the chain it is there or not.
@@ -384,18 +588,19 @@ pub(super) fn starts_of(command: &str) -> Starts {
             // `PYTEST_ADDOPTS="--rootdir=svc"`.
             let (name, value) = set.split_once('=').unwrap_or((set, ""));
             let value = value.trim_start_matches(['"', '\'']);
+            // `PATH=$PWD/ci:$PATH`: the runner's name can be a script's.
+            unsaid |= name == "PATH";
             let options = name.contains("OPT") || name.contains("ARG");
             if elsewhere(&[value]) || (options && !is_plain(value)) {
-                return Starts::Anywhere;
+                return Starts::Unsaid;
             }
         }
         if let Some(first) = words.next() {
             let words: Vec<&str> = words.collect();
             let name = |w: &str| parts(w).pop().unwrap_or_default().to_string();
-            let is_runner = |w: &&str| RUNNERS.contains(&name(w).as_str());
             if first == "cd" {
                 let [to] = words[..] else {
-                    return Starts::Anywhere;
+                    return Starts::Unsaid;
                 };
                 // `cd a || cd b`; one in a pipe moves nothing after it.
                 let after = commands.get(i + 1).map_or("", |(signs, _)| signs);
@@ -405,29 +610,39 @@ pub(super) fn starts_of(command: &str) -> Starts {
                     || to.starts_with(['/', '-'])
                     || !is_plain(to)
                 {
-                    return Starts::Anywhere;
+                    return Starts::Unsaid;
                 }
-                for p in parts(to) {
-                    if p != ".." {
-                        here.push(p.to_string());
-                    } else if here.pop().is_none() {
-                        return Starts::Anywhere;
-                    }
-                }
+                let Some(there) = go(&here, to) else {
+                    return Starts::Unsaid;
+                };
+                here = there;
                 by_chance |= before == "&&";
-            } else if is_runner(&first)
-                || (BEFORE.contains(&name(first).as_str())
-                    && (words.iter().any(&is_runner) || words.contains(&"--test")))
-            {
+            } else if let Some(to) = given_to_runner(&[&[first], &words[..]].concat()) {
                 // `pytest -r a` is about its summary.
-                let py = is_runner(&first) || words.iter().any(|w| name(w) == "pytest");
+                let py = name(first) == "pytest" || words.iter().any(|w| name(w) == "pytest");
                 let mut words = words;
                 words.retain(|w| !(py && *w == "-r"));
                 if elsewhere(&words) || (by_chance && before != "&&") {
-                    return Starts::Anywhere;
+                    return Starts::Unsaid;
                 }
-                let words = words.iter().map(|w| given_by(w));
-                given = words.fold(given, Given::max);
+                given = to.iter().map(|w| given_by(w)).fold(given, Given::max);
+                let paths = to.iter().filter(|w| !w.starts_with('-'));
+                for w in paths {
+                    let path = go(&here, w.split("::").next().unwrap_or(w));
+                    anything |= given_by(w) == Given::Any || w.contains(COMPUTED);
+                    pattern |= !is_plain(w);
+                    within.push(path.unwrap_or_default().join("/"));
+                }
+                let flags = to.iter().filter(|w| w.starts_with('-'));
+                anything |= flags.clone().any(|w| given_by(w) != Given::Named);
+                let named = to.iter().filter(|w| !w.starts_with('-') && is_plain(w));
+                let mut named: BTreeSet<String> = named
+                    .filter_map(|w| go(&here, w.split("::").next().unwrap_or(w)))
+                    .map(|to| to.join("/"))
+                    .collect();
+                if named.len() > 1 {
+                    several.append(&mut named);
+                }
                 out.insert(here.join("/"));
             } else if [".", "source"].contains(&first) {
                 // Another script can go anywhere.
@@ -439,7 +654,7 @@ pub(super) fn starts_of(command: &str) -> Starts {
         }
         while closed > 0 {
             let Some(before) = around.pop() else {
-                return Starts::Anywhere;
+                return Starts::Unsaid;
             };
             (here, by_chance) = before;
             closed -= 1;
@@ -447,7 +662,16 @@ pub(super) fn starts_of(command: &str) -> Starts {
     }
     match unsaid || out.is_empty() {
         true => Starts::Unsaid,
-        false => Starts::In { dirs: out, given },
+        false => Starts::In {
+            dirs: out,
+            given,
+            several,
+            pattern: pattern || anything,
+            within: match anything || within.iter().any(String::is_empty) {
+                true => Vec::new(),
+                false => within,
+            },
+        },
     }
 }
 
@@ -455,8 +679,16 @@ pub(super) fn starts_of(command: &str) -> Starts {
 mod tests {
     use super::*;
 
+    fn root() -> Vec<String> {
+        ["home", "lib"].map(String::from).into()
+    }
+
     #[test]
     fn a_command_says_where_its_runner_starts() {
+        let said = |command: &str| match starts_of(command) {
+            Starts::In { dirs, given, .. } => Some((dirs, given)),
+            Starts::Unsaid => None,
+        };
         for (command, dirs) in [
             ("pytest -v", &[""][..]),
             ("PAY=1 python3 -m pytest -v tests", &[""]),
@@ -479,10 +711,23 @@ mod tests {
                 "pytest -k 'a or b' --junitxml=$OUT/a.xml svc/test_*.py",
                 &[""],
             ),
+            ("python3 -X dev -W error -m pytest -v", &[""]),
+            ("python3.12 -m coverage run --source pay -m pytest", &[""]),
+            ("coverage run -m pytest", &[""]),
+            ("uv run --with x -- pytest", &[""]),
+            ("poetry run python -m pytest", &[""]),
+            (".venv/bin/pytest && .venv/bin/python -m pytest", &[""]),
+            ("env A=1 timeout -k 5 60 /usr/bin/python3 -m pytest", &[""]),
+            ("npx -y jest && pnpm exec jest && bundle exec rspec", &[""]),
+            ("node --experimental-x node_modules/jest/bin/jest.js", &[""]),
+            ("node --import tsx --test test/a.js", &[""]),
+            ("cd svc && node_modules/.bin/vitest run", &["svc"]),
+            ("go vet ./... && go test ./... && pytest", &[""]),
+            ("cargo +nightly test && pytest", &[""]),
         ] {
             let dirs = dirs.iter().map(|s| s.to_string()).collect();
             let given = Given::Named;
-            assert_eq!(starts_of(command), Starts::In { dirs, given }, "{command}");
+            assert_eq!(said(command), Some((dirs, given)), "{command}");
         }
         for (words, given) in [
             ("*/tests", Given::Below),
@@ -507,7 +752,7 @@ mod tests {
         ] {
             let dirs = [String::new()].into();
             let command = format!("python3 -m pytest {words} --junitxml=a.xml");
-            assert_eq!(starts_of(&command), Starts::In { dirs, given }, "{command}");
+            assert_eq!(said(&command), Some((dirs, given)), "{command}");
         }
         for command in [
             "cd $DIR && pytest",
@@ -524,10 +769,6 @@ mod tests {
             "PYTEST_ADDOPTS=\"--rootdir=svc\" pytest",
             "env -C svc pytest",
             "env -Csvc pytest",
-        ] {
-            assert_eq!(starts_of(command), Starts::Anywhere, "{command}");
-        }
-        for command in [
             "make test",
             "npm test",
             "sh run.sh && pytest",
@@ -540,15 +781,37 @@ mod tests {
             ". ./env.sh && pytest",
             "find . -name tests -exec pytest {} +",
             "echo ok",
+            // Every wrapper, whatever the words after it are.
+            "python3 run_in.py svc pytest",
+            "python3 run_in.py -m pytest",
+            "python3 -X dev ci/run.py svc python3 -m pytest",
+            "python3 -m run_in svc pytest",
+            "node run.js svc jest",
+            "node run.js --test",
+            "ruby run.rb rspec",
+            "./pytest",
+            "ci/pytest svc",
+            "./uv run pytest",
+            "npx lerna exec -- jest",
+            "pnpm recursive exec jest",
+            "yarn workspace svc jest",
+            "yarn workspaces run jest",
+            "yarn jest",
+            "pdm run pytest",
+            "uv run ci.py pytest",
+            "uv run --with pytest ci.py",
+            "coverage run ci.py pytest",
+            "env -S 'sh run.sh' pytest",
+            "timeout 60 sh run.sh pytest",
+            "go run ./ci pytest",
+            "go generate ./... && pytest",
+            "cargo xtask pytest",
+            "PATH=$PWD:$PATH pytest",
+            "$RUN pytest",
+            "docker run app pytest",
+            "eval 'cd svc && pytest'",
         ] {
-            assert_ne!(
-                std::mem::discriminant(&starts_of(command)),
-                std::mem::discriminant(&Starts::In {
-                    dirs: BTreeSet::new(),
-                    given: Given::Named
-                }),
-                "{command}"
-            );
+            assert_eq!(starts_of(command), Starts::Unsaid, "{command}");
         }
     }
 
@@ -562,9 +825,18 @@ mod tests {
             "tests/test_c.py",
         ];
         let all: Vec<Vec<&str>> = files.iter().map(|f| parts(f)).collect();
-        let meant = |command: Option<&str>, seen: &[&str], path: &str, report: bool| {
-            let mut paths = Paths::new(&all, command.unwrap_or_default(), &|d| d == ["svc"]);
-            paths.learn(seen.iter().map(|p| parts(p)));
+        let meant = |command: Option<&str>, path: &str, report: bool| {
+            let command = command.unwrap_or_default();
+            let mut starts = starts_of(command);
+            // As when pytest's ids are where they say.
+            if let Starts::In {
+                several, pattern, ..
+            } = &mut starts
+            {
+                *pattern = false;
+                several.clear();
+            }
+            let paths = Paths::new(&all, starts, command, root());
             let of = paths.meant(&parts(path), path.starts_with('/'), report);
             of.iter().map(|&i| files[i]).collect::<Vec<_>>()
         };
@@ -573,57 +845,108 @@ mod tests {
             "svc/tests/test_a.py",
             "lib/tests/test_a.py",
         );
-        for (command, seen, path, report, says) in [
-            (Some("pytest"), &[][..], a, false, &[a][..]),
-            (Some("cd svc && pytest"), &[], a, false, &[svc_a]),
-            (Some("pytest; cd svc && pytest"), &[], a, false, &[a, svc_a]),
-            // The configuration can be in `svc`, and not in `lib`.
-            (Some("pytest svc"), &[], a, true, &[a, svc_a]),
-            (Some("pytest"), &["tests/test_c.py"], a, true, &[a]),
-            (Some("pytest */tests"), &[], a, true, &[a, svc_a]),
-            (
-                Some("pytest */tests"),
-                &["tests/test_c.py"],
-                a,
-                true,
-                &[a, svc_a],
-            ),
+        let every = &[a, lib_a, svc_a][..];
+        for (command, path, report, says) in [
+            (Some("pytest"), a, false, &[a][..]),
+            (Some("pytest"), a, true, &[a]),
+            (Some("cd svc && pytest"), a, false, &[svc_a]),
+            (Some("cd svc && pytest"), a, true, &[svc_a]),
+            (Some("pytest; cd svc && pytest"), a, false, &[a, svc_a]),
+            // A configuration can be in what it was given, whether one is
+            // known there or not.
+            (Some("pytest svc"), a, true, &[a, svc_a]),
+            (Some("pytest lib"), a, true, &[a, lib_a]),
+            (Some("pytest --ignore=lib --ignore svc"), a, true, &[a]),
+            (Some("pytest --ignore=lib/x lib"), a, true, &[a, lib_a]),
+            (Some("pytest */tests"), a, true, every),
             // What it prints starts where it was started.
-            (Some("pytest */tests"), &[], a, false, &[a]),
-            (Some("cd lib && pytest */tests"), &[], a, true, &[lib_a]),
+            (Some("pytest */tests"), a, false, &[a]),
+            (Some("cd lib && pytest */tests"), a, true, &[lib_a]),
+            (Some("cd lib && pytest ../svc/tests"), a, true, every),
+            (Some("cd lib && pytest ../tests"), a, true, every),
+            (Some("cd lib && pytest ../tests"), a, false, &[lib_a]),
+            (
+                Some("cd lib && pytest ../tests"),
+                "../tests/test_a.py",
+                false,
+                &[a],
+            ),
             (
                 Some("cd lib && pytest ../svc/tests"),
-                &[],
-                a,
-                true,
-                &[lib_a, svc_a],
-            ),
-            (Some("cd $DIR && pytest"), &[], a, true, &[a, lib_a, svc_a]),
-            (None, &[], a, false, &[a, svc_a]),
-            (None, &["tests/test_c.py"], a, false, &[a, svc_a]),
-            (
-                None,
-                &["tests/test_c.py", "tests/test_b.py"],
-                a,
+                "../svc/tests/test_a.py",
                 false,
-                &[a, svc_a],
+                &[svc_a],
             ),
+            // One that is not where the command says.
+            (Some("cd new && pytest"), a, false, every),
+            (Some("cd $DIR && pytest"), a, true, every),
+            (Some("make test"), a, true, every),
+            (Some("make test"), "../tests/test_a.py", true, every),
+            (None, a, false, every),
+            (None, svc_a, false, &[svc_a]),
+            (None, "tests/test_b.py", false, &["svc/tests/test_b.py"]),
+            // The project can lie in a directory `svc`.
+            (None, "/ci/svc/tests/test_a.py", false, &[a, svc_a]),
             (
                 None,
-                &[],
-                "tests/test_b.py",
+                "/ci/svc/tests/test_b.py",
                 false,
                 &["svc/tests/test_b.py"],
             ),
-            (None, &[], "/ci/svc/tests/test_a.py", false, &[svc_a]),
-            (None, &[], "ci/tests/test_c.py", false, &["tests/test_c.py"]),
-            (None, &[], "tests/test_z.py", false, &[]),
+            (None, "/ci/x/tests/test_a.py", false, &[a]),
+            // Started above the project, whose directory is `lib`.
+            (Some("cd .. && pytest lib"), lib_a, false, &[a, lib_a]),
+            (
+                Some("cd .. && pytest lib"),
+                "home/lib/tests/test_c.py",
+                false,
+                &["tests/test_c.py"],
+            ),
+            (
+                Some("pytest ../lib/tests"),
+                "../lib/tests/test_a.py",
+                false,
+                &[a, lib_a],
+            ),
+            (Some("pytest lib"), lib_a, false, &[lib_a]),
+            (None, "ci/tests/test_c.py", false, &["tests/test_c.py"]),
+            // A file of `svc` that is not known, and none of the root.
+            (None, "svc/tests/test_c.py", false, &[]),
+            (None, "tests/test_z.py", false, &[]),
         ] {
-            assert_eq!(
-                meant(command, seen, path, report),
-                says,
-                "{command:?} {path}"
-            );
+            let (mut found, mut says) = (meant(command, path, report), says.to_vec());
+            found.sort();
+            says.sort();
+            assert_eq!(found, says, "{command:?} {path}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_leaves_the_files_that_it_can_give() {
+        let files = [
+            "tests/test_a.py",
+            "svc/pay/test_a.py",
+            "svc/cart/test_a.py",
+            "lib/test_a.py",
+        ];
+        let all: Vec<Vec<&str>> = files.iter().map(|f| parts(f)).collect();
+        for (words, left) in [
+            ("svc/*", &[1, 2][..]),
+            ("./svc/*/test_a.py::test_x", &[1, 2]),
+            ("svc/[a-c]* lib", &[2, 3]),
+            ("svc/[!a-c]*", &[1]),
+            ("*", &[0, 1, 2, 3]),
+            ("svc/* $MORE", &[0, 1, 2, 3]),
+            ("svc/* {lib,tests}", &[0, 1, 2, 3]),
+            ("svc/* -c */pytest.ini", &[1, 2]),
+            ("svc/* --config=$INI", &[0, 1, 2, 3]),
+            ("svc/* && pytest", &[1, 2]),
+        ] {
+            let command = format!("pytest {words}");
+            let paths = Paths::new(&all, starts_of(&command), &command, root());
+            // The directory is that of a neighbour.
+            let of = paths.meant(&["svc", "none", "test_a.py"], false, false);
+            assert_eq!(*of, left, "{command}");
         }
     }
 }

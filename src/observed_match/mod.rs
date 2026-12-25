@@ -24,6 +24,8 @@ mod files;
 mod flow;
 mod go_build;
 mod identity;
+#[cfg(test)]
+mod letters;
 mod node_spec;
 mod paths;
 mod places;
@@ -31,6 +33,7 @@ mod rows;
 mod skips;
 mod subtests;
 mod titles;
+mod unread;
 
 pub(crate) use go_build::is_for_one_platform;
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
@@ -206,14 +209,19 @@ pub(crate) fn match_results_about(
     match_listed(root, command, obs, tests, focuses, ReadFor::Results)
 }
 
-/// Why a result of `test` can be one of `other`, whose title is put together
-/// when it runs.
-fn computed_like(test: &TestCase, other: &TestCase) -> String {
+/// Why a result of `test` can be one of `other`: the title of one of them is
+/// put together when it runs, its own (`itself`) or that of the other.
+fn computed_like(test: &TestCase, other: &TestCase, itself: bool) -> String {
     let (line, file) = (other.line, &other.file);
     let of = match *file == test.file {
         true => "the two",
         false => "the two files",
     };
+    if itself {
+        return format!(
+            "its title is put together when it runs and can be that of the test in line {line} of {file}, and the result does not tell which of {of} it is of. Write its title out, or give it a suite of its own"
+        );
+    }
     format!(
         "the title of the test in line {line} of {file} is put together when it runs and can be the same, and the result does not tell which of {of} it is of. Give the test a title or a suite of its own"
     )
@@ -312,11 +320,16 @@ fn match_listed(
         }
         let said = JsResult::new(r);
         let made = tree.made_by(&said);
-        // TAP has a suite like a test with subtests, but for its `type`.
+        // TAP has a suite like a test with subtests, but for its `type`, and
+        // node's JUnit report has one without tests like a test.
+        let in_report = r.within == ["test"];
         let a_suite = || {
             r.outcome == Outcome::Passed
-                && tree.around.contains(&subtests::path_of(r))
-                && tree.titles().is_some_and(|t| t.is_suite(&said.name))
+                && tree.titles().is_some_and(|t| {
+                    let is = !in_report && tree.around.contains(&subtests::path_of(r));
+                    let empty = in_report || tree.untyped;
+                    is && t.is_suite(&said.name) || empty && t.can_be_empty(&said.name, r.suites)
+                })
         };
         if let Some(fit) = made.as_ref().filter(|f| !f.tests.is_empty()) {
             let mut fit = fit.clone();
@@ -335,7 +348,13 @@ fn match_listed(
         // Another call made it: a test of its name only learns that.
         if made.is_some() {
             let other = fit.weak == Some(OTHER_SUITE) && r.outcome == Outcome::Passed;
-            return if other { fit } else { Fit::default() };
+            return match other {
+                true => fit,
+                false => Fit {
+                    explained: true,
+                    ..Fit::default()
+                },
+            };
         }
         if for_skips && fit.tests.is_empty() && r.outcome == Outcome::Ignored {
             unknown.borrow_mut().insert(squeeze(r.name));
@@ -344,7 +363,18 @@ fn match_listed(
         if fit.weak.is_none() {
             fit.weak = tree.other_maker(&said, &fit.tests);
         }
-        if fit.weak.is_none() && !fit.tests.is_empty() && a_suite() {
+        // A `describe` that was skipped, in other suites than the test.
+        let a_skipped_suite = || {
+            let is_there = |&t: &usize| {
+                let scope = tests[t].scope.iter().map(|s| squeeze(s));
+                scope.eq(r.suites.iter().map(|s| squeeze(s)))
+            };
+            for_skips
+                && r.outcome == Outcome::Ignored
+                && !fit.tests.iter().any(is_there)
+                && tree.titles().is_some_and(|t| t.is_suite(&said.name))
+        };
+        if fit.weak.is_none() && !fit.tests.is_empty() && (a_suite() || a_skipped_suite()) {
             fit.weak = Some(A_SUITE);
         }
         fit
@@ -360,10 +390,14 @@ fn match_listed(
                 };
             }
             if is_subtest(r) && r.line.is_some() {
-                return Fit::default();
+                return Fit {
+                    explained: true,
+                    ..Fit::default()
+                };
             }
             let keys = keys(r.name, &lengths);
             let in_class = tree.of_classes(r, &keys, &placed, tests);
+            let is_other = in_class.as_ref().is_some_and(|(fit, _)| fit.explained);
             let mut candidates: BTreeSet<usize> = BTreeSet::new();
             for key in keys.iter() {
                 let all = placed.left.get(key).map_or(&[][..], Vec::as_slice);
@@ -393,16 +427,22 @@ fn match_listed(
                 Some((fit, _)) => fit.or(other),
             };
             let script = by_scripts(r);
-            match (script.tests.is_empty(), fit.tests.is_empty()) {
+            let explained = script.explained || is_other;
+            let one = match (script.tests.is_empty(), fit.tests.is_empty()) {
                 (true, _) => fit,
                 (_, true) => script,
                 // Output that does not tell the language.
                 _ if script.weak.is_some() && fit.weak.is_none() => fit,
                 _ if script.weak.is_none() && fit.weak.is_some() => script,
                 _ => fit.or(script),
-            }
+            };
+            Fit { explained, ..one }
         })
         .collect();
+    let unexplained = seen.iter().zip(&fits);
+    let unexplained = unexplained.filter(|(_, f)| f.tests.is_empty() && !f.explained && !for_skips);
+    let unexplained: Vec<&Seen<'_>> = unexplained.map(|(r, _)| r).collect();
+    let unexplained = unread::Unread::new(unexplained, tests, &obs.formats);
 
     let mut own: Vec<Own> = vec![Own::default(); tests.len()];
     let mut shared: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
@@ -413,6 +453,7 @@ fn match_listed(
             weak,
             heir,
             guess,
+            ..
         },
     ) in fits.into_iter().enumerate()
     {
@@ -482,6 +523,9 @@ fn match_listed(
         }
         why.extend(because.map(|b| (i, tree.reason(b, &tests[i]))));
     }
+    // One that ran shows only by its subtests in node's JUnit report, and in
+    // what `spec` prints.
+    let live = as_suites(&tree, obs, tests, shared.keys().flatten().copied());
     for (members, rs) in &shared {
         let said = of_several(members, rs, &seen, tests, &tree);
         // The skip can be that of a test in a suite that was skipped as a
@@ -491,8 +535,13 @@ fn match_listed(
         };
         for &t in members {
             // One with results of its own needs no others.
-            if own[t].is_empty() && !tests[t].skipped {
+            let alone = own[t].is_empty() || for_skips && own[t].is_doubtful();
+            if alone && !tests[t].skipped {
                 let said = match said {
+                    Observation::Ignored if live.contains(&t) => {
+                        why.entry(t).or_insert_with(|| ONLY_AS_SUITE.to_string());
+                        Observation::Ambiguous
+                    }
                     Observation::Ambiguous if tree.has_all_passes(t, members, rs, &seen, tests) => {
                         Observation::Passed
                     }
@@ -504,14 +553,19 @@ fn match_listed(
                     _ => Observation::Ambiguous,
                 };
                 // One of another name is not found by the name of this one.
-                let other = members.iter().find(|&&m| {
+                let is_open = |i: usize| tree.titles().is_some_and(|t| t.is_computed(i));
+                let mut others = members.iter().filter(|&&m| {
                     is_script(langs[t])
                         && is_script(langs[m])
                         && squeeze(&tests[m].name) != squeeze(&tests[t].name)
                 });
+                let first = others.clone().next();
+                let other = others.find(|&&m| is_open(m)).or(first);
                 if let Some(&m) = other.filter(|_| by_test[t] == Observation::Ambiguous) {
-                    why.entry(t)
-                        .or_insert_with(|| computed_like(&tests[t], &tests[m]));
+                    why.entry(t).or_insert_with(|| {
+                        let itself = is_open(t) && !is_open(m);
+                        computed_like(&tests[t], &tests[m], itself)
+                    });
                 }
             }
         }
@@ -524,6 +578,26 @@ fn match_listed(
     }
     for t in unnamed_invocations(obs, tests, &langs, &tree, &mut by_test) {
         why.entry(t).or_insert_with(|| UNNAMED_CASES.to_string());
+    }
+    let missing: Vec<usize> = (0..tests.len())
+        .filter(|i| by_test[*i] == Observation::NotObserved && !tests[*i].skipped)
+        .filter(|i| !for_skips && !why.contains_key(i))
+        .collect();
+    let scripts = missing.iter().copied().filter(|&i| is_script(langs[i]));
+    for i in as_suites(&tree, obs, tests, scripts) {
+        by_test[i] = Observation::Ambiguous;
+        why.insert(i, ONLY_AS_SUITE.to_string());
+        unsure.insert(i);
+    }
+    for i in missing {
+        let t = &tests[i];
+        if why.contains_key(&i) {
+            continue;
+        }
+        if let Some(because) = unexplained.why(i, t, langs[i], &tree) {
+            by_test[i] = Observation::Ambiguous;
+            why.insert(i, because);
+        }
     }
     let about = if focuses.is_empty() {
         subtests::Said::new()
@@ -745,6 +819,42 @@ fn tests_of_subtests<'a>(
     out.into_values().filter_map(|(_, seen)| seen).collect()
 }
 
+/// Which of the `missing` tests node's JUnit report can have as a suite with
+/// their subtests, where that shows nothing: another test or a `describe` of
+/// the project has the title.
+fn as_suites(
+    tree: &Tree<'_>,
+    obs: &ObservedTests,
+    tests: &[TestCase],
+    missing: impl Iterator<Item = usize>,
+) -> BTreeSet<usize> {
+    // Each suite of the report, by its path, and what is in it.
+    let mut suites: HashMap<Vec<String>, BTreeSet<String>> = HashMap::new();
+    for r in obs.located.iter().filter(|r| r.within == ["test"]) {
+        let path: Vec<String> = r.suites.iter().map(|s| squeeze(s)).collect();
+        for i in 0..path.len() {
+            let child = path.get(i + 1).cloned();
+            let child = child.unwrap_or_else(|| squeeze(&r.name));
+            let of = suites.entry(path[..=i].to_vec()).or_default();
+            of.insert(child);
+        }
+    }
+    let is = |&i: &usize| {
+        let t = &tests[i];
+        let path = t.scope.iter().chain([&t.name]).map(|s| squeeze(s));
+        let Some(children) = suites.get(&path.collect::<Vec<_>>()) else {
+            return false;
+        };
+        let texts = tree.texts.get(&t.file);
+        let subtests = titles::subtests_in(texts.of(t));
+        children.iter().any(|c| subtests.has(c))
+    };
+    if suites.is_empty() {
+        return BTreeSet::new();
+    }
+    missing.filter(is).collect()
+}
+
 fn is_script(l: Option<Language>) -> bool {
     matches!(
         l,
@@ -778,6 +888,11 @@ struct Own {
 impl Own {
     fn is_empty(&self) -> bool {
         self.sure.is_empty() && self.heirs.is_empty() && self.weak.is_empty()
+    }
+
+    /// Whether something speaks against each of them.
+    fn is_doubtful(&self) -> bool {
+        self.sure.is_empty() && self.heirs.is_empty()
     }
 
     /// A result that says exactly that the test was skipped is not made up
@@ -1242,7 +1357,20 @@ fn keys(name: &str, lengths: &HashSet<usize>) -> Keys {
 
 /// White space as one space, as XML attributes and reporters write it.
 fn squeeze(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    flat(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A line break or a tab in a title as a space. TAP writes it as `\n`, and
+/// nothing tells that from a title with a backslash in it.
+fn flat(s: &str) -> std::borrow::Cow<'_, str> {
+    const WRITTEN: [&str; 6] = ["\\n", "\\t", "\\r", "\\b", "\\f", "\\v"];
+    match s.contains('\\') && WRITTEN.iter().any(|w| s.contains(w)) {
+        true => WRITTEN
+            .iter()
+            .fold(s.to_string(), |s, w| s.replace(w, " "))
+            .into(),
+        false => s.into(),
+    }
 }
 
 /// The fixed parts of a title with placeholders (`adds %i and $b`,
@@ -1335,6 +1463,8 @@ struct Fit {
     heir: bool,
     /// Only the name speaks for it.
     guess: bool,
+    /// Something of the project that is not in the list made it.
+    explained: bool,
 }
 
 impl Fit {
@@ -1365,7 +1495,12 @@ fn best(
                 let r = js.get_or_init(|| JsResult::new(r));
                 fit_js(r, &tests[i], &tree.scripts[i], tree)
             }
-            Some(Language::Rust) => fit_rust(r, &tests[i], &tree.crates[i], tree),
+            Some(Language::Rust) => match fit_rust(r, &tests[i], &tree.crates[i], tree) {
+                0 => 0,
+                // What else is there is not read so deep.
+                _ if tests[i].scope.len() > crates::DEEPEST => UNDECLARED,
+                fit => fit,
+            },
             lang => fit(r, &tests[i], lang, tree),
         };
         if s > 0 && s % 100 == INHERITED && has_classes(langs[i]) {
@@ -1523,6 +1658,8 @@ struct Tree<'a> {
     crates: Vec<places::Crate>,
     /// Every result says exactly which suites it is in, and some are in one.
     exact_suites: bool,
+    /// TAP that does not say which of its results are those of suites.
+    untyped: bool,
     nests: bool,
     /// Every result names the same class, as jest-junit does when it is told
     /// to write a fixed one.
@@ -1551,7 +1688,13 @@ impl<'a> Tree<'a> {
             .iter()
             .map(|r| (r.file, r.within))
             .chain(seen.iter().map(|r| ("", r.suites)));
-        let sources = files::Files::new(root, command, project.own.clone(), named);
+        let sources = files::Files::new(
+            root,
+            command,
+            obs.hints.moved_ids,
+            project.own.clone(),
+            named,
+        );
         let go = langs.contains(&Some(Language::Go));
         let rust =
             langs.contains(&Some(Language::Rust)) && can_print(&obs.formats, Some(Language::Rust));
@@ -1610,6 +1753,7 @@ impl<'a> Tree<'a> {
             scripts,
             crates,
             exact_suites: obs.formats == ["tap"],
+            untyped: obs.formats == ["tap"] && !obs.hints.without_suites,
             nests: seen
                 .iter()
                 .any(|r| r.within.iter().chain(r.suites).any(|w| !is_js_file(w))),
@@ -2985,5 +3129,64 @@ fn suites_in(said: &str, own: &Script, title: &str, exact: bool, nested: bool) -
         // A reporter that gives only the innermost one.
         (true, false) => 12,
         (true, true) => WEAK,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_reader_takes_a_text_that_ends_anywhere() {
+        use letters::*;
+        let all = [
+            ("a.py", PYTHON),
+            ("b.py", BASE),
+            ("a.test.mjs", JS),
+            ("names.mjs", NAMES),
+            ("lib.rs", RUST),
+            ("pay.rs", RUST_TEST),
+            ("pay_test.go", GO),
+            ("PayTest.java", JAVA),
+            ("Store.java", STORE),
+            ("PayTest.kt", KOTLIN),
+            ("Store.kt", KSTORE),
+            ("PayTests.cs", CSHARP),
+            ("Store.cs", CSTORE),
+            ("pay_test.rb", RUBY),
+            ("store.rb", MIX),
+        ];
+        std::thread::scope(|s| {
+            for letter in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+                s.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    for (name, text) in all {
+                        let text = text.replace('~', letter);
+                        for at in 0..=text.len() {
+                            let (a, b) = text.as_bytes().split_at(at);
+                            read_all(dir.path(), name, a);
+                            read_all(dir.path(), name, b);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// What reads a file of this name, each once.
+    fn read_all(dir: &Path, name: &str, bytes: &[u8]) {
+        std::fs::write(dir.join(name), bytes).unwrap();
+        let text = &String::from_utf8_lossy(bytes);
+        let lang = Language::from_path(Path::new(name)).unwrap();
+        places::read_each(text, is_script(Some(lang)));
+        skips::read(text, "");
+        match lang {
+            Language::Rust => crates::read_each(text),
+            Language::Go => drop(go_build::GoRun::new(Some("go test")).builds(dir, name)),
+            l if is_script(Some(l)) => titles::read_each(text),
+            l => {
+                classes::Classes::default().of(l, dir, &[name.to_string()]);
+            }
+        }
     }
 }

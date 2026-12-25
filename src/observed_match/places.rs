@@ -1021,6 +1021,16 @@ fn without_subtests(lines: &[&str]) -> String {
     out
 }
 
+/// Every reader of a part of a source once.
+#[cfg(test)]
+pub(super) fn read_each(text: &str, script: bool) {
+    joined_commands(text);
+    call_at(text);
+    has_subtests(text);
+    without_functions(text, script);
+    without_calls(text, &[".Run", "it", "test_"], true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
