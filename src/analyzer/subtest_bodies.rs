@@ -20,8 +20,10 @@ use tree_sitter::Node;
 const DEEPEST: usize = 12;
 /// How many values of one name are told apart.
 const NAMESAKES: usize = 64;
-/// How many elements of tables are looked at for one subtest.
+/// How many elements of tables are looked at for one subtest, and of what a
+/// call in it is given.
 const MOST_ROWS: usize = 5_000;
+const MOST_GIVEN: usize = 200;
 
 /// The body of a subtest.
 #[derive(Debug, Clone)]
@@ -57,6 +59,8 @@ pub(super) enum Expr<'s> {
     Either(Vec<Expr<'s>>),
     /// A string or a number: no function.
     Data,
+    /// A parameter of the function that starts there.
+    Param(usize),
     /// Not known.
     Open,
 }
@@ -175,7 +179,7 @@ impl<'s> Values<'s> {
             "parameter_declaration" | "variadic_parameter_declaration" => {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
-                    self.give(name, Some(Expr::Open), false, source);
+                    self.give(name, Some(self.param()), false, source);
                 }
             }
             "variable_declarator" => {
@@ -220,7 +224,13 @@ impl<'s> Values<'s> {
             }
             "formal_parameter" => {
                 if let Some(name) = field("name") {
-                    self.give(name, Some(Expr::Open), false, source);
+                    self.give(name, Some(self.param()), false, source);
+                }
+            }
+            "function_value_parameters" | "lambda_parameters" => {
+                for p in named(n) {
+                    let name = p.named_child(0).filter(|_| p.kind() != "identifier");
+                    self.give(name.unwrap_or(p), Some(self.param()), false, source);
                 }
             }
             "arrow_function" | "function_expression" | "function" | "lambda_expression" => {
@@ -267,7 +277,7 @@ impl<'s> Values<'s> {
         for p in one.into_iter().chain(all.into_iter().flatten()) {
             // TypeScript has them in a node of their own.
             let p = p.child_by_field_name("pattern").unwrap_or(p);
-            let value = first.take().unwrap_or(Expr::Open);
+            let value = first.take().unwrap_or(self.param());
             self.take_apart(p, Some(value), source);
         }
     }
@@ -324,6 +334,10 @@ impl<'s> Values<'s> {
                 }
             }
         }
+    }
+
+    fn param(&self) -> Expr<'s> {
+        Expr::Param(self.open.last().map_or(0, |s| s.0))
     }
 
     fn give(&mut self, name: Node<'_>, is: Option<Expr<'s>>, again: bool, source: &'s str) {
@@ -413,7 +427,8 @@ impl<'s> Values<'s> {
 }
 
 fn opens_scope(kind: &str) -> bool {
-    (kind.contains("function") && !kind.contains("type") || kind.starts_with("for"))
+    (kind.contains("function") && !kind.contains("type") && !kind.contains("parameters")
+        || kind.starts_with("for") && !kind.starts_with("formal"))
         || matches!(
             kind,
             "func_literal"
@@ -431,7 +446,7 @@ fn opens_scope(kind: &str) -> bool {
                 | "communication_case"
                 | "expression_case"
                 | "default_case"
-        ) && kind != "formal_parameters"
+        )
 }
 
 fn is_script(language: Language) -> bool {
@@ -494,7 +509,7 @@ pub(super) fn read<'s>(
     }
     match n.kind() {
         "nil" | "true" | "false" | "null" | "undefined" | "number" | "regex" | "integer"
-        | "null_literal" => Expr::Data,
+        | "null_literal" | "unary_expression" => Expr::Data,
         k if k != "composite_literal"
             && k != "literal_value"
             && k != "lambda_literal"
@@ -564,10 +579,13 @@ pub(super) fn read<'s>(
                 n.child_by_field_name("right"),
             ];
             match (n.child_by_field_name("operator").map(text), sides) {
-                (Some("||" | "??"), [Some(a), Some(b)]) => Expr::Either(vec![next(a), next(b)]),
-                _ => Expr::Open,
+                (Some("||" | "??" | "&&"), [Some(a), Some(b)]) => {
+                    Expr::Either(vec![next(a), next(b)])
+                }
+                _ => Expr::Data,
             }
         }
+        "binary_expression" => Expr::Data,
         "call_expression" | "method_invocation" => read_call(language, n, source, depth),
         // An object of a class that is written there.
         "object_creation_expression"
@@ -725,6 +743,9 @@ pub(super) struct Follow<'c, 's> {
     code: &'c Code<'s>,
     /// The row of a table that is asked about.
     row: Option<Span>,
+    /// The function that starts there is given nothing that is not followed
+    /// where it is called.
+    params: Option<usize>,
     left: usize,
     out: Runs<'c>,
 }
@@ -739,13 +760,27 @@ type Element<'c, 's> = (&'c Expr<'s>, Option<&'c Type<'s>>);
 
 impl<'c, 's> Follow<'c, 's> {
     pub fn all(code: &'c Code<'s>, row: Option<Span>, of: &'c Expr<'s>) -> Runs<'c> {
+        Follow::of(code, row, None, std::slice::from_ref(of), false)
+    }
+
+    /// What `all` stand for; `given`: they are the arguments of a call.
+    pub fn of(
+        code: &'c Code<'s>,
+        row: Option<Span>,
+        params: Option<usize>,
+        all: &'c [Expr<'s>],
+        given: bool,
+    ) -> Runs<'c> {
         let mut f = Follow {
             code,
             row,
-            left: MOST_ROWS,
+            params,
+            left: if given { MOST_GIVEN } else { MOST_ROWS },
             out: Runs::default(),
         };
-        f.follow(of, false, 0);
+        for e in all {
+            f.follow(e, given, 0);
+        }
         f.out
     }
 
@@ -753,6 +788,7 @@ impl<'c, 's> Follow<'c, 's> {
     pub fn name(
         code: &'c Code<'s>,
         row: Option<Span>,
+        params: Option<usize>,
         name: &'c str,
         member: Option<&str>,
         at: usize,
@@ -763,6 +799,7 @@ impl<'c, 's> Follow<'c, 's> {
         let mut f = Follow {
             code,
             row,
+            params,
             left: MOST_ROWS,
             out: Runs::default(),
         };
@@ -794,9 +831,12 @@ impl<'c, 's> Follow<'c, 's> {
         match e {
             Expr::Function(at) => self.out.here.push(*at),
             Expr::Data => {}
+            Expr::Param(of) => self.out.open |= self.params != Some(*of),
             Expr::Open => self.out.open = true,
             // The handle that a helper is given is no function.
-            Expr::Name(name, _) if given && self.code.handles.contains(name) => {}
+            Expr::Name(name, _)
+                if given
+                    && (self.code.handles.contains(name) || self.code.fails.contains(name)) => {}
             Expr::Name(name, at) => match self.code.values.at(name, *at) {
                 Known::Is(is, outer) => {
                     self.out.outer.extend(outer.then_some(*name));
@@ -811,6 +851,15 @@ impl<'c, 's> Follow<'c, 's> {
             Expr::Method(name) => self.out.named.push((name, None)),
             Expr::Member(of, name, at, written) => {
                 let on = self.elements(of, depth + 1);
+                // A method of a parameter is found by its type; what a field
+                // of one holds was followed with what is given for it.
+                let of_param = (on.iter().flatten()).any(|(e, _)| match e {
+                    Expr::Param(of) => {
+                        self.params != Some(*of) || !self.code.holders.contains(name)
+                    }
+                    _ => false,
+                });
+                let on = on.filter(|_| !of_param);
                 match on.and_then(|on| self.members(on, name)) {
                     Some(all) => self.follow_each(all, given, depth),
                     None if written.is_empty() => self.out.open = true,
@@ -859,9 +908,12 @@ impl<'c, 's> Follow<'c, 's> {
             },
             Expr::Each(of) => {
                 let mut out = Vec::new();
-                for (l, _) in self.elements(of, depth + 1)? {
-                    let Expr::List(l) = l else { return None };
-                    out.extend(self.rows(l)?);
+                for (l, t) in self.elements(of, depth + 1)? {
+                    match l {
+                        Expr::List(l) => out.extend(self.rows(l)?),
+                        Expr::Param(_) => out.push((l, t)),
+                        _ => return None,
+                    }
                 }
                 Some(out)
             }
@@ -927,6 +979,10 @@ impl<'c, 's> Follow<'c, 's> {
     fn members(&mut self, on: Vec<Element<'c, 's>>, name: &str) -> Option<Vec<Element<'c, 's>>> {
         let mut out = Vec::new();
         for (e, of) in on {
+            if let Expr::Param(_) = e {
+                out.push((e, of));
+                continue;
+            }
             let Expr::List(l) = e else { return None };
             let keyed = l.items.iter().any(|(_, k, _)| k.is_some());
             if keyed {

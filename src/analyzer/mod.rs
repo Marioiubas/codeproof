@@ -24,6 +24,7 @@ pub mod setup;
 mod subtest_bodies;
 mod subtest_checks;
 mod subtest_judge;
+mod subtest_names;
 pub(crate) mod subtests;
 mod tags;
 
@@ -1631,7 +1632,7 @@ pub fn findings_caused_elsewhere(
         .into_iter()
         .collect();
     let outside: Vec<String> = crate::git_diff::changed_files_outside(root, base)?;
-    let submodules = crate::git_diff::changed_submodules(root, &commit, &changed, |p| {
+    let mut submodules = crate::git_diff::changed_submodules(root, &commit, &changed, |p| {
         Language::from_path(Path::new(p)).is_some() || crate::earlier::may_configure(p)
     })?;
     // git names a changed submodule, not the files in it.
@@ -1658,9 +1659,14 @@ pub fn findings_caused_elsewhere(
             earlier.replace(&root.join(path));
         }
     }
-    for (path, bytes) in &submodules.files {
+    for (path, bytes) in &mut submodules.files {
         if crate::earlier::may_configure(path) {
-            earlier.add(&root.join(path), bytes.clone());
+            // Only what is no source is asked for there alone.
+            let bytes = match Language::from_path(Path::new(path)) {
+                Some(_) => bytes.clone(),
+                None => std::mem::take(bytes),
+            };
+            earlier.add(&root.join(&*path), bytes);
         }
     }
     let earlier = std::sync::Arc::new(earlier);
@@ -2213,6 +2219,8 @@ impl PackageIndex {
                 stored
             });
             let (h, classes, symbols) = extract?;
+            let harness = helpers::go_harness_scope(&f.rel_path, &h);
+            let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
         // The symbol index reads every file's own helpers and symbols,
@@ -2362,6 +2370,7 @@ impl PackageIndex {
                     Share::Nothing => continue,
                     Share::Macros => {
                         h.asserting.clear();
+                        h.by_error.retain(|n| n.ends_with('!'));
                         h.no_return.clear();
                         h.returns_value.clear();
                         h.calls.clear();
@@ -2670,7 +2679,9 @@ fn read_definitions<'a>(
             let mut h = helpers::file_helpers(f.language, root, &f.source);
             let symbols = crate::index::file_symbols(f.language, root, &f.source);
             let dir = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-            let shared = helpers::package_scope(f.language, &f.rel_path);
+            let shared = helpers::go_harness_scope(&f.rel_path, &h)
+                .map(|s| (s, helpers::Share::All))
+                .or_else(|| helpers::package_scope(f.language, &f.rel_path));
             Calls {
                 path: &f.rel_path,
                 scope: match shared {

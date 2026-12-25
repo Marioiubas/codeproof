@@ -59,13 +59,33 @@ pub(crate) struct Subtest {
     /// Its place among the subtests that the test returns, when each is
     /// written once: JUnit reports `payments()[2]`.
     pub nth: Option<usize>,
-    /// Whether it can check something, `None` when it is not known what it
-    /// runs.
-    pub checks: Option<bool>,
-    /// It has subtests of its own, and surely checks nothing outside them.
-    pub only_holds: bool,
+    pub checks: Checks,
+    /// The same without its own subtests, when it has some.
+    pub outside: Option<Checks>,
     /// The source can skip it when it runs.
     pub may_skip: bool,
+}
+
+/// Whether something that a subtest runs can fail it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Checks {
+    /// A check was found.
+    Found,
+    /// Nothing can, for certain.
+    Nothing,
+    /// It is not known, and the report says why.
+    Unknown(Unread),
+}
+
+/// What of a subtest was not followed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// The function that it runs.
+    Body,
+    /// This, in it or in what it calls.
+    Within(String),
+    /// It runs more than is looked at.
+    TooMuch,
 }
 
 /// How a subtest gets its name where it is not written.
@@ -250,7 +270,7 @@ pub(crate) fn read(
             for m in marks.iter_mut() {
                 for (n, s) in &mut m.of {
                     let (span, inner) = &spans[*n];
-                    let is = *known.entry((*n, m.on)).or_insert_with(|| {
+                    let is = known.entry((*n, m.on)).or_insert_with(|| {
                         judge.known(
                             helpers,
                             Of {
@@ -263,8 +283,8 @@ pub(crate) fn read(
                             },
                         )
                     });
-                    s.checks = is.checks;
-                    s.only_holds = is.only_holds;
+                    s.checks = is.checks.clone();
+                    s.outside = is.outside.clone();
                     s.may_skip |= is.may_skip;
                 }
             }
@@ -358,8 +378,8 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
                 line: s.row + 1,
                 path: mine.paths[i - mine.all.start].clone(),
                 nth: mine.once.then(|| i - mine.all.start),
-                checks: matches!(s.body, Body::Here).then_some(true),
-                only_holds: false,
+                checks: Checks::Unknown(Unread::Body),
+                outside: None,
                 may_skip: can_skip(&source[s.span.0..s.span.1]),
             };
             (i, subtest)
@@ -549,6 +569,7 @@ fn scan<'t, 's>(
         Visit::Descend
     });
     code.finish();
+    code.note_aliases(language, root, source);
     (subtests, nodes, code)
 }
 

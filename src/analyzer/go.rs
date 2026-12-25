@@ -1,5 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
-use crate::dataflow::go_tables::Runs;
+use crate::dataflow::go_tables::{Runs, Shared};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
@@ -15,16 +15,18 @@ pub(crate) fn analyze(
     out: &mut FileAnalysis,
 ) {
     let names = super::decl::GoFileNames::new(root, source);
+    let shared = Shared::new(root, source);
     preorder(root, |node, _| {
-        walk(node, &names, source, file, is_test_file, h, out)
+        walk(node, &names, &shared, source, file, is_test_file, h, out)
     });
 }
 
 /// Reads one node; says whether to read its children.
 #[allow(clippy::too_many_arguments)]
-fn walk(
-    node: Node<'_>,
+fn walk<'t>(
+    node: Node<'t>,
     go_names: &super::decl::GoFileNames,
+    shared: &Shared<'t, '_>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -162,7 +164,7 @@ fn walk(
                     }
                     let names = go_names.of(node, source, suite_receiver.clone(), h);
                     assertions = count_go_assertions(
-                        body, source, file, &fn_name, h, &names, &idle, parking, out,
+                        body, source, file, &fn_name, h, &names, &idle, parking, shared, out,
                     );
                     // Neither credited nor reported: it is not read, as before
                     // embedded suites were.
@@ -523,7 +525,40 @@ fn skipped_subtests(
 ) -> Vec<(usize, usize)> {
     let mut skipped = Vec::new();
     let mut literals = Literals::default();
+    // A closure that has a name, and the names that are used whatever
+    // happens: `later := func(t *testing.T) { t.Skip() }` skips nothing while
+    // `if runtime.GOOS != "linux" { later(t) }` is all that calls it.
+    let mut named: std::collections::HashMap<usize, &str> = Default::default();
+    let always = std::cell::OnceCell::new();
+    let is_run = |name: &str| {
+        let always = always.get_or_init(|| {
+            let mut used: std::collections::HashMap<&str, usize> = Default::default();
+            preorder(body, |n, _| {
+                if is_go_branch(n) {
+                    return Visit::Skip;
+                }
+                if n.kind() == "identifier" {
+                    *used.entry(node_text(n, source)).or_default() += 1;
+                }
+                Visit::Descend
+            });
+            used
+        });
+        // Once where it is declared.
+        always.get(name).is_some_and(|uses| *uses > 1)
+    };
     preorder(body, |node, _| {
+        if let Some(name) = (node.child_by_field_name("left"))
+            .filter(|_| node.kind() == "short_var_declaration")
+            .and_then(|l| l.named_child(0))
+            && let Some(value) = (node.child_by_field_name("right")).and_then(|r| r.named_child(0))
+            && value.kind() == "func_literal"
+        {
+            named.insert(value.id(), node_text(name, source));
+        }
+        if named.get(&node.id()).is_some_and(|name| !is_run(name)) {
+            return Visit::Skip;
+        }
         if let Some(sub) = literals.body(node, source)
             && has_go_skip_call(sub, source, receivers, parking).is_some()
         {
@@ -603,8 +638,8 @@ fn has_go_skip_call(
 
 /// The assertions of a test body, those of the `skipped` subtests aside.
 #[allow(clippy::too_many_arguments)]
-fn count_go_assertions(
-    body: Node<'_>,
+fn count_go_assertions<'t>(
+    body: Node<'t>,
     source: &str,
     file: &str,
     fn_name: &str,
@@ -612,6 +647,7 @@ fn count_go_assertions(
     names: &super::decl::GoTestNames,
     skipped: &[(usize, usize)],
     parking: &Parking<'_>,
+    shared: &Shared<'t, '_>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -659,7 +695,32 @@ fn count_go_assertions(
         count += inert.credit(node, here);
         Visit::Descend
     });
+    // `for _, c := range cases { t.Run(c.name, c.run) }`, of a table that
+    // stands beside the test.
     count
+        + tables.of_file(shared, &own, &live, &|f, runs| match f.kind() {
+            "func_literal" => literal_asserts(f, source, h, parking),
+            _ => h.asserts_as_value(node_text(f, source), f, runs),
+        })
+}
+
+/// Whether a function literal of the file asserts, and does not skip.
+fn literal_asserts(f: Node<'_>, source: &str, h: &FileHelpers, parking: &Parking<'_>) -> bool {
+    use crate::dataflow::{assertion::Family, helpers};
+    let Some(body) = f.child_by_field_name("body") else {
+        return false;
+    };
+    let handles = super::decl::go_testing_names(f, source);
+    let fails = |c: Node<'_>| {
+        c.kind() == "call_expression"
+            && helpers::go_callee(c, source).is_some_and(|f| {
+                let callee = node_text(f, source).trim();
+                helpers::go_call_fails(callee, source, &h.go_checks, &handles)
+                    || h.asserts_at(callee, c)
+            })
+    };
+    has_go_skip_call(body, source, &handles, parking).is_none()
+        && helpers::asserts_beyond_tautology(body, source, Family::Go, &fails, &|_| true)
 }
 
 /// The names a test body declares itself: a closure `check := func…` there
@@ -797,7 +858,9 @@ fn go_assertions_at(
             || expects
             || on_checked_mock
             || names.is_mock_check(fn_txt, node, source)
-            || (!own.contains(fn_txt) && h.asserts_at(fn_txt, node))
+            || (!own.contains(fn_txt)
+                && (!names.is_t_run(fn_txt) || h.verdict(node).is_some())
+                && h.asserts_at(fn_txt, node))
             || (is_library_check(fn_txt, source)
                 && !crate::dataflow::assertion::is_tautological(
                     crate::dataflow::assertion::Family::Go,

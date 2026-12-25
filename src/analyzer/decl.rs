@@ -722,7 +722,9 @@ pub fn rust_ignored(attrs: &[String]) -> RustIgnored {
     }
 }
 
-/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`.
+/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`,
+/// but not for `cfg_attr(miri, ignore)`: that is left out under an
+/// interpreter that no ordinary run uses.
 pub fn rust_ignore_attribute(attr: &str) -> bool {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
     // `ignore` or `ignore = "…"`, by the names of the packs.
@@ -759,7 +761,7 @@ pub fn rust_ignore_attribute(attr: &str) -> bool {
         }
     }
     parts.push(&args[start..]);
-    parts.iter().skip(1).any(|p| skips(p))
+    parts.first() != Some(&"miri") && parts.iter().skip(1).any(|p| skips(p))
 }
 
 /// True when a framework pack names the annotation `a` (`@Disabled`,
@@ -2652,6 +2654,14 @@ impl GoTestNames {
         matches!(method, "Fail" | "Failf" | "FailNow" | "FailNowf") && self.is_assert_call(callee)
     }
 
+    /// Whether `callee` is the test's own `t.Run`, and not a method `Run` that
+    /// the project has and that asserts.
+    pub fn is_t_run(&self, callee: &str) -> bool {
+        callee
+            .strip_suffix(".Run")
+            .is_some_and(|t| self.is_t(t.trim()))
+    }
+
     /// True when `arg` is a testing name (the leading `t` of a testify call).
     pub fn is_t(&self, arg: &str) -> bool {
         self.t.iter().any(|t| t == arg)
@@ -2709,7 +2719,8 @@ mod tests {
         );
         assert_eq!(rust_test_attribute("#[cfg(test)]"), None);
         assert_eq!(rust_test_attribute("#[tokio::main]"), None);
-        assert!(rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
+        assert!(rust_ignore_attribute("#[cfg_attr(windows, ignore)]"));
+        assert!(!rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
         assert!(rust_ignore_attribute(
             "#[cfg_attr(not(feature = \"x\"), ignore = \"slow\")]"
         ));

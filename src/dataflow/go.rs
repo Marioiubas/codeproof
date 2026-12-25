@@ -76,6 +76,8 @@ pub(super) struct GoTestState<'a> {
     /// have ended the test before it. `assert.Fail(t, "refunded")` compares
     /// nothing: it checks what decides whether it runs.
     decided_by: Option<ValueOrigin>,
+    /// The same of those that may have ended the round of the loop.
+    decided_in_loop: Option<ValueOrigin>,
     budget: Budget,
 }
 
@@ -99,6 +101,7 @@ pub(super) fn analyze_go_test_body<'a>(
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
         decided_by: None,
+        decided_in_loop: None,
         budget: Budget::default(),
     };
     analyze_go_block(body, source, &mut state);
@@ -310,9 +313,15 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     state.decide(origin);
                     analyze_go_stmt(alt, source, state);
                 }
-                // `if err != nil { return }` decides about what follows.
-                if !returns(conseq) {
+                // `if err != nil { return }` decides about what follows, and
+                // `if left == 6 { continue }` about the rest of the loop.
+                let ends = ends(conseq);
+                if ends != Some("return_statement") {
                     state.decided_by = around;
+                }
+                if matches!(ends, Some("continue_statement" | "break_statement")) {
+                    let so_far = state.decided_in_loop;
+                    state.decided_in_loop = Some(so_far.map_or(origin, |o| o.join(origin)));
                 }
             }
             for (k, prev) in before {
@@ -323,7 +332,12 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                 }
             }
         }
-        "statement_list" | "for_statement" | "block" => {
+        "for_statement" => {
+            let around = state.decided_in_loop;
+            analyze_go_block(stmt, source, state);
+            state.decided_in_loop = around;
+        }
+        "statement_list" | "block" => {
             analyze_go_block(stmt, source, state);
         }
         _ => {}
@@ -337,17 +351,18 @@ impl GoTestState<'_> {
     }
 }
 
-/// Whether a block returns, itself.
-fn returns(block: Node<'_>) -> bool {
+/// How a block leaves what is around it, itself.
+fn ends(block: Node<'_>) -> Option<&'static str> {
     let mut w = block.walk();
     let list = block
         .named_children(&mut w)
         .find(|c| c.kind() == "statement_list");
     let within = list.unwrap_or(block);
     let mut w = within.walk();
+    let ways = ["return_statement", "continue_statement", "break_statement"];
     within
         .named_children(&mut w)
-        .any(|s| s.kind() == "return_statement")
+        .find_map(|s| ways.into_iter().find(|k| *k == s.kind()))
 }
 
 pub(super) fn block_contains_go_t_failure(
@@ -398,7 +413,8 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.asserts_at(callee, call)
+    let own = state.names.is_t_run(callee) && state.helpers.verdict(call).is_none();
+    if (own || !state.helpers.asserts_at(callee, call))
         && !state.names.is_suite_run(callee, first_arg)
         && !state.names.is_mock_check(callee, call, source)
         && !crate::analyzer::go::is_library_check(callee, source)
@@ -445,7 +461,9 @@ pub(super) fn record_go_call_assertion<'a>(
         .child_by_field_name("function")
         .is_some_and(|f| state.names.is_outright_failure(node_text(f, source).trim()));
     let mut combined = ValueOrigin::LocalPure;
-    if let Some(origin) = state.decided_by.filter(|_| outright) {
+    let decided = [state.decided_by, state.decided_in_loop];
+    let decided = decided.into_iter().flatten().reduce(ValueOrigin::join);
+    if let Some(origin) = decided.filter(|_| outright) {
         combined = origin;
     } else if value_args.is_empty() {
         combined = ValueOrigin::Unknown;

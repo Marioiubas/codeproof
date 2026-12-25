@@ -913,6 +913,21 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        // `export * from './checks.js'`
+        if defs.is_empty()
+            && hops > 0
+            && let [f] = files[..]
+            && self.family(f) == Family::JavaScript
+        {
+            let stars = self.imports[f as usize].get("*").into_iter().flatten();
+            let mut found = (stars.filter(|i| i.kind == ImportKind::Star).take(NAMESAKES))
+                .map(|next| self.through(f, next, name, hops - 1))
+                .filter(|found| !found.defs.is_empty());
+            if let Some(first) = found.next() {
+                let sure = first.sure && self.stars_known(f) && found.next().is_none();
+                return Named { sure, ..first };
+            }
+        }
         // A package of these is many files.
         let many = matches!(self.family(file), Family::Go | Family::Kotlin);
         Named {
@@ -1070,9 +1085,15 @@ impl<'a> Engine<'a> {
 
     /// Go: whether the type that `d` is a method of has this method of a
     /// testify suite (`.Equal`), and none of its own that is called so, or
-    /// holds an assertion object in this field.
-    fn asserts_by(&self, d: DefRef, by: &str) -> bool {
-        self.class_of((d.0, self.def(d).scope)).is_some_and(|t| {
+    /// holds an assertion object in this field. A function that is given one
+    /// has its type before that: `PaySuite .Equal`.
+    fn asserts_by(&self, d: DefRef, by: &'a str) -> bool {
+        let at = (d.0, self.def(d).scope);
+        let (ty, by) = match by.split_once(' ') {
+            Some((ty, by)) => (self.find_type(at, ty).map(|t| t.at), by),
+            None => (self.class_of(at), by),
+        };
+        ty.is_some_and(|t| {
             let line = self.line_of(t);
             if let Some(method) = by.strip_prefix('.') {
                 return line.all.iter().any(|p| self.scope(*p).suite)
@@ -2603,7 +2624,10 @@ impl<'a> Definitions<'a> {
         let [d] = found.defs[..] else { return None };
         // What it calls of its own class can be another's.
         let own = e.class_of((d.0, e.def(d).scope));
-        let changed = (found.on.zip(own)).is_some_and(|(t, own)| e.changes(t, own));
+        // Methods in another file than their type are its own.
+        let same = |t, own| e.same_type(t, own) && e.whole(t) == e.whole(own);
+        let changed =
+            (found.on.zip(own)).is_some_and(|(t, own)| !same(t, own) && e.changes(t, own));
         let span = e.def(d).span;
         (certain && e.certain(&found, last) && !changed && span != (0, 0))
             .then(|| (e.files[d.0 as usize].path, span))

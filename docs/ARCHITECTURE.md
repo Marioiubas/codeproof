@@ -58,15 +58,18 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    Which subtest a tag in a test's body is about is decided in
    `analyzer::subtests`, and what the results say of it in
    `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
-   the body of a subtest and in the functions of the project that it calls: at
-   any depth where each definition is certain, and else in up to 200 of them.
+   the body of a subtest and in the functions of the project that it calls, up
+   to 200 of them.
    A body that is handed over (`t.Run("a", testA)`, a field
    of a table's row, a wrapper's argument) is read by `analyzer::subtest_bodies`
    and followed to its definition by `analyzer::subtest_judge`; one that is not
-   found for certain is not held against the tag, and the report says so. A
+   found for certain is not held against the tag, and the report says so. The
+   answer is one of three (`subtests::Checks`): a check was found, nothing can
+   fail the subtest for certain, or it is not known, which carries what was not
+   followed, so that no credit is given on it without the note. A
    requirement is refused on proof only: the runner names the subtest, or one
    around it, as skipped or names its siblings and not it,
-   or all that its body calls is known and none of it is a check. What is not identified, a
+   or all that its body calls is known and none of it can fail the test. What is not identified, a
    function from a library, a function past the 200th or a name that the source
    does not give, is not held against it. `observed_match::titles` and
    `observed_match::rows` read which titles a file can give its tests.
@@ -118,7 +121,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    analysis to changed files and invalidates stale requirement evidence
    (CP014). Findings in other files are shown when the change causes them:
    the base is judged as it was, sources and configuration files alike
-   (`earlier` lays its files over the working tree), and what it has too, by
+   (`earlier` lays its files over the working tree, keeps 16 MB of them and
+   asks git again for the rest), and what it has too, by
    kind and symbol, was there before. Where the base cannot be judged, they
    are shown.
 5. **Execution** (`exec` policy, then `runner`): runs the test command on the

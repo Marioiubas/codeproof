@@ -6,7 +6,10 @@
 
 use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
-use super::subtest_bodies::Values;
+use super::subtest_bodies::{Expr, Values, read as read_expr};
+use super::subtest_names::{
+    BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std, is_support,
+};
 use super::subtests::{Named, has_word, literal};
 use crate::language::Language;
 use regex::Regex;
@@ -18,6 +21,8 @@ use tree_sitter::Node;
 
 /// The most of a helper's body that is read.
 const MOST_BYTES: usize = 20_000;
+/// The most functions of one name that are told apart.
+const NAMESAKES: usize = 8;
 /// The most functions that are looked into for one helper.
 const MOST_FUNCTIONS: usize = 200;
 
@@ -31,7 +36,8 @@ pub(super) struct Code<'s> {
     pub(super) calls: Vec<Call<'s>>,
     /// What each name of a function's own stands for, by where it is given.
     names: HashMap<&'s str, Vec<(usize, Value)>>,
-    /// Where something is thrown.
+    /// Where something is thrown, or the run is made to fail:
+    /// `process.exitCode = 1`.
     pub(super) throws: Vec<usize>,
     /// Where something is asserted by a statement of the language.
     pub(super) asserts: Vec<usize>,
@@ -41,6 +47,18 @@ pub(super) struct Code<'s> {
     pub(super) holders: HashSet<&'s str>,
     /// The names that a test's own handle has: `t`, `tb`.
     pub handles: HashSet<&'s str>,
+    /// Go: those of parameters that fail a test like it by their type:
+    /// `require.TestingT`, `interface{ Errorf(string, ...any) }`.
+    pub fails: HashSet<&'s str>,
+    /// Go: where a handle is put somewhere else than into a call:
+    /// `Checker{T: t}`, `x := t`, `fail := t.Fatalf`.
+    pub(super) loose: Vec<usize>,
+    /// Where it is not: in calls, and where it is declared.
+    kept: HashSet<usize>,
+    /// Go: where the parameters stand that fail a test, in order.
+    taken_by: Vec<usize>,
+    /// Go: the type parameters of the function that is read, and its end.
+    generic: (usize, Vec<&'s str>),
     /// Those that the receiver of a method has, which can be a suite.
     pub suites: HashSet<&'s str>,
     /// Where the receiver of each method stands.
@@ -67,10 +85,18 @@ pub(super) struct Call<'s> {
     pub direct: bool,
     /// The names among its arguments.
     pub given: Vec<&'s str>,
-    /// What is called has no name: `row["check"](x)`, `make(t)(x)`.
-    pub unnamed: bool,
+    /// All of its arguments, and those that stand for a function.
+    pub args: Vec<Expr<'s>>,
+    /// What is called, where that has no name: `row["check"](x)`,
+    /// `make(t)(x)`.
+    pub unnamed: Option<Expr<'s>>,
+    /// It makes an object: `new Checker(t)`.
+    pub made: bool,
     /// An assertion about nothing but constants: `assert.True(t, true)`.
     pub vain: bool,
+    /// JavaScript: an assertion under a name of the file's own: `eq(total, 6)`
+    /// after `import { equal as eq } from "node:assert"`.
+    pub alias: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +108,22 @@ pub(super) enum Value {
     Each,
     /// Anything else, and whether it was made with the test's handle.
     Other(bool),
+}
+
+/// Whether a parameter in Go fails a test like its handle, by its type: one
+/// of the small interfaces that assertion libraries take.
+fn fails_a_test(n: Node<'_>, generic: &[&str], source: &str) -> bool {
+    let Some(of) = n.child_by_field_name("type") else {
+        return false;
+    };
+    let text = short(of, source);
+    if of.kind() == "interface_type" {
+        return ["Errorf(", "Error(", "Fatal", "Fail"]
+            .iter()
+            .any(|m| text.contains(m) && !text.contains("Error() string"));
+    }
+    let last = text.rsplit('.').next().unwrap_or(text);
+    !generic.contains(&text) && matches!(last, "T" | "TB" | "TestingT" | "TestingTB")
 }
 
 /// Whether a parameter in Go is the handle of a test, by its type.
@@ -104,6 +146,7 @@ impl<'s> Code<'s> {
             self.note_call(language, n, f, source);
             return;
         }
+        let go = language == Language::Go;
         let name = |c: Node<'_>| -> Option<&'s str> {
             matches!(
                 c.kind(),
@@ -116,6 +159,23 @@ impl<'s> Code<'s> {
                 self.throws.push(n.start_byte());
             }
             "assert_statement" => self.asserts.push(n.start_byte()),
+            "new_expression" | "object_creation_expression" => self.note_new(language, n, source),
+            // Kotlin's `total shouldBe 6`.
+            "infix_expression" if language == Language::Kotlin => {
+                if let [left, name, right] = named(n)[..] {
+                    self.note_infix(n, left, name, read_expr(language, right, source, 0), source);
+                }
+            }
+            "identifier" if go && self.is_handle(short(n, source)) => {
+                if !self.kept.contains(&n.start_byte()) {
+                    self.loose.push(n.start_byte());
+                }
+            }
+            "function_declaration" if go => {
+                let of = n.child_by_field_name("type_parameters").map(named);
+                let names = of.into_iter().flatten().filter_map(|p| p.named_child(0));
+                self.generic = (n.end_byte(), names.map(|c| text(c, source)).collect());
+            }
             // Kotlin's `throw` is a jump.
             "jump_expression" if short(n, source).starts_with("throw") => {
                 self.throws.push(n.start_byte());
@@ -128,15 +188,30 @@ impl<'s> Code<'s> {
             }
             "parameter_declaration" | "variadic_parameter_declaration" => {
                 let handle = is_handle(n, source);
+                let generic = match self.generic.0 > n.start_byte() {
+                    true => &self.generic.1[..],
+                    false => &[],
+                };
+                let fails = !handle && fails_a_test(n, generic, source);
                 let mut w = n.walk();
                 for c in n.children_by_field_name("name", &mut w) {
                     self.give(c, Value::Given, source);
+                    self.kept.insert(c.start_byte());
+                    if handle || fails {
+                        self.taken_by.push(c.start_byte());
+                    }
                     if handle {
                         self.handles.insert(text(c, source));
+                    } else if fails {
+                        self.fails.insert(text(c, source));
                     }
                 }
             }
-            "formal_parameters" | "parameters" | "lambda_parameters" | "inferred_parameters" => {
+            "formal_parameters"
+            | "parameters"
+            | "lambda_parameters"
+            | "inferred_parameters"
+            | "function_value_parameters" => {
                 for c in named(n) {
                     self.give_all(c, Value::Given, source);
                 }
@@ -196,6 +271,9 @@ impl<'s> Code<'s> {
                     self.give(c, Value::Function(span(n)), source);
                 }
             }
+            "assignment_expression" | "assignment" if sets_exit_code(n, source) => {
+                self.throws.push(n.start_byte());
+            }
             "variable_declarator"
             | "assignment"
             | "assignment_expression"
@@ -214,6 +292,17 @@ impl<'s> Code<'s> {
     pub fn is_receiver(&self, name: &str, at: usize) -> bool {
         let last = self.names.get(name).and_then(|all| all.last());
         last.is_some_and(|(p, _)| *p < at && self.receivers.contains(p))
+    }
+
+    /// Whether the function at `span` has a parameter that fails a test.
+    pub fn takes_handle(&self, span: Span) -> bool {
+        let from = self.taken_by.partition_point(|at| *at < span.0);
+        self.taken_by.get(from).is_some_and(|at| *at < span.1)
+    }
+
+    /// Whether a name is that of something that fails a test.
+    pub fn is_handle(&self, name: &str) -> bool {
+        self.handles.contains(name) || self.fails.contains(name)
     }
 
     fn note_value(&mut self, n: Node<'_>, source: &'s str) {
@@ -250,6 +339,10 @@ impl<'s> Code<'s> {
             ("expression_list", [one]) => *one,
             _ => right,
         };
+        // `_ = t` hands it to nobody.
+        if short(left, source) == "_" {
+            self.kept.insert(one.start_byte());
+        }
         self.note_text(left, Some(one), source);
         let value = self.value(right, source);
         self.give_all(left, value, source);
@@ -373,7 +466,7 @@ impl<'s> Code<'s> {
         };
         let handle = |c: Node<'_>| {
             let name = short(c, source);
-            self.handles.contains(name) || name == "self" || name.ends_with(".T()")
+            self.is_handle(name) || name == "self" || name.ends_with(".T()")
         };
         match n.kind() {
             "call_expression" | "call" => n.child_by_field_name("arguments").is_some_and(|a| {
@@ -483,12 +576,24 @@ impl<'s> Code<'s> {
         let unnamed = matches!(
             f.kind(),
             "subscript" | "subscript_expression" | "index_expression" | "call_expression" | "call"
-        );
+        ) || is_closure(bare(f), source);
         let args = n.child_by_field_name("arguments").or_else(|| {
             let mut w = n.walk();
             let mut all = n.named_children(&mut w);
             all.find(given_here)
         });
+        // `t.Fatal(…)` and `check(t)` keep the handle where it is seen.
+        if language == Language::Go {
+            let member = f.kind() == "selector_expression";
+            self.kept.extend(
+                member
+                    .then(|| f.named_child(0))
+                    .flatten()
+                    .map(|o| o.start_byte()),
+            );
+            let all = args.map(named).unwrap_or_default();
+            self.kept.extend(all.iter().map(|a| a.start_byte()));
+        }
         let mut given = Vec::new();
         if let Some(args) = args {
             let mut w = args.walk();
@@ -543,9 +648,92 @@ impl<'s> Code<'s> {
                     .get(of..last.start_byte())
                     .is_some_and(|b| matches!(b.trim(), "." | "?.")),
             given,
-            unnamed,
+            args: args_of(language, args, source),
+            unnamed: unnamed.then(|| read_expr(language, f, source, 0)),
+            made: false,
+            alias: false,
             vain: is_known_assertion(first, name) && says_nothing(short(n, source), handle),
         });
+    }
+
+    fn note_new(&mut self, language: Language, n: Node<'_>, source: &'s str) {
+        let of = ["constructor", "type"];
+        let Some(of) = of.iter().find_map(|f| n.child_by_field_name(f)) else {
+            return;
+        };
+        let args = n.child_by_field_name("arguments");
+        let names = args.map(named).unwrap_or_default().into_iter();
+        let plain = |a: &Node<'_>| matches!(a.kind(), "identifier" | "this");
+        self.calls.push(Call {
+            at: n.start_byte(),
+            end: n.end_byte(),
+            root: text(of, source),
+            name: text(of, source),
+            direct: false,
+            given: names.filter(plain).map(|a| text(a, source)).collect(),
+            args: args_of(language, args, source),
+            unnamed: None,
+            made: true,
+            alias: false,
+            vain: false,
+        });
+    }
+
+    fn note_infix(
+        &mut self,
+        n: Node<'_>,
+        left: Node<'_>,
+        name: Node<'_>,
+        right: Expr<'s>,
+        source: &'s str,
+    ) {
+        self.calls.push(Call {
+            at: n.start_byte(),
+            end: n.end_byte(),
+            // What it is called on is judged by itself.
+            root: "",
+            name: text(name, source),
+            direct: left.kind() == "identifier",
+            given: Vec::new(),
+            args: vec![right],
+            unnamed: None,
+            made: false,
+            alias: false,
+            vain: false,
+        });
+    }
+
+    /// Notes which calls are assertions by what the file imports.
+    pub fn note_aliases(&mut self, language: Language, root: Node<'_>, source: &str) {
+        if !matches!(
+            language,
+            Language::JavaScript | Language::TypeScript | Language::Tsx
+        ) {
+            return;
+        }
+        let aliases = crate::dataflow::js_names::aliases(root, source);
+        if aliases.is_empty() {
+            return;
+        }
+        for c in &mut self.calls {
+            let Some(of) = aliases.get(c.root).filter(|of| !of.is_empty()) else {
+                continue;
+            };
+            let bare = c.root == c.name && c.unnamed.is_none();
+            let name = match bare {
+                true => of.rsplit('.').next().unwrap_or(of),
+                false => c.name,
+            };
+            // `expect(total)` is only the beginning of one.
+            if (bare || c.direct)
+                && of.starts_with("assert")
+                && super::subtest_names::is_script_assertion(name)
+            {
+                let text = source.get(c.at..c.end).unwrap_or("");
+                c.vain = says_nothing(text, |w| self.handles.contains(w));
+                c.alias = !c.vain;
+            }
+        }
     }
 
     /// To be called when every node was noted.
@@ -557,6 +745,7 @@ impl<'s> Code<'s> {
         self.patterns.sort_by_key(|(at, _)| *at);
         self.throws.sort_unstable();
         self.asserts.sort_unstable();
+        self.loose.sort_unstable();
         self.values.finish();
     }
 
@@ -572,51 +761,21 @@ impl<'s> Code<'s> {
     }
 }
 
-/// Functions that every file has and that check nothing.
-#[rustfmt::skip]
-pub(super) const BUILT_IN: &[&str] = &[
-    // Python
-    "print", "len", "str", "int", "float", "bool", "bytes", "list", "dict", "set", "tuple",
-    "range", "sorted", "reversed", "enumerate", "zip", "map", "filter", "open", "repr", "type",
-    "isinstance", "getattr", "setattr", "hasattr", "min", "max", "sum", "abs", "round", "iter",
-    "next", "super", "vars", "id", "hash", "input", "any", "all", "format",
-    // JavaScript
-    "String", "Number", "Boolean", "Array", "Object", "Promise", "Symbol", "BigInt", "Date",
-    "Map", "Set", "RegExp", "Buffer", "URL", "setTimeout", "setImmediate", "setInterval",
-    "clearTimeout", "clearInterval", "queueMicrotask", "structuredClone", "parseInt",
-    "parseFloat", "fetch", "import", "alert",
-    // Java and Kotlin
-    "println", "listOf", "mapOf", "setOf", "arrayOf", "mutableListOf", "to", "let", "run",
-    "apply", "also", "with", "runBlocking", "lazy", "of", "dynamicTest", "dynamicContainer",
-];
+/// What a call is given, as far as it can stand for functions.
+fn args_of<'s>(language: Language, args: Option<Node<'_>>, source: &'s str) -> Vec<Expr<'s>> {
+    let all = args.map(named).unwrap_or_default();
+    if all.len() > 64 {
+        return vec![Expr::Open];
+    }
+    let of = all.into_iter().filter(|a| !a.kind().contains("comment"));
+    of.map(|a| read_expr(language, a, source, 0)).collect()
+}
 
-/// Objects of a language or its library with methods that check nothing, and
-/// such methods whatever they are of.
-#[rustfmt::skip]
-pub(super) const BUILT_IN_OBJECTS: &[&str] = &[
-    "console", "Math", "JSON", "Object", "Array", "Promise", "Number", "String", "Date",
-    "Symbol", "Reflect", "process", "performance", "fs", "path", "os", "sys", "time", "json",
-    "math", "random", "re", "logging", "logger", "log", "asyncio", "datetime", "shutil",
-    "tempfile", "System", "Thread", "Arrays", "List", "Map", "Set", "Collections",
-];
-#[rustfmt::skip]
-pub(super) const BUILT_IN_METHODS: &[&str] = &[
-    "append", "extend", "insert", "remove", "pop", "push", "shift", "add", "put", "get", "set",
-    "has", "update", "clear", "copy", "sort", "reverse", "slice", "splice", "concat", "keys",
-    "values", "items", "entries", "join", "split", "strip", "trim", "lower", "upper",
-    "toLowerCase", "toUpperCase", "replace", "format", "encode", "decode", "toString", "size",
-    "startswith", "endswith", "startsWith", "endsWith", "includes", "contains", "indexOf",
-    "map", "filter", "forEach", "reduce", "find", "some", "every", "flat", "flatMap", "of",
-    "then", "catch", "finally", "log", "debug", "info", "warn", "warning", "print", "println",
-    "printf", "write", "read", "close", "flush", "sleep", "now", "stream", "collect", "toList",
-];
-
-/// Methods of Go's `testing.T` that fail nothing.
-#[rustfmt::skip]
-pub(super) const OF_HANDLES: &[&str] = &[
-    "Helper", "Log", "Logf", "Name", "TempDir", "Setenv", "Chdir", "Context", "Parallel", "Run",
-    "Skip", "Skipf", "SkipNow", "Skipped", "Cleanup", "Deadline", "Output", "Attr",
-];
+/// JavaScript: `process.exitCode = 1`.
+fn sets_exit_code(n: Node<'_>, source: &str) -> bool {
+    let of = |f: &str| n.child_by_field_name(f).map_or("", |c| short(c, source));
+    of("left") == "process.exitCode" && of("right") != "0"
+}
 
 /// Words that stand before a bracket and call nothing.
 #[rustfmt::skip]
@@ -625,16 +784,6 @@ const KEYWORDS: &[&str] = &[
     "typeof", "void", "delete", "and", "or", "not", "in", "is", "of", "lambda", "elif", "except",
     "yield", "new", "super", "this", "func", "go", "defer", "select", "case", "when", "fun", "try",
     "synchronized", "constructor", "init", "__init__", "else", "do", "from",
-];
-
-/// Methods of a Python test case that check nothing.
-pub(super) const NO_CHECKS: &[&str] = &[
-    "subTest",
-    "skipTest",
-    "id",
-    "shortDescription",
-    "addCleanup",
-    "enterContext",
 ];
 
 fn text<'s>(n: Node<'_>, source: &'s str) -> &'s str {
@@ -736,16 +885,6 @@ fn says_nothing(call: &str, is_handle: impl Fn(&str) -> bool) -> bool {
     !call.is_empty()
 }
 
-/// A function that nobody can look into is taken at its name.
-pub(super) fn sounds_like_a_check(name: &str) -> bool {
-    static CHECK: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"^_*(?i:assert|expect|verify|check|should|ensure|must|fail|validate|panic|throw|confirm)|^_*require.",
-        )
-    });
-    CHECK.is_match(name)
-}
-
 /// The functions that the sources of one language declare.
 pub(super) struct Helpers<'f> {
     pub language: Language,
@@ -755,16 +894,19 @@ pub(super) struct Helpers<'f> {
     /// Those that were looked into, by their place and whether they are what
     /// is tested.
     bodies: RefCell<HashMap<(usize, usize, bool), Rc<Body<'f>>>>,
-    /// What Go's files import, and the functions that surely check something.
-    packages: RefCell<HashMap<usize, Rc<HashSet<&'f str>>>>,
-    held: RefCell<HashMap<String, bool>>,
+    /// What Go's files import.
+    packages: RefCell<HashMap<usize, Packages<'f>>>,
 }
+
+type Packages<'f> = Rc<HashMap<&'f str, bool>>;
 
 /// Where each name is declared: the file, and the end of the name.
 #[derive(Default)]
 struct Heads<'f> {
     functions: HashMap<&'f str, Vec<(usize, usize)>>,
     classes: HashMap<&'f str, Vec<(usize, usize)>>,
+    /// Go's types.
+    types: HashSet<&'f str>,
 }
 
 /// What a function can do to a test that calls it.
@@ -792,7 +934,6 @@ impl<'f> Helpers<'f> {
             asked: RefCell::default(),
             bodies: RefCell::default(),
             packages: RefCell::default(),
-            held: RefCell::default(),
         }
     }
 
@@ -809,22 +950,72 @@ impl<'f> Helpers<'f> {
         said
     }
 
-    /// Whether a function of this name surely can fail a test, in a file
-    /// that has to do with tests: Go's product code has no handle.
-    pub fn holds_a_check(&self, name: &str) -> bool {
-        if let Some(known) = self.held.borrow().get(name) {
-            return *known;
-        }
-        let of_tests = |&(file, _): &(usize, usize)| self.packages(file).contains("testing");
-        let all = self.heads().functions.get(name);
-        let is = all.is_some_and(|all| all.iter().any(of_tests))
-            && self.can_fail(name) == Some(Says::Fails);
-        self.held.borrow_mut().insert(name.to_string(), is);
-        is
+    /// Where the functions of this name are, when each is a part of what is
+    /// tested, and there are few.
+    pub fn product(&self, name: &str) -> Option<Vec<(usize, Span)>> {
+        let all = self.heads().functions.get(name)?;
+        let few = all.len() <= NAMESAKES;
+        let tested = |&(file, _): &(usize, usize)| {
+            let go = self.language == Language::Go;
+            !is_support(&self.files[file].rel_path)
+                && !(go && self.packages(file).contains_key("testing"))
+        };
+        (few && all.iter().all(tested)).then(|| {
+            let of = all.iter().map(|&(file, end)| {
+                let body = self.body(&self.files[file].source, end);
+                (file, (end, end + body.len()))
+            });
+            of.collect()
+        })
     }
 
-    /// The names of the packages that a Go file imports.
-    pub fn packages(&self, file: usize) -> Rc<HashSet<&'f str>> {
+    /// Whether a class of this name is there for the tests.
+    pub fn is_class_of_tests(&self, name: &str) -> bool {
+        let all = self.heads().classes.get(name).into_iter().flatten();
+        all.map(|(file, _)| &self.files[*file].rel_path)
+            .any(|p| is_support(p))
+    }
+
+    /// Whether nothing of the project runs when an object of this class is
+    /// made: there is one, which extends nothing, and has no constructor and
+    /// no field with a value.
+    pub fn makes_plainly(&self, name: &str) -> bool {
+        let Some([(file, end)]) = self.heads().classes.get(name).map(Vec::as_slice) else {
+            return false;
+        };
+        let source = &self.files[*file].source;
+        let Some(rest) = source[*end..].trim_start().strip_prefix('{') else {
+            return false;
+        };
+        // Up to the bracket that closes it, or further.
+        let mut depth = 1;
+        let closes = |c: char| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            depth == 0
+        };
+        let Some(to) = rest.find(closes).filter(|to| *to <= MOST_BYTES) else {
+            return false;
+        };
+        let body = &rest[..to];
+        let sets = body.replace("==", "").replace("=>", "").contains('=');
+        // A block or a constructor of its own, and what a string may hide.
+        let own = format!("{name}(");
+        let made = body.replace(&format!("new {own}"), "");
+        !sets
+            && !made.contains(&own)
+            && !["constructor", "init", "static {", "static{", "\"", "'", "`"]
+                .iter()
+                .any(|w| body.contains(w))
+    }
+
+    /// Go: whether the project has a type of this name.
+    pub fn is_type(&self, name: &str) -> bool {
+        self.heads().types.contains(name)
+    }
+
+    /// The names of the packages that a Go file imports, and whether each is
+    /// one of Go's own.
+    pub fn packages(&self, file: usize) -> Packages<'f> {
         static PATH: LazyLock<Regex> = LazyLock::new(|| regex(r#"(\w*)[ \t]*"([^"\s]+)""#));
         let mut known = self.packages.borrow_mut();
         let of = known.entry(file).or_insert_with(|| {
@@ -834,9 +1025,17 @@ impl<'f> Helpers<'f> {
             let head = &source[..end];
             let names = PATH.captures_iter(head).flat_map(|c| {
                 let of = |n: usize| c.get(n).map_or("", |m| &head[m.range()]);
-                [of(1), of(2).rsplit('/').next().unwrap_or_default()]
+                let path = of(2);
+                // `math/rand/v2` is `rand`.
+                let is_version = |p: &&str| {
+                    p.strip_prefix('v')
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+                };
+                let last = path.rsplit('/').find(|p| !is_version(p));
+                let std = is_std(path);
+                [(of(1), std), (last.unwrap_or_default(), std)]
             });
-            Rc::new(names.filter(|n| !n.is_empty()).collect())
+            Rc::new(names.filter(|(n, _)| !n.is_empty()).collect())
         });
         of.clone()
     }
@@ -965,7 +1164,7 @@ impl<'f> Helpers<'f> {
         };
         if self.language == Language::Go {
             // A function of a package that is not given the handle.
-            return OF_HANDLES.contains(&name) || self.packages(file).contains(object);
+            return OF_HANDLES.contains(&name) || self.packages(file).contains_key(object);
         }
         BUILT_IN_OBJECTS.contains(&object) || BUILT_IN_METHODS.contains(&name)
     }
@@ -979,6 +1178,7 @@ impl<'f> Helpers<'f> {
 
     fn read(&self) -> Heads<'f> {
         static CLASS: LazyLock<Regex> = LazyLock::new(|| regex(r"\bclass\s+(\w+)"));
+        static TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^type\s+(\w+)"));
         static GO: LazyLock<Regex> =
             LazyLock::new(|| regex(r"(?m)^func\s+(?:\([^()]*\)\s*)?(\w+)"));
         static PYTHON: LazyLock<Regex> =
@@ -1023,6 +1223,11 @@ impl<'f> Helpers<'f> {
                     let of = out.functions.entry(name).or_default();
                     of.push((i, m.end()));
                 }
+            }
+            if self.language == Language::Go {
+                let types = TYPE.captures_iter(&f.source).filter_map(|c| c.get(1));
+                out.types.extend(types.map(|m| &f.source[m.range()]));
+                continue;
             }
             for c in CLASS.captures_iter(&f.source) {
                 let at = c.get(1).expect("always there").range();
@@ -1091,12 +1296,12 @@ impl<'f> Helpers<'f> {
     fn fails(&self, body: &str) -> bool {
         static GO: LazyLock<Regex> = LazyLock::new(|| {
             regex(
-                r"\.(?:Error|Fatal|Fail)\w*\b|\bpanic\s*\(|\b(?i:assert|require|expect|check|verify|must|ensure|compare|want|equal)\w*\s*[.(]|[(,]\s*(?:t|tb)\s*[,)]",
+                r"\.(?:Error|Fatal|Fail|Panic|Exit|Goexit)\w*\b|\bpanic\s*\(|\b(?i:assert|require|expect|check|verify|must|ensure|compare|want|equal)\w*\s*[.(]|[(,]\s*(?:t|tb)\s*[,)]",
             )
         });
         static OTHER: LazyLock<Regex> = LazyLock::new(|| {
             regex(
-                r"(?i:assert|expect|verify|check|should|ensure|\bmust|fail|\braise\b|\bthrow\b|validate|confirm)|\brequire\w|\.equals?\(|\b[tT]\.is\(",
+                r"(?i:assert|expect|verify|check|should|ensure|\bmust|fail|\braise\b|\bthrow\b|validate|confirm|\bexit)|\brequire\w|\.equals?\(|\b[tT]\.is\(",
             )
         });
         match self.language {
@@ -1124,15 +1329,4 @@ fn parameters(text: &str) -> &str {
         }
     }
     ""
-}
-
-/// Whether a file is there for the tests, by its path.
-pub(super) fn is_support(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    Language::is_test_file(std::path::Path::new(&path))
-        || [
-            "test", "spec", "helper", "support", "fixture", "util", "assert", "check", "common",
-        ]
-        .iter()
-        .any(|w| path.contains(w))
 }

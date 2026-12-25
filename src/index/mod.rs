@@ -2006,9 +2006,12 @@ fn imports_framework(input: &IndexInput<'_>, other: &str) -> bool {
 /// checks: by where it is. A file that only imports a test framework may be a
 /// plugin of it, or code with an assertion library, and a package called
 /// `testing` or `spec` may be what is under test. In JavaScript a runner is
-/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone.
+/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone, and
+/// in Go only what is made for tests takes the handle of one.
 pub(crate) fn is_judged_as_test_code(input: &IndexInput<'_>) -> bool {
-    is_test_path(input, false) || is_script(input) && imports_framework(input, "chai")
+    is_test_path(input, false)
+        || is_script(input) && imports_framework(input, "chai")
+        || input.language == Language::Go && input.helpers.go_harness
 }
 
 fn is_script(input: &IndexInput<'_>) -> bool {

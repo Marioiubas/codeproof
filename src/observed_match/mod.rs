@@ -122,7 +122,7 @@ pub(crate) fn unchecked_subtests(
 }
 
 /// What is not known of the subtests that a tag of a requirement is about:
-/// what one of them runs was not found, and no other checks something.
+/// whether something that one of them runs can fail it.
 pub(crate) fn unread_subtests(
     focuses: &[Focus],
     tests: &[TestCase],

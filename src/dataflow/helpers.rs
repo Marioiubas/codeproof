@@ -37,6 +37,19 @@ use super::*;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileHelpers {
+    /// Go: whether a function of the file is made for tests: it takes a test's
+    /// handle, or something to fail one through.
+    #[serde(default)]
+    pub go_harness: bool,
+    /// Rust: the functions of the tests that check something by the error
+    /// they return (`fn left(n: i64) -> Result<(), String>`), and macros
+    /// that return one (`bail!`); one of another file as `::left`.
+    #[serde(default)]
+    pub by_error: BTreeSet<String>,
+    /// Rust: the modules that a file declares, and what it imports of them.
+    /// Per file, like `foreign`.
+    #[serde(default)]
+    pub rust_modules: BTreeSet<String>,
     /// Non-test functions whose body asserts or fails the test.
     pub asserting: BTreeSet<String>,
     /// Functions declared with no return value, or that return only their
@@ -672,6 +685,9 @@ impl FileHelpers {
     pub fn extend(&mut self, other: &FileHelpers) {
         self.asserting.extend(other.asserting.iter().cloned());
         self.no_return.extend(other.no_return.iter().cloned());
+        let theirs = other.by_error.iter();
+        self.by_error
+            .extend(theirs.map(|n| format!("::{}", n.trim_start_matches("::"))));
         self.asserting_macros
             .extend(other.asserting_macros.iter().cloned());
         self.returns_value
@@ -1432,7 +1448,12 @@ pub fn is_python_stdlib(top: &str) -> bool {
 /// or `panic`. `err.Error()` is a string conversion, not a failure, so the
 /// receiver of the failure methods must look like a `*testing.T`.
 /// `tests` are the names of values that embed a `*testing.T`.
-fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>, tests: &[String]) -> bool {
+pub(crate) fn go_call_fails(
+    callee: &str,
+    source: &str,
+    checks: &BTreeSet<String>,
+    tests: &[String],
+) -> bool {
     if callee.contains("assert.") || callee.contains("require.") || callee == "panic" {
         return true;
     }
@@ -1488,6 +1509,23 @@ fn go_receiver<'s>(func: Node<'_>, source: &'s str) -> Option<(&'s str, &'s str)
     Some((name, ty))
 }
 
+/// The first parameter of a Go function without a receiver that is a pointer
+/// to a type of its package, with that type.
+fn go_given_struct<'s>(func: Node<'_>, source: &'s str) -> Option<(&'s str, &'s str)> {
+    if func.child_by_field_name("receiver").is_some() {
+        return None;
+    }
+    let list = func.child_by_field_name("parameters")?;
+    let mut w = list.walk();
+    list.named_children(&mut w).find_map(|p| {
+        let ty = p.child_by_field_name("type")?;
+        let ty = ty.named_child(0).filter(|_| ty.kind() == "pointer_type")?;
+        let name = p.child_by_field_name("name")?;
+        (ty.kind() == "type_identifier")
+            .then(|| (node_text(name, source).trim(), node_text(ty, source).trim()))
+    })
+}
+
 /// The receiver and the parameters of a Go function whose type embeds a
 /// `*testing.T`.
 fn go_carried(func: Node<'_>, source: &str, carriers: &BTreeSet<String>) -> Vec<String> {
@@ -1511,6 +1549,85 @@ fn go_carried(func: Node<'_>, source: &str, carriers: &BTreeSet<String>) -> Vec<
                         .map(|n| node_text(n, source).trim().to_string()),
                 );
             }
+        }
+    }
+    out
+}
+
+/// The interfaces that a file declares to fail a test through: the methods
+/// are some of a test's, with one that fails it.
+/// `type T interface{ Helper(); Errorf(string, ...any) }`
+fn go_small_handles(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        if item.kind() != "type_declaration" {
+            continue;
+        }
+        let mut w = item.walk();
+        for spec in item.named_children(&mut w) {
+            if let (Some(name), Some(ty)) = (
+                spec.child_by_field_name("name"),
+                spec.child_by_field_name("type"),
+            ) && is_small_handle(ty, source)
+            {
+                out.insert(node_text(name, source).trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn is_small_handle(ty: Node<'_>, source: &str) -> bool {
+    if ty.kind() != "interface_type" {
+        return false;
+    }
+    let mut w = ty.walk();
+    let mut fails = false;
+    for m in ty.named_children(&mut w).filter(|m| m.kind() != "comment") {
+        let name = m.child_by_field_name("name").map(|n| node_text(n, source));
+        match name {
+            Some("Errorf" | "Fatal" | "Fatalf" | "Fail" | "FailNow") => fails = true,
+            // Of an error it is `Error() string`.
+            Some("Error") => fails |= !node_text(m, source).contains("()"),
+            Some(
+                "Helper" | "Log" | "Logf" | "Name" | "Cleanup" | "Failed" | "Skip" | "Skipf"
+                | "SkipNow" | "Skipped" | "TempDir" | "Setenv" | "Chdir" | "Context" | "Run"
+                | "Parallel" | "Deadline" | "Output" | "Attr" | "ArtifactDir",
+            ) => {}
+            _ => return false,
+        }
+    }
+    fails
+}
+
+/// The parameters of a Go function that it can fail a test through and that
+/// are of no type of `testing`: one of the file's own small interfaces, one
+/// written where it stands, or one called as assertion libraries call theirs.
+fn go_given(func: Node<'_>, source: &str, small: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(list) = func.child_by_field_name("parameters") else {
+        return out;
+    };
+    // `func first[T any](xs T)`
+    let generic = func.child_by_field_name("type_parameters");
+    let generic = generic.map_or("", |g| node_text(g, source));
+    let mut w = list.walk();
+    for p in list.named_children(&mut w) {
+        let Some(ty) = p.child_by_field_name("type") else {
+            continue;
+        };
+        let text = node_text(ty, source).trim();
+        let last = text.rsplit('.').next().unwrap_or(text);
+        let fails = is_small_handle(ty, source)
+            || small.contains(text)
+            || matches!(last, "TB" | "TestingT" | "TestingTB")
+            || last == "T" && text != "T" && !text.starts_with('*')
+            || text == "T" && generic.is_empty();
+        if fails {
+            let mut w = p.walk();
+            let names = p.children_by_field_name("name", &mut w);
+            out.extend(names.map(|n| node_text(n, source).trim().to_string()));
         }
     }
     out
@@ -1683,6 +1800,8 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     crate::analyzer::decl::note_go_asserters(&mut h, root, source, &|n| reach.counts(n));
     crate::analyzer::decl::note_go_odd_fields(&mut h, root, source);
     let carriers = crate::analyzer::decl::go_carriers(&h);
+    let small = go_small_handles(root, source);
+    h.go_harness = !crate::analyzer::decl::go_testing_names(root, source).is_empty();
     let mut judged = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -1712,8 +1831,15 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body") {
-                    let tests = go_carried(n, source, &carriers);
-                    let suite = go_receiver(n, source);
+                    let mut tests = go_carried(n, source, &carriers);
+                    let given = go_given(n, source, &small);
+                    h.go_harness |= !given.is_empty();
+                    tests.extend(given);
+                    // `func holds(s *PaySuite) { s.Equal(6, left()) }`, where
+                    // the type has to be said.
+                    let given_suite = go_given_struct(n, source);
+                    let of_suite = given_suite.map_or("", |(_, ty)| ty);
+                    let suite = go_receiver(n, source).or(given_suite);
                     // `m.AssertExpectations(t)` checks what the test expects
                     // of the mock, which may be nothing.
                     if let Some(ty) = go_makes(n, source) {
@@ -1795,6 +1921,10 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                     let args = node_text(args, source).strip_prefix('(')?;
                                     Some((by, format!("assert.{method}(_, {args}")))
                                 });
+                            let of = of.map(|(by, text)| match of_suite {
+                                "" => (by, text),
+                                ty => (format!("{ty} {by}"), text),
+                            });
                             if let Some((by, text)) = of.filter(|(by, _)| !by_suite.contains(by))
                                 && !super::assertion::is_tautological(
                                     super::assertion::Family::Go,
@@ -1813,6 +1943,11 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         let mut sites = BTreeSet::new();
                         let mut gives = BTreeSet::new();
                         let tables = super::go_tables::GoTables::new(body, source);
+                        let handles = crate::analyzer::decl::go_testing_names(n, source);
+                        let runs = |f: Node<'_>| {
+                            let of = node_text(f, source).trim().strip_suffix(".Run");
+                            of.is_some_and(|of| handles.iter().any(|h| h == of))
+                        };
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
                             // `t.Run("a", checkA)` calls it too.
@@ -1837,6 +1972,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             if c.kind() == "call_expression"
                                 && let Some(f) = go_callee(c, source)
                                 && reach.counts(c)
+                                && !runs(f)
                             {
                                 callees.insert(base_name(node_text(f, source)).to_string());
                                 sites.insert(as_written(node_text(f, source)));
@@ -2217,6 +2353,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     });
     let reach =
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Rust, &none);
+    crate::analyzer::rust::note_errors(&mut h, root, source);
     let mut stack = vec![root];
     let mut judged = BTreeMap::new();
     let mut plain = BTreeSet::new();
@@ -2335,6 +2472,13 @@ pub enum Share {
     Macros,
     /// Every helper.
     All,
+}
+
+/// Go: the scope of the tests beside a file that is made for them and is not
+/// named so: `testing.go` with `func Same(t *testing.T, got, want int)`.
+pub(crate) fn go_harness_scope(rel_path: &str, h: &FileHelpers) -> Option<String> {
+    let dir = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    (h.go_harness && !rel_path.ends_with("_test.go")).then(|| format!("go:{dir}"))
 }
 
 /// The helper scope of a file and what it shares there; `None` for
