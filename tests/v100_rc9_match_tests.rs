@@ -20,6 +20,8 @@ struct Case<'a> {
     /// The word expected of each test, and the test.
     tests: Vec<(&'a str, &'a str)>,
     command: &'a str,
+    /// What the reasons of the tests that are not credited say.
+    why: &'a str,
     files: Vec<(&'a str, String)>,
     console: String,
     reports: Vec<(&'a str, String)>,
@@ -66,6 +68,7 @@ fn cases(text: &str) -> Vec<Case<'_>> {
             To::Head => {
                 match line.split_once(' ') {
                     Some(("command", c)) => case.command = c,
+                    Some(("why", text)) => case.why = text,
                     Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
                         case.tests.push((word, test));
                     }
@@ -180,10 +183,14 @@ fn check(text: &str, least: usize) {
                     let requirements = report["requirements"].as_array().unwrap();
                     assert_eq!(requirements.len(), case.tests.len(), "{}", case.name);
                     for ((expected, test), r) in case.tests.iter().zip(requirements) {
-                        if word(r) != *expected {
+                        let told = *expected != "no" || r["reasons"].to_string().contains(case.why);
+                        if word(r) != *expected || !told {
                             wrong.lock().unwrap().push(format!(
-                                "{}: {test} is not `{expected}`: {:#}\n{:#}",
-                                case.name, r["reasons"], report["test_run"]["observed_tests"]
+                                "{}: {test} is not `{expected}` {}: {:#}\n{:#}",
+                                case.name,
+                                case.why,
+                                r["reasons"],
+                                report["test_run"]["observed_tests"]
                             ));
                         }
                     }
@@ -240,6 +247,68 @@ fn a_java_base_is_the_one_that_its_heir_names() {
 #[test]
 fn a_rust_result_is_of_the_file_that_the_crate_declares() {
     check(include_str!("data/rc9_match/rust.txt"), 21);
+}
+
+// A path from a result was of the one file that lies there from the root on,
+// although the command gave the directories as a pattern, a variable or what
+// another command prints: a run in a directory of its own configuration
+// writes the same path.
+// @req(CP-76)
+#[test]
+fn a_path_is_of_every_directory_that_the_command_can_have_given() {
+    let cases = cases(include_str!("data/rc9_match/starts.txt"));
+    assert!(cases.len() >= 19, "{} cases", cases.len());
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let files = case.files.iter().map(|(p, t)| (p.to_string(), t.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        files.for_each(|(path, text)| write(dir, &path, &text));
+        let (_, analyses) = codeproof::analyzer::analyze_repo(dir, &Default::default()).unwrap();
+        let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+        let observed = match case.reports.first() {
+            Some((path, text)) => {
+                write(dir, path, text);
+                let since = std::time::SystemTime::UNIX_EPOCH;
+                codeproof::results_import::import(dir, &[path.to_string()], since).observed
+            }
+            None => parse_observed_tests_in(Some(dir), &case.console, "", true),
+        };
+        // The command itself, which `check` can give only as a comment.
+        let observed = observed.unwrap_or_else(|| panic!("{}", case.name));
+        let matches = match_results_of(Some(dir), Some(case.command), &observed, &tests);
+        for (expected, tag) in &case.tests {
+            let tag = tag.trim_start_matches('@');
+            let test = tests.iter().find(|t| t.requirement_ids[..] == [tag]);
+            let test = test.unwrap_or_else(|| panic!("{}: {tag}", case.name));
+            let ran = matches.of(test) == Observation::Passed;
+            let why = matches.why(test).unwrap_or_default();
+            let told = ran || why.contains(case.why);
+            if ran != (*expected == "ran") || !told {
+                let of = matches.of(test);
+                wrong.push(format!("{}: {tag} is {of:?}: {why:?}", case.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A pass made up for a skip of any test with the same bare name: of a class
+// that has a mixin's method, of a module that Ruby includes, or of a subtest
+// that Go or the source itself numbers.
+// @req(CP-76)
+#[test]
+fn a_pass_makes_up_for_a_skip_only_of_the_same_test() {
+    check(include_str!("data/rc9_match/skips.txt"), 17);
+}
+
+// One title that is worked out took the credit of every flat test as soon as
+// any module in reach asked a server or ran a command; and a suite of the
+// same title that of a test, although TAP says which of the two each is.
+// @req(CP-76)
+#[test]
+fn a_title_takes_credit_only_when_its_own_value_can_be_that() {
+    check(include_str!("data/rc9_match/titles.txt"), 16);
 }
 
 /// A made project, whose tests have the tags `T-0`, `T-1` and so on.
@@ -1205,4 +1274,166 @@ fn the_makers_of_results_are_found_in_linear_time() {
             ..Made::default()
         }
     });
+}
+
+/// Runs `match_results_of` on a project over and over, each time with one of
+/// its files cut off at another byte, from the front and from the back.
+fn cut_everywhere(command: &str, files: &[(&str, String)], console: &str, report: &str) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (path, text) in files {
+        write(dir, path, text);
+    }
+    let (_, analyses) = codeproof::analyzer::analyze_repo(dir, &Default::default()).unwrap();
+    let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    assert!(!tests.is_empty(), "{command}");
+    let since = std::time::SystemTime::UNIX_EPOCH;
+    let import = |bytes: &[u8]| {
+        std::fs::write(dir.join("out.xml"), bytes).unwrap();
+        codeproof::results_import::import(dir, &["out.xml".to_string()], since).observed
+    };
+    let all = [
+        parse_observed_tests_in(Some(dir), console, "", true),
+        Some(report)
+            .filter(|r| !r.is_empty())
+            .and_then(|r| import(r.as_bytes())),
+    ];
+    let all: Vec<_> = all.into_iter().flatten().collect();
+    assert!(!all.is_empty(), "{command}");
+    let mut runs = 0;
+    let mut judge = |observed: &codeproof::model::ObservedTests| {
+        match_results_of(Some(dir), Some(command), observed, &tests);
+        runs += 1;
+    };
+    for (path, text) in files {
+        for at in 0..=text.len() {
+            for part in [&text.as_bytes()[..at], &text.as_bytes()[at..]] {
+                std::fs::write(dir.join(path), part).unwrap();
+                all.iter().for_each(&mut judge);
+            }
+        }
+        write(dir, path, text);
+    }
+    for at in 0..=console.len() {
+        for part in [&console.as_bytes()[..at], &console.as_bytes()[at..]] {
+            let part = String::from_utf8_lossy(part);
+            let observed = parse_observed_tests_in(Some(dir), &part, "", true);
+            observed.iter().for_each(&mut judge);
+        }
+    }
+    for at in 0..=report.len() {
+        import(&report.as_bytes()[..at]).iter().for_each(&mut judge);
+    }
+    runs
+}
+
+// A Python string that began with a letter of two bytes or more ended the
+// whole run: three bytes were cut off to see whether it had three quotes.
+// @req(CP-76)
+#[test]
+fn letters_of_several_bytes_are_read_wherever_a_text_ends() {
+    const PYTHON: &str = "# ~ note\nfrom pay~ import refund~, fee  # ~\nfrom tests.base import (Base~ as B, Store)\n\n\nclass Test~(Store, B):\n    \"\"\"~ told ~\"\"\"\n    name~ = '~' + \"~\" + '''~''' + f\"{fee}~\" + r'\\~' + '\\~'\n\n    # @req(T-0)\n    def test_pay~(self):\n        assert refund(2) == -2, \"~\"\n\n\nclass Test2(Test~):\n    pass\n";
+    const BASE: &str = "import x~\n'~'\nclass Store:  # ~\n    '~'\n    def test_b~(self): assert '~'\nif \"~\": pass\nclass Base~(x~.Y, metaclass=Z): test_b~ = \"~\"\n";
+    const JS: &str = "// ~ note\nimport { it, describe } from \"node:test\";\nimport assert from 'node:assert';\nimport { all~, name } from \"./names.mjs\";\n/* ~ */ const T~ = { a: \"~\", \"~\": '~' };\n// @req(T-0)\nit(\"pays ~\", () => { assert.equal(1 + 1, 2, \"~\"); });\ndescribe(`~ ${T~.a} ~`, () => { for (const [n] of Object.entries(T~)) it(`${n}~`, () => { assert.ok(/~/.test('~\\~')); }); });\nfor (const n of all~) it(n + '~', () => { assert.ok(n); });\nit(name, { skip: '~' }, () => { assert.ok(1); });\n";
+    const NAMES: &str = "// ~\nconst x~ = [\"~\", '~', `~${1}~`]; export const all~ = x~.map((c) => c + \"~\");\nexport const name = '~\\~' + \"\\u{41}~\"; export default { \"~\": /~/ };\nexport const cli = (a) => fetch(`~${a}`);\n";
+    const RUST: &str = "// ~ note\n/* ~ /* ~ */ */\nconst A: &str = \"~\\~\"; const C: char = '~'; const R: &str = r#\"~\"~\"#;\nfn f~<'a~>(x: &'a~ str) -> &'a~ str { m!{ \"~\" '~' } x }\nmod in~ { fn g() { let _ = '~'; } mod deep; }\n#[path = \"~.rs\"]\nmod other;\nmod pay;\n";
+    const RUST_TEST: &str = "// ~\nfn refund(n: i32) -> i32 { -n }\n#[cfg(test)]\nmod tests {\n    // @req(T-0)\n    #[test]\n    fn pays() { assert_eq!(super::refund(2), -2, \"~\"); }\n    const X~: char = '~';\n}\n";
+    const GO: &str = "// ~\npackage pay\n\nimport \"testing\"\n\nvar x~ = \"~\" + `~` + string('~')\n\n// @req(T-0)\nfunc TestPay~(t *testing.T) {\n\tif 1+1 != 2 {\n\t\tt.Fatal(\"~\")\n\t}\n\tt.Run(\"in ~\", func(t *testing.T) { t.Skip(\"~\") })\n}\n";
+    const JAVA: &str = "// ~\npackage shop~.a;\n\nimport org.junit.jupiter.api.Test;\nimport shop~.b.*;\nimport static shop~.b.Store.x~;\n\n/** ~ */\nclass PayTest extends Store~ {\n    char c~ = '~'; String s = \"~\\~\"; String t = \"\"\"\n      ~\"~\"\"\";\n    // @req(T-0)\n    @Test void pays() { org.junit.jupiter.api.Assertions.assertEquals(2, 1 + 1, \"~\"); }\n}\n";
+    const STORE: &str = "package shop~.b; // ~\n@A(\"~\") public abstract class Store~<T~> extends x~.Y implements Z~ { /* ~ */ char c = '~'; String s = \"~\"; class In~ {} @Test void pays() {} }\n";
+    const KOTLIN: &str = "// ~\npackage shop~.a\n\nimport shop~.b.Store~ as S~\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest : S~(\"~\") {\n    val s~ = \"~${1}~\" + \"\"\"~\"~\"\"\" + '~'\n    // @req(T-0)\n    @Test fun `pays in ~`() { assertEquals(2, 1 + 1, \"~\") }\n}\n";
+    const KSTORE: &str = "package shop~.b /* ~ /* ~ */ */\nopen class Store~(val s: String = \"~\") : x~.Y(), Z { @Test fun `pays in ~`() {} }\n";
+    const CSHARP: &str = "// ~\nusing Xunit;\nusing S~ = Shop~.B.Store~;\nnamespace Shop~.A;\n\npublic class PayTests : S~\n{\n    string s~ = \"~\" + @\"~\"\"~\" + $\"~{1}~\" + '~' + \"\"\"~\"~\"\"\";\n    // @req(T-0)\n    [Fact] public void Pays() { Assert.Equal(2, 1 + 1); }\n}\n";
+    const CSTORE: &str = "namespace Shop~.B { /* ~ */ [A(\"~\")] public abstract class Store~<T~> : X~.Y, IZ { char c = '~'; [Fact] public void Pays() {} } }\n";
+    const RUBY: &str = "# ~\nrequire \"minitest/autorun\"\nrequire_relative \"store~\"\n=begin\n~\n=end\nX~ = '~' + \"~#{1}~\" + %q(~) + :\"~\".to_s\n\nclass PayTest < Store~Test\n  include Mix~\n  # @req(T-0)\n  def test_pays\n    assert_equal 2, 1 + 1, \"~\"\n  end\nend\n";
+    const MIX: &str = "module Mix~ # ~\n  x = '~'\n  y = <<~T\n    ~\n  T\n  def test_pays; assert \"~\"; end\nend\nclass Store~Test < Minitest::Test; '~'; end\n";
+    let runs = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for letter in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            let runs = &runs;
+            s.spawn(move || {
+                let fill = |text: &str| text.replace("~T\n", "\u{0}T\n").replace('~', letter).replace('\u{0}', "~");
+                let go = |command: &str, files: &[(&str, &str)], console: &str, report: &str| {
+                    let files: Vec<_> = files.iter().map(|(p, t)| (*p, fill(t))).collect();
+                    let n = cut_everywhere(command, &files, &fill(console), &fill(report));
+                    runs.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                };
+                go(
+                    "cd . && pytest -v # ~",
+                    &[("tests/test_pay.py", PYTHON), ("tests/base.py", BASE), ("pay.py", "def refund(n): return -n  # ~\nfee = '~'\n")],
+                    "===== test session starts =====\ntests/test_pay.py::Test~::test_pay~ PASSED [ 50%]\ntests/test_pay.py::Test2::test_b~[~-a b] SKIPPED (~) [100%]\n===== 1 passed, 1 skipped in 0.01s =====\n",
+                    "<testsuites><testsuite name=\"pytest\"><testcase classname=\"tests.test_pay.Test~\" name=\"test_pay~\"/><testcase classname=\"tests.test_pay.Test~\" name=\"test_b~[~]\"><skipped message=\"~\">~</skipped></testcase></testsuite></testsuites>",
+                );
+                go(
+                    "node --test",
+                    &[("a.test.mjs", JS), ("names.mjs", NAMES)],
+                    "TAP version 13\n# Subtest: pays ~\nok 1 - pays ~\n  ---\n  type: 'test'\n  ...\n# Subtest: ~ ~ ~\n    # Subtest: a~\n    ok 1 - a~ # SKIP ~\n    1..1\nok 2 - ~ ~ ~\n1..2\n",
+                    "<testsuites><testsuite name=\"~ ~ ~\" file=\"a.test.mjs\"><testcase name=\"pays ~\" classname=\"~ ~\"/><testcase name=\"a~\" classname=\"~ ~ ~\"/></testsuite></testsuites>",
+                );
+                go(
+                    "cargo test",
+                    &[("src/lib.rs", RUST), ("src/pay.rs", RUST_TEST), ("Cargo.toml", "[package]\nname = \"shop\" # ~\nversion = \"0.1.0\"\nedition = \"2024\"\n")],
+                    "     Running unittests src/lib.rs (target/debug/deps/shop-0123456789abcdef)\n\nrunning 2 tests\ntest pay::tests::pays ... ok\ntest pay::tests::in~ ... ignored, ~\n\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+                    "",
+                );
+                go(
+                    "go test -v ./...",
+                    &[("pay/pay_test.go", GO), ("go.mod", "module example.org/shop // ~\n\ngo 1.24\n")],
+                    "=== RUN   TestPay~\n=== RUN   TestPay~/in_~\n    pay_test.go:13: ~\n--- PASS: TestPay~ (0.00s)\n    --- SKIP: TestPay~/in_~ (0.00s)\nPASS\nok  \texample.org/shop/pay\t0.001s\n",
+                    "<testsuites><testsuite name=\"pay\"><testcase classname=\"pay\" name=\"TestPay~\"/><testcase classname=\"pay\" name=\"TestPay~/in_~\"><skipped/></testcase></testsuite></testsuites>",
+                );
+                go(
+                    "mvn test",
+                    &[("src/test/java/a/PayTest.java", JAVA), ("src/test/java/b/Store.java", STORE)],
+                    "",
+                    "<testsuite name=\"shop~.a.PayTest\"><testcase classname=\"shop~.a.PayTest\" name=\"pays\"/><testcase classname=\"shop~.a.PayTest\" name=\"~\"/></testsuite>",
+                );
+                go(
+                    "gradle test",
+                    &[("src/test/kotlin/a/PayTest.kt", KOTLIN), ("src/test/kotlin/b/Store.kt", KSTORE)],
+                    "",
+                    "<testsuite name=\"shop~.a.PayTest\"><testcase classname=\"shop~.a.PayTest\" name=\"pays in ~()\"/></testsuite>",
+                );
+                go(
+                    "dotnet test",
+                    &[("PayTests.cs", CSHARP), ("Store.cs", CSTORE)],
+                    "",
+                    "<testsuites><testsuite name=\"x\"><testcase classname=\"Shop~.A.PayTests\" name=\"Pays(x: &quot;~&quot;)\"/></testsuite></testsuites>",
+                );
+                go(
+                    "ruby -Itest test/pay_test.rb -v",
+                    &[("test/pay_test.rb", RUBY), ("test/store~.rb", MIX)],
+                    "",
+                    "<testsuite name=\"PayTest\"><testcase classname=\"PayTest\" name=\"test_pays\"/></testsuite>",
+                );
+            });
+        }
+    });
+    let runs = runs.into_inner();
+    eprintln!("{runs} runs");
+    assert!(runs > 30_000, "{runs} runs");
+}
+
+// The names that a result can have were each written out, so that a title of
+// 40,000 words took more memory than the machine has.
+// @req(CP-76)
+#[test]
+fn a_name_of_any_length_is_read() {
+    let words = "ab ".repeat(100_000);
+    let made = Made {
+        name: "a long title".into(),
+        files: vec![(
+            "a.test.mjs".into(),
+            "import { it } from \"node:test\";\nimport assert from \"node:assert\";\n// @req(T-0)\nit(\"pays\", () => { assert.equal(1 + 1, 2); });\n// @req(T-1)\nit(\"WORDS\", () => { assert.equal(1 + 1, 2); });\nfor (const n of [1]) it(`${n}`, () => { assert.equal(n, 1); });\n".replace("WORDS", words.trim()),
+        )],
+        command: "node --test",
+        console: format!("TAP version 13\nok 1 - pays\nok 2 - {words}\nok 3 - 1\n1..3\n"),
+        ran: vec![true, true],
+        alone: vec![0, 1],
+        ..Made::default()
+    };
+    let (wrong, took) = judge_in(&made);
+    assert!(wrong.is_empty(), "{:.300}", wrong.join("\n"));
+    // Written out, they are 15 GB.
+    assert!(took < 60.0, "{took} s");
 }
