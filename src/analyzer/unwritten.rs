@@ -6,13 +6,22 @@
 //!
 //! - its return annotation, or a `Returns`/`Yields` section of its docstring,
 //!   promises a value that is not `None`;
-//! - the project uses what it returns ([`used`]);
+//! - its docstring says in prose that it returns or yields something
+//!   ([`says_it_returns`]), and it is no hook;
+//! - the project uses what it returns where `None` would fail ([`used`]);
 //! - its docstring says that it is not written ([`says_unfinished`]).
 //!
-//! What a docstring says in prose (`"""Charge the card."""`) is no such sign.
+//! Where the docstring leaves the work to a subclass or a driver
+//! ([`leaves_it_to_others`]), none of that counts. What else it says in prose
+//! (`"""Charge the card."""`) is no sign.
+
+mod says;
 
 use super::node_text;
 use crate::walk::{Links, Visit, preorder};
+use says::{
+    has_returns_section, is_hook_name, leaves_it_to_others, says_it_returns, says_unfinished,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
@@ -47,14 +56,27 @@ pub(super) fn should_do_more<'t>(
     if says_unfinished(doc) {
         return true;
     }
-    if is_specification(function, fam, source) {
+    if leaves_it_to_others(doc) || is_specification(function, fam, source) {
         return false;
     }
     let promised = function
         .child_by_field_name("return_type")
-        .is_some_and(|t| is_a_value(node_text(t, source)));
-    promised
+        .map(|t| is_a_value(node_text(t, source)));
+    let prose = || {
+        let name = function.child_by_field_name("name");
+        let of_base = fam
+            .nearest(crate::walk::fact::PY_CLASS, function, |a| {
+                a.kind() == "class_definition"
+            })
+            .and_then(|c| c.child_by_field_name("name"))
+            .is_some_and(|c| is_of_a_base(node_text(c, source)));
+        !of_base
+            && !name.is_some_and(|n| is_hook_name(node_text(n, source)))
+            && says_it_returns(doc)
+    };
+    promised.unwrap_or(false)
         || has_returns_section(doc)
+        || (promised.is_none() && prose())
         || place(function, fam, source).is_some_and(|name| {
             let awaited = function.child(0).is_some_and(|c| c.kind() == "async");
             let name = if awaited {
@@ -64,6 +86,17 @@ pub(super) fn should_do_more<'t>(
             };
             used.contains(&name)
         })
+}
+
+/// Whether a class is there to be extended, or to do nothing.
+fn is_of_a_base(name: &str) -> bool {
+    let name = name.trim_start_matches('_');
+    ["Abstract", "Base", "Dummy", "NoOp", "Noop", "Null"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || ["Base", "Interface", "Mixin", "Protocol"]
+            .iter()
+            .any(|p| name.ends_with(p))
 }
 
 /// Whether a return annotation excludes `None`.
@@ -76,88 +109,6 @@ fn is_a_value(annotation: &str) -> bool {
                 "None" | "NoReturn" | "Never" | "Optional" | "Any" | "object"
             )
         })
-}
-
-/// Whether a docstring has a section on what the function returns: `Returns:`,
-/// `Returns` underlined, `:return:`, `:rtype:`, `@return`.
-fn has_returns_section(doc: &str) -> bool {
-    let mut lines = doc
-        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-        .trim_matches(['"', '\''])
-        .lines()
-        .map(str::trim)
-        .peekable();
-    while let Some(line) = lines.next() {
-        let word = line.trim_start_matches([':', '@']);
-        let head = word.split([':', ' ']).next().unwrap_or("");
-        let (field, rest) = (word.len() < line.len(), word[head.len()..].trim());
-        let underlined = lines
-            .peek()
-            .is_some_and(|l| l.len() > 2 && l.chars().all(|c| c == '-' || c == '='));
-        let section = match head {
-            "return" | "returns" | "rtype" | "yield" | "yields" => field,
-            "Return" | "Returns" | "Yield" | "Yields" => {
-                rest.starts_with(':') || rest.is_empty() && underlined
-            }
-            _ => false,
-        };
-        if !section {
-            continue;
-        }
-        if underlined {
-            lines.next();
-        }
-        let what = rest.trim_start_matches(':').trim();
-        let what = if what.is_empty() {
-            lines.by_ref().find(|l| !l.is_empty()).unwrap_or("")
-        } else {
-            what
-        };
-        let nothing = what
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| matches!(w, "None" | "none" | "Nothing" | "nothing"));
-        if !what.is_empty() && !nothing {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether a docstring says that the function is not written yet. A word that
-/// may as well be what the function is about (`Delete the todo.`) says it only
-/// where it stands as a mark.
-fn says_unfinished(doc: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    if doc
-        .split(|c: char| !is_word(c))
-        .any(|w| matches!(w, "TODO" | "FIXME" | "XXX" | "TBD"))
-    {
-        return true;
-    }
-    let lower = doc.to_lowercase();
-    // Left to a subclass, or to a backend.
-    if ["subclass", "overrid", "overload", " by "]
-        .iter()
-        .any(|w| lower.contains(w))
-    {
-        return false;
-    }
-    let first = lower
-        .trim_start_matches(|c: char| !is_word(c))
-        .split(|c: char| !is_word(c))
-        .next()
-        .unwrap_or("");
-    matches!(first, "stub" | "placeholder" | "unimplemented")
-        || [
-            "not implemented",
-            "not yet implemented",
-            "to be implemented",
-            "not written yet",
-            "not yet written",
-        ]
-        .iter()
-        .any(|p| lower.contains(p))
-        || super::says_implement_me(&lower)
 }
 
 /// A method that takes no `self`, in a class that extends another: one of an
@@ -202,15 +153,16 @@ fn place<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> Option<String
 /// How the value of a call is taken.
 #[derive(Clone, Copy, PartialEq)]
 enum Taken {
-    /// Not at all, passed on, or asked only whether there is one.
+    /// In a way that `None` is as good for: not at all, passed on, asked
+    /// whether there is one.
     No,
-    /// Kept in a variable or given to another function.
+    /// Kept in a variable: what is done with that counts.
     Kept,
     /// In a way that `None` does not allow.
     Needed,
 }
 
-fn taken<'t>(call: Node<'t>, fam: &Links<'t>, source: &str) -> (Taken, bool) {
+fn taken<'t>(call: Node<'t>, fam: &Links<'t>) -> (Taken, bool) {
     let mut n = call;
     let mut awaited = false;
     let above = loop {
@@ -229,37 +181,130 @@ fn taken<'t>(call: Node<'t>, fam: &Links<'t>, source: &str) -> (Taken, bool) {
             .is_some_and(|c| c.id() == n.id())
     };
     let how = match above.kind() {
-        "attribute" | "binary_operator" | "unary_operator" | "list_splat" | "assert_statement"
-        | "raise_statement" => Taken::Needed,
+        "attribute" | "binary_operator" | "unary_operator" | "list_splat" | "dictionary_splat"
+        | "assert_statement" | "raise_statement" | "with_item" | "as_pattern" => Taken::Needed,
+        "augmented_assignment" if is("right") => Taken::Needed,
         "call" if is("function") => Taken::Needed,
         "subscript" if is("value") => Taken::Needed,
         "for_statement" | "for_in_clause" if is("right") => Taken::Needed,
         "comparison_operator" => {
             let mut w = above.walk();
-            let none = above
-                .children(&mut w)
-                .any(|c| matches!(c.kind(), "none" | "is" | "is not"));
-            if none { Taken::No } else { Taken::Needed }
+            let all: Vec<Node<'t>> = above.children(&mut w).collect();
+            let has = |kinds: &[&str]| all.iter().any(|c| kinds.contains(&c.kind()));
+            let last = all.last().is_some_and(|c| c.id() == n.id());
+            let asserted = || {
+                fam.parent(above)
+                    .is_some_and(|p| p.kind() == "assert_statement")
+            };
+            match () {
+                () if has(&["none", "is", "is not"]) => Taken::No,
+                () if has(&["<", "<=", ">", ">="]) => Taken::Needed,
+                () if has(&["in", "not in"]) && last => Taken::Needed,
+                // `hook(e) == "stop"` is `False` for `None`.
+                () if has(&["=="]) && asserted() => Taken::Needed,
+                () => Taken::No,
+            }
         }
         "assignment" if is("right") => match above.child_by_field_name("left") {
             Some(l) if matches!(l.kind(), "pattern_list" | "tuple_pattern" | "list_pattern") => {
                 Taken::Needed
             }
-            Some(l) if node_text(l, source).starts_with('_') => Taken::No,
-            _ => Taken::Kept,
+            Some(l) if l.kind() == "identifier" => Taken::Kept,
+            _ => Taken::No,
         },
-        "argument_list" | "keyword_argument" | "list" | "tuple" | "set" | "pair"
-        | "interpolation" => Taken::Kept,
         _ => Taken::No,
     };
     (how, awaited)
 }
 
+/// Which of `calls`, whose result is kept in a variable, need it to be more
+/// than `None`: `row = load(1)` with `row["id"]` after it. The variable is set
+/// once in its function, and nothing asks whether there is one.
+fn needed_later<'t>(
+    root: Node<'t>,
+    calls: impl Iterator<Item = Node<'t>>,
+    fam: &Links<'t>,
+    source: &str,
+) -> BTreeSet<usize> {
+    // By function and name: the call, whether it is needed, and whether that
+    // is certain.
+    let mut kept: BTreeMap<(usize, &str), (usize, bool, bool)> = BTreeMap::new();
+    let mut set: BTreeMap<usize, usize> = BTreeMap::new();
+    for call in calls {
+        let mut above = fam.ancestors(call);
+        let Some(left) = above
+            .find(|a| a.kind() == "assignment")
+            .and_then(|a| a.child_by_field_name("left"))
+        else {
+            continue;
+        };
+        let within = above.find(|a| matches!(a.kind(), "function_definition" | "module"));
+        let key = (within.map_or(0, |f| f.id()), node_text(left, source));
+        set.insert(left.id(), call.id());
+        kept.entry(key)
+            .and_modify(|k| k.2 = false)
+            .or_insert((call.id(), false, true));
+    }
+    if kept.is_empty() {
+        return BTreeSet::new();
+    }
+    crate::walk::preorder_with(root, root.id(), |n, within| {
+        if n.kind() == "identifier"
+            && let Some(k) = kept.get_mut(&(*within, node_text(n, source)))
+            && !set.contains_key(&n.id())
+            // `told` of `desk.told`
+            && fam.parent(n).is_none_or(|p| {
+                let of = p.child_by_field_name(match p.kind() {
+                    "attribute" => "attribute",
+                    "keyword_argument" => "name",
+                    _ => return true,
+                });
+                of.is_none_or(|f| f.id() != n.id())
+            })
+        {
+            match taken(n, fam).0 {
+                Taken::Needed => k.1 = true,
+                _ => k.2 &= !asks_or_sets(n, fam),
+            }
+        }
+        Some(match n.kind() {
+            "function_definition" => n.id(),
+            _ => *within,
+        })
+    });
+    let certain = kept
+        .into_values()
+        .filter(|(_, needed, sure)| *needed && *sure);
+    certain.map(|(call, ..)| call).collect()
+}
+
+/// Whether a name is set again there, or asked whether it is anything.
+fn asks_or_sets<'t>(n: Node<'t>, fam: &Links<'t>) -> bool {
+    fam.parent(n).is_some_and(|p| match p.kind() {
+        "argument_list"
+        | "list"
+        | "tuple"
+        | "set"
+        | "pair"
+        | "interpolation"
+        | "return_statement"
+        | "expression_statement"
+        | "attribute"
+        | "keyword_argument" => false,
+        // The value of another variable.
+        "assignment" => p
+            .child_by_field_name("left")
+            .is_some_and(|l| l.id() == n.id()),
+        _ => true,
+    })
+}
+
 /// The functions whose result the file uses, as `module` + [`OF`] + name; with
 /// no module, functions of its own. Only what a name certainly means counts:
 /// one bound once in the file, by a `def`, a `class` or an import at the top.
-/// A method counts where it is called on `self`, there only where `None` would
-/// fail (a hook may return something, and mostly does not), or on a new object.
+/// A method counts where it is called on `self` or on a new object. Only where
+/// `None` would fail is a result used: a hook may return something, and mostly
+/// does not.
 pub(crate) fn used<'t>(root: Node<'t>, fam: &Links<'t>, source: &str) -> BTreeSet<String> {
     // What a name is bound to, or nothing where that is not certain.
     let mut names: BTreeMap<&str, Option<String>> = BTreeMap::new();
@@ -360,9 +405,15 @@ pub(crate) fn used<'t>(root: Node<'t>, fam: &Links<'t>, source: &str) -> BTreeSe
         Visit::Descend
     });
     let mut out = BTreeSet::new();
-    for call in calls {
-        let (how, awaited) = taken(call, fam, source);
-        if how == Taken::No {
+    let taken: Vec<_> = calls
+        .into_iter()
+        .map(|call| (call, taken(call, fam)))
+        .filter(|(_, (how, _))| *how != Taken::No)
+        .collect();
+    let kept = taken.iter().filter(|(_, (how, _))| *how == Taken::Kept);
+    let needed = needed_later(root, kept.map(|(call, _)| *call), fam, source);
+    for (call, (how, awaited)) in taken {
+        if how == Taken::Kept && !needed.contains(&call.id()) {
             continue;
         }
         let Some(f) = call.child_by_field_name("function") else {
@@ -385,14 +436,12 @@ pub(crate) fn used<'t>(root: Node<'t>, fam: &Links<'t>, source: &str) -> BTreeSe
                 let method = node_text(method, source);
                 let text = node_text(object, source);
                 match object.kind() {
-                    "identifier" if text == "self" => (how == Taken::Needed)
-                        .then(|| {
-                            let class = |a: Node<'t>| a.kind() == "class_definition";
-                            fam.nearest(crate::walk::fact::PY_CLASS, call, class)?
-                                .child_by_field_name("name")
-                        })
-                        .flatten()
-                        .map(|c| format!("{OF}{}.{method}", node_text(c, source))),
+                    "identifier" if text == "self" => {
+                        let class = |a: Node<'t>| a.kind() == "class_definition";
+                        fam.nearest(crate::walk::fact::PY_CLASS, call, class)
+                            .and_then(|c| c.child_by_field_name("name"))
+                            .map(|c| format!("{OF}{}.{method}", node_text(c, source)))
+                    }
                     // `pay.refund()`, `shop.pay.refund()`
                     "identifier" | "attribute" => names
                         .get(text)
@@ -523,56 +572,4 @@ pub(crate) fn across(
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // @req(CP-76)
-    #[test]
-    fn a_section_on_what_is_returned_is_told_from_prose() {
-        for (doc, has) in [
-            (
-                "\"\"\"Pay.\n\n    Returns:\n        The receipt.\n    \"\"\"",
-                true,
-            ),
-            (
-                "\"\"\"Pay.\n\n    Returns\n    -------\n    Receipt\n    \"\"\"",
-                true,
-            ),
-            ("\"\"\"Pay.\n\n    :returns: the receipt\n    \"\"\"", true),
-            ("\"\"\"Pay.\n\n    :rtype: Receipt\"\"\"", true),
-            ("\"\"\"Pay.\n\n    Yields: receipts\"\"\"", true),
-            ("\"\"\"Pay.\n\n    Returns: None\"\"\"", false),
-            (
-                "\"\"\"Pay.\n\n    Returns\n    -------\n    None\"\"\"",
-                false,
-            ),
-            ("\"\"\"Pay.\n\n    :rtype: None\"\"\"", false),
-            ("\"\"\"Pay and return the receipt.\"\"\"", false),
-            ("\"\"\"Returns nothing.\"\"\"", false),
-            ("\"\"\"Return the thing.\"\"\"", false),
-        ] {
-            assert_eq!(has_returns_section(doc), has, "{doc}");
-        }
-    }
-
-    // @req(CP-76)
-    #[test]
-    fn a_mark_is_told_from_what_a_function_is_about() {
-        for (doc, says) in [
-            ("\"\"\"TODO\"\"\"", true),
-            ("\"\"\"Refund. FIXME: write it.\"\"\"", true),
-            ("\"\"\"Not implemented yet.\"\"\"", true),
-            ("\"\"\"Stub.\"\"\"", true),
-            ("\"\"\"Delete the todo.\"\"\"", false),
-            ("\"\"\"Implemented by subclasses.\"\"\"", false),
-            ("\"\"\"Not implemented by this backend.\"\"\"", false),
-            ("\"\"\"Return the price. Must be implemented.\"\"\"", false),
-            ("\"\"\"Format the placeholder of a field.\"\"\"", false),
-        ] {
-            assert_eq!(says_unfinished(doc), says, "{doc}");
-        }
-    }
 }
