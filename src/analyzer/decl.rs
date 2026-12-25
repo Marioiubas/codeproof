@@ -1980,11 +1980,15 @@ fn note_expectation(n: Node<'_>, source: &str, out: &mut std::collections::BTree
     let Some(func) = n.child_by_field_name("function") else {
         return;
     };
-    let text = super::inert::short(func, source);
-    if let Some((mock, "On" | "EXPECT")) = text.rsplit_once('.')
+    let named = func
+        .child_by_field_name("field")
+        .map(|f| node_text(f, source));
+    if let Some("On" | "EXPECT") = named
+        && let Some(on) = func.child_by_field_name("operand")
         && !super::go::allows_no_call(n, source)
     {
-        // `m.On("Save", x).Return(nil).On(…)`
+        // `m.On("Save", x).Return(nil).On(…)`, however long.
+        let mock = super::inert::head(on, source);
         let mock = mock.split(".On(").next().unwrap_or(mock);
         out.insert(mock.trim().to_string());
     }
@@ -2472,7 +2476,7 @@ impl GoTestNames {
         let mut w = args.walk();
         let mut given = args
             .named_children(&mut w)
-            .map(|a| super::inert::short(a, source).trim());
+            .map(|a| super::inert::short(a, source).unwrap_or(""));
         given
             .next()
             .is_some_and(|t| self.is_t(t) || t.ends_with("T()"))

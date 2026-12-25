@@ -5,7 +5,7 @@
 //! against a subtest.
 
 use super::ScannedFile;
-use super::inert::{Span, callee, is_closure, named, short, span};
+use super::inert::{Span, callee, is_closure, named, short, span, tail};
 use super::subtests::{Named, has_word, literal};
 use crate::language::Language;
 use regex::Regex;
@@ -74,7 +74,7 @@ enum Value {
 
 /// Whether a parameter in Go is the handle of a test, by its type.
 pub(super) fn is_handle(n: Node<'_>, source: &str) -> bool {
-    let kind = n.child_by_field_name("type").map(|t| short(t, source));
+    let kind = n.child_by_field_name("type").and_then(|t| short(t, source));
     kind.is_some_and(|k| {
         matches!(
             k.trim_start_matches('*'),
@@ -103,7 +103,7 @@ impl<'s> Code<'s> {
                 self.throws.push(n.start_byte());
             }
             // Kotlin's `throw` is a jump.
-            "jump_expression" if short(n, source).starts_with("throw") => {
+            "jump_expression" if text(n, source).starts_with("throw") => {
                 self.throws.push(n.start_byte());
             }
             "method_declaration" if language == Language::Go => {
@@ -170,8 +170,7 @@ impl<'s> Code<'s> {
                     let key = bare(key);
                     let holds = is_closure(value, source)
                         || matches!(value.kind(), "identifier" | "selector_expression");
-                    if holds {
-                        let key = short(key, source);
+                    if holds && let Some(key) = short(key, source) {
                         self.holders.insert(key.trim_matches(['"', '\'']));
                     }
                 }
@@ -350,7 +349,7 @@ impl<'s> Code<'s> {
             n
         };
         let handle = |c: Node<'_>| {
-            let name = short(c, source);
+            let name = short(c, source).unwrap_or("");
             self.handles.contains(name) || name == "self" || name.ends_with(".T()")
         };
         match n.kind() {
@@ -470,7 +469,7 @@ impl<'s> Code<'s> {
                 match a.kind() {
                     "identifier" | "simple_identifier" | "self" => given.push(text(a, source)),
                     // `s.T()` of testify.
-                    "call_expression" if short(a, source).ends_with(".T()") => {
+                    "call_expression" if tail(a, source).ends_with(".T()") => {
                         given.push("t");
                         self.handles.insert("t");
                     }

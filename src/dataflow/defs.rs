@@ -11,6 +11,7 @@ use super::assertion::Family;
 use super::helpers::{as_written, receiver_as_written};
 use super::owners::{LONGEST, links};
 use super::*;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Any number of arguments, or a number that was not counted.
@@ -205,6 +206,23 @@ pub(crate) fn spreads(call: Node<'_>) -> bool {
     false
 }
 
+/// The fixtures of a Playwright `test`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Fixtures {
+    /// The `test` it extends.
+    pub base: String,
+    /// By name, the value and the scope it is written in; empty for one that
+    /// is given in several places.
+    pub given: BTreeMap<String, (u32, String)>,
+}
+
+/// Before the `test` whose fixture a callback's parameter is, and the
+/// fixture: `~test:cartPage`.
+pub(crate) const FIXTURE: char = '~';
+
+/// Stands in [`Defs::listed`] for names that are worked out.
+pub(crate) const UNREAD: &str = "*";
+
 /// A function that is written where it is handed over.
 pub(crate) const LAMBDA: &str = "=>";
 
@@ -221,6 +239,14 @@ pub struct Defs {
     /// JavaScript: what the module exports, where that is not a function of
     /// the file under its own name.
     pub(crate) exports: BTreeMap<String, Vec<u32>>,
+    /// Playwright: what each fixture of a `const test = base.extend({ … })`
+    /// hands to `use`, by that name.
+    pub(crate) fixtures: BTreeMap<String, Fixtures>,
+    /// Cypress: the scope of the commands it adds.
+    pub(crate) commands: Option<u32>,
+    /// Python: the names in `__all__`, if there is one; [`UNREAD`] among them
+    /// where not all of it is written out.
+    pub(crate) listed: Option<BTreeSet<String>>,
     /// Go: the package clause.
     pub(crate) clause: String,
     /// What the file replaces somewhere else: attributes it assigns (`page
@@ -301,6 +327,13 @@ pub(crate) fn is_go_value(v: Node<'_>) -> bool {
 /// The last name in a path: `check` in `page.check`.
 fn last_word(text: &str) -> &str {
     text.rsplit(['.', ':', '/']).next().unwrap_or(text)
+}
+
+fn js_function(n: Node<'_>) -> bool {
+    matches!(
+        n.kind(),
+        "arrow_function" | "function_expression" | "function" | "generator_function"
+    )
 }
 
 fn short(text: &str) -> String {
@@ -384,6 +417,18 @@ struct Reader<'s> {
     /// Go: what the file calls testify's suite, and its assertion objects.
     suite: Option<String>,
     asserters: Vec<String>,
+    /// Playwright's fixtures and Cypress' commands still to come, by their
+    /// functions: the `test` and the name of the one, the name of the other.
+    fixtures: HashMap<usize, (String, String)>,
+    commands: HashMap<usize, String>,
+    /// The `test` whose callback a function is.
+    tests: HashMap<usize, String>,
+    /// The scope of each fixture, with what it calls to give its value.
+    uses: BTreeMap<u32, (String, String, String)>,
+    /// The lambdas still to come that run at once, by their nodes, and the
+    /// scopes of those that came.
+    inline: HashSet<usize>,
+    at_once: HashSet<u32>,
 }
 
 /// What a decorator, an annotation or an attribute is called: `gen.coroutine`
@@ -584,6 +629,12 @@ impl Defs {
             constructors: BTreeSet::new(),
             unread_to: 0,
             params: BTreeMap::new(),
+            fixtures: HashMap::new(),
+            commands: HashMap::new(),
+            tests: HashMap::new(),
+            uses: BTreeMap::new(),
+            inline: HashSet::new(),
+            at_once: HashSet::new(),
             suite: (family == Family::Go)
                 .then(|| crate::analyzer::decl::go_testify_suite_alias(root, source))
                 .flatten()
@@ -1119,6 +1170,9 @@ impl<'s> Reader<'s> {
 
     fn call(&mut self, n: Node<'_>, callee: Option<String>, args: u8, hands: Vec<String>, at: &At) {
         self.hand(&hands, at.scope);
+        if references::reads(self.family) {
+            self.references(n, callee.as_deref().unwrap_or_default(), at.scope);
+        }
         let computed = |f: Node<'_>| {
             matches!(
                 f.kind(),
@@ -1164,6 +1218,179 @@ impl<'s> Reader<'s> {
         });
     }
 
+    /// Where Cypress' commands are declared.
+    fn command_scope(&mut self) -> u32 {
+        if let Some(s) = self.d.commands {
+            return s;
+        }
+        let s = self.open(Kind::Type, "", 0, Vec::new());
+        self.d.commands = Some(s);
+        s
+    }
+
+    /// `Cypress.Commands.add("showsTotal", (total) => { … })`, and what
+    /// `test("…", async ({ cartPage }) => { … })` runs.
+    fn callbacks(&mut self, callee: &str, args: Option<Node<'_>>) {
+        let Some(args) = args else { return };
+        let mut w = args.walk();
+        let args: Vec<Node<'_>> = args.named_children(&mut w).collect();
+        let last = args.last().filter(|f| js_function(**f));
+        let Some(f) = last else { return };
+        if matches!(
+            callee,
+            "Cypress.Commands.add" | "Cypress.Commands.addQuery" | "Cypress.Commands.overwrite"
+        ) {
+            if args[0].kind() == "string" {
+                let name = self.text(args[0]).trim_matches(['"', '\'']);
+                self.commands.insert(f.id(), name.to_string());
+            }
+        } else if args.len() <= 3 {
+            let of = callee.split('.').next().unwrap_or(callee);
+            self.tests.insert(f.id(), of.to_string());
+        }
+    }
+
+    /// `const test = base.extend({ cartPage: async ({ page }, use) => { … } })`
+    fn extension(&mut self, name: &str, value: Node<'_>) {
+        let base = value
+            .child_by_field_name("function")
+            .filter(|f| self.field(*f, "property") == "extend")
+            .map(|f| self.field(f, "object"));
+        let object = value
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .filter(|o| o.kind() == "object");
+        let (Some(base), Some(object)) = (base, object) else {
+            return;
+        };
+        self.d.fixtures.insert(
+            name.to_string(),
+            Fixtures {
+                base: base.to_string(),
+                given: BTreeMap::new(),
+            },
+        );
+        let mut w = object.walk();
+        for p in object.named_children(&mut w) {
+            let (key, f) = match p.kind() {
+                "pair" => (self.field(p, "key"), p.child_by_field_name("value")),
+                "method_definition" => (self.field(p, "name"), Some(p)),
+                _ => continue,
+            };
+            // `cartPage: [async ({ page }, use) => { … }, { scope: "worker" }]`
+            let f = f.and_then(|f| match f.kind() {
+                "array" => f.named_child(0),
+                _ => Some(f),
+            });
+            if let Some(f) = f {
+                let key = key.trim_matches(['"', '\'']).to_string();
+                self.fixtures.insert(f.id(), (name.to_string(), key));
+            }
+        }
+    }
+
+    /// Notes what the function `n`, whose body is in `scope`, is given by a
+    /// fixture, or gives as one.
+    fn fixture(&mut self, n: Node<'_>, scope: u32) {
+        let made = self.fixtures.remove(&n.id());
+        let test = self.tests.remove(&n.id());
+        if made.is_none() && test.is_none() {
+            return;
+        }
+        let Some(params) = n.child_by_field_name("parameters") else {
+            return;
+        };
+        let pattern = |i: u32| {
+            let p = params.named_child(i as usize)?;
+            Some(p.child_by_field_name("pattern").unwrap_or(p))
+        };
+        if let Some((test, name)) = made
+            && let Some(give) = pattern(1).filter(|p| p.kind() == "identifier")
+        {
+            let give = self.text(give).to_string();
+            self.uses.insert(scope, (test, name, give));
+        }
+        if let Some(test) = test
+            && let Some(all) = pattern(0).filter(|p| p.kind() == "object_pattern")
+        {
+            let mut w = all.walk();
+            for p in all.named_children(&mut w) {
+                let (name, local) = match p.kind() {
+                    "shorthand_property_identifier_pattern" => (self.text(p), self.text(p)),
+                    "pair_pattern" => (self.field(p, "key"), self.field(p, "value")),
+                    _ => continue,
+                };
+                let vars = &mut self.d.scopes[scope as usize].vars;
+                vars.insert(local.to_string(), format!("{FIXTURE}{test}:{name}"));
+            }
+        }
+    }
+
+    /// Notes the value that `use(new CartPage(page))` gives a test.
+    fn gives(&mut self, callee: &str, args: Option<Node<'_>>, scope: u32) {
+        if self.uses.is_empty() {
+            return;
+        }
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            if let Some((test, name, give)) = self.uses.get(&at) {
+                if give == callee
+                    && let Some(value) = args.and_then(|a| a.named_child(0))
+                    && let Some(of) = self.d.fixtures.get_mut(test)
+                {
+                    let value = short(node_text(value, self.source));
+                    let first = of.given.insert(name.clone(), (scope, value));
+                    if first.is_some() {
+                        of.given.insert(name.clone(), (scope, String::new()));
+                    }
+                }
+                return;
+            }
+            if at == 0 {
+                return;
+            }
+            at = self.d.scopes[at as usize].parent;
+        }
+    }
+
+    /// Notes the functions that the call `n` of `callee` is given by name, and
+    /// whether that is a parameter of the function around it.
+    fn references(&mut self, n: Node<'_>, callee: &str, scope: u32) {
+        self.runs(references::called(callee), scope);
+        (self.inline).extend(references::inline(n, self.source, self.family));
+        for r in references::given(n, self.source, self.family) {
+            if r.to == LAMBDA {
+                self.runs(&r.name, scope);
+            }
+            let span = (r.node.start_byte() as u32, r.node.end_byte() as u32);
+            self.d.values.push((span, scope, (r.name, r.to, r.nth)));
+        }
+    }
+
+    /// Notes that `name` is called at `scope`, if it is a parameter of the
+    /// function that runs there. A lambda runs when what it is given to
+    /// decides, unless that is at once.
+    fn runs(&mut self, name: &str, scope: u32) {
+        if name.is_empty() || name.contains('.') {
+            return;
+        }
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            let mut own = self.params.get(&at).into_iter().flatten();
+            if let Some((_, (Some(d), places))) = own.find(|(p, _)| p == name) {
+                self.d.defs[*d as usize].runs.extend(places.clone());
+                return;
+            }
+            let s = &self.d.scopes[at as usize];
+            let later =
+                matches!(s.kind, Kind::Function | Kind::Lambda) && !self.at_once.contains(&at);
+            if at == 0 || later {
+                return;
+            }
+            at = s.parent;
+        }
+    }
+
     /// The function around `scope` hands these to something.
     fn hand(&mut self, functions: &[String], scope: u32) {
         let mut functions = functions.iter().filter(|h| *h != LAMBDA).peekable();
@@ -1186,12 +1413,17 @@ impl<'s> Reader<'s> {
     /// Opens the scope of a function and declares it.
     fn function(&mut self, n: Node<'_>, body: Option<Node<'_>>, owner: u32, at: &At) -> u32 {
         let inner = self.open(Kind::Function, "", at.scope, Vec::new());
-        let owner = at.into.unwrap_or(owner);
+        let command = self.commands.remove(&n.id());
+        let owner = match command {
+            Some(_) => self.command_scope(),
+            None => at.into.unwrap_or(owner),
+        };
         // What a function is called: its own name, or what holds it.
         let own = n.child_by_field_name("name").map(|c| self.text(c));
         let own = own.map(|o| o.trim_matches('`'));
         let judged = self.judged.remove(&key(n, body));
         let name = own.or(at.given.as_deref());
+        let name = command.as_deref().or(name);
         let notes = self.notes(n);
         let (opaque, under) = self.told(&notes);
         let opaque = opaque
@@ -1212,6 +1444,13 @@ impl<'s> Reader<'s> {
         };
         if let Some(name) = name.map(str::to_string) {
             self.body_of.insert(inner, self.d.defs.len() as u32);
+            if references::reads(self.family) {
+                let of = Some(self.d.defs.len() as u32);
+                let all = references::parameters(n, self.source);
+                let all = all.into_iter().zip(0..ANY);
+                let all = all.map(|(p, i)| (p.to_string(), (of, i..i + 1)));
+                self.params.insert(inner, all.collect());
+            }
             if at.exported && own.is_none() {
                 let id = self.d.defs.len() as u32;
                 self.d.defs.push(def);
@@ -1219,7 +1458,7 @@ impl<'s> Reader<'s> {
             } else {
                 // A named function expression is known by that name only to
                 // itself.
-                let into = if n.kind() == "function_expression" {
+                let into = if n.kind() == "function_expression" && command.is_none() {
                     match &at.given {
                         Some(given) => {
                             let given = given.to_string();
@@ -1272,6 +1511,21 @@ impl<'s> Reader<'s> {
                 .push((n.start_byte(), n.end_byte(), self.text(n)));
             return None;
         }
+        let down = self.read(n, at, down);
+        if self.inline.remove(&n.id())
+            && let Some(down) = &down
+        {
+            self.at_once.insert(down.scope);
+        }
+        if self.family == Family::JavaScript
+            && let Some(down) = &down
+        {
+            self.fixture(n, down.scope);
+        }
+        down
+    }
+
+    fn read(&mut self, n: Node<'_>, at: &At, down: At) -> Option<At> {
         match self.family {
             Family::Python => self.python(n, at, down),
             Family::JavaScript => self.javascript(n, at, down),
@@ -1385,6 +1639,9 @@ impl<'s> Reader<'s> {
                 ) else {
                     return Some(down);
                 };
+                if self.text(l) == "__all__" {
+                    self.list((!at.unsure).then_some(r));
+                }
                 let ty = shown(self.field(n, "type"));
                 match l.kind() {
                     "identifier" => {
@@ -1467,6 +1724,7 @@ impl<'s> Reader<'s> {
                 }
             }
             "expression_statement" => down.alone = true,
+            "augmented_assignment" if self.field(n, "left") == "__all__" => self.list(None),
             "call" => {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
@@ -1474,6 +1732,9 @@ impl<'s> Reader<'s> {
                 let name = callee.as_deref().unwrap_or("");
                 self.replaces(name, args, at);
                 self.feeds(name, args);
+                if name.starts_with("__all__.") {
+                    self.list(None);
+                }
                 if let Some(on) = name.strip_suffix(".__dict__.update") {
                     self.remake(on, at);
                 } else if name == "globals().update" {
@@ -1484,6 +1745,23 @@ impl<'s> Reader<'s> {
             _ => {}
         }
         Some(down)
+    }
+
+    /// Notes the names a Python module lists for `import *`: those `value`
+    /// writes out, or some that are not known.
+    fn list(&mut self, value: Option<Node<'_>>) {
+        let names = self.d.listed.get_or_insert_default();
+        let value = value.filter(|v| matches!(v.kind(), "list" | "tuple"));
+        let Some(value) = value else {
+            names.insert(UNREAD.into());
+            return;
+        };
+        let mut w = value.walk();
+        for c in value.named_children(&mut w).filter(|c| !c.is_extra()) {
+            let text = node_text(c, self.source).trim_matches(['"', '\'']);
+            let plain = c.kind() == "string";
+            names.insert(if plain { text } else { UNREAD }.to_string());
+        }
     }
 
     /// Notes the parameters that `parametrize("check, x", …)` gives values,
@@ -1575,12 +1853,7 @@ impl<'s> Reader<'s> {
     }
 
     fn javascript(&mut self, n: Node<'_>, at: &At, mut down: At) -> Option<At> {
-        let is_function = |v: Node<'_>| {
-            matches!(
-                v.kind(),
-                "arrow_function" | "function_expression" | "function" | "generator_function"
-            )
-        };
+        let is_function = js_function;
         match n.kind() {
             "class_declaration" | "abstract_class_declaration" | "class" => {
                 let name = match n.child_by_field_name("name") {
@@ -1726,6 +1999,9 @@ impl<'s> Reader<'s> {
                         self.variable(at.scope, name, String::new());
                     }
                     return Some(down);
+                }
+                if let Some(v) = value.filter(|v| v.kind() == "call_expression") {
+                    self.extension(name, v);
                 }
                 let ty = shown(self.field(n, "type"));
                 match value {
@@ -1894,7 +2170,10 @@ impl<'s> Reader<'s> {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
-                self.replaces(callee.as_deref().unwrap_or(""), args, at);
+                let name = callee.as_deref().unwrap_or("");
+                self.replaces(name, args, at);
+                self.callbacks(name, args);
+                self.gives(name, args, at.scope);
                 self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}

@@ -328,6 +328,9 @@ fn java_assertions_at(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    if h.runs_check(node) {
+        return 1;
+    }
 
     let is_chain_inner = parent.is_some_and(|p| {
         p.kind() == "method_invocation"

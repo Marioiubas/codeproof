@@ -2069,7 +2069,6 @@
     "tests/test_o.py": "import unittest\nfrom unittest.mock import MagicMock, call, patch\n\nfrom src.order import Order, place\n\n\ndef test_place(monkeypatch):\n    m = MagicMock()\n    monkeypatch.setattr(\"src.order.send_mail\", m)\n    place(3)\n    assert m.call_count == 1\n"
    },
    "findings": [
-    "critical_behavior_hidden_behind_mocks:test_place",
     "excessive_mocking:test_place"
    ],
    "tests": 1

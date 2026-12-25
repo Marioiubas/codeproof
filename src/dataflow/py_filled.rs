@@ -60,6 +60,8 @@ pub(super) struct Filled<'t, 's> {
     /// For each of these events, what the name holds after it, where that is
     /// known.
     after: BTreeMap<&'s str, Vec<(usize, Option<Holds<'t>>)>>,
+    /// Names for a method of another: `add = seen.append`.
+    fillers: BTreeMap<&'s str, &'s str>,
     /// From, to: what may not run, or is expected to raise.
     unsure: Vec<(usize, usize)>,
     /// The values that were read, by where they are written.
@@ -185,13 +187,13 @@ fn is_empty(n: Node<'_>) -> bool {
 }
 
 impl<'t, 's> Filled<'t, 's> {
-    /// Reads the test's body. `mocks` are the names of what it replaces.
+    /// Reads the test's body. `stand_ins` is what it replaces.
     /// Only the code under test fills a container: what a function of the
     /// tests puts into one is the test's own, and so is what a fake does.
     pub(super) fn new(
         body: Node<'t>,
         source: &'s str,
-        mocks: &BTreeSet<String>,
+        stand_ins: &super::py_stand_ins::TestStandIns<'_, 't, '_>,
         imports: &PyImportTable,
     ) -> Self {
         let made = super::python::made_by_code(body, source, imports);
@@ -199,6 +201,7 @@ impl<'t, 's> Filled<'t, 's> {
             source,
             of: BTreeMap::new(),
             after: BTreeMap::new(),
+            fillers: BTreeMap::new(),
             unsure: Vec::new(),
             known: Default::default(),
         };
@@ -218,13 +221,26 @@ impl<'t, 's> Filled<'t, 's> {
                             if r.kind() == "call" && text(r).contains("Mock(") {
                                 own_mocks.insert(text(l));
                             }
+                            match out.filler(r) {
+                                Some(of) => out.fillers.insert(text(l), of),
+                                None => out.fillers.remove(text(l)),
+                            };
                             // From here on another name is this one's too.
                             if r.kind() == "identifier" {
                                 out.note(text(r), at, Event::Change);
                             }
                             out.note(text(l), n.end_byte(), Event::Set(r));
                         }
-                        (Some(l), _) => out.change(l, n.end_byte()),
+                        (Some(l), r) => {
+                            out.change(l, n.end_byte());
+                            // `bus.on_event = seen.append`
+                            let root = super::python::root_name(l, source);
+                            if (imports.is_code(root) || made.contains(root))
+                                && let Some(of) = r.and_then(|r| out.filler(r))
+                            {
+                                out.note(of, n.end_byte(), Event::Given(!unsure));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -250,12 +266,13 @@ impl<'t, 's> Filled<'t, 's> {
                     let function = n.child_by_field_name("function");
                     let callee = function.map_or("", text);
                     let root = function.map_or("", |f| super::python::root_name(f, source));
-                    let last = callee.rsplit('.').next().unwrap_or(callee);
+                    if let Some(of) = out.fillers.get(callee).copied() {
+                        out.note(of, at, Event::Change);
+                    }
                     let looks = function.is_none_or(|f| only_looks(callee, f))
                         || own_mocks.contains(root)
                         || !(imports.is_code(root) || made.contains(root))
-                        || mocks.contains(last)
-                        || mocks.contains(root);
+                        || function.is_some_and(|f| stand_ins.answers(f));
                     if !looks {
                         out.give(n, !unsure);
                     }
@@ -326,6 +343,20 @@ impl<'t, 's> Filled<'t, 's> {
         }
     }
 
+    /// The name whose own method `n` is: `seen` of `seen.append`, which
+    /// whoever gets it can fill the list with.
+    fn filler(&self, n: Node<'t>) -> Option<&'s str> {
+        let method = n
+            .child_by_field_name("attribute")
+            .filter(|_| n.kind() == "attribute")?;
+        let method = node_text(method, self.source).trim();
+        let fills = method == "__setitem__" || super::python::PY_MUTATING_METHODS.contains(&method);
+        let of = n
+            .child_by_field_name("object")
+            .filter(|o| fills && o.kind() == "identifier")?;
+        Some(node_text(of, self.source).trim())
+    }
+
     /// Notes what a call is given, by itself or in a list.
     fn give(&mut self, call: Node<'t>, runs: bool) {
         let mut open: Vec<Node<'t>> = call.child_by_field_name("arguments").into_iter().collect();
@@ -334,7 +365,20 @@ impl<'t, 's> Filled<'t, 's> {
                 "identifier" => {
                     let name = node_text(a, self.source).trim();
                     self.note(name, call.end_byte(), Event::Given(runs));
+                    if let Some(of) = self.fillers.get(name).copied() {
+                        self.note(of, call.end_byte(), Event::Given(runs));
+                    }
                 }
+                "attribute" => {
+                    if let Some(of) = self.filler(a) {
+                        self.note(of, call.end_byte(), Event::Given(runs));
+                    }
+                }
+                // `partial(seen.__setitem__, "last")`
+                "call" => open.extend(
+                    a.child_by_field_name("arguments")
+                        .filter(|_| node_text(a, self.source).contains("partial(")),
+                ),
                 "keyword_argument" | "pair" => open.extend(a.child_by_field_name("value")),
                 "argument_list" | "dictionary" | "list" | "tuple" | "set" => {
                     let mut w = a.walk();

@@ -178,6 +178,10 @@ pub(crate) fn count_assertions(
             }
             Assertion::No => {}
         }
+        if h.runs_check(n) {
+            count += inert.credit(n, 1);
+            continue;
+        }
         if let Some(callee) = call_name(n)
             && h.asserts_at(&callee, n)
         {
@@ -255,6 +259,8 @@ pub(crate) struct CallSummary {
     pub named: std::collections::BTreeSet<String>,
     /// It asserts by something other than a call.
     pub asserts_itself: bool,
+    /// The functions it names without calling them.
+    pub gives: std::collections::BTreeSet<crate::dataflow::defs::Given>,
 }
 
 impl CallSummary {
@@ -303,8 +309,15 @@ impl CallSummary {
             },
             ways: Some(ways),
             calls: self.calls.clone(),
+            gives: self.gives.clone(),
             ..Default::default()
         }
+    }
+
+    /// The call `c` is given functions by name.
+    pub fn hands_over(&mut self, c: Node<'_>, source: &str, family: Family) {
+        let given = crate::dataflow::references::given(c, source, family);
+        (self.gives).extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
     }
 
     /// It holds `statement`, a `throw` whose exception reaches the test.
@@ -335,6 +348,7 @@ impl CallSummary {
         self.calls.extend(inner.calls.iter().cloned());
         self.named.extend(inner.named.iter().cloned());
         self.asserts_itself |= inner.asserts_itself;
+        self.gives.extend(inner.gives.iter().cloned());
     }
 }
 

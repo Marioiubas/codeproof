@@ -8,7 +8,7 @@ mod flushed;
 pub mod go;
 mod go_main;
 pub(crate) mod guards;
-mod hollow;
+pub(crate) mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
@@ -16,6 +16,7 @@ mod jest;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
+mod pools;
 pub mod python;
 pub mod ruby;
 pub mod rust;
@@ -2530,7 +2531,10 @@ struct Calls<'a> {
 fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTreeSet<String> {
     inputs
         .iter()
-        .filter(|i| crate::index::is_judged_as_test_code(i))
+        .filter(|i| {
+            // `cypress/support/commands.js`: only a test runs these.
+            crate::index::is_judged_as_test_code(i) || i.helpers.defs.commands.is_some()
+        })
         .map(|i| i.rel_path.to_string())
         .collect()
 }
@@ -2900,6 +2904,9 @@ impl CommentSpans {
 struct Head {
     rows: (usize, usize),
     name: String,
+    /// The lines within a list of an argument there, from 0: what is said on
+    /// one is about the row of the table it holds, not about the test.
+    tables: Vec<(usize, usize)>,
 }
 
 /// The declarations of a file that begin on a line above their name.
@@ -2918,6 +2925,25 @@ fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
             _ if !n.is_named() => return crate::walk::Visit::Descend,
             _ => {}
         }
+        let table = matches!(
+            n.kind(),
+            "array"
+                | "array_expression"
+                | "collection_literal"
+                | "dictionary"
+                | "element_value_array_initializer"
+                | "initializer_expression"
+                | "list"
+                | "set"
+                | "tuple"
+        );
+        let last = n.end_position().row;
+        if table
+            && last > row + 1
+            && let Some(head) = out.last_mut().filter(|h| last <= h.rows.1)
+        {
+            head.tables.push((row + 1, last - 1));
+        }
         let from = attributes.take().unwrap_or(row);
         let of = n.child_by_field_name("definition").unwrap_or(n);
         let kind = of.kind();
@@ -2933,6 +2959,7 @@ fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
                 rows: (from, name.start_position().row),
                 // Kotlin: a name of several words is written in backticks.
                 name: node_text(name, source).trim().trim_matches('`').to_string(),
+                tables: Vec::new(),
             });
         }
         crate::walk::Visit::Descend
@@ -2988,9 +3015,11 @@ impl<'s> Markers<'s> {
         if let Some(h) = self.head_of(finding) {
             let (from, to) = self.heads[h].rows;
             if self.of_head[h].is_none() {
-                let with: Vec<usize> = (from..=to)
+                let mut with: Vec<usize> = (from..=to)
                     .filter(|&i| self.at(i, comments).is_some())
                     .collect();
+                let tables = &self.heads[h].tables;
+                with.retain(|i| !tables.iter().any(|t| (t.0..=t.1).contains(i)));
                 self.of_head[h] = Some(with);
             }
             at.push((from.checked_sub(1), true));
@@ -3016,7 +3045,8 @@ impl<'s> Markers<'s> {
 /// in a comment on the finding's line, or in one that has the line above it
 /// to itself. Behind code a marker is about that code: it says nothing of
 /// the line below. One behind an attribute or a decorator of a test, or above
-/// the first of them, is about the test.
+/// the first of them, is about the test; one behind a row of a table there is
+/// about that row.
 fn apply_inline_suppressions(
     root: Node<'_>,
     source: &str,

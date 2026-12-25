@@ -1,6 +1,7 @@
 //! TypeScript / JavaScript test data-flow (CP009, CP012, CP013) and
 //! cross-file test-helper summaries.
 
+use super::js_stand_ins::{FileStandIns, TestStandIns};
 use super::*;
 
 /// Information collected about module-level symbols in a TS/JS file.
@@ -43,13 +44,27 @@ pub fn analyze_ts_dataflow_with_helpers(
     out: &mut FileAnalysis,
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
 ) {
-    let symbols = collect_file_symbols(root, source);
-    visit_tests(root, source, file, &symbols, helper_exports, out);
+    let stand_ins = FileStandIns::new(root, source);
+    let symbols = collect_file_symbols(root, source, &stand_ins);
+    visit_tests(
+        root,
+        source,
+        file,
+        &symbols,
+        &stand_ins,
+        helper_exports,
+        out,
+    );
 }
 
-pub(super) fn collect_file_symbols(root: Node<'_>, source: &str) -> FileSymbolTable {
+pub(super) fn collect_file_symbols(
+    root: Node<'_>,
+    source: &str,
+    stand_ins: &FileStandIns<'_, '_>,
+) -> FileSymbolTable {
     let mut table = FileSymbolTable {
         names: super::js_names::read(root, source),
+        mocked_modules: stand_ins.modules.clone(),
         ..FileSymbolTable::default()
     };
     let mut cursor = root.walk();
@@ -64,10 +79,6 @@ pub(super) fn collect_file_symbols(root: Node<'_>, source: &str) -> FileSymbolTa
                     let name = node_text(name_node, source).trim().to_string();
                     table.local_decl_helpers.insert(name);
                 }
-            }
-            "expression_statement" => {
-                let text = node_text(child, source);
-                collect_mock_calls(text, &mut table.mocked_modules);
             }
             _ => {}
         }
@@ -240,23 +251,6 @@ pub(super) fn parse_require_declaration(node: Node<'_>, source: &str, table: &mu
     }
 }
 
-pub(super) fn collect_mock_calls(text: &str, out: &mut BTreeSet<String>) {
-    for prefix in ["vi.mock(", "jest.mock("] {
-        let mut idx = 0;
-        while let Some(rel) = text[idx..].find(prefix) {
-            let start = idx + rel + prefix.len();
-            let rest = text[start..].trim_start();
-            if let Some(quote) = rest.chars().next()
-                && (quote == '"' || quote == '\'')
-                && let Some(end) = rest[1..].find(quote)
-            {
-                out.insert(rest[1..1 + end].to_string());
-            }
-            idx = start;
-        }
-    }
-}
-
 /// Analyses every active test declared under `root`, in document order.
 /// Iterative: a test's callback is not searched for nested tests.
 pub(super) fn visit_tests(
@@ -264,6 +258,7 @@ pub(super) fn visit_tests(
     source: &str,
     file: &str,
     symbols: &FileSymbolTable,
+    stand_ins: &FileStandIns<'_, '_>,
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
     out: &mut FileAnalysis,
 ) {
@@ -279,6 +274,7 @@ pub(super) fn visit_tests(
                 file,
                 &test_info.name,
                 symbols,
+                &stand_ins.test(test_info.callback),
                 helper_exports,
                 out,
             );
@@ -338,7 +334,10 @@ pub(super) struct DataflowState<'a> {
     /// What each variable was last set to, as written.
     written: super::outcome::Written<'a>,
     mock_vars: BTreeSet<String>,
-    test_mocked_modules: BTreeSet<String>,
+    /// The parameters of the test's function.
+    params: BTreeSet<String>,
+    /// What the test, its hooks and its file replace; none in a helper file.
+    stand_ins: Option<&'a TestStandIns<'a, 'a, 'a>>,
     tainted_by_callback_or_receiver: BTreeSet<String>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -346,18 +345,18 @@ pub(super) struct DataflowState<'a> {
     budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_test_body<'a>(
     callback: Node<'a>,
     source: &'a str,
     file: &'a str,
     test_name: &str,
     symbols: &FileSymbolTable,
+    stand_ins: &'a TestStandIns<'a, 'a, 'a>,
     helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
     out: &mut FileAnalysis,
 ) {
     let body = callback.child_by_field_name("body").unwrap_or(callback);
-    let mut test_mocked_modules = BTreeSet::new();
-    collect_mock_calls(node_text(body, source), &mut test_mocked_modules);
 
     let mut state = DataflowState {
         file,
@@ -365,7 +364,8 @@ pub(super) fn analyze_test_body<'a>(
         env: BTreeMap::new(),
         written: BTreeMap::new(),
         mock_vars: BTreeSet::new(),
-        test_mocked_modules,
+        params: BTreeSet::new(),
+        stand_ins: Some(stand_ins),
         tainted_by_callback_or_receiver: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -389,6 +389,7 @@ pub(super) fn analyze_test_body<'a>(
         let mut param_ids = Vec::new();
         collect_pattern_identifiers(params, source, &mut param_ids);
         for p in param_ids {
+            state.params.insert(p.clone());
             state.env.insert(p, ValueOrigin::Unknown);
         }
     }
@@ -407,7 +408,11 @@ pub(super) fn analyze_test_body<'a>(
 
     let mut emitted_disconnected = false;
     let mut has_non_pure_assertion = false;
-    let mut has_real_prod_assertion = false;
+    // One of something else than a stand-in: of the code, or not known.
+    let mut has_other_assertion = false;
+    // `expect(send).toHaveBeenCalled()`, which says something when the code
+    // may have called it.
+    let mut asks_a_mock = false;
     let mut mocked_assertions = Vec::new();
 
     for rec in &state.assertions {
@@ -433,22 +438,39 @@ pub(super) fn analyze_test_body<'a>(
                 finding.confidence = Confidence::High;
                 out.findings.push(finding);
             }
+            // The method of a real object that the test replaced.
+            ValueOrigin::ProductionDerived
+                if asks_for_calls(rec.node, source)
+                    && asserted(rec.node, source, symbols)
+                        .is_some_and(|a| stand_ins.is_mock(a)) =>
+            {
+                has_non_pure_assertion = true;
+                asks_a_mock = true;
+            }
             ValueOrigin::ProductionDerived => {
                 has_non_pure_assertion = true;
-                has_real_prod_assertion = true;
+                has_other_assertion = true;
             }
             ValueOrigin::MockedProduction => {
                 has_non_pure_assertion = true;
+                asks_a_mock |= asks_for_calls(rec.node, source);
                 mocked_assertions.push(rec);
             }
             ValueOrigin::Unknown => {
                 has_non_pure_assertion = true;
+                match asserted(rec.node, source, symbols) {
+                    Some(a) if stand_ins.is_mock(a) => asks_a_mock = true,
+                    _ => has_other_assertion = true,
+                }
             }
         }
     }
 
     // CP013: CriticalBehaviorHiddenBehindMocks
-    if !has_real_prod_assertion && let Some(first_mock) = mocked_assertions.first() {
+    if !has_other_assertion
+        && let Some(first_mock) = mocked_assertions.first()
+        && !(asks_a_mock && stand_ins.code_runs())
+    {
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
             Severity::High,
@@ -456,7 +478,7 @@ pub(super) fn analyze_test_body<'a>(
             first_mock.node,
             test_name,
             format!(
-                "Test `{test_name}` mocks the module under test and asserts only mocked return values without unmocked production evidence"
+                "Test `{test_name}` replaces what it calls with a stand-in of its own and asserts only what that gives back: call the real code, and mock only what it depends on"
             ),
             source,
         );
@@ -628,11 +650,11 @@ fn statement<'a>(
 }
 
 /// What the calls in the body of a `try` come from.
-fn try_origin(
-    stmt: Node<'_>,
+fn try_origin<'a>(
+    stmt: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
 ) -> ValueOrigin {
     let mut origin = ValueOrigin::LocalPure;
     let Some(body) = stmt.child_by_field_name("body") else {
@@ -675,6 +697,11 @@ pub(super) fn handle_expression_statement<'a>(
         collect_pattern_identifiers(left, source, &mut lhs_ids);
         // `obj.k = v` changes one part of `obj`: the rest keeps its origin.
         let partial = matches!(left.kind(), "member_expression" | "subscript_expression");
+        // `bus.onEvent = seen.push.bind(seen)`
+        if let Some(id) = bound_mutator(right, source).filter(|_| partial) {
+            state.env.insert(id.clone(), ValueOrigin::Unknown);
+            state.tainted_by_callback_or_receiver.insert(id);
+        }
         for id in lhs_ids {
             let origin = if partial {
                 resolve_identifier(&id, symbols, state).join(rhs_origin)
@@ -805,6 +832,58 @@ fn collect_callback_written_locals(
     });
 }
 
+/// What an assertion is about: `value` of `expect(value).toBe(1)`.
+fn asserted<'t>(assertion: Node<'t>, source: &str, symbols: &FileSymbolTable) -> Option<Node<'t>> {
+    find_root_expect_call(assertion, source, symbols)?
+        .child_by_field_name("arguments")?
+        .named_child(0)
+}
+
+/// Whether an assertion asks how a mock was called, not what it gives back:
+/// `expect(repo.save).toHaveBeenCalledWith(1)`.
+fn asks_for_calls(assertion: Node<'_>, source: &str) -> bool {
+    let call = match assertion.kind() {
+        "expression_statement" => assertion.named_child(0),
+        _ => Some(assertion),
+    };
+    call.map(unwrap_await_parens)
+        .and_then(|c| c.child_by_field_name("function"))
+        .and_then(|f| f.child_by_field_name("property"))
+        .is_some_and(|m| {
+            let name = node_text(m, source).trim();
+            [
+                "toHaveBeen",
+                "toBeCalled",
+                "toHaveReturned",
+                "toHaveLastReturned",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p))
+        })
+}
+
+/// The local whose own method is handed over, for who gets it to call:
+/// `seen` of `seen.push.bind(seen)`.
+fn bound_mutator(n: Node<'_>, source: &str) -> Option<String> {
+    // The object and the name of `a.b`.
+    fn member<'t>(n: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
+        n.child_by_field_name("object")
+            .zip(n.child_by_field_name("property"))
+            .filter(|_| n.kind() == "member_expression")
+    }
+    let n = unwrap_await_parens(n);
+    let method = match n.kind() {
+        "call_expression" => {
+            let (method, name) = member(n.child_by_field_name("function")?)?;
+            (node_text(name, source) == "bind").then_some(method)?
+        }
+        _ => n,
+    };
+    let (of, name) = member(method)?;
+    (of.kind() == "identifier" && MUTATORS.contains(&node_text(name, source)))
+        .then(|| node_text(of, source).trim().to_string())
+}
+
 pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut DataflowState<'_>) {
     if node.kind() != "call_expression" {
         return;
@@ -814,9 +893,22 @@ pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut D
     };
     let mut ids = Vec::new();
     let mut w = args.walk();
+    // The test's own list, asked to call it back, is the test itself.
+    let own = node
+        .child_by_field_name("function")
+        .and_then(|f| f.child_by_field_name("object"))
+        .is_some_and(|o| match o.kind() {
+            "array" => true,
+            "identifier" => {
+                state.env.get(node_text(o, source).trim()) == Some(&ValueOrigin::LocalPure)
+            }
+            _ => false,
+        });
     for arg in args.named_children(&mut w) {
         if matches!(arg.kind(), "arrow_function" | "function_expression") {
             collect_identifiers_in_subtree(arg, source, &mut ids);
+        } else if !own {
+            ids.extend(bound_mutator(arg, source));
         }
     }
     for id in ids {
@@ -827,11 +919,11 @@ pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut D
     }
 }
 
-pub(super) fn bare_call_production_symbol(
-    call_node: Node<'_>,
+pub(super) fn bare_call_production_symbol<'a>(
+    call_node: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
 ) -> Option<String> {
     let func = call_node.child_by_field_name("function")?;
     let callee_text = node_text(func, source).trim();
@@ -1000,15 +1092,26 @@ fn record_assertion_call<'a>(
             if fn_text == "assert.fail" {
                 return true;
             }
-            let mut combined = ValueOrigin::LocalPure;
-            if named.is_empty() {
-                combined = ValueOrigin::Unknown;
-            } else {
-                for (idx, arg) in named.iter().enumerate() {
-                    let o = eval_expr(*arg, source, symbols, state);
-                    combined = if idx == 0 { o } else { combined.join(o) };
-                }
-            }
+            let origins = named.iter().map(|arg| {
+                let origin = eval_expr(*arg, source, symbols, state);
+                (*arg, origin)
+            });
+            let origins: Vec<_> = origins.collect();
+            // Beside what a stand-in gives back, the test's own data
+            // (`want`, a column of its table) is as good as a constant.
+            let mocked = origins
+                .iter()
+                .any(|(_, o)| *o == ValueOrigin::MockedProduction);
+            let combined = origins
+                .iter()
+                .filter(|(arg, o)| {
+                    !(mocked
+                        && *o == ValueOrigin::Unknown
+                        && state.params.contains(node_text(*arg, source).trim()))
+                })
+                .map(|(_, o)| *o)
+                .reduce(join_strict)
+                .unwrap_or(ValueOrigin::Unknown);
             state.assertions.push(AssertionRecord {
                 node,
                 origin: combined,
@@ -1049,13 +1152,13 @@ pub(super) fn find_root_expect_call<'a>(
 /// calls whose value is their arguments' or their receiver's (see
 /// [`eval_joined`]); a function literal is searched for production calls
 /// within the test's [`Budget`].
-pub(super) fn eval_expr(
-    node: Node<'_>,
+pub(super) fn eval_expr<'a>(
+    node: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
 ) -> ValueOrigin {
-    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+    eval_joined(&state.budget, node, join_strict, |n, work| {
         eval_step(n, source, symbols, state, work)
     })
 }
@@ -1066,7 +1169,7 @@ fn eval_step<'t>(
     node: Node<'t>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'t>,
     work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     let cur = unwrap_await_parens(node);
@@ -1113,6 +1216,9 @@ fn eval_step<'t>(
             let name = node_text(cur, source).trim();
             resolve_identifier(name, symbols, state)
         }
+        "member_expression" if asked_of_a_mock(cur, state).is_some() => {
+            asked_of_a_mock(cur, state).unwrap_or(ValueOrigin::Unknown)
+        }
         "member_expression"
         | "subscript_expression"
         | "non_null_expression"
@@ -1136,6 +1242,8 @@ fn eval_step<'t>(
             let text = node_text(cur, source);
             if contains_production_call(cur, source, symbols, state) {
                 ValueOrigin::ProductionDerived
+            } else if only_asks_stand_ins(cur, source, symbols, state) {
+                ValueOrigin::MockedProduction
             } else if contains_any_call(cur)
                 || state.env.keys().any(|k| {
                     contains_identifier_token(text, k)
@@ -1151,15 +1259,26 @@ fn eval_step<'t>(
     }
 }
 
+/// The origin of a member of something the test replaced: what the test put
+/// there, or how the code called it.
+fn asked_of_a_mock<'t>(member: Node<'t>, state: &DataflowState<'t>) -> Option<ValueOrigin> {
+    let stand_ins = state.stand_ins?;
+    match stand_ins.reads_calls_of_code(member) {
+        Some(true) => Some(ValueOrigin::ProductionDerived),
+        Some(false) => Some(ValueOrigin::MockedProduction),
+        None => (stand_ins.holds(member)).then_some(ValueOrigin::MockedProduction),
+    }
+}
+
 /// The origin of a call or `new` expression (see [`eval_expr`]).
-pub(super) fn eval_call_expr(
-    node: Node<'_>,
+pub(super) fn eval_call_expr<'a>(
+    node: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
 ) -> ValueOrigin {
     let mut first = true;
-    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+    eval_joined(&state.budget, node, join_strict, |n, work| {
         if std::mem::take(&mut first) {
             call_step(n, source, symbols, state, work)
         } else {
@@ -1174,7 +1293,7 @@ fn call_step<'t>(
     node: Node<'t>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'t>,
     work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     // The join of the arguments; none is a constant.
@@ -1202,11 +1321,20 @@ fn call_step<'t>(
         return ValueOrigin::Unknown;
     };
     let callee_text = node_text(func, source).trim();
+    if let Some(s) = state.stand_ins.filter(|s| s.answers(func)) {
+        // `send.getCall(0)` asks how the code called it.
+        return match s.reads_calls_of_code(func) {
+            Some(true) => ValueOrigin::ProductionDerived,
+            _ => ValueOrigin::MockedProduction,
+        };
+    }
 
     if func.kind() == "identifier" {
         if let Some(mod_spec) = symbols.imported_symbols.get(callee_text) {
             if symbols.mocked_modules.contains(mod_spec)
-                || state.test_mocked_modules.contains(mod_spec)
+                || state
+                    .stand_ins
+                    .is_some_and(|s| s.modules.contains(mod_spec))
             {
                 return ValueOrigin::MockedProduction;
             }
@@ -1258,7 +1386,9 @@ fn call_step<'t>(
             && let Some(mod_spec) = symbols.namespace_imports.get(&root_name)
         {
             if symbols.mocked_modules.contains(mod_spec)
-                || state.test_mocked_modules.contains(mod_spec)
+                || state
+                    .stand_ins
+                    .is_some_and(|s| s.modules.contains(mod_spec))
             {
                 return ValueOrigin::MockedProduction;
             }
@@ -1305,11 +1435,11 @@ pub(super) fn resolve_identifier(
 }
 
 /// True when a call under `node` (`node` included) is production-derived.
-pub(super) fn contains_production_call(
-    node: Node<'_>,
+pub(super) fn contains_production_call<'a>(
+    node: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
 ) -> bool {
     let mut found = false;
     crate::walk::preorder(node, |n, _| {
@@ -1322,6 +1452,29 @@ pub(super) fn contains_production_call(
         Visit::Descend
     });
     found
+}
+
+/// True when all that a function calls is the test's own stand-ins:
+/// `expect(() => auth.verify("x")).toThrow()`.
+fn only_asks_stand_ins<'a>(
+    function: Node<'a>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'a>,
+) -> bool {
+    if state.stand_ins.is_none_or(TestStandIns::is_empty) {
+        return false;
+    }
+    let (mut any, mut all) = (false, true);
+    crate::walk::preorder(function, |n, _| {
+        if !matches!(n.kind(), "call_expression" | "new_expression") {
+            return Visit::Descend;
+        }
+        any = true;
+        all &= eval_call_expr(n, source, symbols, state) == ValueOrigin::MockedProduction;
+        Visit::Skip
+    });
+    any && all
 }
 
 /// True when `node` is or holds a call or `new` expression.
@@ -1586,7 +1739,8 @@ pub fn resolve_ts_helper_exports(files: &[ScannedFile]) -> BTreeMap<(String, Str
                 continue;
             };
             let root = tree.root_node();
-            let symbols = collect_file_symbols(root, &file.source);
+            let stand_ins = FileStandIns::new(root, &file.source);
+            let symbols = collect_file_symbols(root, &file.source, &stand_ins);
             collect_exported_helper_origins(
                 root,
                 &file.source,
@@ -1662,12 +1816,12 @@ pub(super) fn collect_exported_helper_origins(
     }
 }
 
-pub(super) fn classify_ts_exported_helper_fn(
-    body: Node<'_>,
-    source: &str,
-    rel_path: &str,
+pub(super) fn classify_ts_exported_helper_fn<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    rel_path: &'a str,
     symbols: &FileSymbolTable,
-    prev_exports: &BTreeMap<(String, String), ValueOrigin>,
+    prev_exports: &'a BTreeMap<(String, String), ValueOrigin>,
 ) -> Option<ValueOrigin> {
     let mut state = DataflowState {
         file: rel_path,
@@ -1675,7 +1829,8 @@ pub(super) fn classify_ts_exported_helper_fn(
         env: BTreeMap::new(),
         written: BTreeMap::new(),
         mock_vars: BTreeSet::new(),
-        test_mocked_modules: BTreeSet::new(),
+        params: BTreeSet::new(),
+        stand_ins: None,
         tainted_by_callback_or_receiver: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -1724,11 +1879,11 @@ fn classify_helper_body<'a>(
 }
 
 /// Joins the values every `return` under `node` gives back.
-pub(super) fn collect_return_origins(
-    node: Node<'_>,
+pub(super) fn collect_return_origins<'a>(
+    node: Node<'a>,
     source: &str,
     symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
+    state: &DataflowState<'a>,
     saw_return: &mut bool,
     combined: &mut ValueOrigin,
 ) {
