@@ -725,11 +725,11 @@ def test_b():
 
         let bad_mock = r#"
 from unittest.mock import patch
-from app.billing import charge_card
+from app import billing
 
 @patch("app.billing.charge_card")
 def test_mocked(mock_charge):
-    res = charge_card(100)
+    res = billing.charge_card(100)
     assert res == True
 "#;
         let m = analyze_source("tests/test_mock.py", Language::Python, bad_mock).unwrap();

@@ -7,6 +7,7 @@
 //! container has to start empty, or what is asserted must not hold for it as
 //! it is written; and something other than the test has to be given it before.
 
+use super::stand_in::Says;
 use super::*;
 use crate::walk::{Visit, preorder_with};
 
@@ -207,6 +208,7 @@ impl<'t, 's> Filled<'t, 's> {
         };
         let text = |n: Node<'_>| node_text(n, source).trim();
         let mut own_mocks: BTreeSet<&str> = BTreeSet::new();
+        let roots = super::python::Roots::default();
         preorder_with(body, false, |n, &unsure| {
             let at = n.start_byte();
             let mut below = unsure;
@@ -265,14 +267,15 @@ impl<'t, 's> Filled<'t, 's> {
                     }
                     let function = n.child_by_field_name("function");
                     let callee = function.map_or("", text);
-                    let root = function.map_or("", |f| super::python::root_name(f, source));
+                    let root = function.map_or("", |f| roots.of(f, source));
                     if let Some(of) = out.fillers.get(callee).copied() {
                         out.note(of, at, Event::Change);
                     }
                     let looks = function.is_none_or(|f| only_looks(callee, f))
                         || own_mocks.contains(root)
                         || !(imports.is_code(root) || made.contains(root))
-                        || function.is_some_and(|f| stand_ins.answers(f));
+                        || function
+                            .is_some_and(|f| stand_ins.answers(f).is_some_and(|s| s != Says::No));
                     if !looks {
                         out.give(n, !unsure);
                     }

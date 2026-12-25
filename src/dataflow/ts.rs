@@ -1321,11 +1321,15 @@ fn call_step<'t>(
         return ValueOrigin::Unknown;
     };
     let callee_text = node_text(func, source).trim();
-    if let Some(s) = state.stand_ins.filter(|s| s.answers(func)) {
+    if let Some(s) = state.stand_ins
+        && let Some(own) = s.gives_back(func)
+    {
         // `send.getCall(0)` asks how the code called it.
         return match s.reads_calls_of_code(func) {
             Some(true) => ValueOrigin::ProductionDerived,
-            _ => ValueOrigin::MockedProduction,
+            _ if own => ValueOrigin::MockedProduction,
+            // Something else is in its place, and what is not known.
+            _ => ValueOrigin::Unknown,
         };
     }
 
@@ -1648,7 +1652,8 @@ pub(super) fn is_ts_test_helper_path(rel_path: &str) -> bool {
 }
 
 pub(super) fn normalize_posix_join(base_dir: &str, rel_spec: &str) -> Option<String> {
-    if !rel_spec.starts_with("./") && !rel_spec.starts_with("../") {
+    let relative = rel_spec.starts_with("./") || rel_spec.starts_with("../");
+    if !relative && !matches!(rel_spec, "." | "..") {
         return None;
     }
     let mut parts: Vec<&str> = if base_dir.is_empty() {
