@@ -2287,17 +2287,13 @@ fn a_short_name_is_the_tag_and_no_commit_id() {
         // Without the tag it is the id.
         assert_eq!(means(tag).as_deref(), Ok(&base[..]), "{tag}");
     }
-    // From here on git writes ids like this: which is meant is not known.
-    // One without a digit, or without a letter, is a word or a date.
+    // From here on git writes ids like this. A commit begins with it, so which
+    // is meant is not known, also where it has no letter or no digit.
     for n in [7, 8, 12, 39] {
         let tag = &base[..n];
-        let mixed = tag.contains(|c: char| c.is_ascii_digit())
-            && tag.contains(|c: char| c.is_ascii_lowercase());
         d.git(&["tag", tag, &head]);
-        match means(tag) {
-            Ok(got) => assert!(!mixed && got == head, "{tag}: {got}"),
-            Err(e) => assert!(mixed && e.contains("abbreviated"), "{tag}: {e}"),
-        }
+        let refused = means(tag).unwrap_err();
+        assert!(refused.contains("abbreviated"), "{tag}: {refused}");
         d.git(&["tag", "-d", tag]);
     }
     for tag in ["2026", "20261224", "v1.2"] {
