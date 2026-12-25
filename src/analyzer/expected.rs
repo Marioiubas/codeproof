@@ -80,10 +80,23 @@ pub(crate) struct Run {
     /// The files and names that `pytest -rx` lists, and how many lines.
     listed: BTreeSet<(String, String)>,
     lines: usize,
-    /// Those that pytest says have passed although they were to fail: the
-    /// file, and the classes and the name.
-    xpassed: BTreeSet<(String, Vec<String>)>,
+    /// Those that pytest says have passed although they were to fail, those
+    /// of them that `-v` says so of, and those with a subtest that failed.
+    xpassed: BTreeSet<Id>,
+    by_line: BTreeSet<Id>,
+    subfailed: BTreeSet<Id>,
+    /// How many of `failed` have a line of `-v`.
+    shown: usize,
+    /// Whether it prints points without a file, as `-q` does, or with one.
+    quiet: bool,
+    by_file: bool,
+    /// Whether it shows any subtest. If not, there are none, or
+    /// `verbosity_subtests` is 0 and the sum leaves out those that failed.
+    subtests: bool,
 }
+
+/// How pytest names a test: the file, and the classes and the name.
+type Id = (String, Vec<String>);
 
 macro_rules! pattern {
     ($name:ident, $text:literal) => {
@@ -97,7 +110,12 @@ pattern!(
 );
 pattern!(XFAILED, r"\b(\d+) xfailed\b");
 pattern!(XPASSED, r"\b(\d+) xpassed\b");
-pattern!(POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(POINTS, r"^([.sxXFERuyY,-]+) +\[ *\d+%\]$");
+// Without `-q` or `-v`, where the sum has no failures of subtests.
+pattern!(
+    POINTS_OF_FILE,
+    r"^\S.*\.py [.sxXFERuyY,-]+(?: +\[ *\d+%\])?$"
+);
 pattern!(UNITTEST, r"^OK \((?:.*, )?expected failures=(\d+).*\)$");
 pattern!(UNITTEST_RAN, r"^Ran \d+ tests? in ");
 pattern!(UNITTEST_NAME, r"^(\w+) \([\w.<>]+\)");
@@ -109,13 +127,15 @@ pattern!(
 
 // `XFAIL tests/test_a.py::TestA::test_b[1] - why`
 pattern!(XFAIL, r"^XFAIL (\S+\.py)::(.+)$");
-// `XPASS tests/test_a.py::test_b - why`, `tests/test_a.py::test_b XPASS (why)`,
-// and of a worker of pytest-xdist `[gw0] [ 50%] XPASS tests/test_a.py::test_b`.
+// The summary: `XPASS tests/test_a.py::test_b - why`.
+pattern!(XPASS, r"^XPASS (.+?\.py)::(.+)$");
+// `-v`: `tests/test_a.py::test_b XPASS (why)`, and of a worker of pytest-xdist
+// `[gw0] [ 50%] XPASS tests/test_a.py::test_b`.
+pattern!(BY_LINE, r"^(.+?\.py)::(.+?) (XPASS|XFAIL)\b");
 pattern!(
-    XPASS,
-    r"^(?:\[gw\d+\] )?(?:\[[^\]]*\] )?XPASS (.+?\.py)::(.+)$"
+    BY_WORKER,
+    r"^\[gw\d+\] (?:\[[^\]]*\] )?(XPASS|XFAIL) (.+?\.py)::(.+)$"
 );
-pattern!(XPASS_AFTER, r"^(.+?\.py)::(.+?) XPASS\b");
 
 impl Run {
     pub(crate) fn read(stdout: &str, stderr: &str) -> Self {
@@ -127,6 +147,7 @@ impl Run {
             // them again; `pytest -qq` prints none.
             let mut points = Points::default();
             let mut unittest = false;
+            let mut lines = BTreeSet::new();
             for line in text.lines().map(str::trim) {
                 let of = |p: &Regex| {
                     let c = p.captures(line);
@@ -141,8 +162,10 @@ impl Run {
                         points = Points::default();
                     }
                     points.any = true;
+                    run.quiet = true;
+                    run.subtests |= c[1].contains(['u', 'y', 'Y']);
                     points.ended = line.ends_with("[100%]");
-                    points.failed += c[1].matches('x').count();
+                    points.failed += c[1].matches(['x', 'y']).count();
                     points.passed += c[1].matches('X').count();
                 } else if UNITTEST_RAN.is_match(line) {
                     unittest = true;
@@ -157,20 +180,47 @@ impl Run {
                         run.named.insert(name.as_str().to_string());
                     }
                 }
-                let id = |c: &regex::Captures<'_>| {
-                    let id = c[2].split('[').next().unwrap_or("");
+                let id = |file: &str, id: &str| -> Id {
+                    let id = id.split('[').next().unwrap_or("");
                     let id = id.split(" - ").next().unwrap_or(id).trim();
-                    let id: Vec<String> = id.split("::").map(str::to_string).collect();
-                    (c[1].to_string(), id)
+                    (
+                        file.to_string(),
+                        id.split("::").map(str::to_string).collect(),
+                    )
                 };
                 if let Some(c) = XFAIL.captures(line) {
-                    let (file, id) = id(&c);
+                    let (file, id) = id(&c[1], &c[2]);
                     run.listed
                         .insert((file, id.last().cloned().unwrap_or_default()));
                     run.lines += 1;
                 }
-                let xpass = XPASS.captures(line).or_else(|| XPASS_AFTER.captures(line));
-                run.xpassed.extend(xpass.as_ref().map(id));
+                let of_line = if let Some(c) = BY_WORKER.captures(line) {
+                    Some((&c[1] == "XFAIL", id(&c[2], &c[3])))
+                } else {
+                    let c = BY_LINE.captures(line);
+                    c.map(|c| (&c[3] == "XFAIL", id(&c[1], &c[2])))
+                };
+                if let Some((failed, id)) = of_line {
+                    if failed {
+                        run.shown += 1;
+                    } else {
+                        // A subtest that passes has the line of its test.
+                        run.subtests |= !lines.insert(without_percent(line));
+                        run.xpassed.insert(id.clone());
+                        run.by_line.insert(id);
+                    }
+                } else if let Some(c) = XPASS.captures(line) {
+                    run.xpassed.insert(id(&c[1], &c[2]));
+                } else if let Some(sub) = crate::observed::subtest_line(line) {
+                    run.subtests = true;
+                    if sub.as_expected {
+                        run.shown += usize::from(sub.by_line);
+                        let name = sub.id.and_then(|n| n.split_once("::"));
+                        run.subfailed
+                            .extend(name.map(|(file, name)| id(file, name)));
+                    }
+                }
+                run.by_file |= POINTS_OF_FILE.is_match(line);
                 if let Some(c) = UNITTEST_NAME.captures(line) {
                     last = Some(c[1].to_string());
                 }
@@ -191,26 +241,6 @@ impl Run {
         listed.any(|(file, name)| *name == t.name && is_path_of(file, t))
     }
 
-    /// Which of `tests` pytest calls `XPASS`. An id that fits none, as that of
-    /// a test that a class inherits, is of each that has the name.
-    fn xpassed_of<'t>(&self, tests: &'t [TestCase]) -> Vec<&'t TestCase> {
-        let mut by_name: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
-        for t in tests.iter().filter(|t| t.file.ends_with(".py")) {
-            by_name.entry(&t.name).or_default().push(t);
-        }
-        let mut out = Vec::new();
-        for (file, id) in &self.xpassed {
-            let Some((name, classes)) = id.split_last() else {
-                continue;
-            };
-            let all = by_name.get(name.as_str()).map_or(&[][..], |v| v);
-            let exact = |t: &&&TestCase| is_path_of(file, t) && t.scope.last() == classes.last();
-            let its: Vec<&TestCase> = all.iter().filter(exact).copied().collect();
-            out.extend(if its.is_empty() { all.to_vec() } else { its });
-        }
-        out
-    }
-
     /// The counts of one run of pytest.
     fn add(&mut self, failed: usize, passed: usize) {
         *self.failed.get_or_insert(0) += failed;
@@ -218,10 +248,57 @@ impl Run {
     }
 }
 
+/// A line of `-v` without `[ 50%]`, which stands before or after the id.
+fn without_percent(line: &str) -> String {
+    static PERCENT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\[gw\d+\] |\[ *\d+%\]").expect("a pattern"));
+    PERCENT.replace_all(line, "").trim().to_string()
+}
+
 /// Whether `file`, a path from pytest's own root, can be that of `t`.
 fn is_path_of(file: &str, t: &TestCase) -> bool {
     let below = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|r| r.ends_with('/'));
     file == t.file || below(file, &t.file) || below(&t.file, file)
+}
+
+/// The tests of Python by their names.
+struct Names<'t>(BTreeMap<&'t str, Vec<&'t TestCase>>);
+
+impl<'t> Names<'t> {
+    fn of(tests: &'t [TestCase]) -> Self {
+        let mut names: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
+        for t in tests.iter().filter(|t| t.file.ends_with(".py")) {
+            names.entry(&t.name).or_default().push(t);
+        }
+        Self(names)
+    }
+
+    /// The tests that `ids` name, and whether by their file and class. An id
+    /// that fits none, as of a test that a class inherits, can be of each that
+    /// has the name.
+    fn named(&self, ids: &BTreeSet<Id>) -> BTreeMap<At, bool> {
+        let mut out = BTreeMap::new();
+        let mut unfit = BTreeSet::new();
+        for (file, id) in ids {
+            let Some((name, classes)) = id.split_last() else {
+                continue;
+            };
+            let all = self.0.get(name.as_str()).map_or(&[][..], |v| v);
+            let fits = |t: &&&TestCase| is_path_of(file, t) && t.scope.last() == classes.last();
+            let mut any = false;
+            for t in all.iter().filter(fits) {
+                out.insert(at(t), true);
+                any = true;
+            }
+            if !any {
+                unfit.insert(name.as_str());
+            }
+        }
+        for t in unfit.iter().filter_map(|n| self.0.get(n)).flatten() {
+            out.entry(at(t)).or_insert(false);
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -251,10 +328,14 @@ pub(crate) struct Expected {
     marks: BTreeMap<(String, usize, String), Mark>,
     /// Those of pytest's.
     of_pytest: usize,
-    /// Where the tests of pytest are that can have subtests, if any passed
-    /// that was to fail, and those that it says did.
+    /// The tests of [`Run::xpassed`], [`Run::by_line`] and [`Run::subfailed`],
+    /// and whether each is named by its file and class.
+    xpassed: BTreeMap<At, bool>,
+    by_line: BTreeMap<At, bool>,
+    subfailed: BTreeMap<At, bool>,
+    /// The functions that speak of subtests, and whether any code does.
     with_subtests: BTreeSet<At>,
-    xpassed: BTreeSet<At>,
+    subtests: bool,
     run: Run,
 }
 
@@ -291,8 +372,15 @@ impl Expected {
                 }
             }
             if out.run.passed > 0 || !out.run.xpassed.is_empty() {
-                out.xpassed = out.run.xpassed_of(tests).into_iter().map(at).collect();
-                out.with_subtests = with_subtests(files);
+                let names = Names::of(tests);
+                out.xpassed = names.named(&out.run.xpassed);
+                out.by_line = names.named(&out.run.by_line);
+                out.subfailed = names.named(&out.run.subfailed);
+                let python = files.iter().filter(|f| f.language == Language::Python);
+                for file in python.filter(|f| SUBTESTS.iter().any(|w| f.source.contains(w))) {
+                    out.subtests = true;
+                    out.with_subtests.extend(with_subtests(file));
+                }
             }
         });
         out
@@ -333,19 +421,9 @@ impl Expected {
             return None;
         }
         let when = mark.map(|m| m.when);
-        // Without names, `1 xpassed` can be this one.
-        let mut otherwise = None;
-        if self.with_subtests.contains(&at(t)) {
-            let xpassed = self.xpassed.contains(&at(t));
-            let counted = !named && self.run.passed > 0;
-            if xpassed && when != Some(Row) || counted && when == Some(Always) {
-                return Some(Failure::InSubtest);
-            }
-            // By a hook, if more were to fail than have a mark.
-            let all = self.run.failed.unwrap_or(0) + self.run.passed;
-            if xpassed || counted && (when.is_some() || all > self.of_pytest) {
-                otherwise = Some(Failure::Perhaps);
-            }
+        let otherwise = self.in_subtest(t, mark, named);
+        if matches!(otherwise, Some(Failure::Failed | Failure::InSubtest)) {
+            return otherwise;
         }
         if named {
             return otherwise;
@@ -392,121 +470,90 @@ impl Expected {
         whole.or(otherwise)
     }
 
+    /// Whether a subtest of `t` failed as expected: pytest calls `t` passed
+    /// then. Its sum counts the subtest with `-v` and `-q`, but not without.
+    fn in_subtest(&self, t: &TestCase, mark: Option<Mark>, named: bool) -> Option<Failure> {
+        let (at, run) = (at(t), &self.run);
+        let when = mark.map(|m| m.when);
+        let speaks = self.with_subtests.contains(&at);
+        if let Some(own) = self.xpassed.get(&at) {
+            // Not one row of several, or a test that only has the name.
+            let certain = when != Some(When::Row) && (*own || mark.is_some());
+            let sure = |f: Failure| Some(if certain { f } else { Failure::Perhaps });
+            if self.subfailed.contains_key(&at) {
+                return sure(Failure::Failed);
+            }
+            // One that failed and has no line is a subtest, of this test or of
+            // another.
+            let by_line = self.by_line.contains_key(&at);
+            let failed = run.failed.unwrap_or(0);
+            let unseen = by_line && failed > run.shown;
+            if by_line && run.failed.is_some() && !unseen && run.subtests {
+                return None;
+            }
+            let of_others = || self.xpassed.keys().any(|t| self.with_subtests.contains(t));
+            return if speaks || unseen && !of_others() {
+                sure(Failure::InSubtest)
+            } else {
+                (unseen || self.subtests).then_some(Failure::Perhaps)
+            };
+        }
+        // `1 xpassed`, and not which.
+        if named || run.passed == 0 || !self.subtests {
+            return None;
+        }
+        let failed = run.failed.unwrap_or(0);
+        // A subtest that passes has a point of its own.
+        let more = run.passed > self.of_pytest && !self.has_tables();
+        let counted = run.quiet && !run.by_file && (run.subtests || more);
+        if counted && failed == 0 {
+            return None;
+        }
+        if !counted && speaks && when == Some(When::Always) {
+            return Some(Failure::InSubtest);
+        }
+        // By a hook, if more were to fail than have a mark.
+        (when.is_some() || failed + run.passed > self.of_pytest).then_some(Failure::Perhaps)
+    }
+
     fn has_tables(&self) -> bool {
         self.marks.values().any(|m| m.many)
     }
 }
 
-/// The functions of Python that can run a subtest: they name `subtests` or
-/// `subTest`, or a function, a fixture or an attribute that does, in any file.
-fn with_subtests(files: &[ScannedFile]) -> BTreeSet<At> {
-    let speaks = |text: &str| text.to_ascii_lowercase().contains("subtest");
-    let python = |f: &&ScannedFile| f.language == Language::Python;
-    if !files.iter().filter(python).any(|f| speaks(&f.source)) {
-        return BTreeSet::new();
-    }
-    // What is named in what, and the names still to be followed.
-    let mut users: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut parts: Vec<(Option<At>, Vec<String>)> = Vec::new();
-    let mut open: BTreeSet<String> = BTreeSet::new();
-    for file in files.iter().filter(python) {
-        let Ok(tree) = parse_guarded(file.language, &file.source) else {
-            continue;
-        };
-        let text = |n: Node<'_>| node_text(n, &file.source).trim().to_string();
-        preorder(tree.root_node(), |node, _| {
-            let (own, names, within) = match node.kind() {
-                "function_definition" => {
-                    let Some(name) = node.child_by_field_name("name").map(text) else {
-                        return Visit::Descend;
-                    };
-                    let line = node.start_position().row + 1;
-                    let around = node.parent().filter(|p| p.kind() == "decorated_definition");
-                    let mut names = vec![name.clone()];
-                    // `@pytest.fixture(name="steps")`
-                    if let Some(all) = around {
-                        let decorators = children(all).into_iter();
-                        let mut given = Vec::new();
-                        for d in decorators.filter(|d| d.kind() == "decorator") {
-                            if node_text(d, &file.source).contains("fixture(") {
-                                strings(d, &file.source, &mut given);
-                            }
-                        }
-                        names.extend(given);
-                    }
-                    let own = (file.rel_path.clone(), line, name);
-                    (Some(own), names, around.unwrap_or(node))
-                }
-                // `self.steps = subtests`, and `each = run_all` outside of a
-                // function: a name in one is only its own. `a = b = subtests`
-                // is read as one.
-                "assignment" if node.parent().is_none_or(|p| p.kind() != "assignment") => {
-                    let mut above = std::iter::successors(node.parent(), |n| n.parent());
-                    let local = above.any(|n| n.kind() == "function_definition");
-                    let (mut names, mut value) = (Vec::new(), Some(node));
-                    while let Some(n) = value.filter(|n| n.kind() == "assignment") {
-                        let left = n.child_by_field_name("left").map(text);
-                        let left = left.unwrap_or_default();
-                        match left.rsplit_once('.') {
-                            Some((_, attribute)) => names.push(attribute.to_string()),
-                            None if !local => names.push(left),
-                            None => {}
-                        }
-                        value = n.child_by_field_name("right");
-                    }
-                    let Some(value) = value else {
-                        return Visit::Descend;
-                    };
-                    (None, names, value)
-                }
-                _ => return Visit::Descend,
-            };
-            let part = parts.len();
-            let mut said = BTreeSet::new();
-            preorder(within, |n, _| {
-                match n.kind() {
-                    "identifier" => {
-                        said.insert(text(n));
-                    }
-                    // `@pytest.mark.usefixtures("steps")`
-                    "decorator" if node_text(n, &file.source).contains("usefixtures") => {
-                        let mut given = Vec::new();
-                        strings(n, &file.source, &mut given);
-                        said.extend(given);
-                    }
-                    _ => {}
-                }
-                Visit::Descend
-            });
-            for name in said {
-                if speaks(&name) {
-                    open.insert(name.clone());
-                }
-                users.entry(name).or_default().push(part);
-            }
-            parts.push((own, names));
-            Visit::Descend
-        });
-    }
-    let mut out = BTreeSet::new();
-    while let Some(name) = open.pop_first() {
-        for part in users.remove(&name).unwrap_or_default() {
-            let (own, names) = &mut parts[part];
-            out.extend(own.take());
-            open.extend(std::mem::take(names));
-        }
-    }
-    out
-}
+/// The words for a subtest: pytest's fixture, and unittest's method.
+const SUBTESTS: [&str; 2] = ["subtests", "subTest"];
 
-/// What the strings in `node` say.
-fn strings(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    preorder(node, |n, _| {
-        if n.kind() == "string_content" {
-            out.push(node_text(n, source).to_string());
+/// The functions of `file` that name a subtest, also in a string
+/// (`getfixturevalue("subtests")`). What only calls one that does is not
+/// followed: names lead astray, and `-v` and `-q` count.
+fn with_subtests(file: &ScannedFile) -> BTreeSet<At> {
+    let mut out = BTreeSet::new();
+    let Ok(tree) = parse_guarded(file.language, &file.source) else {
+        return out;
+    };
+    let within: Option<At> = None;
+    preorder_with(tree.root_node(), within, |node, within| {
+        match node.kind() {
+            // One in another is a part of it.
+            "function_definition" if within.is_none() => {
+                let name = node.child_by_field_name("name")?;
+                let name = node_text(name, &file.source).trim().to_string();
+                let line = node.start_position().row + 1;
+                return Some(Some((file.rel_path.clone(), line, name)));
+            }
+            "identifier" | "string_content" => {
+                if let Some(at) = within
+                    && SUBTESTS.contains(&node_text(node, &file.source))
+                {
+                    out.insert(at.clone());
+                }
+            }
+            _ => {}
         }
-        Visit::Descend
+        Some(within.clone())
     });
+    out
 }
 
 fn marks_in(file: &ScannedFile, tests: &[&TestCase]) -> Found {

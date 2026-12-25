@@ -10,6 +10,8 @@ use crate::dataflow::helpers::FileHelpers;
 use crate::dataflow::js_names::OwnAssert;
 use crate::dataflow::py_names::{canonical, holds};
 use crate::walk::{Visit, preorder};
+use regex::Regex;
+use std::sync::LazyLock;
 use tree_sitter::Node;
 
 /// Whether nothing under `n` checks anything. `statement` when its value is
@@ -418,28 +420,15 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 }
 
 /// `logger`, `AuditLog`, `this.log`, `LoggerFactory.getLogger(X::class.java)`,
-/// and not `dialog` or `catalog`.
+/// `HTTPLogger`, and not `dialog`, `catalog` or `CATALOG`.
 fn is_logger(on: &str) -> bool {
-    let mut word = String::new();
-    let mut lower = false;
-    let is = |w: &str| {
-        let w = w.to_ascii_lowercase();
-        ["log", "logger", "logging", "klog", "klogger", "l", "timber"].contains(&w.as_str())
-    };
-    for c in on.chars().chain(['.']) {
-        let begins = c.is_uppercase() && lower;
-        lower = c.is_lowercase();
-        if begins || !c.is_alphanumeric() {
-            if is(&word) {
-                return true;
-            }
-            word.clear();
-        }
-        if c.is_alphanumeric() {
-            word.push(c);
-        }
-    }
-    false
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        let whole = r"(?i:logger|logging|timber|slf4j|logback|log4j|(?:app|sys|my|audit)logs?)|^(?:[lL]|(?i:k?logs?\d*))$";
+        let part =
+            r"Logs?(?:[^a-z]|$)|(?:^|[^A-Za-z])logs?(?:[^a-z]|$)|(?:^|[^A-Z])LOGS?(?:[^A-Z]|$)";
+        Regex::new(&format!("{whole}|{part}")).expect("a pattern")
+    });
+    NAMES.is_match(on)
 }
 
 /// `Assertions.fail<Unit>(it)`, `fail<Unit> { "x" }`: with one argument the

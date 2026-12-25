@@ -1336,7 +1336,7 @@ fn evaluate_single_requirement(
         }
         if !perhaps_not.is_empty() {
             limitations.push(format!(
-                "These mapped test(s) may have failed as expected (by a mark under a condition, or by a hook), and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it, or JUnit XML for a test with subtests.",
+                "These mapped test(s) may have failed as expected (by a mark under a condition, by a hook, or in a subtest), and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) or JUnit XML to see it.",
                 perhaps_not.join(", ")
             ));
         }
@@ -1348,7 +1348,7 @@ fn evaluate_single_requirement(
             force_not_tested = true;
         } else if !in_subtest.is_empty() {
             reasons.push(format!(
-                "Mapped test(s) that are expected to fail passed, but a subtest in them can have failed as expected, and pytest does not always say so: {}. Let pytest write JUnit XML for `[project] results`, without -v, -ra or -rA, or map a test without the mark",
+                "Mapped test(s) that are expected to fail passed, but a subtest in them can have failed as expected, and pytest does not always say so: {}. Run it with -v and without `verbosity_subtests = 0`, or let it write JUnit XML for `[project] results`, or map a test without the mark",
                 in_subtest.join(", ")
             ));
             force_inconclusive = true;

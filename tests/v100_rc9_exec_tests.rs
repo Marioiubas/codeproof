@@ -2551,7 +2551,7 @@ fn a_contract_that_checks_nothing_does_not_pass() {
 }
 
 // The review of the joined release: a subtest failed as expected, and pytest
-// calls its test `XPASS`. Only JUnit XML always tells.
+// calls its test `XPASS`. `-v`, `-q` and JUnit XML tell.
 // @req(CP-76)
 #[cfg(unix)]
 #[test]
@@ -2579,7 +2579,21 @@ fn a_subtest_that_failed_as_expected_is_no_evidence() {
             "inconclusive",
             needle,
         ),
-        (marked.clone(), points, "inconclusive", needle),
+        (marked.clone(), points, "inconclusive", "does not tell whether"),
+        // `-v -o verbosity_subtests=0`: nothing shows that there is one.
+        (
+            marked.clone(),
+            "test_calc.py::test_add XPASS (x)   [100%]\n1 xpassed in 0.03s\n",
+            "inconclusive",
+            needle,
+        ),
+        // The subtest passed, and has the line of its test.
+        (
+            marked.replace("== 4", "== 3"),
+            "test_calc.py::test_add XPASS (x)   [100%]\ntest_calc.py::test_add XPASS (x)   [100%]\n2 xpassed in 0.03s\n",
+            "verified",
+            "",
+        ),
         // No subtests, and a test with subtests that is not to fail.
         (plain, summary, "verified", ""),
         (
@@ -2661,7 +2675,21 @@ fn a_subtest_that_failed_as_expected_is_found_through_helpers() {
             "inconclusive",
             unclear,
         ),
-        (&part, "1 xpassed in 0.03s\n".into(), "inconclusive", unclear),
+        // What a test calls is not followed, but there are subtests.
+        (&part, "1 xpassed in 0.03s\n".into(), "verified", maybe),
+        (
+            &part,
+            "XPASS test_calc.py::test_add - x\n1 xpassed in 0.03s\n".into(),
+            "verified",
+            maybe,
+        ),
+        // The line for it decides, wherever it stands.
+        (
+            &part,
+            format!("test_calc.py::test_add SUBXFAIL[two] (x) [100%]\ntest_calc.py::test_add XPASS (x) [100%]\n{end}"),
+            "not_tested",
+            EXPECTED,
+        ),
         // pytest-xdist, with `console_output_style = classic` too.
         (
             &own,
@@ -2685,7 +2713,7 @@ fn a_subtest_that_failed_as_expected_is_found_through_helpers() {
         (&rows, "1 passed, 1 xpassed in 0.03s\n".into(), "verified", maybe),
         (
             &alone,
-            format!("test_calc.py::test_add XPASS (x) [ 50%]\ntest_calc.py::test_sub PASSED [100%]\n{end}"),
+            "test_calc.py::test_add XPASS (x) [ 33%]\ntest_calc.py::test_sub SUBPASSED[a] [ 66%]\ntest_calc.py::test_sub PASSED [100%]\n1 passed, 1 xpassed, 1 subtests passed in 0.03s\n".into(),
             "verified",
             "",
         ),
@@ -2740,6 +2768,27 @@ fn a_subtest_that_calls_xfail_is_not_credited() {
             (status(0), status(1)),
             ("not_tested".into(), "verified".into()),
             "{output}"
+        );
+    }
+}
+
+// The third review: a worker of pytest-xdist names a test with a space in its
+// parameters, and another test is the last that began.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_subtest_of_another_worker_is_not_taken_for_this_one() {
+    let test = "import pytest\nfrom calc import add\n\n@pytest.mark.parametrize(\"size\", [\"big shop\"])\ndef test_fee(subtests, size):\n    with subtests.test(\"empty\"):\n        assert add(1, 2) == 3\n\ndef test_add(subtests):\n    # @req(R-1)\n    with subtests.test(\"empty\"):\n        pytest.skip(\"no database\")\n        assert add(1, 2) == 4\n";
+    for word in ["SUBSKIPPED", "SUBXFAIL"] {
+        let output = format!(
+            "test_calc.py::test_fee[big shop] \ntest_calc.py::test_add \n[gw0] [ 25%] SUBPASSED[empty] test_calc.py::test_fee[big shop] \n[gw0] [ 50%] PASSED test_calc.py::test_fee[big shop] \n[gw1] [ 75%] {word}[empty] test_calc.py::test_add \n[gw1] [100%] PASSED test_calc.py::test_add \n==== 2 passed, 1 subtests passed in 0.03s ====\n"
+        );
+        let d = project("test_calc.py", test, "pytest", &output);
+        let (got, why) = d.requirement();
+        assert_eq!(got, "failed", "{word}: {why}");
+        assert!(
+            why.contains("All mapped tests are skipped"),
+            "{word}: {why}"
         );
     }
 }

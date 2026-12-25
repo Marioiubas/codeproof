@@ -366,8 +366,10 @@ impl Found {
     }
 
     fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
-        self.pytest.lists_all = true;
-        if sub.outcome == Outcome::Ignored && !sub.as_expected {
+        // The summary has those that failed as expected without the others.
+        self.pytest.lists_all |= sub.by_line || !sub.as_expected;
+        let known = sub.id.is_some() || sub.at.is_some() || sub.of_open;
+        if sub.outcome == Outcome::Ignored && !sub.as_expected && known {
             self.pytest.listed += sub.times;
         }
         let nowhere = Place::default();
@@ -386,7 +388,7 @@ impl Found {
                 });
                 return;
             }
-            (None, None) => match &self.pytest.open {
+            (None, None) => match self.pytest.open.as_ref().filter(|_| sub.of_open) {
                 Some(id) => id.clone(),
                 None => return,
             },
@@ -717,7 +719,7 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
         return None;
     }
     let mut line = line.trim();
-    line = without_worker(line);
+    line = without_worker(line).0;
     let line = match line.rsplit_once('[') {
         Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
         _ => line,
@@ -755,23 +757,44 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
 }
 
 /// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED
-/// tests/test_x.py::test_b`.
-fn without_worker(line: &str) -> &str {
+/// tests/test_x.py::test_b`, and whether it had one.
+fn without_worker(line: &str) -> (&str, bool) {
     let after = |l: &'_ str| l.find(']').map(|i| i + 1);
     let Some(i) = line.strip_prefix("[gw").and(after(line)) else {
-        return line;
+        return (line, false);
     };
     let rest = line[i..].trim_start();
     match after(rest).filter(|_| rest.starts_with('[')) {
-        Some(i) => rest[i..].trim_start(),
-        None => rest,
+        Some(i) => (rest[i..].trim_start(), true),
+        None => (rest, true),
     }
+}
+
+/// What a line of pytest says of a subtest.
+pub(crate) struct SubtestLine<'a> {
+    pub(crate) id: Option<&'a str>,
+    /// It failed, as expected.
+    pub(crate) as_expected: bool,
+    /// The line of `-v` for it, and not one of the summary.
+    pub(crate) by_line: bool,
+}
+
+pub(crate) fn subtest_line(line: &str) -> Option<SubtestLine<'_>> {
+    parse_subtest(line).map(|s| SubtestLine {
+        id: s.id,
+        as_expected: s.as_expected,
+        by_line: s.by_line,
+    })
 }
 
 /// A subtest of a pytest test.
 struct Subtest<'a> {
     outcome: Outcome,
     as_expected: bool,
+    /// The line of `-v` for it, and not one of the summary.
+    by_line: bool,
+    /// Without an id, it is of the test that has begun.
+    of_open: bool,
     title: String,
     id: Option<&'a str>,
     /// Where it was skipped, in the summary.
@@ -805,7 +828,7 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
         ("SUBXFAIL", Outcome::Ignored),
         ("SUBFAILED", Outcome::Failed),
     ];
-    let line = without_worker(line.trim());
+    let (line, of_worker) = without_worker(line.trim());
     let (at, word, outcome) = WORDS.iter().find_map(|&(w, o)| {
         let i = line.find(w)?;
         (i == 0 || line[..i].ends_with(' ')).then_some((i, w, o))
@@ -814,6 +837,7 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
     if !id.is_empty() && !id.contains(".py::") {
         return None;
     }
+    let by_line = of_worker || !id.is_empty();
     let rest = &line[at + word.len()..];
     let close = match rest.chars().next()? {
         '[' => ']',
@@ -833,16 +857,23 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
         }
         None => (1, None),
     };
-    // The summary repeats failures with their id after them.
-    let after = rest.split(" - ").next().unwrap_or(rest);
+    // A worker gives the id after it, and so does the summary, with a reason:
+    // `tests/test_x.py::test_a[big - shop] - assert 1 == 2`.
+    let other = rest.contains(".py::");
     let id = if id.is_empty() {
-        Some(after).filter(|a| a.contains(".py::") && !a.contains(' '))
+        let from = rest.find("] - ").map_or(0, |i| i + 1);
+        let end = rest[from..].find(" - ").filter(|_| !of_worker);
+        let after = end.map_or(rest, |i| &rest[..from + i]);
+        let file = after.split("::").next().unwrap_or(after);
+        (other && !file.contains(' ')).then_some(after)
     } else {
         Some(id)
     };
     Some(Subtest {
         outcome,
         as_expected: word == "SUBXFAIL",
+        by_line,
+        of_open: !other && !of_worker,
         title: title.replace([']', '['], " ").trim().to_string(),
         id,
         at: at.filter(|_| id.is_none()),
