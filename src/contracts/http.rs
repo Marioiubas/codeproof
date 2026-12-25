@@ -161,14 +161,14 @@ fn evaluate_http_inner(
     };
     let body_text = String::from_utf8_lossy(&decoded_body).to_string();
 
-    if status != spec.expected_status {
+    if status != spec.status() {
         return Ok((
             parsed.display_url,
             status,
             ContractOutcome::Failed,
             format!(
                 "Expected HTTP status {}, got {} (body: {})",
-                spec.expected_status,
+                spec.status(),
                 status,
                 preview_body(&body_text)
             ),

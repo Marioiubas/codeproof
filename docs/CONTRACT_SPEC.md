@@ -56,7 +56,7 @@ Each kind looks at its own expectations, and `expect_json_fields` works in all t
 | `cli` | `expected_exit_code`, `expect_stdout_contains`, `expect_stderr_contains` | the exit code has to be 0 |
 | `sqlite` | `expect_row_count` | an error |
 
-Since 1.0.0-rc.9 a `sqlite` contract that expects nothing is an error, and so is an expectation of another kind (`expect_stdout_contains` in a `sqlite` contract). Before, both passed whatever the answer was. `expect_row_count = 0` is an expectation.
+Since 1.0.0-rc.9 a `sqlite` contract that expects nothing is an error, and so is an expectation of another kind (`expect_stdout_contains` in a `sqlite` contract, `expected_status` in a `cli` contract, also with the value 200). Before, both passed whatever the answer was. `expect_row_count = 0` is an expectation.
 
 ## Safety & Execution Guardrails
 

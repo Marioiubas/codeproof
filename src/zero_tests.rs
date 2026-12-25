@@ -63,16 +63,14 @@ pub(crate) struct Said {
     surefire_counts: bool,
     /// Gradle ran a task that is not known to only build.
     other_task: bool,
-    /// Cargo compiled the tests, in any profile or in that for tests, and
-    /// then started something.
+    /// Cargo compiled the tests, and then started something.
     cargo: Cargo,
     /// The names for which make, or Task, had nothing to do, and those of
-    /// them that it said itself, not a `make` that it started.
+    /// which a `make` said so that another one had started.
     done: Vec<String>,
-    done_here: Vec<String>,
-    /// How often such a `make` said where it works: when it comes, and when
-    /// it goes.
-    moves: usize,
+    done_below: Vec<String>,
+    /// There are other lines than these.
+    beside: bool,
     /// Some of the output was not read.
     unread: bool,
     /// What the lines before say of the next one.
@@ -82,7 +80,6 @@ pub(crate) struct Said {
 #[derive(Debug, Clone, Copy, Default)]
 struct Cargo {
     finished: bool,
-    finished_tests: bool,
     started: bool,
     result: bool,
 }
@@ -109,12 +106,9 @@ impl Said {
         self.surefire_counts |= part.surefire_counts;
         self.other_task |= part.other_task;
         self.cargo.finished |= part.cargo.finished;
-        self.cargo.finished_tests |= part.cargo.finished_tests;
         self.cargo.started |= part.cargo.started;
         self.cargo.result |= part.cargo.result;
         self.done.extend(part.done.iter().cloned());
-        self.done_here.extend(part.done_here.iter().cloned());
-        self.moves += part.moves;
         self.unread = true;
     }
 
@@ -127,6 +121,8 @@ impl Said {
         let line = from_go.as_deref().unwrap_or(raw).trim();
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
+            // What npm and yarn say of a script is not of its making.
+            self.beside |= !line.is_empty() && !raw.starts_with(['>', '$']);
             return false;
         }
         if let Some(says) = self.around.says(line) {
@@ -155,66 +151,64 @@ impl Said {
     /// What Cargo and make say of what they start.
     fn read_builder(&mut self, line: &str) {
         self.cargo.finished |= CARGO_FINISHED.is_match(line);
-        self.cargo.finished_tests |= CARGO_FINISHED_TESTS.is_match(line);
-        self.cargo.started |= CARGO_STARTS.is_match(line);
+        self.cargo.started |= CARGO_STARTS.is_match(line)
+            // With `-v`, behind its variables. So it names the compiler, too.
+            || line.starts_with("Running `")
+                && !line.contains("--crate-name ")
+                && !line.contains("/build-script-");
         self.cargo.result |= line.starts_with("test result:");
         // In any language: `make: 'test' is up to date.` names what it was
         // asked for in quotes, and no number.
         if let Some(c) = MAKE.captures(line) {
             let name = c[2].trim();
             if name.starts_with('/') {
-                self.moves += 1;
-            } else if !c[3].contains(|c: char| c.is_ascii_digit()) {
+                // The directory that it goes to, or comes from.
+            } else if c[3].contains(|c: char| c.is_ascii_digit()) {
+                self.beside = true;
+            } else if c.get(1).is_none() {
                 self.done.push(name.to_string());
-                if c.get(1).is_none() {
-                    self.done_here.push(name.to_string());
-                }
+            } else {
+                self.done_below.push(name.to_string());
             }
         } else if let Some(c) = GO_TASK.captures(line) {
             self.done.push(c[1].to_string());
-        }
-    }
-
-    /// Whether everything that make was asked for, or what of it is called
-    /// like tests, was done before. Of `make build test`, that there was
-    /// nothing to build says nothing.
-    fn nothing_was_made(&self, asked: &Plan) -> bool {
-        let done = |goal: &String| {
-            goal.is_empty() && !self.done_here.is_empty() || self.done_here.contains(goal)
-        };
-        let make_alone = !asked.goals.is_empty() && !asked.runs && !asked.unknown && !asked.cargo;
-        if make_alone {
-            let mut tests = asked.goals.iter().filter(|g| names_tests(g)).peekable();
-            if asked.goals.iter().all(done) || tests.peek().is_some() && tests.all(done) {
-                return true;
-            }
-        }
-        // Each `make` below said so, if there are any. Of its own goals, make
-        // has been asked above.
-        let count = |names: &[String]| names.iter().filter(|g| names_tests(g)).count();
-        let tests = count(&self.done)
-            - if make_alone {
-                count(&self.done_here)
-            } else {
-                0
-            };
-        tests > 0 && tests >= self.moves.div_ceil(2)
-    }
-
-    /// Whether Cargo started no test. It names each program that it starts,
-    /// and each of these its result, unless it has a harness of its own.
-    fn cargo_ran_none(&self, asked: &Plan, root: Option<&Path>) -> bool {
-        let only = asked.cargo && !asked.runs && !asked.unknown && asked.goals.is_empty();
-        if self.cargo.started || self.cargo.result {
-            false
-        } else if self.cargo.finished_tests {
-            true
-        } else if self.cargo.finished {
-            only
         } else {
-            // `cargo test -q`
-            only && root.is_some_and(|r| !run_config::has_own_harness(r))
+            self.beside = true;
         }
+    }
+
+    /// Whether the command does nothing but call make, and make had nothing
+    /// to do for each goal of each call. It says so of a goal for which it
+    /// started nothing. A `make` below says it of its own: that stands for the
+    /// one above if nothing else was printed, by it or by what it started.
+    fn nothing_was_made(&self, asked: &Plan) -> bool {
+        if asked.goals.is_empty() || asked.runs || asked.unknown || asked.cargo {
+            return false;
+        }
+        let mut answers: BTreeMap<&str, usize> = BTreeMap::new();
+        let below = !self.beside && !self.unread;
+        let below = self.done_below.iter().filter(|_| below);
+        for name in self.done.iter().chain(below) {
+            *answers.entry(name).or_default() += 1;
+        }
+        let (any, named): (Vec<_>, Vec<_>) = asked.goals.iter().partition(|g| g.is_empty());
+        let all_answered = named.iter().all(|g| {
+            let left = answers.get_mut(g.as_str());
+            left.is_some_and(|n| n.checked_sub(1).map(|fewer| *n = fewer).is_some())
+        });
+        all_answered && any.len() <= answers.values().sum()
+    }
+
+    /// Whether Cargo, alone, started no test. It names each program that it
+    /// starts, and each of these its result, unless it has a harness of its
+    /// own.
+    fn cargo_ran_none(&self, asked: &Plan, root: Option<&Path>) -> bool {
+        let alone = asked.cargo && !asked.runs && !asked.unknown && asked.goals.is_empty();
+        alone
+            && !self.cargo.started
+            && !self.cargo.result
+            // `cargo test -q` does not name them.
+            && (self.cargo.finished || root.is_some_and(|r| !run_config::has_own_harness(r)))
     }
 
     /// Whether a runner says of its whole run that it was empty.
@@ -269,7 +263,12 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
     // `true` stands for itself: whoever wrote it there means it.
     asked.other |= asked == Plan::default();
     if !asked.scripts.is_empty() || asked.other {
-        asked.add(said.echoed.clone());
+        let mut echoed = said.echoed.clone();
+        // Those of a script that was read are known.
+        if asked.scripts.is_empty() {
+            echoed.goals.clear();
+        }
+        asked.add(echoed);
     }
     // A script is what it printed that it runs. One that did not say so
     // (yarn 2 does not) can be anything.
@@ -287,11 +286,11 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
             return true;
         }
     }
-    if !said.ran && !said.may_have_run {
-        let configured = asked.unknown && run_config::pytest_only_lists(root);
-        if configured || said.nothing_was_made(&asked) || said.cargo_ran_none(&asked, root) {
-            return true;
-        }
+    if !said.ran
+        && !said.may_have_run
+        && (said.nothing_was_made(&asked) || said.cargo_ran_none(&asked, root))
+    {
+        return true;
     }
     // What was listed is no news beside a part that does more.
     let listed = said.listed && !asked.has_listing();
@@ -836,10 +835,6 @@ pattern!(CARGO_LISTED, r"^\d+ tests?, \d+ benchmarks?$");
 // `Finished test [unoptimized] …`.
 pattern!(CARGO_FINISHED, r"^Finished .*\] target\(s\) in ");
 pattern!(
-    CARGO_FINISHED_TESTS,
-    r"^Finished (?:`test` profile|test) \["
-);
-pattern!(
     CARGO_STARTS,
     r"^(?:Running (?:unittests )?\S+(?: \(.+\))?|Doc-tests \S+)$"
 );
@@ -1069,17 +1064,6 @@ fn any(counts: &str) -> bool {
 
 fn says(line: &str) -> Option<Says> {
     sum(line).or_else(|| less_than_a_sum(line))
-}
-
-/// Whether a target is called like one that runs tests, not like one that
-/// prepares them (`test-deps`).
-fn names_tests(target: &str) -> bool {
-    const TESTS: &[&str] = &["test", "tests", "check", "spec", "specs", "unittest"];
-    const PREPARES: &[&str] = &[
-        "deps", "build", "data", "compile", "install", "setup", "env", "fixtures", "clean", "image",
-    ];
-    let words = || target.split(|c: char| !c.is_alphanumeric());
-    words().any(|w| TESTS.contains(&w)) && !words().any(|w| PREPARES.contains(&w))
 }
 
 fn number(c: &regex::Captures<'_>, i: usize) -> usize {

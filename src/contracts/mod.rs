@@ -145,8 +145,7 @@ pub fn run_requirement_contracts(
 /// checked (1.0.0-rc.8 audit).
 fn unread_expectation(kind: &str, spec: &ContractSpec) -> Option<String> {
     let given = [
-        // 200 is what stands there if nothing is said.
-        ("expected_status", "http", spec.expected_status != 200),
+        ("expected_status", "http", spec.expected_status != 0),
         (
             "expect_body_contains",
             "http",

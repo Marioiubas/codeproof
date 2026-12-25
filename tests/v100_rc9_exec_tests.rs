@@ -175,17 +175,20 @@ fn pytest_that_only_lists_by_its_configuration_ran_no_test() {
         ("pytest -o addopts=", false),
         ("pytest --override-ini addopts=-q", false),
         ("pytest -c other.ini", false),
-        // Not known: then what pytest would do wherever it is started.
-        ("sh ci.sh", true),
-        // Another runner beside it.
-        ("pytest -q && ./more.sh", true),
+        ("pytest --rootdir=/x", false),
+        ("pytest $ARGS", false),
+        // The script may give it an option.
+        ("sh ci.sh", false),
+        ("pytest -q && ./more.sh", false),
+        ("pytest -q && echo ok", true),
+        ("bash -euo pipefail -c 'pytest -q'", true),
         ("jest", false),
     ] {
         let mut files = one("pytest.ini", ini("--co"));
         files.push(("other.ini".into(), ini("-q")));
         cases.push((files, command, "", none));
     }
-    // The first file with a section counts, from the tests upwards.
+    // Which of several configures it is not asked: they have to agree.
     let both = |inner: &str, outer: &str| {
         vec![
             ("sub/pytest.ini".to_string(), ini(inner)),
@@ -195,13 +198,19 @@ fn pytest_that_only_lists_by_its_configuration_ran_no_test() {
         ]
     };
     cases.extend([
-        (both("--co", "-q"), "pytest sub", "", true),
-        (both("--co", "-q"), "pytest sub/test_a.py::test_a", "", true),
-        (both("--co", "-q"), "cd sub && pytest", "", true),
+        (both("--co", "--co -q"), "pytest sub", "", true),
+        (
+            both("--co", "--co"),
+            "pytest sub/test_a.py::test_a",
+            "",
+            true,
+        ),
+        (both("--co", "--co"), "cd sub && pytest", "", true),
+        (both("--co", "--co"), "cd $DIR && pytest", "", false),
+        (both("--co", "-q"), "pytest sub", "", false),
         (both("--co", "-q"), "(cd sub); pytest", "", false),
         (both("-q", "--co"), "pytest sub", "", false),
         (both("-q", "--co"), "pytest", "", true),
-        (both("--co", "-q"), "cd $DIR && pytest", "", false),
     ]);
     for (command, none) in [
         ("PYTEST_ADDOPTS='--co -qq' pytest", true),
@@ -281,35 +290,54 @@ fn what_pytest_prints_when_it_lists_is_known() {
     ]);
 }
 
-// E1: make says that it did nothing, in a sentence that no rule knew. Of a
-// target that only builds, it says nothing of the tests.
+// E1: make says that it did nothing, in a sentence that no rule knew.
 // @req(CP-76)
 #[test]
 fn make_that_had_nothing_to_do_ran_no_test() {
     let up = "make: 'test' is up to date.\n";
     let nothing = "make: Nothing to be done for 'test'.\n";
     let below = "make: Entering directory '/w/sub'\nmake: Nothing to be done for 'test'.\nmake: Leaving directory '/w/sub'\n";
-    let recursive = "make -C a test\nmake[1]: Entering directory '/w/a'\nmake[1]: Nothing to be done for 'test'.\nmake[1]: Leaving directory '/w/a'\n";
-    let one_of_two = &format!(
-        "{recursive}make -C b test\nmake[1]: Entering directory '/w/b'\n./run\nmake[1]: Leaving directory '/w/b'\n"
-    );
+    let started = "make[1]: Entering directory '/w/a'\nmake[1]: Nothing to be done for 'test'.\nmake[1]: Leaving directory '/w/a'\n";
+    let make = &("package.json", "{\"scripts\": {\"test\": \"make test\"}}");
+    let echo = &format!("\n> x@1.0.0 test\n> make test\n\n{up}");
     check(&[
         (&[], "make test", up, true),
         (&[], "make test", nothing, true),
         (&[], "make tests", "make: 'tests' is up to date.\n", true),
         (&[], "make -k test", up, true),
+        (&[], "make -j 4 -C . V=1 test 2>&1 | tee log", up, true),
         (&[], "make", "make: 'all' is up to date.\n", true),
         (&[], "make verify", "make: 'verify' is up to date.\n", true),
         (&[], "make -C sub test", below, true),
-        (&[], "make test", recursive, true),
+        (&[], "make test", started, true),
         (&[], "gmake test", "gmake: 'test' is up to date.\n", true),
-        (&[], "sh ci.sh", up, true),
         (
             &[],
-            "npm test",
-            &format!("\n> x@1.0.0 test\n> make test\n\n{up}"),
+            "make -s build test",
+            &format!("make: 'build' is up to date.\n{up}"),
             true,
         ),
+        (
+            &[],
+            "make test && (cd b && make test)",
+            &format!("{up}{nothing}"),
+            true,
+        ),
+        (&[], "bash -euo pipefail -c 'make test'", up, true),
+        // What the rest of the command prints is not of make.
+        (
+            &[],
+            "echo start && make test",
+            &format!("start\n{up}"),
+            true,
+        ),
+        (&[], "npm test", echo, true),
+        (&[*make], "npm test", echo, true),
+        (&[*make], "npm test -s", up, true),
+        // On the command line, make is told to run nothing.
+        (&[], "make -n test", "./run\n", true),
+        (&[], "make -tk test", "touch test\n", true),
+        (&[], "make -q test", "", true),
         // In another language.
         (
             &[],
@@ -329,22 +357,173 @@ fn make_that_had_nothing_to_do_ran_no_test() {
             "task: Task \"test\" is up to date\n",
             true,
         ),
-        // The tests ran, and printed nothing.
+        // The tests say that they ran.
         (
             &[],
-            "make build test",
-            "make: Nothing to be done for 'build'.\n",
+            "make test",
+            &format!("{nothing}3 passed in 0.10s\n"),
+            false,
+        ),
+        (&[], "make test", &format!("{started}{POINTS}"), false),
+    ]);
+}
+
+// A review of the first form of that rule: a run was refused if make had
+// nothing to do for something else, and that by a reading of the Makefile
+// that no reading can get right. Each of these runs its tests, and all but
+// the last ones print nothing that a rule knows.
+// @req(CP-76)
+#[test]
+fn a_run_of_make_that_did_something_is_believed() {
+    let of = |goal: &str| format!("make: Nothing to be done for '{goal}'.\n");
+    let up = |goal: &str| format!("make: '{goal}' is up to date.\n");
+    let below = |dir: &str, what: &str| {
+        format!(
+            "make[1]: Entering directory '/w/{dir}'\n{what}make[1]: Leaving directory '/w/{dir}'\n"
+        )
+    };
+    let nothing_below = "make[1]: Nothing to be done for 'test'.\n";
+    let good = "all 1 checks good\n";
+    // What the Makefile holds is not asked.
+    let one = |text: &'static str| ("Makefile", text);
+    let jobs = &one("MAKEFLAGS += -j$(shell nproc)\n.PHONY: test\ntest:\n\t@./run.sh\n");
+    let long = &one("MAKEFLAGS += --jobs=$(shell nproc)\ntest:\n\t@./run.sh\n");
+    let njobs = &one("njobs = 4\nMAKEFLAGS += -j$(njobs)\ntest:\n\t@./run.sh\n");
+    let sync = &one("MAKEFLAGS += --output-sync target\ntest:\n\t@./run.sh\n");
+    let silent = &one("MAKEFLAGS += $(if $(V),,--silent)\ntest:\n\t@./run.sh\n");
+    let shell =
+        &one("SHELL := bash\n.SHELLFLAGS := -eu -o pipefail -c\n.ONESHELL:\ntest:\n\t@./run.sh\n");
+    let once = &one(".ONESHELL:\ntest:\n\t@exit 0\n\t./run.sh\n");
+    let pattern = &one(".PHONY: test\ntest: a.log\n%.log: test_%.py\n\t@./run.sh > $@\n");
+    let fixed = &one(
+        "S = test-unit test-int\n.PHONY: test $(S)\ntest: $(S)\n$(S): dep\ndep:\n\t@true\n$(S): test-%:\n\t@./run.sh $*\n",
+    );
+    let own_name = &one("test:\n\t@./run.sh > test\n");
+    let built = &one("test:\n\t@cc -o test t.c && ./test > log\n");
+    let stamp = &one(".PHONY: test\ntest: .stamp\n.stamp:\n\t@./run.sh && touch .stamp\n");
+    let scripts = &(
+        "package.json",
+        "{\"scripts\": {\"test\": \"npm run lib && npm run app\", \"lib\": \"make -C lib test\", \"app\": \"make -C app test\"}}",
+    );
+    let echoes = "\n> test\n> npm run lib && npm run app\n\n\n> lib\n> make -C lib test\n\nmake: Nothing to be done for 'test'.\n\n> app\n> make -C app test\n\n";
+    for file in [
+        jobs, long, njobs, sync, silent, shell, once, pattern, fixed, own_name, built, stamp,
+    ] {
+        // As it is after the run, too.
+        let after = [*file, ("test", ""), (".stamp", ""), ("a.log", "")];
+        check(&[(&after, "make test", "", false)]);
+    }
+    check(&[
+        (&[], "make -s test", "", false),
+        (&[], "make -j 4 --output-sync=target test", "", false),
+        (
+            &[],
+            "MAKEFLAGS='-j4 --no-print-directory' make test V=1",
+            "",
+            false,
+        ),
+        // Two calls, or two goals, and one answer.
+        (
+            &[],
+            "make -C lib test && make -C app test",
+            &of("test"),
             false,
         ),
         (
             &[],
-            "make deps-test test",
-            "make: 'deps-test' is up to date.\n",
+            "(cd lib && make test) && (cd app && make test)",
+            &of("test"),
             false,
         ),
-        (&[], "sh ci.sh", "make: 'build' is up to date.\n", false),
-        (&[], "sh ci.sh", "make: 'test-deps' is up to date.\n", false),
-        (&[], "make test", one_of_two, false),
+        (&[*scripts], "npm test", echoes, false),
+        (&[], "npm test", echoes, false),
+        (&[], "make all && make test", &of("all"), false),
+        (&[], "make check && make test", &of("check"), false),
+        (&[], "make all test", &of("all"), false),
+        (&[], "make build test", &of("build"), false),
+        (&[], "make check test", &of("check"), false),
+        (&[], "make deps-test test", &up("deps-test"), false),
+        (&[], "make && make test", &of("all"), false),
+        // Something else follows, or may.
+        (&[], "make test && ./run.sh", &of("test"), false),
+        (&[], "make tests && ./tests", &up("tests"), false),
+        (
+            &[],
+            "touch tests; make tests && ./tests",
+            &up("tests"),
+            false,
+        ),
+        (
+            &[],
+            "make bin/unit-tests && ./run.sh",
+            &up("bin/unit-tests"),
+            false,
+        ),
+        (
+            &[],
+            "make build/unit-test && ./build/unit-test",
+            &up("build/unit-test"),
+            false,
+        ),
+        (&[], "make spec.json && ./run.sh", &up("spec.json"), false),
+        (
+            &[],
+            "make check-format && ./run.sh",
+            &of("check-format"),
+            false,
+        ),
+        (
+            &[],
+            "for d in lib app; do make -C $d test || exit 1; done",
+            &of("test"),
+            false,
+        ),
+        (&[], "make $GOALS", &of("test"), false),
+        (&[], "sh ci.sh", &up("test"), false),
+        (
+            &[],
+            "task test && ./run.sh",
+            "task: Task \"test\" is up to date\n",
+            false,
+        ),
+        (
+            &[],
+            "task test",
+            "task: Task \"build\" is up to date\n",
+            false,
+        ),
+        // A make below had nothing to do, and the rest ran.
+        (
+            &[],
+            "make test",
+            &format!("make -C docs test\n{}", below("docs", nothing_below)),
+            false,
+        ),
+        (
+            &[],
+            "make test",
+            &format!("{}{good}", below("docs", nothing_below)),
+            false,
+        ),
+        (&[], "make test", &format!("{nothing_below}{good}"), false),
+        (
+            &[],
+            "make test",
+            &format!("{nothing_below}./run.sh\n"),
+            false,
+        ),
+        (
+            &[],
+            "make test",
+            &format!("{}{}", below("a", nothing_below), below("b", good)),
+            false,
+        ),
+        (
+            &[],
+            "make test",
+            "make[1]: Nothing to be done for 'check-docs'.\n",
+            false,
+        ),
         (
             &[],
             "make -C sub test",
@@ -357,125 +536,81 @@ fn make_that_had_nothing_to_do_ran_no_test() {
             "make: Warning: File 'test' has modification time 0.52 s in the future\n",
             false,
         ),
-        (&[], "make test", "", false),
-        (&[], "make -s test", "", false),
-        // Or they say that they did.
-        (
-            &[],
-            "make test",
-            &format!("{nothing}3 passed in 0.10s\n"),
-            false,
-        ),
-        (&[], "sh ci.sh", &format!("{up}{POINTS}"), false),
     ]);
 }
 
-// E1: where a recipe runs nothing, make prints nothing at all, and it is the
-// Makefile that says so.
+// The limits that `docs/EVIDENCE_MODEL.md` names: runs without tests that only
+// a file tells, in a language or by an order that is not interpreted. They
+// are believed, as a script is that prints nothing. Who changes that changes
+// the document, too.
 // @req(CP-76)
 #[test]
-fn a_makefile_is_read_for_what_its_target_runs() {
-    let makefiles: &[(&str, &str, bool)] = &[
-        ("test: build\nbuild:\n\t@true\n", "make test", true),
-        ("test:\n", "make -s test", true),
-        ("test:\n\t@# ./run\n", "make test", true),
-        ("test:\n\t@echo ok\n", "make", true),
-        ("test: ; @:\n", "make test", true),
-        (
-            ".PHONY: test\ntest:\n\t-@echo a; \\\n\texit 0\n",
-            "make test",
-            true,
-        ),
-        ("T = true\ntest:\n\t$(T)\n", "make test", true),
-        ("test:\n\t$(T)\n", "make test T=true", true),
-        ("T = ./run\ntest:\n\t@$(T)\n", "make test T=:", true),
-        ("test:\n\t$(MAKE) unit\nunit:\n\t@true\n", "make test", true),
-        (
-            "export PYTEST_ADDOPTS = --co -qq\ntest:\n\t@pytest\n",
-            "make test",
-            true,
-        ),
-        (
-            "PYTEST_ADDOPTS := --markers\nexport PYTEST_ADDOPTS\ntest:\n\tpytest\n",
-            "make test",
-            true,
-        ),
-        (
-            "test: export PYTEST_ADDOPTS = --co -qq\ntest:\n\tpytest\n",
-            "make test",
-            true,
-        ),
-        (
-            "test:\n\tPYTEST_ADDOPTS='--co -qq' pytest\n",
-            "make test",
-            true,
-        ),
-        ("MAKEFLAGS += -n\ntest:\n\t./run\n", "make test", true),
-        ("test:\n\t./run\n", "MAKEFLAGS=n make test", true),
-        ("test:\n\t./run\n", "make -tk test", true),
-        ("SHELL = /bin/true\ntest:\n\t./run\n", "make test", true),
-        ("test:\n\t./run\n", "make SHELL=true test", true),
-        (".SHELLFLAGS = -nc\ntest:\n\t./run\n", "make test", true),
-        (
-            "SHELL := /usr/bin/env bash\n.SHELLFLAGS := -eu -o pipefail -c\ntest:\n\t@true\n",
-            "make test",
-            true,
-        ),
-        (
-            "SHELL := /bin/bash\n.SHELLFLAGS := -eu -o pipefail -c\ntest:\n\t./run\n",
-            "make test",
-            false,
-        ),
-        ("SHELL = ./sh.py\ntest:\n\t@true\n", "make test", false),
-        ("%.o: %.c\n\tcc $<\ntest:\n\t@true\n", "make test", true),
-        // Those that run something, or that are not followed.
-        ("test:\n\t@./run\n", "make -s test", false),
-        (
-            "test: build\n\t@./run\nbuild:\n\t@true\n",
-            "make test",
-            false,
-        ),
-        ("test: unit\nunit:\n\t@./run\n", "make -s test", false),
-        ("T = ./run\ntest:\n\t@$(T)\n", "make -s test", false),
-        ("test:\n\t@$(T)\n", "make test", false),
-        ("include more.mk\ntest:\n\t@true\n", "make test", false),
-        (
-            "ifdef CI\ntest:\n\t./run\nelse\ntest:\n\t@true\nendif\n",
-            "make test",
-            false,
-        ),
-        ("test: %: %.x\n\t./run\n", "make test", false),
-        ("test:\n\t@echo start && sh ci.sh\n", "make test", false),
-        (
-            "PYTEST_ADDOPTS = --co\ntest:\n\t@pytest -qq\n",
-            "make test",
-            false,
-        ),
-        ("test:\n\t@true\nunit:\n\t@./run\n", "make unit", false),
-        ("test:\n\t@true\n", "make test && ./run", false),
-        ("test:\n\t@true\n", "make lint", false),
-        // A Makefile that calls itself has an end.
-        ("test:\n\t$(MAKE) test\n", "make test", false),
-        ("A = $(A)\ntest:\n\t@$(A)\n", "make test", false),
-    ];
-    for (text, command, none) in makefiles {
-        let d = Dir::new(&[("Makefile", text)]);
-        let got = no_test_ran_in(&d.path(""), command, "", "");
-        assert_eq!(got, *none, "{command}\n{text}");
-    }
-    // A directory of the name of the target, and nothing that is newer.
-    let rule = "\n\t@./run\n";
-    for (head, command, none) in [
-        ("test:", "make -s test", true),
-        ("test:", "make -s -B test", false),
-        (".PHONY: test\ntest:", "make -s test", false),
-        ("test: src", "make -s test", false),
+fn what_only_a_language_would_tell_is_believed() {
+    let test = "\ntest:\n\t@./run\n";
+    for text in [
+        "test: build\nbuild:\n\t@true\n".to_string(),
+        "test:\n\t@# ./run\n".to_string(),
+        "test:\n\t@echo ok\n".to_string(),
+        format!("MAKEFLAGS += -n{test}"),
+        format!("MAKEFLAGS += -s{test}"),
+        format!("SHELL = /bin/true{test}"),
+        "export PYTEST_ADDOPTS = --co -qq\ntest:\n\t@pytest >/dev/null\n".to_string(),
     ] {
-        let text = format!("{head}{rule}");
-        let d = Dir::new(&[("Makefile", &text), ("test/a", ""), ("src", "")]);
-        let got = no_test_ran_in(&d.path(""), command, "", "");
-        assert_eq!(got, none, "{command}\n{text}");
+        check(&[(&[("Makefile", &text)], "make test", "", false)]);
     }
+    let alias = &(".cargo/config.toml", "[alias]\ntt = \"test --no-run -q\"\n");
+    let idle = &(".cargo/config.toml", "[target.x]\nrunner = \"true\"\n");
+    let started = "     Running unittests src/lib.rs (target/debug/deps/x-0123456789abcdef)\n";
+    check(&[
+        (&[], "make -s test", "", false),
+        (&[], "MAKEFLAGS=n make test", "", false),
+        (&[], "sh ci.sh", "", false),
+        (&[("Cargo.toml", ""), *alias], "cargo tt", "", false),
+        (&[("Cargo.toml", ""), *idle], "cargo test", started, false),
+        (&[], "GOFLAGS=-n go test ./...", "", false),
+        (
+            &[(".mocharc.json", "{\"dry-run\": true}")],
+            "mocha",
+            "",
+            false,
+        ),
+        (&[(".rspec", "--dry-run\n")], "rspec", "", false),
+        (&[(".proverc", "--dry\n")], "prove", "", false),
+        (
+            &[
+                (".npmrc", "script-shell=/bin/true\n"),
+                ("package.json", "{\"scripts\": {\"test\": \"jest\"}}"),
+            ],
+            "npm test",
+            "",
+            false,
+        ),
+        // And so is what these may say otherwise.
+        (
+            &[(".mvn/maven.config", "-DskipTests\n")],
+            "mvn -q test -DskipTests=false",
+            "",
+            false,
+        ),
+        (
+            &[(
+                "cucumber.js",
+                "module.exports = { default: {}, dry: { dryRun: true } };\n",
+            )],
+            "npx cucumber-js",
+            "",
+            false,
+        ),
+        (
+            &[(
+                ".mocharc.js",
+                "module.exports = process.env.LIST ? {\n  dryRun: true } : {};\n",
+            )],
+            "mocha",
+            "  1 passing (5ms)\n",
+            false,
+        ),
+    ]);
 }
 
 // E1: Cargo names each test binary that it starts, and that names its result.
@@ -494,11 +629,10 @@ fn cargo_that_started_no_test_ran_none() {
     );
     let own = &("Cargo.toml", "[[test]]\nname = \"t\"\nharness = false\n");
     let runner = |program: &'static str| (".cargo/config.toml", program);
-    let idle = &runner("[target.x86_64-unknown-linux-gnu]\nrunner = \"true\"\n");
-    let idle_list = &runner("[target.'cfg(all())']\nrunner = [\"/bin/true\", \"x\"]\n");
     let qemu = &runner("[target.arm]\nrunner = \"qemu-arm\"\n");
     let started = &format!("{built}{starts}");
     let ran = &format!("{started}{result}");
+    let with_v = format!("{built}     Running `/w/target/debug/deps/own-0123456789abcdef --foo`\n");
     let doc = &format!("{built}   Doc-tests x\n\nrunning 0 tests\n");
     let only_doc = &format!("{built}   Doc-tests x\n{result}");
     check(&[
@@ -513,13 +647,10 @@ fn cargo_that_started_no_test_ran_none() {
             "Usage: [OPTIONS] [FILTERS...]\n",
             true,
         ),
-        (&[*manifest], "make test", built, true),
-        (&[*manifest, *idle], "cargo test", started, true),
-        (&[*manifest, *idle_list], "cargo test", started, true),
         (
-            &[*manifest],
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true cargo test",
-            started,
+            &[*own],
+            "cargo test -v",
+            &format!("     Running `rustc --crate-name x src/lib.rs`\n{built}"),
             true,
         ),
         // A crate with integration tests alone, and one with doc tests.
@@ -528,6 +659,13 @@ fn cargo_that_started_no_test_ran_none() {
         // A harness of its own says what it likes.
         (&[*own], "cargo test", started, false),
         (&[*own], "cargo test -q", "", false),
+        (&[*own], "cargo test -v -- --foo", &with_v, false),
+        (
+            &[*own],
+            "cargo test -v",
+            "    Finished `test` profile [unoptimized] target(s) in 0.1s\n     Running `/w/target/debug/deps/own-ce`\n",
+            false,
+        ),
         (&[*manifest, *qemu], "cargo test", started, false),
         (&[*manifest, *qemu], "cargo test -q", "", false),
         // The results went elsewhere.
@@ -538,6 +676,27 @@ fn cargo_that_started_no_test_ran_none() {
         (&[], "sh ci.sh", release, false),
         (&[], "cargo build --release && ./run", release, false),
         (&[], "make test", doc, false),
+        (&[*own], "cargo test --no-run && ./run.sh", built, false),
+        (&[*own], "cargo test --no-run -q && ./run.sh", "", false),
+        (
+            &[*own],
+            "cargo build --profile test && ./run.sh",
+            built,
+            false,
+        ),
+        (
+            &[*own],
+            "cargo test --no-run && for f in target/debug/deps/own-*; do $f; done",
+            built,
+            false,
+        ),
+        (&[*own], "make test", built, false),
+        (
+            &[*manifest],
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=./qemu cargo test -q",
+            "",
+            false,
+        ),
     ]);
 }
 
@@ -641,30 +800,49 @@ fn a_script_that_starts_nothing_ran_no_test() {
             "",
             false,
         ),
-        // What runs the scripts.
+        // The packages of a workspace have their own.
         (
             &[
-                ("package.json", &test("jest")),
-                (".npmrc", "script-shell=/bin/true\n"),
+                ("package.json", &test("echo ok")),
+                (".npmrc", "workspaces = true\n"),
             ],
-            "npm test",
-            "",
-            true,
-        ),
-        (
-            &[
-                ("package.json", &test("jest")),
-                (".npmrc", "script-shell = bash\n"),
-            ],
-            "npm test",
+            "npm test -s",
             "",
             false,
         ),
         (
-            &[("package.json", &test("jest"))],
-            "npm test --script-shell=true",
+            &[
+                ("package.json", &test("echo ok")),
+                (".npmrc", "fund = false\n"),
+            ],
+            "npm test -s",
             "",
             true,
+        ),
+        // pnpm runs those around it, too.
+        (
+            &[(
+                "package.json",
+                &package("\"test\": \"echo unit\", \"posttest\": \"./run.sh\""),
+            )],
+            "pnpm test",
+            "",
+            false,
+        ),
+        (
+            &[(
+                "package.json",
+                &package("\"pretest\": \"./run.sh\", \"test\": \"echo done\""),
+            )],
+            "pnpm run test",
+            "",
+            false,
+        ),
+        (
+            &[("package.json", &test("echo ok"))],
+            "npm test --script-shell=./run.sh",
+            "",
+            false,
         ),
         // Options for the script.
         (
@@ -736,78 +914,11 @@ fn a_script_that_starts_nothing_ran_no_test() {
     ]);
 }
 
-// E1, the class: other runners, and the files that they read.
+// E1, the class: other runners, by the words of the command.
 // @req(CP-76)
 #[test]
-fn a_file_of_any_runner_adds_words_to_the_command() {
+fn a_command_that_only_lists_ran_no_test() {
     check(&[
-        (
-            &[(".mocharc.json", "{\"dry-run\": true}")],
-            "npx mocha",
-            "  1 passing (2ms)\n",
-            true,
-        ),
-        (
-            &[(".mocharc.yml", "spec: x\ndryRun: true\n")],
-            "mocha",
-            "",
-            true,
-        ),
-        (&[(".mocharc.yml", "# dryRun: true\n")], "mocha", "", false),
-        (
-            &[("package.json", "{\"mocha\": {\"dry-run\": true}}")],
-            "mocha",
-            "",
-            true,
-        ),
-        (
-            &[(".mocharc.json", "{\"dry-run\": false}")],
-            "mocha",
-            "  1 passing (2ms)\n",
-            false,
-        ),
-        (
-            &[(".rspec", "--color\n--dry-run\n")],
-            "bundle exec rspec",
-            "1 example, 0 failures\n",
-            true,
-        ),
-        (
-            &[(".rspec", "--color\n")],
-            "bundle exec rspec",
-            "1 example, 0 failures\n",
-            false,
-        ),
-        (&[(".proverc", "--dry\n")], "prove", "", true),
-        (
-            &[(".mvn/maven.config", "-q\n-DskipTests\n")],
-            "mvn verify",
-            "",
-            true,
-        ),
-        (&[(".mvn/maven.config", "-q\n")], "mvn verify", "", false),
-        (
-            &[(
-                "cucumber.js",
-                "module.exports = { default: { dryRun: true } }\n",
-            )],
-            "npx cucumber-js",
-            "",
-            true,
-        ),
-        (&[], "GOFLAGS=-n go test ./...", "", true),
-        (
-            &[],
-            "GOFLAGS=-exec=true go test ./...",
-            "ok  \tx\t0.1s\n",
-            true,
-        ),
-        (
-            &[],
-            "GOFLAGS=-count=1 go test ./...",
-            "ok  \tx\t0.1s\n",
-            false,
-        ),
         (
             &[],
             "robot --dryrun .",
@@ -819,6 +930,27 @@ fn a_file_of_any_runner_adds_words_to_the_command() {
         (&[], "python3 -m py_compile test_a.py", "", true),
         (&[], "python3 -m unittest -h", "", true),
         (&[], "python3 -m unittest", "", false),
+        (&[], "mvn verify -DskipTests", "", true),
+        (&[], "mvn verify -DskipTests -DskipTests=false", "", false),
+        (&[], "time -p pytest --co -qq", "", true),
+        (
+            &[],
+            "bash -c 'cd . && pytest --co -qq >/dev/null'",
+            "",
+            true,
+        ),
+        (
+            &[],
+            "bash -euo pipefail -c 'pytest --co -qq >/dev/null'",
+            "",
+            true,
+        ),
+        (
+            &[],
+            "bash -euo pipefail -c 'pytest -qq >/dev/null'",
+            "",
+            false,
+        ),
     ]);
 }
 
@@ -832,20 +964,25 @@ fn what_is_read_of_a_project_has_an_end() {
         .collect();
     let text = format!("{{\"scripts\": {{{}}}}}", scripts.join(","));
     let big = format!("[pytest]\naddopts = --co\n#{}\n", "x".repeat(2 << 20));
-    let mut deep = String::from("t0:\n\t@true\n");
-    for i in 1..3000 {
-        deep.push_str(&format!("t{i}: t{}\n\t@true\n", i - 1));
-    }
+    // What grows without end if it is followed.
+    let makefile = format!(
+        "B = {}\ntest:\n{}{}",
+        "x ".repeat(200_000),
+        "\techo $(B)\n".repeat(3000),
+        (0..2000)
+            .map(|i| format!("r{i}: $(B)\n"))
+            .collect::<String>()
+    );
     let d = Dir::new(&[
         ("package.json", &text),
         ("pytest.ini", &big),
-        ("Makefile", &deep),
+        ("Makefile", &makefile),
     ]);
     let start = std::time::Instant::now();
     assert!(!no_test_ran_in(&d.path(""), "npm run s0", "", ""));
     // Too large to be read: only the output counts.
     assert!(!no_test_ran_in(&d.path(""), "pytest", "", ""));
-    assert!(no_test_ran_in(&d.path(""), "make t2999", "", ""));
+    assert!(!no_test_ran_in(&d.path(""), "make test", "", ""));
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     // Nor is anything outside of it read.
     #[cfg(unix)]
@@ -965,6 +1102,51 @@ fn a_test_that_did_not_run_covers_nothing() {
     );
 }
 
+// The same, where none of the tests ran: that ended with an error, and a
+// requirement that has to have coverage has none.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_run_in_which_nothing_was_covered_is_no_coverage() {
+    let cases = [
+        ("", 0, "verified"),
+        ("runtime_required = true", 3, "inconclusive"),
+    ];
+    for (evidence, code, status) in cases {
+        let toml = format!(
+            "[project]\nname = \"p\"\ntest_command = \"echo 2 passed\"\n\n[[requirements]]\nid = \"R-1\"\ntitle = \"x\"\nevidence = {{ {evidence} }}\n"
+        );
+        let d = Dir::new(&[
+            ("add.mjs", "export const add = (a, b) => a + b;\n"),
+            (
+                "add.test.mjs",
+                "import test from 'node:test';\nimport assert from 'node:assert';\nimport { add } from './add.mjs';\n// @req(R-1)\ntest('lost', () => { assert.equal(add(1, 2), 3); });\n",
+            ),
+            (
+                "tools/node",
+                "#!/bin/sh\necho '# tests 0'\necho '# pass 0'\necho '# fail 0'\n",
+            ),
+            ("codeproof.toml", &toml),
+        ]);
+        let path = format!(
+            "{}:{}",
+            d.path("tools").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = d
+            .command(&["verify", ".", "--format", "json", "--collect-coverage"])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(code), "{evidence}: {o:?}");
+        let report: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+        assert_eq!(report["requirements"][0]["status"], status, "{evidence}");
+        let said = report["limitations"].to_string();
+        assert!(said.contains("lost (add.test.mjs:5)"), "{said}");
+        assert!(said.contains("coverage_command"), "{said}");
+    }
+}
+
 const FAKE_CMESH: &str = r#"#!/bin/sh
 # One worker, job 7, task 0. FAKE_STATE holds the workspace.
 set -u
@@ -1010,7 +1192,10 @@ fn remote_asks_the_command_too() {
             "{\"scripts\": {\"chk\": \"node --check a.js\", \"go\": \"./run\"}}",
         ),
         ("sub/pytest.ini", "[pytest]\naddopts = --co -qq\n"),
-        ("Makefile", "test:\n\t@true\n"),
+        (
+            "up/make",
+            "#!/bin/sh\necho \"make: 'test' is up to date.\"\n",
+        ),
         ("run", "#!/bin/sh\n"),
         ("pytest", "#!/bin/sh\n"),
         ("npm", "#!/bin/sh\n"),
@@ -1031,7 +1216,9 @@ fn remote_asks_the_command_too() {
         ("./pytest --help", 3),
         ("./node --check a.js", 3),
         ("./make -n test", 3),
-        ("./make test", 3),
+        ("./up/make test", 3),
+        ("./up/make test && ./run", 0),
+        ("./make test", 0),
         ("cd sub && ../pytest", 3),
         ("PATH=.:$PATH npm run chk", 3),
         ("PATH=.:$PATH npm run go", 0),
@@ -1348,12 +1535,6 @@ fn a_test_that_had_to_fail_is_no_evidence() {
         ),
         (
             "",
-            "test('adds', { expectFailure: 'a bug' }, () => {",
-            "",
-            "not_tested",
-        ),
-        (
-            "",
             "test.fail('adds', async ({ page }) => {",
             "",
             "not_tested",
@@ -1367,6 +1548,24 @@ fn a_test_that_had_to_fail_is_no_evidence() {
         (
             "",
             "test('adds', async ({ page }, testInfo) => {\n  testInfo.fail();",
+            "",
+            "not_tested",
+        ),
+        (
+            "",
+            "test('adds', async ({ page }, info) => {\n  info.fail();",
+            "",
+            "not_tested",
+        ),
+        (
+            "",
+            "test('adds', async () => {\n  test.info().fail();",
+            "",
+            "not_tested",
+        ),
+        (
+            "",
+            "test('adds', async () => {\n  const about = test.info();\n  about.fail(true, 'a bug');",
             "",
             "not_tested",
         ),
@@ -1397,6 +1596,19 @@ fn a_test_that_had_to_fail_is_no_evidence() {
             "verified",
         ),
         ("", "test('adds', { fails: false }, () => {", "", "verified"),
+        // `done.fail()` of Jasmine makes it fail, and so does any other.
+        (
+            "",
+            "test('adds', (done) => {\n  if (!add) done.fail();",
+            "",
+            "verified",
+        ),
+        (
+            "",
+            "test('adds', (t, info) => {\n  if (!add) t.fail('none');",
+            "",
+            "verified",
+        ),
         (
             "",
             "test('adds', async ({ browserName }) => {\n  test.fail(browserName === 'webkit', 'x');",
@@ -1452,6 +1664,171 @@ fn a_test_that_had_to_fail_is_no_evidence() {
         "verified",
         "",
     ));
+    check_expected(&cases);
+}
+
+// The review of O4: a hook of Playwright marks the tests that it runs before,
+// and Node ignored `expectFailure` up to version 22: what it prints tells.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn who_reads_a_mark_tells_what_it_did() {
+    let js = |head: &str, given: &str| {
+        format!(
+            "import {{ add }} from './add';\n{head}\n// @req(R-1)\ntest('adds', {given}() => {{\n  expect(add(1, 2)).toBe(3);\n}});\n"
+        )
+    };
+    let spec = |mark: &str| {
+        format!("✔ adds (1.2ms){mark}\n✔ other (0.1ms)\nℹ tests 2\nℹ pass 2\nℹ fail 0\n")
+    };
+    let tap = |mark: &str| format!("TAP version 13\nok 1 - adds{mark}\n1..1\n# pass 1\n# fail 0\n");
+    let mark = "{ expectFailure: 'a bug' }, ";
+    let maybe = "{ expectFailure: process.platform === 'win32' }, ";
+    let hook = "test.beforeEach(({}, info) => { if (info.title === 'adds') info.fail(); });";
+    let other = "test.beforeEach(({}, info) => { console.log(info.title); });";
+    let condition = "expected to fail under a condition";
+    let mut cases: Vec<Expected<'_>> = Vec::new();
+    for (test, output, status, needle) in [
+        (
+            js("", mark),
+            spec(" # EXPECTED FAILURE"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            js("", mark),
+            tap(" # EXPECTED FAILURE a bug"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            js("", maybe),
+            spec(" # EXPECTED FAILURE"),
+            "not_tested",
+            EXPECTED,
+        ),
+        // Node 22: the test passed.
+        (js("", mark), spec(""), "verified", ""),
+        (js("", mark), tap(""), "verified", ""),
+        (js("", maybe), spec(""), "verified", ""),
+        // No name, and no version.
+        (
+            js("", mark),
+            "..\n# pass 2\n".into(),
+            "inconclusive",
+            "does not tell",
+        ),
+        (
+            js(hook, ""),
+            "Running 1 test using 1 worker\n\n  1 passed (1.2s)\n".into(),
+            "verified",
+            condition,
+        ),
+        (
+            js(other, ""),
+            "Running 1 test using 1 worker\n\n  1 passed (1.2s)\n".into(),
+            "verified",
+            "",
+        ),
+    ] {
+        cases.push(("add.test.js", test, "node", output, status, needle));
+    }
+    check_expected(&cases);
+}
+
+// The review of O4: a bare `OK` counted as a sum of unittest without any
+// expected failure, and hid the points of a quiet pytest. And the rows of a
+// table were taken for tests, so that a test that passed was doubted.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn the_counts_of_several_runs_are_kept_apart() {
+    let calc = "import pytest, sys, unittest\nfrom calc import add\n\n";
+    let marked = format!("{calc}@pytest.mark.xfail\n{TAGGED}");
+    let points = "x.                      [100%]\n";
+    let beside = "----------\nRan 1 test in 0.000s\n\nOK\n";
+    let sum = |s: &str| format!("..                      [100%]\n{s} in 0.01s\n");
+    let windows =
+        format!("{calc}@pytest.mark.xfail(sys.platform == \"win32\", reason=\"x\")\n{TAGGED}");
+    let table = "\n\n@pytest.mark.parametrize(\"a\", [pytest.param(1, marks=pytest.mark.xfail), pytest.param(2, marks=pytest.mark.xfail), 3])\ndef test_t(a):\n    assert add(a, 0) == 3\n";
+    let whole = "\n\n@pytest.mark.xfail\n@pytest.mark.parametrize(\"a\", [1, 2])\ndef test_t(a):\n    assert add(a, 0) == 3\n";
+    let other = "\n\n@pytest.mark.xfail(sys.platform == \"win32\")\ndef test_t():\n    assert add(1, 0) == 1\n";
+    let condition = "expected to fail under a condition";
+    let file = "test_calc.py";
+    let cases: Vec<Expected<'_>> = [
+        (
+            marked.clone(),
+            format!("{points}OK\n"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            marked.clone(),
+            format!("{points}{beside}"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            marked.clone(),
+            format!("{beside}{points}"),
+            "not_tested",
+            EXPECTED,
+        ),
+        // Two runs, of which one prints a sum.
+        (
+            marked.clone(),
+            format!("{points}{}", sum("2 passed")),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            marked.clone(),
+            format!("{}{points}", sum("2 passed")),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            marked.clone(),
+            format!("..   [100%]\n{}", sum("2 passed")),
+            "verified",
+            "",
+        ),
+        (
+            marked.clone(),
+            format!("..   [100%]\n{beside}"),
+            "verified",
+            "",
+        ),
+        (marked, "OK\n".into(), "inconclusive", "pytest -v"),
+        (
+            format!("{windows}{table}"),
+            sum("2 passed, 2 xfailed"),
+            "verified",
+            condition,
+        ),
+        (
+            format!("{windows}{whole}"),
+            sum("1 passed, 2 xfailed"),
+            "verified",
+            condition,
+        ),
+        // Both of two.
+        (
+            format!("{windows}{other}"),
+            sum("2 xfailed"),
+            "inconclusive",
+            "pytest -v",
+        ),
+        (
+            format!("{windows}{other}"),
+            sum("1 passed, 1 xfailed"),
+            "verified",
+            condition,
+        ),
+    ]
+    .into_iter()
+    .map(|(test, output, status, needle)| (file, test, "pytest", output, status, needle))
+    .collect();
     check_expected(&cases);
 }
 
@@ -1744,7 +2121,14 @@ fn a_requirement_whose_files_are_gone_is_not_verified() {
         ("files = [\"*.py\"]\n", "verified", ""),
         ("files = [\"./sql/\"]\n", "verified", ""),
         ("files = [\"sql/schema.sql\"]\n", "verified", ""),
+        // What a build made, and git ignores.
         ("files = [\"gen/out.py\"]\n", "verified", ""),
+        ("files = [\"gen\"]\n", "verified", ""),
+        ("files = [\"gen/*.py\"]\n", "verified", ""),
+        ("files = [\"./gen/**\"]\n", "verified", ""),
+        ("files = [\"**/out.py\"]\n", "verified", ""),
+        ("files = [\"gen/*.sql\"]\n", "inconclusive", "`gen/*.sql`"),
+        ("files = [\".git/**\"]\n", "inconclusive", "`.git/**`"),
         (
             "files = [\"calc.py\", \"old.py\"]\n",
             "verified",
@@ -1760,7 +2144,7 @@ fn a_requirement_whose_files_are_gone_is_not_verified() {
     ] {
         let d = project("test_calc.py", TAGGED, "pytest", ran);
         d.write("sql/schema.sql", "create table a (b int);\n");
-        // Made by a build, and ignored.
+        d.git(&["init", "-q"]);
         d.write(".gitignore", "gen/\n");
         d.write("gen/out.py", "x = 1\n");
         d.write("../plugin/a", "");
@@ -1887,6 +2271,14 @@ fn a_contract_that_checks_nothing_does_not_pass() {
             "`expect_body_contains`",
         ),
         (cli, "expected_status = 500\n", "`expected_status`"),
+        // The one that stands for none.
+        (cli, "expected_status = 200\n", "`expected_status`"),
+        (
+            sqlite,
+            "expect_row_count = 1\nexpected_status = 200\n",
+            "`expected_status`",
+        ),
+        (http, "expected_status = 200\n", "127.0.0.1"),
         (
             http,
             "expect_stdout_contains = \"x\"\n",

@@ -8,6 +8,8 @@
 //! - Where a pass would have failed the run (Jest, Vitest, Playwright,
 //!   unittest, Pioneer), a run that is green says so. Its results call such a
 //!   test passed, so they are not asked.
+//! - Node does the same, but not version 22, which ignores the mark. Its
+//!   output tells which: `# EXPECTED FAILURE` behind the test.
 //! - pytest lets it pass. Results that name it tell (`XFAIL`, `XPASS`), and
 //!   else the sum of the run, as far as it goes.
 //!
@@ -18,7 +20,7 @@ use super::decl::{JsFile, js_declaration, member_parts};
 use super::{ScannedFile, node_text, parse_guarded};
 use crate::language::Language;
 use crate::model::TestCase;
-use crate::walk::preorder_with;
+use crate::walk::{Visit, preorder, preorder_with};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -34,26 +36,43 @@ enum When {
     Always,
 }
 
+/// Who reads a mark, and so what tells that the test failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum By {
+    /// The sum of the run, or its results.
+    Pytest,
+    /// Its output, if the version knows the mark.
+    Node,
+    /// A runner in which a pass fails the run.
+    Strict,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Mark {
     when: When,
-    /// A pass would have failed the run.
-    strict: bool,
+    by: By,
+    /// The test has a table: it may count more than once.
+    many: bool,
 }
 
-const fn mark(when: When, strict: bool) -> Option<Mark> {
-    Some(Mark { when, strict })
+const fn mark(when: When, by: By) -> Option<Mark> {
+    let many = matches!(when, When::Row);
+    Some(Mark { when, by, many })
 }
 
 /// What a green run says of tests that failed as expected.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Run {
-    /// How many did, and how many passed although they were expected to
-    /// fail; `None` if the run does not count.
+    /// How many did in pytest, and how many passed although they were
+    /// expected to fail; `None` if it does not count.
     failed: Option<usize>,
     passed: usize,
-    /// Those that unittest names.
+    /// How many did in unittest.
+    in_unittest: usize,
+    /// Those that unittest or Node names.
     named: BTreeSet<String>,
+    /// Node names the tests that passed.
+    by_node: bool,
 }
 
 macro_rules! pattern {
@@ -69,34 +88,54 @@ pattern!(
 pattern!(XFAILED, r"\b(\d+) xfailed\b");
 pattern!(XPASSED, r"\b(\d+) xpassed\b");
 pattern!(POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
-pattern!(
-    UNITTEST,
-    r"^OK(?: \((?:.*, )?expected failures=(\d+).*\))?$"
-);
+pattern!(UNITTEST, r"^OK \((?:.*, )?expected failures=(\d+).*\)$");
+pattern!(UNITTEST_RAN, r"^Ran \d+ tests? in ");
 pattern!(UNITTEST_NAME, r"^(\w+) \([\w.<>]+\)");
+// `✔ adds (1.2ms) # EXPECTED FAILURE`, `ok 1 - adds # EXPECTED FAILURE why`.
+pattern!(
+    NODE_POINT,
+    r"^(?:✔ (.+) \(\d[\d.]*ms\)|ok \d+ - (.+?))( # EXPECTED FAILURE.*)?$"
+);
 
 impl Run {
     pub(crate) fn read(stdout: &str, stderr: &str) -> Self {
         let mut run = Self::default();
-        let mut points = None;
         for text in [stdout, stderr] {
             let text = crate::term::strip_ansi(text);
             let mut last = None;
+            // The points of a run that has not ended yet. Its sum counts
+            // them again; `pytest -qq` prints none.
+            let mut points = Points::default();
+            let mut unittest = false;
             for line in text.lines().map(str::trim) {
-                let mut add = |n: usize| *run.failed.get_or_insert(0) += n;
                 let of = |p: &Regex| {
                     let c = p.captures(line);
                     c.map_or(0, |c| c[1].parse().unwrap_or(0))
                 };
                 if PYTEST.is_match(line) {
-                    add(of(&XFAILED));
-                    run.passed += of(&XPASSED);
-                } else if let Some(c) = UNITTEST.captures(line) {
-                    add(c.get(1).map_or(0, |n| n.as_str().parse().unwrap_or(0)));
+                    points = Points::default();
+                    run.add(of(&XFAILED), of(&XPASSED));
                 } else if let Some(c) = POINTS.captures(line) {
-                    let (failed, passed) = points.get_or_insert((0, 0));
-                    *failed += c[1].matches('x').count();
-                    *passed += c[1].matches('X').count();
+                    if points.ended {
+                        run.add(points.failed, points.passed);
+                        points = Points::default();
+                    }
+                    points.any = true;
+                    points.ended = line.ends_with("[100%]");
+                    points.failed += c[1].matches('x').count();
+                    points.passed += c[1].matches('X').count();
+                } else if UNITTEST_RAN.is_match(line) {
+                    unittest = true;
+                } else if unittest && !line.is_empty() {
+                    run.in_unittest += of(&UNITTEST);
+                    unittest = false;
+                } else if let Some(c) = NODE_POINT.captures(line) {
+                    run.by_node = true;
+                    if c.get(3).is_some()
+                        && let Some(name) = c.get(1).or(c.get(2))
+                    {
+                        run.named.insert(name.as_str().to_string());
+                    }
                 }
                 if let Some(c) = UNITTEST_NAME.captures(line) {
                     last = Some(c[1].to_string());
@@ -105,16 +144,26 @@ impl Run {
                     run.named.extend(last.take());
                 }
             }
-        }
-        // `pytest -qq` prints no sum.
-        if run.failed.is_none()
-            && let Some((failed, passed)) = points
-        {
-            run.failed = Some(failed);
-            run.passed = passed;
+            if points.any {
+                run.add(points.failed, points.passed);
+            }
         }
         run
     }
+
+    /// The counts of one run of pytest.
+    fn add(&mut self, failed: usize, passed: usize) {
+        *self.failed.get_or_insert(0) += failed;
+        self.passed += passed;
+    }
+}
+
+#[derive(Default)]
+struct Points {
+    any: bool,
+    ended: bool,
+    failed: usize,
+    passed: usize,
 }
 
 /// What the marks and the run say of a mapped test, with the reason.
@@ -157,7 +206,7 @@ impl Expected {
                 let mut found = marks_in(file, tests);
                 for t in tests {
                     if let Some(m) = found.remove(&(t.line, t.name.clone())) {
-                        out.of_pytest += usize::from(!m.strict);
+                        out.of_pytest += usize::from(m.by == By::Pytest);
                         out.marks
                             .insert((t.file.clone(), t.line, t.name.clone()), m);
                     }
@@ -182,12 +231,22 @@ impl Expected {
     pub(crate) fn of(&self, t: &TestCase, named: bool) -> Option<Failure> {
         use When::{Always, Row, Sometimes};
         let mark = self.mark(t);
-        if let Some(Mark { when, strict: true }) = mark {
-            return Some(if when == Always {
-                Failure::Failed
-            } else {
-                Failure::Perhaps
-            });
+        match mark.map(|m| (m.by, m.when)) {
+            Some((By::Strict, Always)) => return Some(Failure::Failed),
+            Some((By::Strict, _)) => return Some(Failure::Perhaps),
+            Some((By::Node, when)) => {
+                let run = &self.run;
+                return if run.named.contains(&t.name) {
+                    Some(Failure::Failed)
+                } else if run.by_node && (run.named.is_empty() || when != Always) {
+                    None
+                } else if when == Always {
+                    Some(Failure::Unclear)
+                } else {
+                    Some(Failure::Perhaps)
+                };
+            }
+            _ => {}
         }
         let python = t.file.ends_with(".py");
         if named || !python {
@@ -206,15 +265,26 @@ impl Expected {
             },
             Some(Sometimes) => match failed {
                 Some(0) => None,
-                Some(n) if n >= self.of_pytest => Some(Failure::Unclear),
+                // All that are marked, or this one alone, unless a table
+                // counts for several.
+                Some(n) if n >= self.of_pytest && (self.of_pytest == 1 || !self.has_tables()) => {
+                    Some(Failure::Unclear)
+                }
                 _ => Some(Failure::Perhaps),
             },
             // The mark can come from a hook in `conftest.py`.
-            None if failed.is_none_or(|n| n == 0) || !self.run.named.is_empty() => None,
-            None if self.marks.is_empty() => Some(Failure::Unclear),
-            None if failed.is_some_and(|n| n > self.of_pytest) => Some(Failure::Perhaps),
-            None => None,
+            None => match failed.unwrap_or(0) + self.run.in_unittest {
+                0 => None,
+                _ if !self.run.named.is_empty() => None,
+                _ if self.marks.is_empty() => Some(Failure::Unclear),
+                n if n > self.of_pytest && !self.has_tables() => Some(Failure::Perhaps),
+                _ => None,
+            },
         }
+    }
+
+    fn has_tables(&self) -> bool {
+        self.marks.values().any(|m| m.many)
     }
 }
 
@@ -274,6 +344,14 @@ impl Tests {
         let marked = self.0.into_iter();
         marked.filter_map(|(at, m)| Some((at, m?))).collect()
     }
+}
+
+/// `mark`, on a test that may have a table.
+fn repeated(mark: Option<Mark>, many: bool) -> Option<Mark> {
+    mark.map(|m| Mark {
+        many: m.many || many,
+        ..m
+    })
 }
 
 fn weaker(mark: Option<Mark>, maybe: bool) -> Option<Mark> {
@@ -348,8 +426,8 @@ impl Python<'_> {
     fn named(&self, e: Node<'_>) -> Option<Mark> {
         let text = node_text(e, self.source).trim();
         match text.rsplit('.').next()? {
-            "expectedFailure" => mark(When::Always, true),
-            "xfail" if text.contains('.') => mark(When::Always, false),
+            "expectedFailure" => mark(When::Always, By::Strict),
+            "xfail" if text.contains('.') => mark(When::Always, By::Pytest),
             _ => self.aliases.get(text).copied(),
         }
     }
@@ -391,7 +469,10 @@ impl Python<'_> {
             })
         };
         let all = !rows.is_empty() && rows.iter().all(|r| marked(&r));
-        mark(if all { When::Always } else { When::Row }, false)
+        repeated(
+            mark(if all { When::Always } else { When::Row }, By::Pytest),
+            true,
+        )
     }
 }
 
@@ -421,11 +502,11 @@ fn in_python(root: Node<'_>, source: &str) -> Found {
         inner.own = None;
         match node.kind() {
             "decorated_definition" => {
-                let decorators = children(node).into_iter();
-                inner.own = decorators
-                    .filter(|d| d.kind() == "decorator")
-                    .filter_map(|d| py.mark(d.named_child(0)?))
-                    .max();
+                let mut decorators = children(node);
+                decorators.retain(|d| d.kind() == "decorator");
+                let own = decorators.iter().filter_map(|d| py.mark(d.named_child(0)?));
+                let is_table = |d: &Node<'_>| node_text(*d, source).contains("parametrize");
+                inner.own = repeated(own.max(), decorators.iter().any(is_table));
             }
             "class_definition" if around.test.is_none() => {
                 let body = node.child_by_field_name("body");
@@ -452,7 +533,7 @@ fn in_python(root: Node<'_>, source: &str) -> Found {
                     let called = node.child_by_field_name("function")?;
                     let called = node_text(called, source).trim();
                     let mark = match called.rsplit('.').next()? {
-                        "xfail" if !called.contains("mark.") => mark(When::Always, false),
+                        "xfail" if !called.contains("mark.") => mark(When::Always, By::Pytest),
                         // `request.node.add_marker(pytest.mark.xfail)`
                         "add_marker" => {
                             let given = node.child_by_field_name("arguments");
@@ -478,7 +559,8 @@ fn js_callee_fails(callee: &str) -> bool {
         .any(|p| matches!(p, "failing" | "fails" | "fail"))
 }
 
-/// `{ fails: true }` of Vitest, `{ expectFailure: "why" }` of Node.
+/// `{ fails: true }` of Vitest, `{ expectFailure: "why" }` of Node, which
+/// ignores the word where it does not know it.
 fn js_option_fails(call: Node<'_>, source: &str) -> Option<Mark> {
     let given = call.child_by_field_name("arguments")?;
     let objects = children(given)
@@ -489,52 +571,137 @@ fn js_option_fails(call: Node<'_>, source: &str) -> Option<Mark> {
     pairs
         .filter_map(|p| {
             let key = node_text(p.child_by_field_name("key")?, source);
-            if !matches!(key.trim_matches(['"', '\'']), "fails" | "expectFailure") {
-                return None;
-            }
+            let by = match key.trim_matches(['"', '\'']) {
+                "fails" => By::Strict,
+                "expectFailure" => By::Node,
+                _ => return None,
+            };
             let value = p.child_by_field_name("value")?;
             match value.kind() {
                 "false" | "undefined" | "null" => None,
-                "true" | "string" | "regex" | "object" => mark(When::Always, true),
-                _ => mark(When::Sometimes, true),
+                "true" | "string" | "regex" | "object" => mark(When::Always, by),
+                _ => mark(When::Sometimes, by),
             }
         })
         .max()
 }
 
-/// Playwright's `test.fail()` and `test.fail(condition, "why")`, which mark
-/// what is around them. With a title and a function it declares a test.
-fn js_annotation(call: Node<'_>, source: &str, file: &JsFile) -> Option<Mark> {
-    if call.kind() != "call_expression" {
-        return None;
-    }
-    let parts = member_parts(call.child_by_field_name("function")?, source)?;
-    let [root, what] = parts.as_slice() else {
-        return None;
-    };
-    if what != "fail" || !(root == "testInfo" || file.is_test_root(root)) {
-        return None;
-    }
-    let given = children(call.child_by_field_name("arguments")?);
-    match given.first().map(|a| a.kind()) {
-        None | Some("true") => mark(When::Always, true),
-        Some("false" | "string" | "template_string") => None,
-        Some(_) => mark(When::Sometimes, true),
-    }
+/// What a file of Playwright calls the test and what is known of it.
+struct Playwright<'s> {
+    source: &'s str,
+    file: JsFile,
+    /// `info` in `test("…", async ({ page }, info) => …)` and in
+    /// `const info = test.info()`.
+    infos: BTreeSet<&'s str>,
 }
 
-fn in_js(root: Node<'_>, source: &str) -> Found {
-    let file = JsFile::new(root, source);
-    // Those that stand directly in a file or a suite are for all in it.
-    let all_in = |block: Node<'_>| {
+impl<'s> Playwright<'s> {
+    fn new(root: Node<'_>, source: &'s str) -> Self {
+        let mut this = Self {
+            source,
+            file: JsFile::new(root, source),
+            infos: BTreeSet::from(["testInfo"]),
+        };
+        preorder(root, |n, _| {
+            let info = match n.kind() {
+                "call_expression" if this.of_test(n).is_some() => second_parameter(n),
+                "variable_declarator" => n
+                    .child_by_field_name("value")
+                    .filter(|v| this.of_test(*v).as_deref() == Some("info"))
+                    .and_then(|_| n.child_by_field_name("name")),
+                _ => None,
+            };
+            this.infos.extend(info.map(|i| node_text(i, source).trim()));
+            Visit::Descend
+        });
+        this
+    }
+
+    /// Of `test.info()`, `info`, and nothing of `test()`.
+    fn of_test(&self, call: Node<'_>) -> Option<String> {
+        let called = call.child_by_field_name("function")?;
+        let mut parts = member_parts(called, self.source)?;
+        self.file
+            .is_test_root(&parts[0])
+            .then(|| parts.split_off(1).join("."))
+    }
+
+    /// `test.fail()` and `test.fail(condition, "why")`, which mark what is
+    /// around them, and the same of `testInfo`. With a title and a function it
+    /// declares a test.
+    fn annotation(&self, call: Node<'_>) -> Option<Mark> {
+        if call.kind() != "call_expression" {
+            return None;
+        }
+        let called = call.child_by_field_name("function")?;
+        let of = called.child_by_field_name("object")?;
+        let what = called.child_by_field_name("property")?;
+        if node_text(what, self.source) != "fail" {
+            return None;
+        }
+        let known = if of.kind() == "call_expression" {
+            self.of_test(of).as_deref() == Some("info")
+        } else {
+            let of = node_text(of, self.source).trim();
+            self.infos.contains(of) || self.file.is_test_root(of)
+        };
+        if !known {
+            return None;
+        }
+        let given = children(call.child_by_field_name("arguments")?);
+        match given.first().map(|a| a.kind()) {
+            None | Some("true") => mark(When::Always, By::Strict),
+            Some("false" | "string" | "template_string") => None,
+            Some(_) => mark(When::Sometimes, By::Strict),
+        }
+    }
+
+    /// The annotations that stand directly in a file or a suite, which are
+    /// for all in it. One in a hook may ask for which test it runs.
+    fn all_in(&self, block: Node<'_>) -> Option<Mark> {
         let statements = children(block).into_iter();
         let calls = statements
             .filter(|s| s.kind() == "expression_statement")
             .filter_map(|s| s.named_child(0));
-        calls.filter_map(|c| js_annotation(c, source, &file)).max()
-    };
+        calls
+            .filter_map(|c| {
+                let is_hook = c.kind() == "call_expression"
+                    && self.of_test(c).is_some_and(|m| {
+                        matches!(m.as_str(), "beforeEach" | "beforeAll" | "afterEach")
+                    });
+                if !is_hook {
+                    return self.annotation(c);
+                }
+                let mut found = None;
+                preorder(c, |n, _| {
+                    found = found.max(self.annotation(n));
+                    Visit::Descend
+                });
+                weaker(found, true)
+            })
+            .max()
+    }
+}
+
+/// The second parameter of the function that `call` is given.
+fn second_parameter<'t>(call: Node<'t>) -> Option<Node<'t>> {
+    let given = children(call.child_by_field_name("arguments")?);
+    let function = given.into_iter().rfind(|a| {
+        matches!(
+            a.kind(),
+            "arrow_function" | "function_expression" | "function"
+        )
+    })?;
+    let second = *children(function.child_by_field_name("parameters")?).get(1)?;
+    // TypeScript puts the name and its type into one.
+    let name = second.child_by_field_name("pattern").unwrap_or(second);
+    (name.kind() == "identifier").then_some(name)
+}
+
+fn in_js(root: Node<'_>, source: &str) -> Found {
+    let of = Playwright::new(root, source);
     let around = Around {
-        all: all_in(root),
+        all: of.all_in(root),
         ..Around::default()
     };
     let mut tests = Tests::default();
@@ -542,22 +709,22 @@ fn in_js(root: Node<'_>, source: &str) -> Found {
         let mut inner = *around;
         match node.kind() {
             "call_expression" => {
-                if let Some(m) = js_annotation(node, source, &file) {
+                if let Some(m) = of.annotation(node) {
                     if let Some(test) = around.test {
                         tests.mark(test, weaker(Some(m), around.maybe));
                     }
                 } else if around.test.is_none()
-                    && let Some(d) = js_declaration(node, source, &file)
+                    && let Some(d) = js_declaration(node, source, &of.file)
                 {
                     let own = if js_callee_fails(&d.callee) {
-                        mark(When::Always, true)
+                        mark(When::Always, By::Strict)
                     } else {
                         js_option_fails(node, source)
                     };
                     let mark = around.all.max(own);
                     if d.suite {
                         let body = d.body.and_then(|b| b.child_by_field_name("body"));
-                        inner.all = mark.max(body.and_then(all_in));
+                        inner.all = mark.max(body.and_then(|b| of.all_in(b)));
                     } else {
                         let line = node.start_position().row + 1;
                         inner.test = Some(tests.add(line, &d.name, mark));
@@ -596,13 +763,8 @@ fn in_jvm(source: &str, tests: &[&TestCase]) -> Found {
     for (i, _) in marked {
         let next = tests.partition_point(|t| t.end_line.max(t.line) < i + 1);
         if let Some(t) = tests.get(next) {
-            out.insert(
-                (t.line, t.name.clone()),
-                Mark {
-                    when: When::Always,
-                    strict: true,
-                },
-            );
+            let mark = mark(When::Always, By::Strict);
+            out.extend(mark.map(|m| ((t.line, t.name.clone()), m)));
         }
     }
     out

@@ -173,10 +173,6 @@ fn default_http_method() -> String {
     "GET".to_string()
 }
 
-fn default_expected_status() -> u16 {
-    200
-}
-
 fn default_contract_timeout_ms() -> u64 {
     5000
 }
@@ -239,7 +235,8 @@ pub struct ContractSpec {
     pub body: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default = "default_expected_status")]
+    /// 0 if it is not given: see [`ContractSpec::status`].
+    #[serde(default)]
     pub expected_status: u16,
     #[serde(default)]
     pub expect_body_contains: Option<String>,
@@ -261,6 +258,17 @@ pub struct ContractSpec {
     pub query: Option<String>,
     #[serde(default)]
     pub expect_row_count: Option<usize>,
+}
+
+impl ContractSpec {
+    /// The status that an HTTP contract expects: 200 if it names none.
+    pub fn status(&self) -> u16 {
+        if self.expected_status == 0 {
+            200
+        } else {
+            self.expected_status
+        }
+    }
 }
 
 /// A requirement declared in `codeproof.toml` and mapped to code & tests.

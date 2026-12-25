@@ -8,7 +8,7 @@
 //! may run something, and nothing is said of the whole: then only the output
 //! counts.
 
-use crate::run_config::{self, Make, Place, Runner};
+use crate::run_config::{self, Place};
 
 /// What the parts of a command do, in all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,7 +27,8 @@ pub(crate) struct Plan {
     /// The scripts of a package that it runs, by name, or without one if yarn
     /// or Bun runs them. All of these print what is in them.
     pub scripts: Vec<String>,
-    /// `make` runs, with these goals, or `""` for the first of the Makefile.
+    /// `make` or Task runs, with these goals, or `""` for the first of the
+    /// Makefile. Of each for which there is nothing to do, they say so.
     pub goals: Vec<String>,
     /// Cargo runs tests, and says so of each harness.
     pub cargo: bool,
@@ -376,18 +377,29 @@ fn part(words: &[Word], place: &mut Place) -> Plan {
         .vars
         .extend(sets.iter().filter_map(setting).map(owned));
     if let "sh" | "bash" | "dash" | "zsh" = name_of(first) {
-        let is_flag = |w: &&Word| w.text.starts_with('-') && !w.text.starts_with("--");
-        let flags = || words[1..].iter().take_while(is_flag);
-        // `sh -n x` looks at the syntax.
-        if flags().any(|f| f.text.contains('n')) {
-            return Plan {
-                lists: true,
-                ..Plan::default()
+        let mut runs = false;
+        let mut rest = words[1..].iter().map(|w| w.text.as_str());
+        let mut next = rest.next();
+        while let Some(flags) = next.filter(|w| w.starts_with(['-', '+']) && *w != "--") {
+            // `-euo pipefail`
+            let named = if flags.starts_with("--") {
+                None
+            } else {
+                flags.contains('o').then(|| rest.next()).flatten()
             };
+            // `sh -n x` looks at the syntax.
+            let letters = flags.starts_with('-') && !flags.starts_with("--");
+            if letters && (flags.contains('n') || named == Some("noexec")) {
+                return Plan {
+                    lists: true,
+                    ..Plan::default()
+                };
+            }
+            runs |= letters && flags.contains('c');
+            next = rest.next();
         }
-        let runs = flags().last().is_some_and(|f| f.text.ends_with('c'));
-        return match words.get(1 + flags().count()) {
-            Some(script) if runs => plan_at(&script.text, &mut place),
+        return match next {
+            Some(script) if runs => plan_at(script, &mut place),
             _ => Plan::other(),
         };
     }
@@ -427,40 +439,30 @@ fn is_number(word: &str) -> bool {
         .all(|b| b.is_ascii_digit())
 }
 
-/// What `name` does with these words, if it is a test runner, and with those
-/// that the files it reads put before them.
+/// What `name` does with these words, if it is a test runner.
 fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
     let mut asked = runner(name, words)?;
-    if asked == Asked::ToRun {
-        let mut all = run_config::words_for(name, words, place);
-        if !all.is_empty() {
-            // `go test`: behind what it is to do.
-            let at = usize::from(name == "go");
-            all.splice(0..0, words[..at].iter().cloned());
-            all.extend(words[at..].iter().cloned());
-            asked = runner(name, &all)?;
-        }
+    if asked == Asked::ToRun && matches!(name, "pytest" | "py.test") {
+        let mut all = run_config::pytest_words(words, place);
+        all.extend(words.iter().cloned());
+        asked = runner(name, &all)?;
     }
     let mut plan = Plan::default();
     match asked {
-        Asked::ToRun if name == "cargo" => {
+        Asked::ToRun if matches!(name, "make" | "gmake" | "task") => {
             plan.other = true;
-            let texts = || words.iter().map(|w| w.text.as_str());
-            let own_format = texts().any(|w| w.starts_with("--format"));
-            match run_config::cargo_runner(words, place) {
-                Runner::Idle => plan = Plan::idle(),
-                Runner::Itself if !own_format && !texts().any(|w| w == "nextest") => {
-                    plan.cargo = true;
-                }
-                _ => plan.runs = true,
-            }
-        }
-        Asked::ToRun if matches!(name, "make" | "gmake") => {
-            plan = of_make(words, place);
+            plan.goals = goals(name, words);
         }
         Asked::ToRun => {
             plan.other = true;
-            plan.runs = true;
+            let mut texts = words.iter().map(|w| w.text.as_str());
+            // Cargo speaks of each harness, unless it is told to use another
+            // format, or a program that stands between.
+            plan.cargo = name == "cargo"
+                && !place.vars.keys().any(|k| k.ends_with("_RUNNER"))
+                && !texts
+                    .any(|w| w.starts_with("--format") || w == "nextest" || w.contains("runner"));
+            plan.runs = !plan.cargo;
         }
         Asked::Lists => plan.lists = true,
         Asked::DryRun => plan.dry = true,
@@ -469,55 +471,27 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
     Some(plan)
 }
 
-/// What `make` runs: by its Makefile, or else anything.
-fn of_make(words: &[Word], place: &Place) -> Plan {
-    let mut asked = Make::default();
-    let mut place = place.clone();
+/// What `make` or Task is to make. A word too many only means that nothing is
+/// said of it.
+fn goals(name: &str, words: &[Word]) -> Vec<String> {
+    let mut goals = Vec::new();
     let mut rest = words.iter().map(|w| w.text.as_str());
-    let mut followed = true;
     while let Some(w) = rest.next() {
-        // Of an option with a value, that; it may be the next word.
-        let mut value = |short: &str, long: &str| {
-            let v = w.strip_prefix(short).filter(|_| !w.starts_with("--"));
-            match v.or_else(|| w.strip_prefix(long)?.strip_prefix('=')) {
-                Some("") => rest.next().map(str::to_string),
-                Some(v) => Some(v.to_string()),
-                None if w == long => rest.next().map(str::to_string),
-                None => None,
-            }
+        let has_value = match w.strip_prefix("--") {
+            Some(long) => matches!(long, "directory" | "file" | "makefile" | "include-dir"),
+            None if w.starts_with('-') => w.ends_with(['C', 'f', 'I', 'o', 'W']),
+            None => w.ends_with(['>', '<']),
         };
-        if let Some(dir) = value("-C", "--directory") {
-            place.go(Some(&dir));
-        } else if let Some(file) = value("-f", "--file") {
-            followed &= asked.file.replace(file).is_none();
-        } else if matches!(w, "-I" | "-o" | "-W") || w.ends_with(['>', '<']) {
+        if has_value {
             rest.next();
-        } else if w.starts_with('-') {
-            asked.always |= w == "--always-make" || !w.starts_with("--") && w.contains('B');
-            followed &= !w.starts_with("--eval");
-        } else if let Some((name, v)) = w.split_once('=') {
-            asked
-                .vars
-                .insert(name.trim_end_matches(':').to_string(), v.to_string());
-        } else if !w.contains(['>', '<']) && !is_number(w) {
-            asked.goals.push(w.to_string());
+        } else if !(w.starts_with('-') || w.contains(['=', '>', '<']) || is_number(w)) {
+            goals.push(w.to_string());
         }
     }
-    let mut plan = if followed {
-        run_config::make(&asked, &place)
-    } else {
-        None
+    if goals.is_empty() {
+        goals.push(if name == "task" { "default" } else { "" }.to_string());
     }
-    .unwrap_or_else(Plan::other);
-    // Of a goal for which nothing is to be done make says so.
-    plan.cargo = false;
-    plan.runs = false;
-    plan.unknown = false;
-    plan.goals = asked.goals;
-    if plan.goals.is_empty() {
-        plan.goals.push(String::new());
-    }
-    plan
+    goals
 }
 
 /// What npm and the like run as a script: by the package, or else by what
@@ -555,8 +529,7 @@ fn of_script(manager: &str, words: &[Word], place: &Place) -> Plan {
         matches!(
             o,
             "--silent" | "-s" | "--quiet" | "-q" | "--if-present" | "--ignore-scripts"
-        ) || o.starts_with("--script-shell=")
-            || o.starts_with("--loglevel=")
+        ) || o.starts_with("--loglevel=")
     };
     // Yarn and pnpm pass on what stands after the name.
     let at = |name: &String| {
@@ -592,7 +565,7 @@ fn of_script(manager: &str, words: &[Word], place: &Place) -> Plan {
             }
         })
         .collect();
-    if let Some(plan) = run_config::script(manager, &name, &options, &more, place) {
+    if let Some(plan) = run_config::script(&name, &options, &more, place) {
         return plan;
     }
     if !options.is_empty() {
@@ -796,11 +769,11 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
             });
         }
         "mvn" | "mvnw" => {
-            let left_out = words.iter().any(|w| {
-                ["-DskipTests", "-Dmaven.test.skip"].iter().any(|o| {
-                    let value = w.strip_prefix(o);
-                    value.is_some_and(|v| v.is_empty() || v == "=true")
-                })
+            // The last one counts.
+            let left_out = ["-DskipTests", "-Dmaven.test.skip"].iter().any(|o| {
+                let mut values = words.iter().filter_map(|w| w.strip_prefix(o));
+                let last = values.rfind(|v| v.is_empty() || v.starts_with('='));
+                matches!(last, Some("" | "=true"))
             });
             // `exec:java` can run anything.
             let goal = |w: &&str| !w.starts_with('-') && w.contains(':');
@@ -829,7 +802,7 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
                 .any(|w| w.len() > 1 && long.iter().any(|l| l.starts_with(w)))
         }
         "just" if help || dry || any(&["-n", "-l", "--list", "--summary", "--show"]) => true,
-        "task" if help || any(&["-n", "--dry", "-l", "--list", "-a", "--list-all"]) => true,
+        "task" => help || any(&["-n", "--dry", "-l", "--list", "-a", "--list-all"]),
         "rake" if help || dry || any(&["-n", "-T", "--tasks", "-P", "--prereqs"]) => true,
         "ninja" if any(&["-n"]) => true,
         "meson" if sub == "test" && any(&["--list"]) => true,
@@ -874,6 +847,8 @@ mod tests {
             ("./gradlew -x test :app:integrationTest", "other"),
             ("mvn -DskipTests verify", "leaves out"),
             ("mvn -DskipTests=false verify", "other"),
+            ("mvn -DskipTests verify -DskipTests=false", "other"),
+            ("mvn -DskipTests=$SKIP verify", "other"),
             ("mvn -DskipTests compile exec:java", "other"),
             ("ruby -c a.rb; ruby test_a.rb", "other, lists"),
             ("make -n test", "lists"),
@@ -891,9 +866,8 @@ mod tests {
             ("export PYTEST_ADDOPTS=--co; pytest", "lists"),
             ("(export PYTEST_ADDOPTS=--co; true); pytest", "other"),
             ("PYTEST_ADDOPTS=--co true; pytest", "other"),
-            ("GOFLAGS='-count=1 -n' go test ./...", "lists"),
             ("GOFLAGS=-count=1 go test ./...", "other"),
-            ("MAKEFLAGS=n make test", "lists"),
+            ("MAKEFLAGS=n make test", "other"),
             ("MAKEFLAGS=j4 make test", "other"),
             ("true || pytest", "idle"),
             ("true || pytest || jest; echo", "idle"),
@@ -907,6 +881,12 @@ mod tests {
             ("pytest || true", "other"),
             ("sh -n ci.sh", "lists"),
             ("sh -ec 'pytest --co'", "lists"),
+            ("bash -euo pipefail -c 'pytest --co'", "lists"),
+            ("bash -eu -o pipefail -c 'pytest --co'", "lists"),
+            ("bash +o posix -c 'pytest --co'", "lists"),
+            ("bash -o noexec ci.sh", "lists"),
+            ("bash -euo pipefail ci.sh", "other"),
+            ("bash --noprofile -c pytest", "other"),
             ("timeout 60s pytest --co", "lists"),
             ("command -v pytest", ""),
             ("npm ci && npm test", "a script"),

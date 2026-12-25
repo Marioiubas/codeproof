@@ -606,13 +606,10 @@ fn collect_node_per_test_v8_coverage(
     }
 
     let nothing_measured = format!(
-        "`node --test --test-name-pattern` ran no test for these, so nothing was measured for them (a name that is put together when the test runs is not found): {}",
+        "`node --test --test-name-pattern` ran no test for these, so nothing was measured for them (a name that is put together when the test runs is not found): {}. `[project].coverage_command` can measure them",
         not_run.join(", ")
     );
-    if all_v8_docs.is_empty() && !not_run.is_empty() {
-        anyhow::bail!("{nothing_measured}. Configure `[project].coverage_command` instead");
-    }
-    if all_v8_docs.is_empty() {
+    if all_v8_docs.is_empty() && not_run.is_empty() {
         anyhow::bail!(
             "No V8 coverage artifacts were emitted by `node --test` across discovered JS/TS tests"
         );

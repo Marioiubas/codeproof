@@ -227,10 +227,18 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
     manifest.input_tree_digest = input_tree_digest;
 
+    let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
         Some(load_runtime_coverage(&root, p)?)
     } else if opts.collect_coverage {
-        Some(collect_runtime_coverage(&root, &config, &tests, &policy)?)
+        let mut loaded = collect_runtime_coverage(&root, &config, &tests, &policy)?;
+        // Coverage in which no test ran is none: a requirement that has to
+        // have it does not get it.
+        let summary = &mut loaded.summary;
+        if summary.source_format == "node_v8_per_test" && summary.files.is_empty() {
+            unmeasured.append(&mut summary.limitations);
+        }
+        unmeasured.is_empty().then_some(loaded)
     } else {
         None
     };
@@ -439,6 +447,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         mutation.as_ref(),
         runtime_evidence.as_ref(),
     );
+    limitations.extend(unmeasured);
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
     limitations.extend(crate::analyzer::build_output_note(
         findings.iter().map(|f| f.file.as_str()),
@@ -957,7 +966,8 @@ fn collect_diff_invalidation_findings(
 }
 
 /// The patterns in the `files` of requirements that match nothing there is,
-/// scanned or not (a schema, a template).
+/// scanned or not (a schema, a template), nor what git ignores (generated
+/// code).
 fn dead_patterns(
     root: &Path,
     specs: &[RequirementSpec],
@@ -965,19 +975,55 @@ fn dead_patterns(
 ) -> BTreeSet<String> {
     let mut dead: BTreeSet<String> = specs.iter().flat_map(|s| s.files.clone()).collect();
     dead.retain(|p| !scanned.iter().any(|f| path_matches_spec(&f.rel_path, p)));
-    // One that git ignores (generated code) is there all the same.
-    dead.retain(|p| {
-        let own = !Path::new(p).is_absolute() && !p.contains("..");
-        let at = root.join(p);
-        let holds_some = std::fs::read_dir(&at).is_ok_and(|mut d| d.next().is_some());
-        !(own && (at.is_file() || holds_some))
-    });
     if !dead.is_empty() {
         let files = crate::artifact::project_files(root).unwrap_or_default();
         let files: Vec<String> = files.iter().map(|f| crate::paths::to_slash(f)).collect();
         dead.retain(|p| !files.iter().any(|f| path_matches_spec(f, p)));
     }
+    let mut left = MAX_IGNORED;
+    dead.retain(|p| !matches_on_disk(root, p, &mut left));
     dead
+}
+
+/// How many entries are looked at, in all, for a pattern that nothing git
+/// knows matches: a package directory can hold any number.
+const MAX_IGNORED: usize = 200_000;
+
+/// Whether a file below `root` matches `pattern`, ignored or not. It is looked
+/// for in the directory that the pattern names before its first wildcard.
+fn matches_on_disk(root: &Path, pattern: &str, left: &mut usize) -> bool {
+    let is_plain = |c: &std::path::Component<'_>| {
+        matches!(c, std::path::Component::Normal(n)
+            if !n.to_string_lossy().contains(['*', '?', '[', '{']))
+    };
+    let pattern = pattern.trim_start_matches("./");
+    let path = Path::new(pattern);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some(".." | ".git")))
+    {
+        return false;
+    }
+    let from: PathBuf = path.components().take_while(is_plain).collect();
+    let walker = ignore::WalkBuilder::new(root.join(from))
+        .standard_filters(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build();
+    for entry in walker.flatten() {
+        let Some(fewer) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = fewer;
+        let is_file = entry.file_type().is_some_and(|t| !t.is_dir());
+        if is_file
+            && let Ok(rel) = entry.path().strip_prefix(root)
+            && path_matches_spec(&crate::paths::to_slash(rel), pattern)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// What is known of the tests beside their results.
@@ -1286,7 +1332,7 @@ fn evaluate_single_requirement(
             force_not_tested = true;
         } else if !unclear_which.is_empty() {
             reasons.push(format!(
-                "Tests failed as they were expected to, and the runner's output does not tell whether these mapped test(s) are among them: {}. Use one that names each test (pytest -v, or JUnit XML in `[project] results`)",
+                "Tests failed as they were expected to, and the runner's output does not tell whether these mapped test(s) are among them: {}. Use one that names each test (pytest -v, JUnit XML in `[project] results`, or the spec reporter of Node)",
                 unclear_which.join(", ")
             ));
             force_inconclusive = true;
