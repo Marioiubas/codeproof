@@ -407,12 +407,18 @@ struct JudgedFile<'a> {
     path: &'a str,
     digest: &'a str,
     of: DigestOf,
+    /// A report, made from the files listed before it.
+    made: bool,
 }
 
 impl<'a> JudgedFile<'a> {
     fn bytes(path: &'a str, digest: &'a str) -> Self {
-        let of = DigestOf::Bytes;
-        Self { path, digest, of }
+        Self {
+            path,
+            digest,
+            of: DigestOf::Bytes,
+            made: false,
+        }
     }
 
     fn source(s: &'a SourceRef) -> Self {
@@ -420,6 +426,7 @@ impl<'a> JudgedFile<'a> {
             path: &s.path,
             digest: &s.digest,
             of: s.digest_of(),
+            made: s.digest_of() == DigestOf::Report,
         }
     }
 
@@ -452,7 +459,10 @@ fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
     sources
         .filter(|(i, _)| Some(*i) != own)
         .map(|(_, s)| JudgedFile::source(s))
-        .chain(itself.map(|r| JudgedFile::bytes(&r.path, &r.digest)))
+        .chain(itself.map(|r| JudgedFile {
+            made: true,
+            ..JudgedFile::bytes(&r.path, &r.digest)
+        }))
         .collect()
 }
 
@@ -533,27 +543,53 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
 
     let mut altered = false;
     let mut files: BTreeMap<String, String> = BTreeMap::new();
-    let mut by_content = Vec::new();
-    for f in judged {
-        let abs = absolute(Path::new(f.path)).map(|p| p.to_string_lossy().into_owned());
-        let digest = bare_sha256(f.digest);
-        let (Some(abs), Some(digest)) = (abs, digest) else {
-            limitations.push(format!(
-                "{} is not bound: not found from here or not a SHA-256 digest",
-                f.path
-            ));
+    let mut by_content: Vec<(String, JudgedFile)> = Vec::new();
+    let (mut conflicts, mut replaced) = (BTreeSet::new(), BTreeSet::new());
+    let mut missing = BTreeSet::new();
+    for &f in judged {
+        let Some(digest) = bare_sha256(f.digest) else {
+            missing.insert(f.path.to_string());
             continue;
         };
-        if f.of != DigestOf::Bytes {
-            by_content.push((abs, f));
-        } else if *files.entry(abs).or_insert_with(|| digest.clone()) != digest {
-            // The file can hold one of the two at most.
-            altered = true;
-            limitations.push(format!(
-                "{} was judged with different contents: a pass is exported as inconclusive (make the evidence again)",
-                f.path
-            ));
+        let abs = absolute(Path::new(f.path)).map(|p| p.to_string_lossy().into_owned());
+        let name = abs.unwrap_or_else(|| {
+            missing.insert(f.path.to_string());
+            f.path.to_string()
+        });
+        // A report written over a file that it was made from took its place
+        // (`import … r.json --output r.json`).
+        if f.made {
+            let had = files.remove(&name).is_some_and(|d| d != digest);
+            let before = by_content.len();
+            if f.of == DigestOf::Bytes {
+                by_content.retain(|(a, _)| *a != name);
+            }
+            if had || by_content.len() < before {
+                replaced.insert(f.path);
+            }
         }
+        if f.of != DigestOf::Bytes {
+            by_content.push((name, f));
+        } else if *files.entry(name).or_insert_with(|| digest.clone()) != digest {
+            // The file can hold one of the two at most.
+            conflicts.insert(f.path);
+        }
+    }
+    altered |= !conflicts.is_empty();
+    limitations.extend(conflicts.iter().map(|path| {
+        format!(
+            "{path} was judged with different contents: a pass is exported as inconclusive (make the evidence again)"
+        )
+    }));
+    limitations.extend(replaced.iter().map(|path| {
+        format!("{path} was written over a file that it was made from: what that held is not bound")
+    }));
+    for path in missing {
+        files.remove(&path);
+        by_content.retain(|(a, _)| *a != path);
+        limitations.push(format!(
+            "{path} is not bound: not found from here or not a SHA-256 digest"
+        ));
     }
     for path in &opts.bind_files {
         let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
@@ -568,13 +604,13 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
             .iter()
             .filter(|(a, _)| *a == name)
             .all(|(_, f)| f.is(&bytes));
+        by_content.retain(|(a, _)| *a != name);
         if same {
-            by_content.retain(|(a, _)| *a != name);
             files.insert(name, sha256_hex(&bytes));
         } else {
             altered = true;
             limitations.push(format!(
-                "{} no longer holds what was judged: a pass is exported as inconclusive (make the evidence again)",
+                "{} is not bound: it no longer holds what was judged, and a pass is exported as inconclusive (make the evidence again)",
                 path.display()
             ));
         }

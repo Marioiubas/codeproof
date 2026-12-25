@@ -570,6 +570,54 @@ fn an_export_binds_the_bytes_that_were_judged_not_those_there_now() {
     }
 }
 
+// A report can be written over the file that it is made from. That is no
+// conflict: the report is what is there and what was judged.
+// @req(CP-36)
+#[test]
+fn a_report_written_over_its_input_is_bound() {
+    let (dir, _, _) = gate_repo();
+    let d = dir.path();
+    let policy = "[policy]\nname = \"any\"\n[[rules]]\nid = \"any\"\nchecks = \"*\"\n";
+    std::fs::write(d.join("any.toml"), policy).unwrap();
+    git(d, &["add", "."]);
+    git(d, &["commit", "-q", "-m", "policy"]);
+    let pin = format!("sha256:{}", sha256_of(&d.join("any.toml")));
+    let results = r#"[{"filename": "x.yaml", "namespace": "main", "successes": 3}]"#;
+    std::fs::write(d.join("opa.json"), results).unwrap();
+    let suite = software_report(CheckVerdict::Pass).to_json().unwrap();
+    std::fs::write(d.join("suite.json"), suite).unwrap();
+    for (file, command) in [
+        ("opa.json", "import opa opa.json --output opa.json"),
+        (
+            "suite.json",
+            "evidence --from suite.json --output suite.json",
+        ),
+    ] {
+        let args: Vec<&str> = command.split(' ').collect();
+        let (code, out) = codeproof_in(d, &args);
+        assert_eq!(code, Some(0), "{out}");
+        for bind in [&[][..], &["--bind", file]] {
+            let env = export_in(d, &[&["--from", file, "--subject", "s"], bind].concat());
+            assert_eq!(env.status, "pass");
+            assert_eq!(bound_files(&env), [file]);
+            assert!(not_bound(&env, &format!("{file} is")).is_empty());
+            let said = env.detail["limitations"].to_string();
+            assert!(said.contains("written over a file"), "{said}");
+        }
+        let gate = format!(
+            "gate --policy any.toml --report {file} --diff HEAD --policy-digest {pin} --decision-out d.json"
+        );
+        let (code, out) = codeproof_in(d, &gate.split(' ').collect::<Vec<_>>());
+        assert_eq!(code, Some(0), "{out}");
+        let decision = ["--decision", "d.json", "--subject", "release:s@1"];
+        let env = export_in(d, &decision);
+        assert_eq!(env.status, "pass");
+        assert_eq!(bound_files(&env), ["any.toml"]);
+        let left_out = not_bound(&env, &format!("{file} is"));
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+    }
+}
+
 // A model evaluation and an agent's contracts have envelopes of their own.
 // @req(CP-37)
 #[test]
@@ -700,7 +748,10 @@ fn a_digest_that_is_not_of_the_bytes_is_never_bound() {
     assert_eq!(bound_files(&env), ["release.toml"]);
     assert_eq!(env.status, "inconclusive");
     let said = env.detail["limitations"].to_string();
-    assert!(said.contains("no longer holds what was judged"), "{said}");
+    assert!(
+        said.contains("it no longer holds what was judged"),
+        "{said}"
+    );
 
     // A remediation report names its decisions by their own digests.
     let mut r = serde_json::to_value(software_report(CheckVerdict::Pass)).unwrap();
@@ -781,12 +832,18 @@ fn a_decision_is_bound_to_all_that_it_was_judged_on() {
         bound_files(&env),
         ["data.jsonl", "org.toml", "release.toml"]
     );
-    for reports in [[old.clone(), new.clone()], [new.clone(), old]] {
+    for reports in [[old.clone(), new.clone()], [new.clone(), old.clone()]] {
         let env = export(&reports);
         assert_eq!(env.status, "inconclusive", "{}", env.title);
         let said = env.detail["limitations"].to_string();
         assert!(said.contains("judged with different contents"), "{said}");
     }
+    // Also when the file is gone.
+    let kept = std::fs::read(&data).unwrap();
+    std::fs::remove_file(&data).unwrap();
+    let env = export(&[old, new.clone()]);
+    assert_eq!(env.status, "inconclusive", "{}", env.title);
+    std::fs::write(&data, kept).unwrap();
     // What was judged stays bound when the files have changed since.
     std::fs::write(&data, "edited").unwrap();
     std::fs::write(&base, "weaker").unwrap();
