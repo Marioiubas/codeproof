@@ -269,7 +269,8 @@ fn a_star_import_hands_on_what_python_does() {
 // `val fee get() = TODO()` throws; neither was reported. A sentence that says
 // what it returns is enough, and a use counts where `None` would fail. One that
 // nothing says that of is a hook that does nothing; one that leaves the work to
-// a subclass or a driver, and a command group of click, are none either.
+// a subclass or a driver, one of a class that says that others extend it, a
+// `Stub.` in a null object, and a command group of click, are none either.
 // @req(CP-76)
 #[test]
 fn a_body_that_only_says_what_it_does_is_a_placeholder() {
