@@ -171,6 +171,15 @@ fn pytest_that_only_lists_by_its_configuration_ran_no_test() {
         ("pytest -q", true),
         ("cd . && poetry run pytest -q test_a.py", true),
         ("pytest -q || true", true),
+        // An option with its value in the same word, and files of a directory.
+        ("pytest -Werror", true),
+        ("pytest -pno:cacheprovider -nauto", true),
+        ("pytest test_*.py", true),
+        ("pytest ./test_*.py", true),
+        ("pytest -qcother.ini", false),
+        ("pytest -qoaddopts=", false),
+        ("pytest */test_*.py", false),
+        ("pytest *", false),
         // What stands in the command is asked first.
         ("pytest -o addopts=", false),
         ("pytest --override-ini addopts=-q", false),
@@ -304,6 +313,9 @@ fn make_that_had_nothing_to_do_ran_no_test() {
         (&[], "make test", up, true),
         (&[], "make test", nothing, true),
         (&[], "make tests", "make: 'tests' is up to date.\n", true),
+        (&[], "make -l 2.5 -j test", up, true),
+        (&[], "make -Csub -Oline test", up, true),
+        (&[], "make -kC sub -f x.mk test", up, true),
         (&[], "make -k test", up, true),
         (&[], "make -j 4 -C . V=1 test 2>&1 | tee log", up, true),
         (&[], "make", "make: 'all' is up to date.\n", true),
@@ -415,6 +427,10 @@ fn a_run_of_make_that_did_something_is_believed() {
     }
     check(&[
         (&[], "make -s test", "", false),
+        // The value of an option may stand in its word: two goals each.
+        (&[], "make -Cdemo test docs", &of("docs"), false),
+        (&[], "make -fci/Makefile.info test docs", &of("docs"), false),
+        (&[], "make -Onone test docs", &of("docs"), false),
         (&[], "make -j 4 --output-sync=target test", "", false),
         (
             &[],
@@ -653,6 +669,22 @@ fn cargo_that_started_no_test_ran_none() {
             &format!("     Running `rustc --crate-name x src/lib.rs`\n{built}"),
             true,
         ),
+        // What only builds or formats beside it.
+        (
+            &[*manifest],
+            "cargo check -q && cargo fmt --check && cargo test",
+            built,
+            true,
+        ),
+        (
+            &[*manifest],
+            "cargo +nightly build --release; cargo clippy && cargo test",
+            &format!("{release}{built}"),
+            true,
+        ),
+        (&[*manifest], "cargo run -q && cargo test", built, false),
+        (&[*own], "cargo build -q", "", false),
+        (&[*own], "cargo build && cargo test", started, false),
         // A crate with integration tests alone, and one with doc tests.
         (&[*manifest], "cargo test", ran, false),
         (&[*manifest], "cargo test", only_doc, false),
@@ -1686,7 +1718,7 @@ fn who_reads_a_mark_tells_what_it_did() {
     let maybe = "{ expectFailure: process.platform === 'win32' }, ";
     let hook = "test.beforeEach(({}, info) => { if (info.title === 'adds') info.fail(); });";
     let other = "test.beforeEach(({}, info) => { console.log(info.title); });";
-    let condition = "expected to fail under a condition";
+    let condition = "by a mark under a condition";
     let mut cases: Vec<Expected<'_>> = Vec::new();
     for (test, output, status, needle) in [
         (
@@ -1724,6 +1756,38 @@ fn who_reads_a_mark_tells_what_it_did() {
             "verified",
             condition,
         ),
+        // The name of one test is not that of another.
+        (
+            js(
+                "test('z', async ({}, info) => { info.setTimeout(9); });",
+                "",
+            )
+            .replace(
+                "  expect",
+                "  const info = { fail() {} };\n  info.fail();\n  expect",
+            ),
+            "Running 2 tests using 1 worker\n\n  2 passed (1.2s)\n".into(),
+            "verified",
+            "",
+        ),
+        (
+            js("test('z', async ({}, info) => { info.fail(); });", "").replace(
+                "() => {\n  expect",
+                "({}, info) => {\n  info.fail();\n  expect",
+            ),
+            "Running 2 tests using 1 worker\n\n  2 passed (1.2s)\n".into(),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            js("", "").replace(
+                "  expect",
+                "  const i = test.info();\n  i.fail();\n  expect",
+            ),
+            "Running 1 test using 1 worker\n\n  1 passed (1.2s)\n".into(),
+            "not_tested",
+            EXPECTED,
+        ),
         (
             js(other, ""),
             "Running 1 test using 1 worker\n\n  1 passed (1.2s)\n".into(),
@@ -1753,7 +1817,7 @@ fn the_counts_of_several_runs_are_kept_apart() {
     let table = "\n\n@pytest.mark.parametrize(\"a\", [pytest.param(1, marks=pytest.mark.xfail), pytest.param(2, marks=pytest.mark.xfail), 3])\ndef test_t(a):\n    assert add(a, 0) == 3\n";
     let whole = "\n\n@pytest.mark.xfail\n@pytest.mark.parametrize(\"a\", [1, 2])\ndef test_t(a):\n    assert add(a, 0) == 3\n";
     let other = "\n\n@pytest.mark.xfail(sys.platform == \"win32\")\ndef test_t():\n    assert add(1, 0) == 1\n";
-    let condition = "expected to fail under a condition";
+    let condition = "by a mark under a condition";
     let file = "test_calc.py";
     let cases: Vec<Expected<'_>> = [
         (
@@ -1828,6 +1892,140 @@ fn the_counts_of_several_runs_are_kept_apart() {
     ]
     .into_iter()
     .map(|(test, output, status, needle)| (file, test, "pytest", output, status, needle))
+    .collect();
+    check_expected(&cases);
+}
+
+// The second review: `-ra` lists the tests that did not just pass. That was
+// taken for the list of all, so that a test that passed had "never run".
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_summary_names_its_own_tests_and_no_others() {
+    let calc = "import pytest, sys\nfrom calc import add\n\n";
+    let after = "\n\n@pytest.mark.xfail\ndef test_x():\n    assert add(1, 2) == 4\n";
+    let table = "\n\n@pytest.mark.xfail\n@pytest.mark.parametrize(\"a\", [\"b - c\", 2])\ndef test_t(a):\n    assert add(1, 2) == 4\n";
+    let plain = format!("{calc}{TAGGED}{after}");
+    let marked = format!("{calc}@pytest.mark.xfail\n{TAGGED}{after}");
+    let maybe =
+        format!("{calc}@pytest.mark.xfail(sys.version_info > (3,), reason=\"x\")\n{TAGGED}{after}");
+    let hooked = format!("{calc}{TAGGED}{table}");
+    let ra = |lines: &str, sum: &str| {
+        format!("..                      [100%]\n==== short test summary info ====\n{lines}{sum}")
+    };
+    let (x, own) = (
+        "XFAIL test_calc.py::test_x - a - b\n",
+        "XFAIL test_calc.py::test_add\n",
+    );
+    let rows = "XFAIL test_calc.py::test_t[b - c]\nXFAIL test_calc.py::test_t[2] - why\n";
+    let silent = "exit code is the only runtime evidence";
+    let hook = "by a hook";
+    let cases: Vec<Expected<'_>> = [
+        // Without a list of all, as with `-q` alone.
+        (
+            &plain,
+            ra(x, "1 passed, 1 xfailed in 0.02s\n"),
+            "verified",
+            silent,
+        ),
+        (
+            &plain,
+            ra(x, "== 1 passed, 1 xfailed in 0.02s ==\n"),
+            "verified",
+            silent,
+        ),
+        (&plain, ra(x, ""), "verified", silent),
+        (
+            &hooked,
+            ra(rows, "1 passed, 2 xfailed in 0.02s\n"),
+            "verified",
+            silent,
+        ),
+        (
+            &plain,
+            ra(
+                "XPASS test_calc.py::test_x\n",
+                "1 passed, 1 xpassed in 0.02s\n",
+            ),
+            "verified",
+            silent,
+        ),
+        // All that ran are named, and this one is not among them.
+        (
+            &plain,
+            ra(x, "1 xfailed in 0.02s\n"),
+            "not_tested",
+            "never observed",
+        ),
+        (
+            &plain,
+            format!(
+                "test_calc.py::test_x XFAIL [100%]\n{}",
+                ra(x, "1 passed, 1 xfailed in 0.02s\n")
+            ),
+            "not_tested",
+            "never observed",
+        ),
+        (
+            &plain,
+            ra(
+                &format!("PASSED test_calc.py::test_o\n{x}"),
+                "2 passed, 1 xfailed in 0.02s\n",
+            ),
+            "not_tested",
+            "never observed",
+        ),
+        // It is among those that failed as expected.
+        (
+            &marked,
+            ra(&format!("{own}{x}"), "1 passed, 2 xfailed in 0.02s\n"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            &maybe,
+            ra(&format!("{own}{x}"), "1 passed, 2 xfailed in 0.02s\n"),
+            "not_tested",
+            EXPECTED,
+        ),
+        (
+            &plain,
+            ra(&format!("{own}{x}"), "1 passed, 2 xfailed in 0.02s\n"),
+            "inconclusive",
+            "pytest -v",
+        ),
+        // It is not, and others are not named.
+        (
+            &marked,
+            ra(x, "1 passed, 1 xfailed, 1 xpassed in 0.02s\n"),
+            "verified",
+            silent,
+        ),
+        (
+            &maybe,
+            ra(x, "2 passed, 2 xfailed in 0.02s\n"),
+            "verified",
+            hook,
+        ),
+        // A hook can have marked it, beside a table too.
+        (
+            &hooked,
+            "x.x   [100%]\n1 passed, 3 xfailed in 0.02s\n".into(),
+            "verified",
+            hook,
+        ),
+    ]
+    .into_iter()
+    .map(|(test, output, status, needle)| {
+        (
+            "test_calc.py",
+            test.clone(),
+            "pytest",
+            output,
+            status,
+            needle,
+        )
+    })
     .collect();
     check_expected(&cases);
 }
@@ -2127,6 +2325,19 @@ fn a_requirement_whose_files_are_gone_is_not_verified() {
         ("files = [\"gen/*.py\"]\n", "verified", ""),
         ("files = [\"./gen/**\"]\n", "verified", ""),
         ("files = [\"**/out.py\"]\n", "verified", ""),
+        ("files = [\"{calc,old}.py\"]\n", "verified", ""),
+        ("files = [\"[c]alc.py\"]\n", "verified", ""),
+        ("files = [\"gen/{out,in}.py\"]\n", "verified", ""),
+        ("files = [\"{sql,src}\"]\n", "verified", ""),
+        // All of the project.
+        ("files = [\".\"]\n", "verified", ""),
+        ("files = [\"./\"]\n", "verified", ""),
+        ("files = [\"\"]\n", "inconclusive", "``"),
+        (
+            "files = [\"{old,new}.py\"]\n",
+            "inconclusive",
+            "`{old,new}.py`",
+        ),
         ("files = [\"gen/*.sql\"]\n", "inconclusive", "`gen/*.sql`"),
         ("files = [\".git/**\"]\n", "inconclusive", "`.git/**`"),
         (

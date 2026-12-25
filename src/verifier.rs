@@ -28,7 +28,7 @@ use crate::runtime::{
 };
 use anyhow::{Context, Result};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Options controlling a full `codeproof verify` run.
@@ -388,7 +388,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 })
                 .unwrap_or_default(),
             expected,
-            dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files),
+            dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files, MAX_IGNORED),
             focuses,
             skips,
             root: &root,
@@ -967,12 +967,13 @@ fn collect_diff_invalidation_findings(
 
 /// The patterns in the `files` of requirements that match nothing there is,
 /// scanned or not (a schema, a template), nor what git ignores (generated
-/// code).
+/// code); and of each, whether it was looked for to the end.
 fn dead_patterns(
     root: &Path,
     specs: &[RequirementSpec],
     scanned: &[ScannedFile],
-) -> BTreeSet<String> {
+    max_ignored: usize,
+) -> BTreeMap<String, bool> {
     let mut dead: BTreeSet<String> = specs.iter().flat_map(|s| s.files.clone()).collect();
     dead.retain(|p| !scanned.iter().any(|f| path_matches_spec(&f.rel_path, p)));
     if !dead.is_empty() {
@@ -980,9 +981,12 @@ fn dead_patterns(
         let files: Vec<String> = files.iter().map(|f| crate::paths::to_slash(f)).collect();
         dead.retain(|p| !files.iter().any(|f| path_matches_spec(f, p)));
     }
-    let mut left = MAX_IGNORED;
-    dead.retain(|p| !matches_on_disk(root, p, &mut left));
-    dead
+    let mut left = max_ignored;
+    let looked_for = dead.into_iter().filter_map(|p| {
+        let there = matches_on_disk(root, &p, &mut left);
+        (!there).then_some((p, left > 0))
+    });
+    looked_for.collect()
 }
 
 /// How many entries are looked at, in all, for a pattern that nothing git
@@ -1036,7 +1040,7 @@ struct Beside<'a> {
     /// The tests that are expected to fail.
     expected: expected::Expected,
     /// The patterns in `files` that no file of the project matches.
-    dead_patterns: BTreeSet<String>,
+    dead_patterns: BTreeMap<String, bool>,
     root: &'a Path,
 }
 
@@ -1266,8 +1270,13 @@ fn evaluate_single_requirement(
     let dead: Vec<String> = spec
         .files
         .iter()
-        .filter(|p| beside.dead_patterns.contains(*p))
-        .map(|p| format!("`{p}`"))
+        .filter_map(|p| Some((p, beside.dead_patterns.get(p)?)))
+        .map(|(p, to_the_end)| match to_the_end {
+            true => format!("`{p}`"),
+            false => format!(
+                "`{p}` (of what git ignores, not all was looked at: begin it with the directory)"
+            ),
+        })
         .collect();
     if !dead.is_empty() && dead.len() == spec.files.len() {
         if !hard_failed && !force_not_tested {
@@ -1320,7 +1329,7 @@ fn evaluate_single_requirement(
         }
         if !perhaps_not.is_empty() {
             limitations.push(format!(
-                "These mapped test(s) are expected to fail under a condition, and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it.",
+                "These mapped test(s) may have failed as expected (by a mark under a condition, or by a hook), and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it.",
                 perhaps_not.join(", ")
             ));
         }
@@ -2026,4 +2035,28 @@ fn build_report_limitations(
     }
 
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Used up by a package directory, the budget said that a pattern matches
+    // nothing.
+    #[test]
+    fn what_was_not_looked_for_to_the_end_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        for at in ["deps/a.js", "deps/b.js", "deps/c.js", "gen/out.py"] {
+            let path = dir.path().join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        std::fs::write(dir.path().join(".gitignore"), "deps/\ngen/\n").unwrap();
+        let spec: RequirementSpec =
+            toml::from_str("id = \"R-1\"\ntitle = \"x\"\nfiles = [\"**/old.py\"]\n").unwrap();
+        for (max, to_the_end) in [(3, false), (100, true)] {
+            let dead = dead_patterns(dir.path(), std::slice::from_ref(&spec), &[], max);
+            assert_eq!(dead.get("**/old.py"), Some(&to_the_end), "{max}");
+        }
+    }
 }

@@ -367,6 +367,12 @@ fn part(words: &[Word], place: &mut Place) -> Plan {
         "command" => matches!(second, "-v" | "-V"),
         "source" | "." => second.ends_with("/activate"),
         "npm" | "pnpm" | "yarn" | "pip" | "pip3" => matches!(second, "ci" | "install" | "i"),
+        // Beside `cargo test`. Alone it is believed, as `true` is.
+        "cargo" => {
+            let mut given = words[1..].iter().map(|w| w.text.as_str());
+            let sub = given.find(|w| !w.starts_with('+'));
+            matches!(sub, Some("build" | "b" | "check" | "c" | "clippy" | "fmt"))
+        }
         _ => false,
     };
     if harmless {
@@ -431,6 +437,11 @@ fn owned((name, value): (&str, &str)) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 
+/// The `4` of `make -j 4`, or the `2.5` of `make -l 2.5`.
+fn is_load(word: &str) -> bool {
+    word.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
 /// `4`, or the `30s` of `timeout`.
 fn is_number(word: &str) -> bool {
     word.strip_suffix(['s', 'm', 'h'])
@@ -477,14 +488,17 @@ fn goals(name: &str, words: &[Word]) -> Vec<String> {
     let mut goals = Vec::new();
     let mut rest = words.iter().map(|w| w.text.as_str());
     while let Some(w) = rest.next() {
-        let has_value = match w.strip_prefix("--") {
-            Some(long) => matches!(long, "directory" | "file" | "makefile" | "include-dir"),
-            None if w.starts_with('-') => w.ends_with(['C', 'f', 'I', 'o', 'W']),
-            None => w.ends_with(['>', '<']),
+        let has_value = match (w.strip_prefix("--"), w.strip_prefix('-')) {
+            (Some(long), _) => matches!(long, "directory" | "file" | "makefile" | "include-dir"),
+            // The rest of the word is the value, if there is any: `-Cdemo`.
+            (_, Some(letters)) => letters
+                .find(['C', 'f', 'I', 'o', 'W', 'j', 'l', 'O'])
+                .is_some_and(|i| letters[i..].len() == 1 && !letters.ends_with(['j', 'l', 'O'])),
+            _ => w.ends_with(['>', '<']),
         };
         if has_value {
             rest.next();
-        } else if !(w.starts_with('-') || w.contains(['=', '>', '<']) || is_number(w)) {
+        } else if !(w.starts_with('-') || w.contains(['=', '>', '<']) || is_load(w)) {
             goals.push(w.to_string());
         }
     }
@@ -869,6 +883,8 @@ mod tests {
             ("GOFLAGS=-count=1 go test ./...", "other"),
             ("MAKEFLAGS=n make test", "other"),
             ("MAKEFLAGS=j4 make test", "other"),
+            ("cargo check -q; pytest --co", "lists"),
+            ("cargo run; pytest --co", "other, lists"),
             ("true || pytest", "idle"),
             ("true || pytest || jest; echo", "idle"),
             ("true || pytest && jest", "other, idle"),

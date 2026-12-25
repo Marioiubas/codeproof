@@ -23,6 +23,7 @@ use crate::model::TestCase;
 use crate::walk::{Visit, preorder, preorder_with};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
@@ -73,6 +74,9 @@ pub(crate) struct Run {
     named: BTreeSet<String>,
     /// Node names the tests that passed.
     by_node: bool,
+    /// The files and names that `pytest -rx` lists, and how many lines.
+    listed: BTreeSet<(String, String)>,
+    lines: usize,
 }
 
 macro_rules! pattern {
@@ -96,6 +100,9 @@ pattern!(
     NODE_POINT,
     r"^(?:✔ (.+) \(\d[\d.]*ms\)|ok \d+ - (.+?))( # EXPECTED FAILURE.*)?$"
 );
+
+// `XFAIL tests/test_a.py::TestA::test_b[1] - why`
+pattern!(XFAIL, r"^XFAIL (\S+\.py)::(.+)$");
 
 impl Run {
     pub(crate) fn read(stdout: &str, stderr: &str) -> Self {
@@ -137,6 +144,13 @@ impl Run {
                         run.named.insert(name.as_str().to_string());
                     }
                 }
+                if let Some(c) = XFAIL.captures(line) {
+                    let id = c[2].split('[').next().unwrap_or("");
+                    let id = id.split(" - ").next().unwrap_or(id);
+                    let name = id.rsplit("::").next().unwrap_or(id);
+                    run.listed.insert((c[1].to_string(), name.to_string()));
+                    run.lines += 1;
+                }
                 if let Some(c) = UNITTEST_NAME.captures(line) {
                     last = Some(c[1].to_string());
                 }
@@ -149,6 +163,16 @@ impl Run {
             }
         }
         run
+    }
+
+    /// Whether pytest lists `t`, or one of its rows. The path is that from
+    /// its own root, and the class is not compared.
+    fn lists(&self, t: &TestCase) -> bool {
+        let below = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|r| r.ends_with('/'));
+        let mut listed = self.listed.iter();
+        listed.any(|(file, name)| {
+            *name == t.name && (*file == t.file || below(file, &t.file) || below(&t.file, file))
+        })
     }
 
     /// The counts of one run of pytest.
@@ -255,8 +279,19 @@ impl Expected {
         if self.run.named.contains(&t.name) {
             return Some(Failure::Failed);
         }
+        let when = mark.map(|m| m.when);
+        if self.run.lists(t) {
+            return match when {
+                Some(Row) => None,
+                Some(_) => Some(Failure::Failed),
+                // By a hook, or another one of this name.
+                None => Some(Failure::Unclear),
+            };
+        }
+        // Those that are listed are others.
         let failed = self.run.failed;
-        match mark.map(|m| m.when) {
+        let failed = failed.map(|n| n.saturating_sub(self.run.lines));
+        match when {
             Some(Row) => None,
             Some(Always) => match failed {
                 Some(0) => None,
@@ -277,7 +312,7 @@ impl Expected {
                 0 => None,
                 _ if !self.run.named.is_empty() => None,
                 _ if self.marks.is_empty() => Some(Failure::Unclear),
-                n if n > self.of_pytest && !self.has_tables() => Some(Failure::Perhaps),
+                n if n > self.of_pytest => Some(Failure::Perhaps),
                 _ => None,
             },
         }
@@ -591,8 +626,8 @@ struct Playwright<'s> {
     source: &'s str,
     file: JsFile,
     /// `info` in `test("…", async ({ page }, info) => …)` and in
-    /// `const info = test.info()`.
-    infos: BTreeSet<&'s str>,
+    /// `const info = test.info()`, with the functions in which it is that.
+    infos: BTreeMap<&'s str, Vec<Range<usize>>>,
 }
 
 impl<'s> Playwright<'s> {
@@ -600,21 +635,42 @@ impl<'s> Playwright<'s> {
         let mut this = Self {
             source,
             file: JsFile::new(root, source),
-            infos: BTreeSet::from(["testInfo"]),
+            infos: BTreeMap::from([("testInfo", Vec::from([root.byte_range()]))]),
         };
-        preorder(root, |n, _| {
+        preorder_with(root, root.byte_range(), |n, function| {
+            let inner = match n.kind() {
+                "arrow_function" | "function_expression" | "function" => n.byte_range(),
+                _ => function.clone(),
+            };
             let info = match n.kind() {
-                "call_expression" if this.of_test(n).is_some() => second_parameter(n),
+                "call_expression" if this.of_test(n).is_some() => {
+                    second_parameter(n).map(|(f, info)| (info, f.byte_range()))
+                }
                 "variable_declarator" => n
                     .child_by_field_name("value")
                     .filter(|v| this.of_test(*v).as_deref() == Some("info"))
-                    .and_then(|_| n.child_by_field_name("name")),
+                    .and_then(|_| n.child_by_field_name("name"))
+                    .map(|info| (info, inner.clone())),
                 _ => None,
             };
-            this.infos.extend(info.map(|i| node_text(i, source).trim()));
-            Visit::Descend
+            if let Some((info, within)) = info {
+                let known = this.infos.entry(node_text(info, source).trim());
+                let known = known.or_default();
+                // In the order of the file, and none in another.
+                if known.last().is_none_or(|k| k.end <= within.start) {
+                    known.push(within);
+                }
+            }
+            Some(inner)
         });
         this
+    }
+
+    fn is_info(&self, name: &str, at: usize) -> bool {
+        self.infos.get(name).is_some_and(|known| {
+            let before = known.partition_point(|k| k.start <= at);
+            before > 0 && at < known[before - 1].end
+        })
     }
 
     /// Of `test.info()`, `info`, and nothing of `test()`.
@@ -643,7 +699,7 @@ impl<'s> Playwright<'s> {
             self.of_test(of).as_deref() == Some("info")
         } else {
             let of = node_text(of, self.source).trim();
-            self.infos.contains(of) || self.file.is_test_root(of)
+            self.is_info(of, call.start_byte()) || self.file.is_test_root(of)
         };
         if !known {
             return None;
@@ -683,8 +739,8 @@ impl<'s> Playwright<'s> {
     }
 }
 
-/// The second parameter of the function that `call` is given.
-fn second_parameter<'t>(call: Node<'t>) -> Option<Node<'t>> {
+/// The function that `call` is given, and its second parameter.
+fn second_parameter<'t>(call: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
     let given = children(call.child_by_field_name("arguments")?);
     let function = given.into_iter().rfind(|a| {
         matches!(
@@ -695,7 +751,7 @@ fn second_parameter<'t>(call: Node<'t>) -> Option<Node<'t>> {
     let second = *children(function.child_by_field_name("parameters")?).get(1)?;
     // TypeScript puts the name and its type into one.
     let name = second.child_by_field_name("pattern").unwrap_or(second);
-    (name.kind() == "identifier").then_some(name)
+    (name.kind() == "identifier").then_some((function, name))
 }
 
 fn in_js(root: Node<'_>, source: &str) -> Found {

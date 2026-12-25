@@ -110,8 +110,16 @@ fn configured<'a>(words: impl Iterator<Item = &'a Word>, place: &Place) -> Optio
             Some(long) => ["config-file", "override-ini", "rootdir"]
                 .iter()
                 .any(|o| long.starts_with(o)),
-            None => w.starts_with('-') && w.contains(['c', 'o']),
+            // Up to the first letter that takes the rest: `-Werror`.
+            None => w.strip_prefix('-').is_some_and(|letters| {
+                let own = letters.split(['k', 'm', 'n', 'p', 'r', 'W']).next();
+                own.is_some_and(|l| l.contains(['c', 'o']))
+            }),
         };
+        // Of the files `tests/test_*.py`, the directory.
+        let (dir, last) = w.rsplit_once('/').unwrap_or(("", w));
+        let some_files = !w.starts_with('-') && last.contains('*') && last.ends_with(".py");
+        let w = if some_files { dir } else { w };
         if names_file || w.contains(['$', '*', '?', '[', '{', '~']) && !w.contains("::") {
             return None;
         }
