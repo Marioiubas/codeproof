@@ -784,7 +784,9 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         }?;
         return Some(if op { equal } else { !equal });
     }
-    if let Some(holds) = length_against_zero(e) {
+    // `assert!(5 > 4)` is left to the reader; what never holds is known.
+    let never = || numbers_in_order(e).filter(|holds| !holds);
+    if let Some(holds) = length_against_zero(e).or_else(never) {
         return Some(holds);
     }
     if is_among(family, e) {
@@ -797,6 +799,16 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         return truth(family, rest).map(|t| !t);
     }
     literal_truth(family, e)
+}
+
+/// What a comparison of two numbers says: `1 > 2` never holds.
+pub(crate) fn numbers_in_order(e: &str) -> Option<bool> {
+    let at = e.find(['<', '>'])?;
+    let (l, r) = (&e[..at], &e[at + 1..]);
+    let (or_equal, r) = r.strip_prefix('=').map_or((false, r), |r| (true, r));
+    let (l, r) = (number(l.trim())?, number(r.trim())?);
+    let less = e[at..].starts_with('<');
+    Some((or_equal && l == r) || if less { l < r } else { l > r })
 }
 
 /// Whether an operand of `l op r` is the exact opposite of another one, so

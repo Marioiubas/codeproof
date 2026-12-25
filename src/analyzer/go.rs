@@ -448,22 +448,51 @@ fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
     params.iter().any(|p| p == receiver) || receiver.ends_with(".T()") || receiver == "T()"
 }
 
-/// Whether `node` runs a subtest (`t.Run("a", func(t *testing.T) {…})`), and
-/// the body it gives it.
-fn subtest_body<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
-    if node.kind() != "call_expression" {
-        return None;
+/// The function literals of a test body that are subtests: given to `t.Run`,
+/// or kept in a variable or a row of a table and given a `*testing.T`. A skip
+/// in one is the skip of what runs it, and its siblings still run. One that is
+/// called where it stands (`func(t *testing.T) {…}(t)`) is the body's own.
+#[derive(Default)]
+struct Literals {
+    called: std::collections::HashSet<usize>,
+    run: std::collections::HashSet<usize>,
+}
+
+impl Literals {
+    /// The body of `node`, if it is such a value. Asked in document order.
+    fn body<'t>(&mut self, node: Node<'t>, source: &str) -> Option<Node<'t>> {
+        match node.kind() {
+            "call_expression" => {
+                let mut f = node.child_by_field_name("function")?;
+                while f.kind() == "parenthesized_expression" {
+                    f = f.named_child(0)?;
+                }
+                if f.kind() == "func_literal" {
+                    self.called.insert(f.id());
+                }
+                let method = f.child_by_field_name("field");
+                if method.is_some_and(|m| node_text(m, source) == "Run") {
+                    let args = node.child_by_field_name("arguments")?;
+                    let mut w = args.walk();
+                    let given = args.named_children(&mut w);
+                    self.run
+                        .extend(given.filter(|a| a.kind() == "func_literal").map(|a| a.id()));
+                }
+                None
+            }
+            "func_literal" if !self.called.contains(&node.id()) => {
+                let parameters = node.child_by_field_name("parameters")?;
+                let mut w = parameters.walk();
+                let takes_a_test = parameters
+                    .named_children(&mut w)
+                    .any(|p| super::subtest_checks::is_handle(p, source));
+                (takes_a_test || self.run.contains(&node.id()))
+                    .then(|| node.child_by_field_name("body"))
+                    .flatten()
+            }
+            _ => None,
+        }
     }
-    let f = node.child_by_field_name("function")?;
-    let method = f.child_by_field_name("field")?;
-    if node_text(method, source) != "Run" {
-        return None;
-    }
-    let args = node.child_by_field_name("arguments")?;
-    let mut w = args.walk();
-    args.named_children(&mut w)
-        .find(|a| a.kind() == "func_literal")?
-        .child_by_field_name("body")
 }
 
 /// The helpers that skip whatever they are given, and a suite with its own.
@@ -484,7 +513,8 @@ impl Parking<'_> {
     }
 }
 
-/// The bodies of the subtests that always skip. Their siblings still run.
+/// The bodies of the subtests that always skip, given to `t.Run` or in a
+/// table. Their siblings still run.
 fn skipped_subtests(
     body: Node<'_>,
     source: &str,
@@ -492,8 +522,9 @@ fn skipped_subtests(
     parking: &Parking<'_>,
 ) -> Vec<(usize, usize)> {
     let mut skipped = Vec::new();
+    let mut literals = Literals::default();
     preorder(body, |node, _| {
-        if let Some(sub) = subtest_body(node, source)
+        if let Some(sub) = literals.body(node, source)
             && has_go_skip_call(sub, source, receivers, parking).is_some()
         {
             skipped.push((sub.start_byte(), sub.end_byte()));
@@ -515,7 +546,12 @@ fn is_go_branch(node: Node<'_>) -> bool {
         "if_statement" => node
             .child_by_field_name("condition")
             .is_none_or(|c| c.kind() != "true"),
-        "expression_switch_statement" | "type_switch_statement" | "select_statement" => true,
+        // `switch { default: t.Skip() }` is none either.
+        "expression_switch_statement" | "type_switch_statement" | "select_statement" => {
+            let mut w = node.walk();
+            node.named_children(&mut w)
+                .any(|c| c.kind().ends_with("_case") && c.kind() != "default_case")
+        }
         _ => false,
     }
 }
@@ -537,8 +573,9 @@ fn has_go_skip_call(
     parking: &Parking<'_>,
 ) -> Option<Skip> {
     let mut found = None;
+    let mut literals = Literals::default();
     preorder(body, |node, _| {
-        if is_go_branch(node) || subtest_body(node, source).is_some() {
+        if is_go_branch(node) || literals.body(node, source).is_some() {
             return Visit::Skip;
         }
         if node.kind() == "call_expression"

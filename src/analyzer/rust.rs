@@ -1,7 +1,9 @@
+use super::decl::RustIgnored;
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::Links;
+use std::collections::HashSet;
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
@@ -173,20 +175,28 @@ fn walk<'t>(
                 .iter()
                 .find_map(|a| super::decl::rust_test_attribute(a));
             let is_test_fn = test_kind.is_some();
-            let is_ignored = attrs.iter().any(|a| super::decl::rust_ignore_attribute(a));
+            let ignored = super::decl::rust_ignored(&attrs);
+            let is_ignored = ignored == RustIgnored::All;
             let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
 
             if is_test_fn {
-                if is_ignored {
+                let left_out = match ignored {
+                    RustIgnored::Nothing => None,
+                    RustIgnored::Cases(n) => Some(format!(
+                        "Test `{fn_name}` has {n} case(s) marked #[ignore] and skipped during normal runs"
+                    )),
+                    RustIgnored::All => Some(format!(
+                        "Test `{fn_name}` is marked #[ignore] and skipped during normal runs"
+                    )),
+                };
+                if let Some(why) = left_out {
                     out.findings.push(make_finding(
                         FindingKind::SkippedTest,
                         Severity::High,
                         file,
                         node,
                         &fn_name,
-                        format!(
-                            "Test `{fn_name}` is marked #[ignore] and skipped during normal runs"
-                        ),
+                        why,
                         source,
                     ));
                 }
@@ -335,7 +345,7 @@ fn walk_body_for_prod_issues<'t>(
                             format!("Placeholder macro `{macro_name}!` found in `{fn_name}`"),
                             source,
                         ));
-                    } else if macro_name == "panic" {
+                    } else if matches!(macro_name, "panic" | "unreachable") {
                         let full = node_text(node, source);
                         if contains_placeholder_phrase(full) {
                             out.findings.push(make_finding(
@@ -344,7 +354,7 @@ fn walk_body_for_prod_issues<'t>(
                                 file,
                                 node,
                                 fn_name,
-                                format!("Placeholder panic!() found in `{fn_name}`"),
+                                format!("Placeholder {macro_name}!() found in `{fn_name}`"),
                                 source,
                             ));
                         }
@@ -406,6 +416,7 @@ fn count_test_assertions_and_tautologies(
 ) -> usize {
     let mut count = 0;
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
+    let given_back = errors_given_back(body, source);
     // Whether the node is in the body of a branch (a `match` arm, the block
     // of an `if` or its `else`, the `else` block of a `let ... else`): a
     // `panic!` there fails the test when its check does not hold, and is
@@ -437,7 +448,9 @@ fn count_test_assertions_and_tautologies(
                 || ctx.branched
                 || ctx.bodies.contains(&Some(node.id())));
         let own = assertions_at(node, source, file, fn_name, h, out)
-            + usize::from(here && (is_failing_macro(node, source) || returns_err(node, source)));
+            + usize::from(here && (is_failing_macro(node, source) || returns_err(node, source)))
+            + usize::from(given_back.contains(&node.id()))
+            + usize::from(demands_an_error(node, source));
         count += inert.credit(node, own);
         let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
         let bodies = match node.kind() {
@@ -456,13 +469,154 @@ fn count_test_assertions_and_tautologies(
     count
 }
 
-/// `return Err(...)`: a test returning `Result` fails by it.
+/// Fails a test that returns a `Result` where it stands: `return Err(…)`,
+/// `Err(…)?` and `bail!(…)`.
 fn returns_err(node: Node<'_>, source: &str) -> bool {
-    node.kind() == "return_expression"
+    match node.kind() {
+        "return_expression" | "try_expression" => {
+            node.named_child(0).is_some_and(|c| is_err(c, source))
+        }
+        "macro_invocation" => node.child_by_field_name("macro").is_some_and(|m| {
+            let name = node_text(m, source).trim();
+            name.rsplit("::").next().unwrap_or(name) == "bail"
+        }),
+        _ => false,
+    }
+}
+
+/// `Err(…)`.
+fn is_err(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "call_expression"
         && node
-            .named_child(0)
-            .and_then(|c| c.child_by_field_name("function"))
-            .is_some_and(|f| node_text(f, source).trim() == "Err")
+            .child_by_field_name("function")
+            .is_some_and(|f| matches!(node_text(f, source).trim(), "Err" | "Result::Err"))
+}
+
+/// The errors that `body` gives back as its value, in a branch of it: `Err(…)`
+/// at the end of a `match` arm or of an `if`, where that is the last thing in
+/// the body or what a `return` returns. A test fails by them as it does by
+/// `return Err(…)`. One that is kept, dropped or the value of a closure is
+/// none of them.
+fn errors_given_back(body: Node<'_>, source: &str) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    let mut open = vec![(body, false)];
+    // What a `return` returns, wherever it stands.
+    crate::walk::preorder(body, |n, _| match n.kind() {
+        "closure_expression" | "function_item" | "async_block" => crate::walk::Visit::Skip,
+        "return_expression" => {
+            open.extend(n.named_child(0).map(|v| (v, false)));
+            crate::walk::Visit::Descend
+        }
+        _ => crate::walk::Visit::Descend,
+    });
+    let last = |n: Node<'_>| {
+        let mut w = n.walk();
+        n.named_children(&mut w)
+            .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            .last()
+            .map(|c| c.id())
+    };
+    while let Some((n, branched)) = open.pop() {
+        let mut w = n.walk();
+        match n.kind() {
+            "block"
+            | "unsafe_block"
+            | "expression_statement"
+            | "parenthesized_expression"
+            | "else_clause" => {
+                // `match … { … };` is dropped.
+                if n.kind() == "expression_statement" && node_text(n, source).ends_with(';') {
+                    continue;
+                }
+                // `let r = match … { … };`, and then `r`: what it was given.
+                let end = last(n);
+                let mut before = None;
+                let mut end_at = None;
+                for c in n.named_children(&mut w) {
+                    if Some(c.id()) == end {
+                        end_at = Some(c);
+                    } else if !c.kind().ends_with("_comment") {
+                        before = Some(c);
+                    }
+                }
+                let kept = end_at
+                    .filter(|e| e.kind() == "identifier")
+                    .and_then(|e| Some((e, before.filter(|b| b.kind() == "let_declaration")?)))
+                    .filter(|(e, b)| {
+                        let name = b.child_by_field_name("pattern");
+                        name.is_some_and(|p| node_text(p, source) == node_text(*e, source))
+                    })
+                    .and_then(|(_, b)| b.child_by_field_name("value"));
+                open.extend(kept.or(end_at).map(|c| (c, branched)));
+            }
+            "if_expression" => {
+                let ways = ["consequence", "alternative"];
+                let ways = ways.iter().filter_map(|f| n.child_by_field_name(f));
+                open.extend(ways.map(|c| (c, true)));
+            }
+            "match_expression" => {
+                if let Some(arms) = n.child_by_field_name("body") {
+                    let arms = arms.named_children(&mut w);
+                    // `Err(e) => Err(e)` is a long way to write `?`.
+                    let handed_on = |a: &Node<'_>, v: Node<'_>| {
+                        let of = a.child_by_field_name("pattern");
+                        of.is_some_and(|p| node_text(p, source) == node_text(v, source))
+                    };
+                    let values = arms.filter_map(|a| {
+                        a.child_by_field_name("value")
+                            .filter(|v| !handed_on(&a, *v))
+                    });
+                    open.extend(values.map(|v| (v, true)));
+                }
+            }
+            _ if branched && is_err(n, source) => {
+                found.insert(n.id());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `parse("x").unwrap_err()`, `.expect_err("…")`: fails the test unless the
+/// code does. That a call succeeds (`.unwrap()`, `?`) is what every test of
+/// it needs, and no check of what it does: a test with no more than that is a
+/// smoke test. An error made of a literal says nothing about the code.
+fn demands_an_error(node: Node<'_>, source: &str) -> bool {
+    let method = |n: Node<'_>| {
+        let f = n
+            .child_by_field_name("function")
+            .filter(|f| n.kind() == "call_expression" && f.kind() == "field_expression")?;
+        source.get(f.child_by_field_name("field")?.byte_range())
+    };
+    if !method(node).is_some_and(|name| matches!(name, "unwrap_err" | "expect_err")) {
+        return false;
+    }
+    let mut on = node;
+    for _ in 0..32 {
+        let next = match on.kind() {
+            "call_expression" => match on.child_by_field_name("function") {
+                Some(f) if f.kind() == "generic_function" => f.child_by_field_name("function"),
+                f => f,
+            },
+            "field_expression" => on.child_by_field_name("value"),
+            "await_expression"
+            | "try_expression"
+            | "parenthesized_expression"
+            | "reference_expression" => on.named_child(0),
+            _ => break,
+        };
+        match next {
+            Some(n) => on = n,
+            None => break,
+        }
+    }
+    let text = node_text(on, source);
+    let own = matches!(text, "Err" | "Ok")
+        || ["std::", "core::", "Err::", "Result::"]
+            .iter()
+            .any(|p| text.starts_with(p));
+    !on.kind().ends_with("_literal") && !own
 }
 
 /// Checks a library makes without an assertion's name: assert_cmd's

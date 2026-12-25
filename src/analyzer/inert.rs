@@ -189,7 +189,8 @@ fn literal_condition(
         said.push_str(rest);
     }
     let text = if said.is_empty() { text } else { &said };
-    let holds = crate::dataflow::assertion::truth(family, text)?;
+    let holds = crate::dataflow::assertion::truth(family, text)
+        .or_else(|| crate::dataflow::assertion::numbers_in_order(text.trim_matches(['(', ')'])))?;
     match compared_with_itself(text) {
         Some(name) if !is_no_float(name, n, source) => None,
         _ => Some(holds),

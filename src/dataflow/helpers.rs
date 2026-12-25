@@ -2199,6 +2199,20 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             );
             bodies.extend(n.child_by_field_name("body"));
         }
+        // `use pretty_assertions::assert_eq as same;`
+        if n.kind() == "use_as_clause"
+            && let (Some(path), Some(alias)) = (
+                n.child_by_field_name("path"),
+                n.child_by_field_name("alias"),
+            )
+        {
+            let of = node_text(path, source);
+            let of = of.rsplit("::").next().unwrap_or(of).trim();
+            if matches!(of, "assert" | "assert_eq" | "assert_ne") || rust_assertion_macro(of) {
+                h.asserting_macros
+                    .insert(node_text(alias, source).trim().to_string());
+            }
+        }
         crate::walk::Visit::Descend
     });
     let reach =

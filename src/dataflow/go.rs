@@ -72,6 +72,10 @@ pub(super) struct GoTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    /// What the conditions around a statement look at, and those that may
+    /// have ended the test before it. `assert.Fail(t, "refunded")` compares
+    /// nothing: it checks what decides whether it runs.
+    decided_by: Option<ValueOrigin>,
     budget: Budget,
 }
 
@@ -94,6 +98,7 @@ pub(super) fn analyze_go_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        decided_by: None,
         budget: Budget::default(),
     };
     analyze_go_block(body, source, &mut state);
@@ -284,24 +289,31 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
             if let Some(cond) = stmt.child_by_field_name("condition")
                 && let Some(conseq) = stmt.child_by_field_name("consequence")
             {
+                let around = state.decided_by;
+                let origin = eval_go_expr(cond, source, state);
                 if block_contains_go_t_failure(conseq, source, &state.names) {
                     let mut ids = Vec::new();
                     collect_go_identifiers(cond, source, &mut ids);
                     for id in ids {
                         state.asserted_identifiers.insert(id);
                     }
-                    let origin = eval_go_expr(cond, source, state);
                     state.assertions.push(AssertionRecord {
                         node: stmt,
                         origin,
                         text: node_text(stmt, source).trim(),
                     });
                 } else {
+                    state.decide(origin);
                     analyze_go_block(conseq, source, state);
                 }
-            }
-            if let Some(alt) = stmt.child_by_field_name("alternative") {
-                analyze_go_stmt(alt, source, state);
+                if let Some(alt) = stmt.child_by_field_name("alternative") {
+                    state.decide(origin);
+                    analyze_go_stmt(alt, source, state);
+                }
+                // `if err != nil { return }` decides about what follows.
+                if !returns(conseq) {
+                    state.decided_by = around;
+                }
             }
             for (k, prev) in before {
                 if let Some(cur) = state.env.get_mut(&k)
@@ -318,6 +330,26 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
     }
 }
 
+impl GoTestState<'_> {
+    /// Notes that what follows runs only as `origin` decides.
+    fn decide(&mut self, origin: ValueOrigin) {
+        self.decided_by = Some(self.decided_by.map_or(origin, |o| o.join(origin)));
+    }
+}
+
+/// Whether a block returns, itself.
+fn returns(block: Node<'_>) -> bool {
+    let mut w = block.walk();
+    let list = block
+        .named_children(&mut w)
+        .find(|c| c.kind() == "statement_list");
+    let within = list.unwrap_or(block);
+    let mut w = within.walk();
+    within
+        .named_children(&mut w)
+        .any(|s| s.kind() == "return_statement")
+}
+
 pub(super) fn block_contains_go_t_failure(
     node: Node<'_>,
     source: &str,
@@ -327,7 +359,8 @@ pub(super) fn block_contains_go_t_failure(
     crate::walk::preorder(node, |n, _| {
         if n.kind() == "call_expression"
             && let Some(func) = n.child_by_field_name("function")
-            && names.is_failure_call(node_text(func, source).trim())
+            && let func = node_text(func, source).trim()
+            && (names.is_failure_call(func) || names.is_outright_failure(func))
         {
             found = true;
             return Visit::Stop;
@@ -408,8 +441,13 @@ pub(super) fn record_go_call_assertion<'a>(
     } else {
         &named[..]
     };
+    let outright = call
+        .child_by_field_name("function")
+        .is_some_and(|f| state.names.is_outright_failure(node_text(f, source).trim()));
     let mut combined = ValueOrigin::LocalPure;
-    if value_args.is_empty() {
+    if let Some(origin) = state.decided_by.filter(|_| outright) {
+        combined = origin;
+    } else if value_args.is_empty() {
         combined = ValueOrigin::Unknown;
     } else {
         for (i, arg) in value_args.iter().enumerate() {
