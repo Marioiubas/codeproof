@@ -3488,6 +3488,155 @@
    "files": {
     "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { lost(t) })\n}\n\nfunc lost(t *testing.T) {\n\tvar tt testing.T\n\tif _, err := Refund(500, 900); err == nil {\n\t\ttt.Errorf(\"more than was paid\")\n\t}\n}\n\n"
    }
+  },
+  "js: a fake that gets a check in `envGateway`": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nconst envGateway = {};\nenvGateway.charge = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle(envGateway, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "js: a fake that gets a check in `environment.gateway`": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nconst environment = { gateway: {}, env: { gateway: {} }, environment: {} };\nenvironment.gateway.charge = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle(environment.gateway, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "js: a fake that gets a check in `settings.env.gateway`": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nconst settings = { gateway: {}, env: { gateway: {} }, environment: {} };\nsettings.env.gateway.charge = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle(settings.env.gateway, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "js: a fake that gets a check in `process.environment`": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nconst process = { gateway: {}, env: { gateway: {} }, environment: {} };\nprocess.environment.charge = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle(process.environment, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "js: a fake that gets a check in `processenv.gateway`": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nconst processenv = { gateway: {}, env: { gateway: {} }, environment: {} };\nprocessenv.gateway.charge = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle(processenv.gateway, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "js: a fake that gets nothing, with something in the environment": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { settle } from \"../pay.js\";\n\nprocess.env.MODE = String(Date.now());\nprocess.env[\"REGION\"] = String(Date.now());\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { settle({ charge() {} }, 4); });\n});\n",
+    "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return { ok: true, left: paid - cents };\n}\nexport const validateRefund = (paid, cents) => refund(paid, cents).ok;\nexport const settle = (gateway, cents) => gateway.charge(cents);\n"
+   }
+  },
+  "kotlin: an assertion in runCatching before an onSuccess that is asked": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { runCatching { assertEquals(4, Pay.refund(9, 5)) }.onSuccess { assertEquals(Unit, it) } },\n    )\n}\n"
+   }
+  },
+  "kotlin: an assertion in runCatching before an onSuccess that prints": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { runCatching { assertEquals(4, Pay.refund(9, 5)) }.onSuccess { println(\"no failures\") } },\n    )\n}\n"
+   }
+  },
+  "kotlin: an assertion in runCatching before an onSuccess after another": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { runCatching { assertEquals(4, Pay.refund(9, 5)) }.onFailure { println(it) }.onSuccess { assertEquals(Unit, it) } },\n    )\n}\n"
+   }
+  },
+  "python: a check that setUpClass puts in": {
+   "lang": "python",
+   "want": "unknown",
+   "files": {
+    "tests/test_pay.py": "import unittest\nfrom unittest import mock\n\nimport pay\nfrom pay import charge, refund, settle\n\nclass Gateway:\n    @staticmethod\n    def charge(n):\n        return n\n\n\nclass PaymentsTest(unittest.TestCase):\n    g = Gateway()\n\n    @classmethod\n    def setUpClass(cls):\n        cls.g.charge = lambda n: cls().assertEqual(n, 5)\n\n    def test_payments(self):\n        self.assertEqual(charge(500), 500)\n        # @req(PAY-02)\n        with self.subTest(\"refund\"):\n            settle(self.g, 4)\n"
+   }
+  },
+  "python: a check that setUp puts in": {
+   "lang": "python",
+   "want": "unknown",
+   "files": {
+    "tests/test_pay.py": "import unittest\nfrom unittest import mock\n\nimport pay\nfrom pay import charge, refund, settle\n\nclass Gateway:\n    @staticmethod\n    def charge(n):\n        return n\n\n\nclass PaymentsTest(unittest.TestCase):\n    g = Gateway()\n\n    def setUp(self):\n        self.g.charge = lambda n: self.assertEqual(n, 5)\n\n    def test_payments(self):\n        self.assertEqual(charge(500), 500)\n        # @req(PAY-02)\n        with self.subTest(\"refund\"):\n            settle(self.g, 4)\n"
+   }
+  },
+  "python: a check that setUpClass, as a whole puts in": {
+   "lang": "python",
+   "want": "unknown",
+   "files": {
+    "tests/test_pay.py": "import unittest\nfrom unittest import mock\n\nimport pay\nfrom pay import charge, refund, settle\n\nclass Gateway:\n    @staticmethod\n    def charge(n):\n        return n\n\n\nclass PaymentsTest(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        cls.g = Gateway()\n        cls.g.charge = lambda n: cls().assertEqual(n, 5)\n\n    def test_payments(self):\n        self.assertEqual(charge(500), 500)\n        # @req(PAY-02)\n        with self.subTest(\"refund\"):\n            settle(self.g, 4)\n"
+   }
+  },
+  "python: data that setUpClass puts in": {
+   "lang": "python",
+   "want": "unchecked",
+   "files": {
+    "tests/test_pay.py": "import unittest\nfrom unittest import mock\n\nimport pay\nfrom pay import charge, refund, settle\n\nclass Gateway:\n    @staticmethod\n    def charge(n):\n        return n\n\n\nclass PaymentsTest(unittest.TestCase):\n    g = Gateway()\n\n    @classmethod\n    def setUpClass(cls):\n        cls.g.limit = 5\n\n    def test_payments(self):\n        self.assertEqual(charge(500), 500)\n        # @req(PAY-02)\n        with self.subTest(\"refund\"):\n            settle(self.g, 4)\n"
+   }
+  },
+  "go: a field of a suite that gets a check": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n\ttill *Till\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) SetupTest() {\n\ts.till = &Till{}\n\ts.till.On = func(n int) { s.Equal(5, n) }\n}\n\nfunc (s *PaySuite) ring(n int) { Ring(s.till, n) }\n\nfunc (s *PaySuite) none(n int) { Refund(9, n) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", func() { Ring(s.till, 4) })\n}\n",
+    "till.go": "package pay\n\ntype Till struct {\n\tOn    func(int)\n\tLimit int\n}\n\ntype Hooks map[string]func(int)\n\nvar notify = func(int) {}\n\nfunc Ring(to *Till, n int) {\n\tif to.On != nil {\n\t\tto.On(n)\n\t}\n}\n\nfunc Fire(h Hooks, n int) {\n\tfor _, f := range h {\n\t\tf(n)\n\t}\n}\n\nfunc Tell(n int) { notify(n) }\n"
+   }
+  },
+  "go: a method of a suite that hands over a field with a check": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n\ttill *Till\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) SetupTest() {\n\ts.till = &Till{On: func(n int) { s.Equal(5, n) }}\n}\n\nfunc (s *PaySuite) ring(n int) { Ring(s.till, n) }\n\nfunc (s *PaySuite) none(n int) { Refund(9, n) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", func() { s.ring(4) })\n}\n",
+    "till.go": "package pay\n\ntype Till struct {\n\tOn    func(int)\n\tLimit int\n}\n\ntype Hooks map[string]func(int)\n\nvar notify = func(int) {}\n\nfunc Ring(to *Till, n int) {\n\tif to.On != nil {\n\t\tto.On(n)\n\t}\n}\n\nfunc Fire(h Hooks, n int) {\n\tfor _, f := range h {\n\t\tf(n)\n\t}\n}\n\nfunc Tell(n int) { notify(n) }\n"
+   }
+  },
+  "go: a method of a suite that uses none of its fields": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n\ttill *Till\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) SetupTest() {\n\ts.till = &Till{On: func(n int) { s.Equal(5, n) }}\n}\n\nfunc (s *PaySuite) ring(n int) { Ring(s.till, n) }\n\nfunc (s *PaySuite) none(n int) { Refund(9, n) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", func() { s.none(4) })\n}\n",
+    "till.go": "package pay\n\ntype Till struct {\n\tOn    func(int)\n\tLimit int\n}\n\ntype Hooks map[string]func(int)\n\nvar notify = func(int) {}\n\nfunc Ring(to *Till, n int) {\n\tif to.On != nil {\n\t\tto.On(n)\n\t}\n}\n\nfunc Fire(h Hooks, n int) {\n\tfor _, f := range h {\n\t\tf(n)\n\t}\n}\n\nfunc Tell(n int) { notify(n) }\n"
+   }
+  },
+  "js: a method of a kit in another object that is replaced": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nclass Kit { left(n) { this.n = n; } check(n) { assert.equal(n, 5); } }\nconst held = { kit: new Kit() };\nheld.kit.left = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { held.kit.left(4); });\n});\n"
+   }
+  },
+  "js: a method of a kit in another object that is replaced under another name": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nclass Kit { left(n) { this.n = n; } check(n) { assert.equal(n, 5); } }\nconst held = { kit: new Kit() };\nconst mine = held.kit;\nmine.left = (n) => { assert.equal(n, 5); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { held.kit.left(4); });\n});\n"
+   }
+  },
+  "js: a method that checks nothing, of a kit in a variable": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nclass Kit { left(n) { this.n = n; } check(n) { assert.equal(n, 5); } }\nconst kit = new Kit();\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { kit.left(4); });\n});\n"
+   }
+  },
+  "js: a method that checks, of a kit in another object": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nclass Kit { left(n) { this.n = n; } check(n) { assert.equal(n, 5); } }\nconst held = { kit: new Kit() };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => { held.kit.check(refund(9, 4)); });\n});\n"
+   }
   }
  }
 }

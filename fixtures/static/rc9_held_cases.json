@@ -1,0 +1,1932 @@
+{
+ "js": {
+  "files": {
+   "package.json": "{ \"name\": \"pay\", \"type\": \"module\" }\n",
+   "pay.js": "export function refund(paid, cents) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return paid - cents;\n}\nexport function settle(gateway, cents) {\n  gateway.charge(cents);\n}\nexport class Till {\n  constructor(gateway) { this.gateway = gateway; }\n  pay(cents) { this.gateway.charge(cents); }\n}\nexport const open = (gateway) => new Till(gateway);\n"
+  },
+  "values": [
+   "(n) => { assert.equal(n, 5); }",
+   "(n) => n"
+  ],
+  "test": [
+   "test/pay$N.test.js",
+   "import { before, beforeEach, mock, test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { open, refund, settle, Till } from \"../pay.js\";\n$I\n$T\n\ntest(\"pays $N\", async (t) => {\n  assert.equal(refund(10, 4), 6);\n  $P\n  // @req(CASE-$N)\n  await t.test(\"sub\", () => { $C });\n});\n"
+  ],
+  "puts": [
+   [
+    "in its literal",
+    "const gw = { charge: $V };"
+   ],
+   [
+    "by a member",
+    "const gw = {};\ngw.charge = $V;"
+   ],
+   [
+    "by a key",
+    "const gw = {};\ngw[\"charge\"] = $V;"
+   ],
+   [
+    "by Object.assign",
+    "const gw = {};\nObject.assign(gw, { charge: $V });"
+   ],
+   [
+    "by a property that is defined",
+    "const gw = {};\nObject.defineProperty(gw, \"charge\", { value: $V });"
+   ],
+   [
+    "by a helper",
+    "const gw = {};\nfunction arm(g) { g.charge = $V; }\narm(gw);"
+   ],
+   [
+    "by a helper that is given it",
+    "const gw = {};\nconst arm = (g, f) => { g.charge = f; };\narm(gw, $V);"
+   ],
+   [
+    "by a helper of a helper",
+    "const gw = {};\nfunction set(g, f) { g.charge = f; }\nfunction arm(g) { set(g, $V); }\narm(gw);"
+   ],
+   [
+    "in a loop",
+    "const gw = {};\nfor (const g of [gw]) g.charge = $V;"
+   ],
+   [
+    "in forEach",
+    "const gw = {};\n[gw].forEach((g) => { g.charge = $V; });"
+   ],
+   [
+    "by another name",
+    "const gw = {};\nconst other = gw;\nother.charge = $V;"
+   ],
+   [
+    "by what it is in",
+    "const gw = {};\nconst all = { gw };\nall.gw.charge = $V;"
+   ],
+   [
+    "by what was taken out",
+    "const gw = {};\nconst { one } = { one: gw };\none.charge = $V;"
+   ],
+   [
+    "in a hook",
+    "const gw = {};\nbeforeEach(() => { gw.charge = $V; });"
+   ],
+   [
+    "as a whole in a hook",
+    "let gw;\nbefore(() => { gw = { charge: $V }; });"
+   ],
+   [
+    "by its prototype",
+    "class Fake {}\nFake.prototype.charge = $V;\nconst gw = new Fake();"
+   ],
+   [
+    "by its constructor",
+    "class Fake {\n  constructor(f) { this.charge = f; }\n}\nconst gw = new Fake($V);"
+   ],
+   [
+    "by a class it extends",
+    "class Base {\n  charge = $V;\n}\nclass Fake extends Base {}\nconst gw = new Fake();"
+   ],
+   [
+    "by a method of a wrapper",
+    "const gw = {};\nclass Kit {\n  constructor(g) { this.g = g; }\n  arm() { this.g.charge = $V; }\n}\nnew Kit(gw).arm();"
+   ],
+   [
+    "by a mock",
+    "const gw = { charge() {} };\nmock.method(gw, \"charge\", $V);"
+   ],
+   [
+    "by what makes it",
+    "const make = () => ({ charge: $V });\nconst gw = make();"
+   ],
+   [
+    "by what it is a copy of",
+    "const base = { charge: $V };\nconst gw = { ...base };"
+   ],
+   [
+    "by a choice",
+    "const gw = {};\n(gw ?? {}).charge = $V;"
+   ],
+   [
+    "by a list of steps",
+    "const gw = {};\nconst steps = [];\nsteps.push(() => { gw.charge = $V; });\nfor (const step of steps) step();"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "settle($G, 4);"
+   ],
+   [
+    "another name",
+    "const same = $G;",
+    "",
+    "settle(same, 4);"
+   ],
+   [
+    "a list",
+    "const list = [$G];",
+    "",
+    "settle(list[0], 4);"
+   ],
+   [
+    "a loop",
+    "",
+    "",
+    "for (const g of [$G]) settle(g, 4);"
+   ],
+   [
+    "an object",
+    "const kit = { g: $G };",
+    "",
+    "settle(kit.g, 4);"
+   ],
+   [
+    "what is taken out",
+    "",
+    "const { g } = { g: $G };",
+    "settle(g, 4);"
+   ],
+   [
+    "what a function gives",
+    "const get = () => $G;",
+    "",
+    "settle(get(), 4);"
+   ],
+   [
+    "an object of a class of the tests",
+    "class Box {\n  constructor(g) { this.g = g; }\n  run() { settle(this.g, 4); }\n}\nconst box = new Box($G);",
+    "",
+    "box.run();"
+   ],
+   [
+    "a field of such an object",
+    "class Box {\n  constructor(g) { this.g = g; }\n}\nconst box = new Box($G);",
+    "",
+    "settle(box.g, 4);"
+   ],
+   [
+    "an object of the tested code",
+    "const till = new Till($G);",
+    "",
+    "till.pay(4);"
+   ],
+   [
+    "what the tested code makes",
+    "",
+    "const till = open($G);",
+    "till.pay(4);"
+   ],
+   [
+    "another object",
+    "",
+    "",
+    "settle({ charge: (n) => $G.charge(n) }, 4);"
+   ],
+   [
+    "a choice",
+    "",
+    "",
+    "settle(refund(9, 4) ? $G : null, 4);"
+   ],
+   [
+    "a helper",
+    "const pay = (g) => settle(g, 4);",
+    "",
+    "pay($G);"
+   ],
+   [
+    "a map",
+    "const byName = new Map([[\"g\", $G]]);",
+    "",
+    "settle(byName.get(\"g\"), 4);"
+   ]
+  ],
+  "forms": [
+   [
+    "a name",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import { gw } from \"./kit$N.js\";",
+    "gw"
+   ],
+   [
+    "another name",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import { gw as g } from \"./kit$N.js\";",
+    "g"
+   ],
+   [
+    "a name it has for others",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw as never };\n"
+    },
+    "import { never } from \"./kit$N.js\";",
+    "never"
+   ],
+   [
+    "the default",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport default gw;\n"
+    },
+    "import g from \"./kit$N.js\";",
+    "g"
+   ],
+   [
+    "all of a file",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import * as kit from \"./kit$N.js\";",
+    "kit.gw"
+   ],
+   [
+    "a member of the default",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport default { gw };\n"
+    },
+    "import kit from \"./kit$N.js\";",
+    "kit.gw"
+   ],
+   [
+    "another file",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n",
+     "test/all$N.js": "export { gw as g } from \"./kit$N.js\";\n"
+    },
+    "import { g } from \"./all$N.js\";",
+    "g"
+   ],
+   [
+    "another file that has all of it",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n",
+     "test/all$N.js": "export * from \"./kit$N.js\";\n"
+    },
+    "import { gw } from \"./all$N.js\";",
+    "gw"
+   ],
+   [
+    "a function",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport const get = () => gw;\n"
+    },
+    "import { get } from \"./kit$N.js\";",
+    "get()"
+   ],
+   [
+    "an import that is waited for",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "const { gw } = await import(\"./kit$N.js\");",
+    "gw"
+   ],
+   [
+    "a file that changes it",
+    {
+     "test/kit$N.js": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import { gw as g } from \"./kit$N.js\";\nconst mine = g;",
+    "mine"
+   ]
+  ],
+  "ran": [
+   "saved.txt",
+   "TAP version 13\n",
+   "# Subtest: pays $N\n    # Subtest: sub\n    ok 1 - sub\n      ---\n      duration_ms: 0.1\n      ...\n    1..1\nok $I - pays $N\n  ---\n  duration_ms: 0.4\n  ...\n",
+   "1..$I\n# tests $I\n# suites 0\n# pass $I\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 60\n"
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n",
+  "src": "pay.js",
+  "more": [
+   [
+    "mock.fn",
+    "const gw = { charge: mock.fn() };\ngw.charge.mock.mockImplementation($V);"
+   ],
+   [
+    "mock.fn of it",
+    "const gw = { charge: mock.fn($V) };"
+   ],
+   [
+    "a getter",
+    "const gw = { get charge() { return $V; } };"
+   ],
+   [
+    "call",
+    "const gw = {};\n(function () { this.charge = $V; }).call(gw);"
+   ],
+   [
+    "apply of a name",
+    "const gw = {};\nfunction arm() { this.charge = $V; }\narm.apply(gw);"
+   ],
+   [
+    "bind",
+    "const gw = {};\nfunction arm() { this.charge = $V; }\narm.bind(gw)();"
+   ],
+   [
+    "a generator",
+    "const gw = {};\nfunction* all() { yield gw; }\nfor (const g of all()) g.charge = $V;"
+   ],
+   [
+    "a set",
+    "const gw = {};\nconst all = new Set([gw]);\nfor (const g of all) g.charge = $V;"
+   ],
+   [
+    "a reduce",
+    "const gw = {};\n[gw].reduce((g, x) => { x.charge = $V; return g; }, null);"
+   ],
+   [
+    "a promise",
+    "const gw = {};\nPromise.resolve(gw).then((g) => { g.charge = $V; });"
+   ],
+   [
+    "a key worked out",
+    "const gw = {};\ngw[\"cha\" + \"rge\"] = $V;"
+   ],
+   [
+    "a static field",
+    "const gw = {};\nclass Kit {\n  static gw = gw;\n}\nKit.gw.charge = $V;"
+   ],
+   [
+    "a default",
+    "const gw = {};\nfunction arm(g = gw) { g.charge = $V; }\narm();"
+   ],
+   [
+    "a proxy",
+    "const real = { charge: $V };\nconst gw = new Proxy({}, { get: (_, k) => real[k] });"
+   ],
+   [
+    "a closure",
+    "let f = null;\nconst gw = { charge: (n) => f?.(n) };\nf = $V;"
+   ],
+   [
+    "a closure of an object",
+    "const hooks = {};\nconst gw = { charge: (n) => hooks.f(n) };\nhooks.f = $V;"
+   ],
+   [
+    "a branch",
+    "const gw = {};\nif (gw) gw.charge = $V;"
+   ],
+   [
+    "??=",
+    "const gw = {};\ngw.charge ??= $V;"
+   ],
+   [
+    "&&",
+    "const gw = {};\ngw && (gw.charge = $V);"
+   ],
+   [
+    "a pattern",
+    "const gw = {};\n[gw.charge] = [$V];"
+   ],
+   [
+    "an object pattern",
+    "const gw = {};\n({ f: gw.charge } = { f: $V });"
+   ],
+   [
+    "entries",
+    "const gw = {};\nfor (const [, g] of Object.entries({ gw })) g.charge = $V;"
+   ],
+   [
+    "a function that gives it back",
+    "const gw = {};\nconst id = (g) => g;\nid(gw).charge = $V;"
+   ],
+   [
+    "a function that gives it",
+    "const gw = {};\nconst get = () => gw;\nget().charge = $V;"
+   ],
+   [
+    "assign in a function",
+    "const gw = {};\nconst arm = (g) => Object.assign(g, { charge: $V });\narm(gw);"
+   ],
+   [
+    "Reflect",
+    "const gw = {};\nReflect.set(gw, \"charge\", $V);"
+   ],
+   [
+    "a function by its name",
+    "function charge(n) { return ($V)(n); }\nconst gw = { charge };"
+   ],
+   [
+    "a function that is held",
+    "const f = $V;\nconst gw = {};\ngw.charge = f;"
+   ],
+   [
+    "a spread of a list",
+    "const gw = {};\nconst all = [...[gw]];\nall[0].charge = $V;"
+   ],
+   [
+    "a chain",
+    "const gw = {};\nconst a = {};\nconst b = (a.g = gw);\nb.charge = $V;"
+   ],
+   [
+    "a private field",
+    "class Fake {\n  #f;\n  constructor(f) { this.#f = f; }\n  charge(n) { return this.#f(n); }\n}\nconst gw = new Fake($V);"
+   ],
+   [
+    "a setter method",
+    "class Fake {\n  use(f) { this.f = f; return this; }\n  charge(n) { return this.f?.(n); }\n}\nconst gw = new Fake().use($V);"
+   ],
+   [
+    "a class in a function",
+    "const make = (f) => class {\n  charge(n) { return f(n); }\n};\nconst gw = new (make($V))();"
+   ],
+   [
+    "a base in a call",
+    "const mix = (B) => class extends B {\n  charge(n) { return ($V)(n); }\n};\nclass Fake extends mix(Object) {}\nconst gw = new Fake();"
+   ],
+   [
+    "in a try",
+    "const gw = {};\ntry { gw.charge = $V; } catch {}"
+   ],
+   [
+    "in a switch",
+    "const gw = {};\nswitch (1) { default: gw.charge = $V; }"
+   ],
+   [
+    "a label",
+    "const gw = {};\nconst done = (0, gw);\ndone.charge = $V;"
+   ],
+   [
+    "an object in an object",
+    "const gw = { api: {}, charge(n) { return this.api.f(n); } };\ngw.api.f = $V;"
+   ],
+   [
+    "the arguments",
+    "const gw = {};\nfunction arm() { arguments[0].charge = $V; }\narm(gw);"
+   ],
+   [
+    "rest",
+    "const gw = {};\nfunction arm(...all) { all[0].charge = $V; }\narm(gw);"
+   ],
+   [
+    "a tagged text",
+    "const gw = {};\nconst arm = (s, g) => { g.charge = $V; };\narm`x${gw}`;"
+   ],
+   [
+    "a timer",
+    "const gw = {};\nsetImmediate((g) => { g.charge = $V; }, gw);"
+   ],
+   [
+    "a weak map",
+    "const fs = new WeakMap();\nconst gw = { charge(n) { return fs.get(this)(n); } };\nfs.set(gw, $V);"
+   ]
+  ],
+  "more_uses": [
+   "itself",
+   "a list",
+   "an object of a class of the tests",
+   "what a function gives",
+   "an object of the tested code"
+  ]
+ },
+ "ts": {
+  "files": {
+   "package.json": "{ \"name\": \"pay\", \"type\": \"module\" }\n",
+   "pay.ts": "export function refund(paid: number, cents: number) {\n  if (cents > paid) throw new RangeError(\"refund exceeds payment\");\n  return paid - cents;\n}\nexport function settle(gateway: any, cents: number) {\n  gateway.charge(cents);\n}\nexport class Till {\n  constructor(public gateway: any) {}\n  pay(cents: number) { this.gateway.charge(cents); }\n}\nexport const open = (gateway: any) => new Till(gateway);\n"
+  },
+  "values": [
+   "(n: number) => { assert.equal(n, 5); }",
+   "(n: number) => n"
+  ],
+  "test": [
+   "test/pay$N.test.ts",
+   "import { before, beforeEach, mock, test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { open, refund, settle, Till } from \"../pay.ts\";\n$I\n$T\n\ntest(\"pays $N\", async (t) => {\n  assert.equal(refund(10, 4), 6);\n  $P\n  // @req(CASE-$N)\n  await t.test(\"sub\", () => { $C });\n});\n"
+  ],
+  "puts": [
+   [
+    "in its literal",
+    "const gw = { charge: $V } satisfies object;"
+   ],
+   [
+    "by a cast",
+    "const gw: { charge?: unknown } = {};\n(gw as any).charge = $V;"
+   ],
+   [
+    "by a name that is surely there",
+    "let gw: any;\ngw = {};\ngw!.charge = $V;"
+   ],
+   [
+    "by a parameter that is a field",
+    "class Fake {\n  constructor(public charge: (n: number) => unknown) {}\n}\nconst gw = new Fake($V);"
+   ],
+   [
+    "by a method of a wrapper",
+    "const gw: any = {};\nclass Kit {\n  constructor(private readonly g: any) {}\n  arm() { this.g.charge = $V; }\n}\nnew Kit(gw).arm();"
+   ],
+   [
+    "by a typed helper",
+    "const gw: any = {};\nfunction arm(g: any, f: (n: number) => unknown): void { g.charge = f; }\narm(gw, $V);"
+   ],
+   [
+    "by a loop over a list",
+    "const gw: any = {};\nfor (const g of [gw] as any[]) g.charge = $V;"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "settle($G, 4);"
+   ],
+   [
+    "another name",
+    "const same = $G;",
+    "",
+    "settle(same, 4);"
+   ],
+   [
+    "a list",
+    "const list = [$G];",
+    "",
+    "settle(list[0], 4);"
+   ],
+   [
+    "a cast",
+    "",
+    "",
+    "settle($G as any, 4);"
+   ],
+   [
+    "an object of a class of the tests",
+    "class Box {\n  constructor(private readonly g: any) {}\n  run() { settle(this.g, 4); }\n}\nconst box = new Box($G);",
+    "",
+    "box.run();"
+   ],
+   [
+    "an object of the tested code",
+    "const till = new Till($G);",
+    "",
+    "till.pay(4);"
+   ]
+  ],
+  "forms": [
+   [
+    "a name",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import { gw } from \"./kit$N.ts\";",
+    "gw"
+   ],
+   [
+    "another name",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import { gw as g } from \"./kit$N.ts\";",
+    "g"
+   ],
+   [
+    "a name it has for others",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw as never };\n"
+    },
+    "import { never } from \"./kit$N.ts\";",
+    "never"
+   ],
+   [
+    "the default",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport default gw;\n"
+    },
+    "import g from \"./kit$N.ts\";",
+    "g"
+   ],
+   [
+    "all of a file",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport { gw };\n"
+    },
+    "import * as kit from \"./kit$N.ts\";",
+    "kit.gw"
+   ],
+   [
+    "a member of the default",
+    {
+     "test/kit$N.ts": "import assert from \"node:assert/strict\";\nimport { before, beforeEach, mock } from \"node:test\";\n\n$T\nexport default { gw };\n"
+    },
+    "import kit from \"./kit$N.ts\";",
+    "kit.gw"
+   ]
+  ],
+  "ran": [
+   "saved.txt",
+   "TAP version 13\n",
+   "# Subtest: pays $N\n    # Subtest: sub\n    ok 1 - sub\n      ---\n      duration_ms: 0.1\n      ...\n    1..1\nok $I - pays $N\n  ---\n  duration_ms: 0.4\n  ...\n",
+   "1..$I\n# tests $I\n# suites 0\n# pass $I\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 60\n"
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n",
+  "src": "pay.ts"
+ },
+ "python": {
+  "files": {
+   "pay.py": "def refund(paid, cents):\n    if cents > paid:\n        raise ValueError(\"refund exceeds payment\")\n    return paid - cents\n\n\ndef settle(gateway, cents):\n    gateway.charge(cents)\n\n\nclass Till:\n    def __init__(self, gateway):\n        self.gateway = gateway\n\n    def pay(self, cents):\n        self.gateway.charge(cents)\n\n\ndef open_till(gateway):\n    return Till(gateway)\n",
+   "tests/__init__.py": ""
+  },
+  "values": [
+   "",
+   ""
+  ],
+  "defs": [
+   "def check(n):\n    assert n == 5",
+   "def check(n):\n    return n"
+  ],
+  "test": [
+   "tests/test_pay$N.py",
+   "import unittest\nfrom types import SimpleNamespace\nfrom unittest import mock\n\nfrom pay import Till, open_till, refund, settle\n$I\n\n\n$D\n\n\n$T\n\n\nclass Pay$NTest(unittest.TestCase):\n$X    def test_pays(self):\n        self.assertEqual(refund(10, 4), 6)\n        $P\n        # @req(CASE-$N)\n        with self.subTest(\"sub\"):\n            $C\n"
+  ],
+  "puts": [
+   [
+    "where it is made",
+    "gw = SimpleNamespace(charge=check)"
+   ],
+   [
+    "by a method",
+    "class Fake:\n    def charge(self, n):\n        check(n)\n\n\ngw = Fake()"
+   ],
+   [
+    "by an attribute",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\ngw.charge = check"
+   ],
+   [
+    "by an attribute of its class",
+    "class Fake:\n    limit = 9\n\n\nFake.charge = staticmethod(check)\ngw = Fake()"
+   ],
+   [
+    "by setattr",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nsetattr(gw, \"charge\", check)"
+   ],
+   [
+    "by its dict",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\ngw.__dict__.update(charge=check)"
+   ],
+   [
+    "by a helper",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(g):\n    g.charge = check\n\n\narm(gw)"
+   ],
+   [
+    "by a helper that is given it",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(g, f=None):\n    g.charge = f\n\n\narm(gw, f=check)"
+   ],
+   [
+    "in a loop",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nfor g in [gw]:\n    g.charge = check"
+   ],
+   [
+    "by another name",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nother = gw\nother.charge = check"
+   ],
+   [
+    "by what was taken out",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\none, two = gw, 4\none.charge = check"
+   ],
+   [
+    "by what it is in",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nall_of = {\"g\": gw}\nall_of[\"g\"].charge = check"
+   ],
+   [
+    "in a hook",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef setUpModule():\n    gw.charge = check"
+   ],
+   [
+    "as a whole in a hook",
+    "gw = None\n\n\ndef setUpModule():\n    global gw\n    gw = SimpleNamespace(charge=check)"
+   ],
+   [
+    "by its constructor",
+    "class Fake:\n    def __init__(self, f):\n        self.charge = f\n\n\ngw = Fake(check)"
+   ],
+   [
+    "by a class it extends",
+    "class Base:\n    charge = staticmethod(check)\n\n\nclass Fake(Base):\n    limit = 9\n\n\ngw = Fake()"
+   ],
+   [
+    "by a method of a wrapper",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\nclass Kit:\n    def __init__(self, g):\n        self.g = g\n\n    def arm(self):\n        self.g.charge = check\n\n\nKit(gw).arm()"
+   ],
+   [
+    "by what makes it",
+    "def make():\n    return SimpleNamespace(charge=check)\n\n\ngw = make()"
+   ],
+   [
+    "by a mock",
+    "gw = mock.Mock()\ngw.charge.side_effect = check"
+   ],
+   [
+    "by a patch",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nmock.patch.object(gw, \"charge\", check, create=True).start()"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "settle($G, 4)"
+   ],
+   [
+    "another name",
+    "same = $G",
+    "",
+    "settle(same, 4)"
+   ],
+   [
+    "a list",
+    "items = [$G]",
+    "",
+    "settle(items[0], 4)"
+   ],
+   [
+    "a loop",
+    "",
+    "",
+    "for g in [$G]:\n    settle(g, 4)"
+   ],
+   [
+    "a dict",
+    "kit = {\"g\": $G}",
+    "",
+    "settle(kit[\"g\"], 4)"
+   ],
+   [
+    "what is taken out",
+    "",
+    "g, _ = $G, 4",
+    "settle(g, 4)"
+   ],
+   [
+    "what a function gives",
+    "def get():\n    return $G",
+    "",
+    "settle(get(), 4)"
+   ],
+   [
+    "an object of a class of the tests",
+    "class Box:\n    def __init__(self, g):\n        self.g = g\n\n    def run(self):\n        settle(self.g, 4)\n\n\nbox = Box($G)",
+    "",
+    "box.run()"
+   ],
+   [
+    "a field of such an object",
+    "class Box:\n    def __init__(self, g):\n        self.g = g\n\n\nbox = Box($G)",
+    "",
+    "settle(box.g, 4)"
+   ],
+   [
+    "an object of the tested code",
+    "till = Till($G)",
+    "",
+    "till.pay(4)"
+   ],
+   [
+    "what the tested code makes",
+    "",
+    "till = open_till($G)",
+    "till.pay(4)"
+   ],
+   [
+    "a choice",
+    "",
+    "",
+    "settle($G if refund(9, 4) else None, 4)"
+   ],
+   [
+    "a helper",
+    "def pay_with(g):\n    settle(g, 4)",
+    "",
+    "pay_with($G)"
+   ]
+  ],
+  "forms": [
+   [
+    "a name",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "from tests.kit$N import gw",
+    "gw"
+   ],
+   [
+    "another name",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "from tests.kit$N import gw as g",
+    "g"
+   ],
+   [
+    "a file",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "from tests import kit$N",
+    "kit$N.gw"
+   ],
+   [
+    "a file under another name",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "import tests.kit$N as kit",
+    "kit.gw"
+   ],
+   [
+    "a field of the test",
+    {},
+    "",
+    "self.g",
+    "    g = gw\n\n"
+   ],
+   [
+    "a field that a hook gives",
+    {},
+    "",
+    "self.g",
+    "    def setUp(self):\n        self.g = gw\n\n"
+   ],
+   [
+    "a field that a hook of the class gives",
+    {},
+    "",
+    "self.g",
+    "    @classmethod\n    def setUpClass(cls):\n        cls.g = gw\n\n"
+   ],
+   [
+    "all names of a file",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "from tests.kit$N import *",
+    "gw"
+   ],
+   [
+    "a near file",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n"
+    },
+    "from .kit$N import gw",
+    "gw"
+   ],
+   [
+    "another file",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n",
+     "tests/all$N.py": "from tests.kit$N import gw as g\n"
+    },
+    "from tests.all$N import g",
+    "g"
+   ],
+   [
+    "a function",
+    {
+     "tests/kit$N.py": "from types import SimpleNamespace\nfrom unittest import mock\n\n\n$D\n\n\n$T\n\n\ndef get():\n    return gw\n"
+    },
+    "from tests.kit$N import get",
+    "get()"
+   ]
+  ],
+  "ran": [
+   "saved.xml",
+   "<?xml version=\"1.0\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"$I\">",
+   "<testcase classname=\"tests.test_pay$N.Pay$NTest\" name=\"test_pays\" time=\"0.001\"/>",
+   "</testsuite></testsuites>\n"
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"sh -c 'cp saved.xml out.xml'\"\nresults = [\"out.xml\"]\n",
+  "src": "pay.py",
+  "indent": 12,
+  "more": [
+   [
+    "a comprehension",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n[setattr(g, \"charge\", check) for g in [gw]]"
+   ],
+   [
+    "vars",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nvars(gw)[\"charge\"] = check"
+   ],
+   [
+    "its class",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\ngw.__class__.charge = staticmethod(check)"
+   ],
+   [
+    "object.__setattr__",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nobject.__setattr__(gw, \"charge\", check)"
+   ],
+   [
+    "type",
+    "gw = type(\"Fake\", (), {\"charge\": staticmethod(check)})()"
+   ],
+   [
+    "a closure",
+    "hooks = {}\n\n\nclass Fake:\n    def charge(self, n):\n        hooks[\"f\"](n)\n\n\ngw = Fake()\nhooks[\"f\"] = check"
+   ],
+   [
+    "a property",
+    "class Fake:\n    @property\n    def charge(self):\n        return check\n\n\ngw = Fake()"
+   ],
+   [
+    "__getattr__",
+    "class Fake:\n    def __getattr__(self, name):\n        return check\n\n\ngw = Fake()"
+   ],
+   [
+    "a default",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(g=gw):\n    g.charge = check\n\n\narm()"
+   ],
+   [
+    "a decorator",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef on(g):\n    def put(f):\n        g.charge = f\n        return f\n\n    return put\n\n\n@on(gw)\ndef charged(n):\n    check(n)"
+   ],
+   [
+    "a generator",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef all_of():\n    yield gw\n\n\nfor g in all_of():\n    g.charge = check"
+   ],
+   [
+    "a function that gives it",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef get_it():\n    return gw\n\n\nget_it().charge = check"
+   ],
+   [
+    "a walrus",
+    "class Fake:\n    limit = 9\n\n\n(gw := Fake()).charge = check"
+   ],
+   [
+    "with",
+    "import contextlib\n\n\nclass Fake:\n    limit = 9\n\n\ngw = Fake()\nwith contextlib.nullcontext(gw) as g:\n    g.charge = check"
+   ],
+   [
+    "two names",
+    "class Fake:\n    limit = 9\n\n\nother = gw = Fake()\nother.charge = check"
+   ],
+   [
+    "a pattern",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\ngw.charge, gw.limit = check, 4"
+   ],
+   [
+    "a branch",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\nif gw:\n    gw.charge = check"
+   ],
+   [
+    "star",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(*all_of):\n    all_of[0].charge = check\n\n\narm(gw)"
+   ],
+   [
+    "keywords",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(**all_of):\n    all_of[\"g\"].charge = check\n\n\narm(g=gw)"
+   ],
+   [
+    "partial",
+    "import functools\n\ngw = SimpleNamespace(charge=functools.partial(check))"
+   ],
+   [
+    "a lambda",
+    "gw = SimpleNamespace(charge=lambda n: check(n))"
+   ],
+   [
+    "a setter",
+    "class Fake:\n    def use(self, f):\n        self.f = f\n        return self\n\n    def charge(self, n):\n        self.f(n)\n\n\ngw = Fake().use(check)"
+   ],
+   [
+    "a dataclass",
+    "from dataclasses import dataclass\n\n\n@dataclass\nclass Fake:\n    charge: object = None\n\n\ngw = Fake(check)"
+   ],
+   [
+    "map",
+    "class Fake:\n    limit = 9\n\n\ngw = Fake()\n\n\ndef arm(g):\n    g.charge = check\n\n\nlist(map(arm, [gw]))"
+   ],
+   [
+    "a mock with spec",
+    "gw = mock.create_autospec(SimpleNamespace(charge=print))\ngw.charge.side_effect = check"
+   ],
+   [
+    "configure",
+    "gw = mock.Mock()\ngw.configure_mock(**{\"charge.side_effect\": check})"
+   ],
+   [
+    "a mock with it",
+    "gw = mock.Mock(charge=check)"
+   ]
+  ],
+  "more_uses": [
+   "itself",
+   "a list",
+   "an object of a class of the tests",
+   "what a function gives",
+   "an object of the tested code"
+  ]
+ },
+ "go": {
+  "files": {
+   "go.mod": "module example.com/pay\n\ngo 1.24\n",
+   "pay.go": "package pay\n\nimport \"errors\"\n\ntype Charger interface{ Charge(cents int) }\n\nfunc Refund(paid, cents int) (int, error) {\n\tif cents > paid {\n\t\treturn 0, errors.New(\"refund exceeds payment\")\n\t}\n\treturn paid - cents, nil\n}\n\nfunc Settle(g Charger, cents int) { g.Charge(cents) }\n\ntype Bell struct {\n\tOn    func(int)\n\tLimit int\n}\n\nfunc (b *Bell) Charge(cents int) {\n\tif b.On != nil {\n\t\tb.On(cents)\n\t}\n}\n\ntype Till struct{ Gateway Charger }\n\nfunc (t Till) Pay(cents int) { t.Gateway.Charge(cents) }\n\nfunc Open(g Charger) Till { return Till{Gateway: g} }\n"
+  },
+  "values": [
+   "func(n int) {\n\t\tif n != 5 {\n\t\t\tpanic(\"charged\")\n\t\t}\n\t}",
+   "func(n int) {}"
+  ],
+  "test": [
+   "c$N/pay_test.go",
+   "package c$N\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay\"\n$I)\n\n$T\n\nfunc TestPays$N(t *testing.T) {\n\tif n, _ := pay.Refund(10, 4); n != 6 {\n\t\tt.Fatal(n)\n\t}\n\t$P\n\t// @req(CASE-$N)\n\tt.Run(\"sub\", func(t *testing.T) {\n\t\t$C\n\t})\n}\n"
+  ],
+  "puts": [
+   [
+    "in its literal",
+    "var $W = &pay.Bell{On: $V}"
+   ],
+   [
+    "by a field",
+    "var $W = &pay.Bell{}\n\nfunc init() { $W.On = $V }"
+   ],
+   [
+    "by a helper",
+    "var $W = &pay.Bell{}\n\nfunc arm(b *pay.Bell) { b.On = $V }\n\nfunc init() { arm($W) }"
+   ],
+   [
+    "by a helper that is given it",
+    "var $W = &pay.Bell{}\n\nfunc arm(b *pay.Bell, f func(int)) { b.On = f }\n\nfunc init() { arm($W, $V) }"
+   ],
+   [
+    "by a helper of a helper",
+    "var $W = &pay.Bell{}\n\nfunc set(b *pay.Bell, f func(int)) { b.On = f }\n\nfunc arm(b *pay.Bell) { set(b, $V) }\n\nfunc init() { arm($W) }"
+   ],
+   [
+    "in a loop",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tfor _, b := range []*pay.Bell{$W} {\n\t\tb.On = $V\n\t}\n}"
+   ],
+   [
+    "by another name",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tother := $W\n\tother.On = $V\n}"
+   ],
+   [
+    "by what it is in",
+    "var $W = &pay.Bell{}\n\nvar everything = map[string]*pay.Bell{\"g\": $W}\n\nfunc init() { everything[\"g\"].On = $V }"
+   ],
+   [
+    "by a wrapper",
+    "var $W = &pay.Bell{}\n\ntype arming struct{ b *pay.Bell }\n\nfunc (a arming) arm() { a.b.On = $V }\n\nfunc init() { arming{$W}.arm() }"
+   ],
+   [
+    "by what makes it",
+    "func newBell() *pay.Bell { return &pay.Bell{On: $V} }\n\nvar $W = newBell()"
+   ],
+   [
+    "by a type of the tests",
+    "type fake struct{ on func(int) }\n\nfunc (f fake) Charge(cents int) { f.on(cents) }\n\nvar $W = fake{on: $V}"
+   ],
+   [
+    "by a type that is in it",
+    "type inner struct{ on func(int) }\n\nfunc (f inner) Charge(cents int) { f.on(cents) }\n\ntype fake struct{ inner }\n\nvar $W = fake{inner{on: $V}}"
+   ],
+   [
+    "by a pointer",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\ton := &$W.On\n\t*on = $V\n}"
+   ],
+   [
+    "by a channel",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tc := make(chan *pay.Bell, 1)\n\tc <- $W\n\tb := <-c\n\tb.On = $V\n}"
+   ],
+   [
+    "by a function in a list",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tsteps := []func(){func() { $W.On = $V }}\n\tfor _, step := range steps {\n\t\tstep()\n\t}\n}"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "pay.Settle($G, 4)"
+   ],
+   [
+    "another name",
+    "var same = $G",
+    "",
+    "pay.Settle(same, 4)"
+   ],
+   [
+    "a list",
+    "",
+    "all := []pay.Charger{$G}",
+    "pay.Settle(all[0], 4)"
+   ],
+   [
+    "a loop",
+    "",
+    "",
+    "for _, g := range []pay.Charger{$G} {\n\t\t\tpay.Settle(g, 4)\n\t\t}"
+   ],
+   [
+    "a map",
+    "var kit = map[string]pay.Charger{\"g\": $G}",
+    "",
+    "pay.Settle(kit[\"g\"], 4)"
+   ],
+   [
+    "what a function gives",
+    "func get() pay.Charger { return $G }",
+    "",
+    "pay.Settle(get(), 4)"
+   ],
+   [
+    "a struct of the tests",
+    "type box struct{ g pay.Charger }\n\nfunc (b box) run() { pay.Settle(b.g, 4) }",
+    "b := box{$G}",
+    "b.run()"
+   ],
+   [
+    "a field of such a struct",
+    "type box struct{ g pay.Charger }",
+    "b := box{g: $G}",
+    "pay.Settle(b.g, 4)"
+   ],
+   [
+    "a struct of the tested code",
+    "",
+    "till := pay.Till{Gateway: $G}",
+    "till.Pay(4)"
+   ],
+   [
+    "what the tested code makes",
+    "",
+    "till := pay.Open($G)",
+    "till.Pay(4)"
+   ],
+   [
+    "a helper",
+    "func payWith(g pay.Charger) { pay.Settle(g, 4) }",
+    "",
+    "payWith($G)"
+   ],
+   [
+    "a method of it",
+    "",
+    "",
+    "$G.Charge(4)"
+   ]
+  ],
+  "forms": [
+   [
+    "another file of the package",
+    {
+     "c$N/kit_test.go": "package c$N\n\nimport \"example.com/pay\"\n\n$T\n"
+    },
+    "",
+    "gw"
+   ],
+   [
+    "another package",
+    {
+     "c$N/kit/kit.go": "package kit\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay\"\n)\n\n// Quiet is there for tests.\nfunc Quiet(t *testing.T) { t.Helper() }\n\n$T\n"
+    },
+    "\t\"example.com/pay/c$N/kit\"\n",
+    "kit.Gw"
+   ]
+  ],
+  "ran": [
+   "saved.txt",
+   "",
+   "=== RUN   TestPays$N\n=== RUN   TestPays$N/sub\n--- PASS: TestPays$N (0.00s)\n    --- PASS: TestPays$N/sub (0.00s)\nPASS\nok  \texample.com/pay/c$N\t0.003s\n",
+   ""
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n",
+  "src": "pay.go",
+  "more": [
+   [
+    "a closure",
+    "var on func(int)\n\nvar $W = &pay.Bell{On: func(n int) { on(n) }}\n\nfunc init() { on = $V }"
+   ],
+   [
+    "the whole",
+    "var $W = &pay.Bell{}\n\nfunc init() { *$W = pay.Bell{On: $V} }"
+   ],
+   [
+    "two at once",
+    "var $W = &pay.Bell{}\n\nfunc init() { $W.On, $W.Limit = $V, 4 }"
+   ],
+   [
+    "a conversion",
+    "var $W = &pay.Bell{}\n\nfunc init() { any($W).(*pay.Bell).On = $V }"
+   ],
+   [
+    "a function that gives it",
+    "var $W = &pay.Bell{}\n\nfunc got() *pay.Bell { return $W }\n\nfunc init() { got().On = $V }"
+   ],
+   [
+    "a function that gives it back",
+    "var $W = &pay.Bell{}\n\nfunc same(b *pay.Bell) *pay.Bell { return b }\n\nfunc init() { same($W).On = $V }"
+   ],
+   [
+    "a generic one",
+    "var $W = &pay.Bell{}\n\nfunc same[T any](b T) T { return b }\n\nfunc init() { same($W).On = $V }"
+   ],
+   [
+    "a type switch",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tswitch b := any($W).(type) {\n\tcase *pay.Bell:\n\t\tb.On = $V\n\t}\n}"
+   ],
+   [
+    "a goroutine",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tgo func(b *pay.Bell) { b.On = $V }($W)\n}"
+   ],
+   [
+    "defer",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tdefer func() { $W.On = $V }()\n}"
+   ],
+   [
+    "append",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tvar all []*pay.Bell\n\tall = append(all, $W)\n\tall[0].On = $V\n}"
+   ],
+   [
+    "variadic",
+    "var $W = &pay.Bell{}\n\nfunc arm(all ...*pay.Bell) { all[0].On = $V }\n\nfunc init() { arm($W) }"
+   ],
+   [
+    "a method value",
+    "var $W = &pay.Bell{}\n\ntype kit struct{ b *pay.Bell }\n\nfunc (k kit) put(f func(int)) { k.b.On = f }\n\nfunc init() {\n\tput := kit{$W}.put\n\tput($V)\n}"
+   ],
+   [
+    "a method expression",
+    "var $W = &pay.Bell{}\n\ntype kit struct{ b *pay.Bell }\n\nfunc (k kit) arm() { k.b.On = $V }\n\nfunc init() { kit.arm(kit{$W}) }"
+   ],
+   [
+    "an if",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tif b := $W; b != nil {\n\t\tb.On = $V\n\t}\n}"
+   ],
+   [
+    "a function that is held",
+    "var held = $V\n\nvar $W = &pay.Bell{On: held}"
+   ],
+   [
+    "an array",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tall := [1]*pay.Bell{$W}\n\tfor i := range all {\n\t\tall[i].On = $V\n\t}\n}"
+   ],
+   [
+    "an anonymous struct",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tk := struct{ b *pay.Bell }{$W}\n\tk.b.On = $V\n}"
+   ],
+   [
+    "an option",
+    "type option func(*pay.Bell)\n\nfunc with(f func(int)) option { return func(b *pay.Bell) { b.On = f } }\n\nfunc newBell(all ...option) *pay.Bell {\n\tb := &pay.Bell{}\n\tfor _, o := range all {\n\t\to(b)\n\t}\n\treturn b\n}\n\nvar $W = newBell(with($V))"
+   ],
+   [
+    "a named result",
+    "func newBell() (b *pay.Bell) {\n\tb = &pay.Bell{}\n\tb.On = $V\n\treturn\n}\n\nvar $W = newBell()"
+   ],
+   [
+    "two results",
+    "func newBell() (*pay.Bell, error) { return &pay.Bell{On: $V}, nil }\n\nvar $W, _ = newBell()"
+   ],
+   [
+    "a var block",
+    "var (\n\t$W = &pay.Bell{}\n\tother = $W\n)\n\nfunc init() { other.On = $V }"
+   ],
+   [
+    "sync.Once",
+    "var $W = &pay.Bell{}\n\nfunc init() {\n\tvar once sync.Once\n\tonce.Do(func() { $W.On = $V })\n}"
+   ]
+  ],
+  "more_uses": [
+   "itself",
+   "a struct of the tests",
+   "what a function gives",
+   "a struct of the tested code"
+  ]
+ },
+ "java": {
+  "files": {
+   "src/main/java/shop/Pay.java": "package shop;\n\nimport java.util.function.IntConsumer;\n\npublic class Pay {\n    public interface Gateway { void charge(int cents); }\n\n    public static class Bell implements Gateway {\n        public IntConsumer on = n -> { };\n        public int limit;\n        public Bell() { }\n        public Bell(IntConsumer on) { this.on = on; }\n        public void charge(int cents) { on.accept(cents); }\n    }\n\n    public static class Till {\n        private final Gateway gateway;\n        public Till(Gateway gateway) { this.gateway = gateway; }\n        public void pay(int cents) { gateway.charge(cents); }\n    }\n\n    public static int refund(int paid, int cents) {\n        if (cents > paid) throw new IllegalArgumentException(\"refund exceeds payment\");\n        return paid - cents;\n    }\n\n    public static void settle(Gateway gateway, int cents) { gateway.charge(cents); }\n\n    public static Till open(Gateway gateway) { return new Till(gateway); }\n}\n"
+  },
+  "values": [
+   "n -> assertEquals(5, n)",
+   "n -> { }"
+  ],
+  "test": [
+   "src/test/java/shop/c$N/Pay$NTest.java",
+   "package shop.c$N;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport java.util.Map;\nimport java.util.function.IntConsumer;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport shop.Pay;\n$I\nclass Pay$NTest $X{\n$T\n\n@TestFactory\nList<DynamicTest> pays() {\n    $P\n    return List.of(\n        dynamicTest(\"direct\", () -> assertEquals(6, Pay.refund(10, 4))),\n        // @req(CASE-$N)\n        dynamicTest(\"sub\", () -> { $C }));\n}\n}\n"
+  ],
+  "puts": [
+   [
+    "where it is made",
+    "static final Pay.Bell gw = new Pay.Bell($V);"
+   ],
+   [
+    "by a field",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { gw.on = $V; }"
+   ],
+   [
+    "by a helper",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic void arm(Pay.Bell b) { b.on = $V; }\nstatic { arm(gw); }"
+   ],
+   [
+    "by a helper that is given it",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic void arm(Pay.Bell b, IntConsumer f) { b.on = f; }\nstatic { arm(gw, $V); }"
+   ],
+   [
+    "in a loop",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { for (Pay.Bell b : List.of(gw)) { b.on = $V; } }"
+   ],
+   [
+    "by another name",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { Pay.Bell other = gw; other.on = $V; }"
+   ],
+   [
+    "by what it is in",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic final Map<String, Pay.Bell> everything = Map.of(\"g\", gw);\nstatic { everything.get(\"g\").on = $V; }"
+   ],
+   [
+    "in a hook",
+    "static final Pay.Bell gw = new Pay.Bell();\n@BeforeEach\nvoid open() { gw.on = $V; }"
+   ],
+   [
+    "by a class of the tests",
+    "static class Fake implements Pay.Gateway {\n    final IntConsumer on = $V;\n    public void charge(int n) { on.accept(n); }\n}\nstatic final Fake gw = new Fake();"
+   ],
+   [
+    "by its constructor",
+    "static class Fake implements Pay.Gateway {\n    final IntConsumer on;\n    Fake(IntConsumer f) { on = f; }\n    public void charge(int n) { on.accept(n); }\n}\nstatic final Fake gw = new Fake($V);"
+   ],
+   [
+    "by a class it extends",
+    "static class Base implements Pay.Gateway {\n    IntConsumer on = $V;\n    public void charge(int n) { on.accept(n); }\n}\nstatic class Fake extends Base { }\nstatic final Fake gw = new Fake();"
+   ],
+   [
+    "by a wrapper",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic class Kit {\n    final Pay.Bell b;\n    Kit(Pay.Bell b) { this.b = b; }\n    void arm() { b.on = $V; }\n}\nstatic { new Kit(gw).arm(); }"
+   ],
+   [
+    "by what makes it",
+    "static Pay.Bell make() { return new Pay.Bell($V); }\nstatic final Pay.Bell gw = make();"
+   ],
+   [
+    "by a record",
+    "record Fake(IntConsumer on) implements Pay.Gateway {\n    public void charge(int n) { on.accept(n); }\n}\nstatic final Fake gw = new Fake($V);"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "Pay.settle($G, 4);"
+   ],
+   [
+    "another name",
+    "",
+    "Pay.Gateway same = $G;",
+    "Pay.settle(same, 4);"
+   ],
+   [
+    "a list",
+    "static final List<Pay.Gateway> all = List.of($G);",
+    "",
+    "Pay.settle(all.get(0), 4);"
+   ],
+   [
+    "a loop",
+    "",
+    "",
+    "for (Pay.Gateway g : List.of($G)) { Pay.settle(g, 4); }"
+   ],
+   [
+    "a map",
+    "static final Map<String, Pay.Gateway> kit = Map.of(\"g\", $G);",
+    "",
+    "Pay.settle(kit.get(\"g\"), 4);"
+   ],
+   [
+    "what a function gives",
+    "static Pay.Gateway get() { return $G; }",
+    "",
+    "Pay.settle(get(), 4);"
+   ],
+   [
+    "an object of a class of the tests",
+    "static class Box {\n    final Pay.Gateway g;\n    Box(Pay.Gateway g) { this.g = g; }\n    void run() { Pay.settle(g, 4); }\n}\nstatic final Box box = new Box($G);",
+    "",
+    "box.run();"
+   ],
+   [
+    "a field of such an object",
+    "static class Box {\n    final Pay.Gateway g;\n    Box(Pay.Gateway g) { this.g = g; }\n}\nstatic final Box box = new Box($G);",
+    "",
+    "Pay.settle(box.g, 4);"
+   ],
+   [
+    "an object of the tested code",
+    "static final Pay.Till till = new Pay.Till($G);",
+    "",
+    "till.pay(4);"
+   ],
+   [
+    "what the tested code makes",
+    "",
+    "Pay.Till till = Pay.open($G);",
+    "till.pay(4);"
+   ],
+   [
+    "another object",
+    "",
+    "",
+    "Pay.settle(n -> $G.charge(n), 4);"
+   ],
+   [
+    "a method of it",
+    "",
+    "",
+    "Pay.settle($G::charge, 4);"
+   ],
+   [
+    "a helper",
+    "static void payWith(Pay.Gateway g) { Pay.settle(g, 4); }",
+    "",
+    "payWith($G);"
+   ]
+  ],
+  "forms": [
+   [
+    "another class",
+    {
+     "src/test/java/shop/c$N/Kit$N.java": "package shop.c$N;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport java.util.Map;\nimport java.util.function.IntConsumer;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport shop.Pay;\n\nclass Kit$N {\n$T\n}\n"
+    },
+    "",
+    "Kit$N.gw"
+   ],
+   [
+    "all static names",
+    {
+     "src/test/java/shop/c$N/Kit$N.java": "package shop.c$N;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport java.util.Map;\nimport java.util.function.IntConsumer;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport shop.Pay;\n\nclass Kit$N {\n$T\n}\n"
+    },
+    "import static shop.c$N.Kit$N.*;\n",
+    "gw"
+   ],
+   [
+    "a static import",
+    {
+     "src/test/java/shop/c$N/Kit$N.java": "package shop.c$N;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport java.util.Map;\nimport java.util.function.IntConsumer;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport shop.Pay;\n\nclass Kit$N {\n$T\n}\n"
+    },
+    "import static shop.c$N.Kit$N.gw;\n",
+    "gw"
+   ],
+   [
+    "a class it extends",
+    {
+     "src/test/java/shop/c$N/Kit$N.java": "package shop.c$N;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport java.util.Map;\nimport java.util.function.IntConsumer;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport shop.Pay;\n\nclass Kit$N {\n$T\n}\n"
+    },
+    "",
+    "gw",
+    "extends Kit$N "
+   ]
+  ],
+  "ran": [
+   "saved.xml",
+   "<?xml version=\"1.0\"?><testsuite name=\"shop\" tests=\"$I\" failures=\"0\" errors=\"0\" skipped=\"0\">",
+   "<testcase name=\"pays()[1]\" classname=\"shop.c$N.Pay$NTest\" time=\"0.01\"/><testcase name=\"pays()[2]\" classname=\"shop.c$N.Pay$NTest\" time=\"0.01\"/>",
+   "</testsuite>\n"
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"sh -c 'mkdir -p target && cp saved.xml target/TEST-shop.xml'\"\nresults = [\"target/TEST-shop.xml\"]\n",
+  "src": "src/main/",
+  "more": [
+   [
+    "Optional",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { java.util.Optional.of(gw).ifPresent(b -> b.on = $V); }"
+   ],
+   [
+    "forEach",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { List.of(gw).forEach(b -> { b.on = $V; }); }"
+   ],
+   [
+    "an own class",
+    "static final Pay.Bell gw = new Pay.Bell() {{ on = $V; }};"
+   ],
+   [
+    "an own method",
+    "static final Pay.Gateway gw = new Pay.Gateway() {\n    public void charge(int n) { IntConsumer f = $V; f.accept(n); }\n};"
+   ],
+   [
+    "a lambda",
+    "static final Pay.Gateway gw = n -> { IntConsumer f = $V; f.accept(n); };"
+   ],
+   [
+    "a function that gives it",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic Pay.Bell got() { return gw; }\nstatic { got().on = $V; }"
+   ],
+   [
+    "a function that gives it back",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic <T> T same(T b) { return b; }\nstatic { same(gw).on = $V; }"
+   ],
+   [
+    "a choice",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { (gw == null ? null : gw).on = $V; }"
+   ],
+   [
+    "a cast",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { ((Pay.Bell) (Object) gw).on = $V; }"
+   ],
+   [
+    "a closure",
+    "static IntConsumer f;\nstatic final Pay.Bell gw = new Pay.Bell(n -> f.accept(n));\nstatic { f = $V; }"
+   ],
+   [
+    "an array",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { Pay.Bell[] all = { gw }; all[0].on = $V; }"
+   ],
+   [
+    "a stream",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { java.util.stream.Stream.of(gw).peek(b -> b.on = $V).toList(); }"
+   ],
+   [
+    "a builder",
+    "static class Making {\n    IntConsumer f;\n    Making on(IntConsumer f) { this.f = f; return this; }\n    Pay.Bell build() { return new Pay.Bell(f); }\n}\nstatic final Pay.Bell gw = new Making().on($V).build();"
+   ],
+   [
+    "a super",
+    "static class Fake extends Pay.Bell {\n    Fake() { super($V); }\n}\nstatic final Fake gw = new Fake();"
+   ],
+   [
+    "this of another",
+    "static class Fake extends Pay.Bell {\n    Fake() { this($V); }\n    Fake(IntConsumer f) { on = f; }\n}\nstatic final Fake gw = new Fake();"
+   ],
+   [
+    "a method that is named",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic void arm(Pay.Bell b) { b.on = $V; }\nstatic { List.of(gw).forEach(Pay$NTest::arm); }"
+   ],
+   [
+    "a try",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic { try { gw.on = $V; } finally { } }"
+   ],
+   [
+    "varargs",
+    "static final Pay.Bell gw = new Pay.Bell();\nstatic void arm(Pay.Bell... all) { all[0].on = $V; }\nstatic { arm(gw); }"
+   ],
+   [
+    "an enum",
+    "enum Fakes implements Pay.Gateway {\n    ONE;\n    final IntConsumer f = $V;\n    public void charge(int n) { f.accept(n); }\n}\nstatic final Fakes gw = Fakes.ONE;"
+   ],
+   [
+    "a default method of an interface",
+    "interface Checks extends Pay.Gateway {\n    default void charge(int n) { IntConsumer f = $V; f.accept(n); }\n}\nstatic class Fake implements Checks { }\nstatic final Fake gw = new Fake();"
+   ],
+   [
+    "a default method",
+    "interface Fake extends Pay.Gateway {\n    default void charge(int n) { IntConsumer f = $V; f.accept(n); }\n}\nstatic final Fake gw = new Fake() { };"
+   ]
+  ],
+  "more_uses": [
+   "itself",
+   "an object of a class of the tests",
+   "what a function gives",
+   "an object of the tested code"
+  ]
+ },
+ "kotlin": {
+  "files": {
+   "src/main/kotlin/shop/Pay.kt": "package shop\n\ninterface Gateway { fun charge(cents: Int) }\n\nclass Bell(var on: (Int) -> Unit = {}) : Gateway {\n    var limit = 0\n    override fun charge(cents: Int) = on(cents)\n}\n\nclass Till(private val gateway: Gateway) {\n    fun pay(cents: Int) = gateway.charge(cents)\n}\n\nobject Pay {\n    fun refund(paid: Int, cents: Int): Int {\n        require(cents <= paid) { \"refund exceeds payment\" }\n        return paid - cents\n    }\n    fun settle(gateway: Gateway, cents: Int) = gateway.charge(cents)\n    fun open(gateway: Gateway) = Till(gateway)\n}\n"
+  },
+  "values": [
+   "{ n -> assertEquals(5, n) }",
+   "{ n -> println(n) }"
+  ],
+  "test": [
+   "src/test/kotlin/shop/c$N/Pay$NTest.kt",
+   "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n$I\nclass Pay$NTest {\n$T\n\n@TestFactory\nfun pays() = listOf(\n    dynamicTest(\"direct\") { assertEquals(6, Pay.refund(10, 4)) },\n    // @req(CASE-$N)\n    dynamicTest(\"sub\") { $C },\n)\n}\n"
+  ],
+  "puts": [
+   [
+    "where it is made",
+    "val gw = Bell($V)"
+   ],
+   [
+    "by a field",
+    "val gw = Bell()\nval armed = run { gw.on = $V }"
+   ],
+   [
+    "by apply",
+    "val gw = Bell().apply { on = $V }"
+   ],
+   [
+    "by also",
+    "val gw = Bell().also { it.on = $V }"
+   ],
+   [
+    "by a parameter of also",
+    "val gw = Bell().also { b -> b.on = $V }"
+   ],
+   [
+    "by a helper",
+    "val gw = Bell()\nfun arm(b: Bell) { b.on = $V }\nval armed = arm(gw)"
+   ],
+   [
+    "by a helper that is given it",
+    "val gw = Bell()\nfun arm(b: Bell, f: (Int) -> Unit) { b.on = f }\nval armed = arm(gw, $V)"
+   ],
+   [
+    "by an extension",
+    "val gw = Bell()\nfun Bell.arm() { on = $V }\nval armed = gw.arm()"
+   ],
+   [
+    "in forEach",
+    "val gw = Bell()\nval armed = listOf(gw).forEach { it.on = $V }"
+   ],
+   [
+    "by another name",
+    "val gw = Bell()\nval other = gw\nval armed = run { other.on = $V }"
+   ],
+   [
+    "by a class of the tests",
+    "class Fake : Gateway {\n    val on: (Int) -> Unit = $V\n    override fun charge(cents: Int) = on(cents)\n}\nval gw = Fake()"
+   ],
+   [
+    "by its constructor",
+    "class Fake(val on: (Int) -> Unit) : Gateway {\n    override fun charge(cents: Int) = on(cents)\n}\nval gw = Fake($V)"
+   ],
+   [
+    "by a class it extends",
+    "open class Base : Gateway {\n    val on: (Int) -> Unit = $V\n    override fun charge(cents: Int) = on(cents)\n}\nclass Fake : Base()\nval gw = Fake()"
+   ],
+   [
+    "by a wrapper",
+    "val gw = Bell()\nclass Kit(private val b: Bell) {\n    fun arm() { b.on = $V }\n}\nval armed = Kit(gw).arm()"
+   ],
+   [
+    "by what makes it",
+    "fun make() = Bell($V)\nval gw = make()"
+   ],
+   [
+    "when it is first asked for",
+    "val gw by lazy { Bell($V) }"
+   ]
+  ],
+  "uses": [
+   [
+    "itself",
+    "",
+    "",
+    "Pay.settle($G, 4)"
+   ],
+   [
+    "another name",
+    "val same = $G",
+    "",
+    "Pay.settle(same, 4)"
+   ],
+   [
+    "a list",
+    "val all = listOf($G)",
+    "",
+    "Pay.settle(all[0], 4)"
+   ],
+   [
+    "a loop",
+    "",
+    "",
+    "for (g in listOf($G)) { Pay.settle(g, 4) }"
+   ],
+   [
+    "forEach",
+    "",
+    "",
+    "listOf($G).forEach { Pay.settle(it, 4) }"
+   ],
+   [
+    "a map",
+    "val kit = mapOf(\"g\" to $G)",
+    "",
+    "Pay.settle(kit.getValue(\"g\"), 4)"
+   ],
+   [
+    "what is taken out",
+    "val pair = $G to 4",
+    "",
+    "val (g, n) = pair\n            Pay.settle(g, n)"
+   ],
+   [
+    "what a function gives",
+    "fun get() = $G",
+    "",
+    "Pay.settle(get(), 4)"
+   ],
+   [
+    "an object of a class of the tests",
+    "class Box(private val g: Gateway) {\n    fun run() = Pay.settle(g, 4)\n}\nval box = Box($G)",
+    "",
+    "box.run()"
+   ],
+   [
+    "a field of such an object",
+    "class Box(val g: Gateway)\nval box = Box($G)",
+    "",
+    "Pay.settle(box.g, 4)"
+   ],
+   [
+    "an object of the tested code",
+    "val till = Till($G)",
+    "",
+    "till.pay(4)"
+   ],
+   [
+    "what the tested code makes",
+    "val till = Pay.open($G)",
+    "",
+    "till.pay(4)"
+   ],
+   [
+    "another object",
+    "",
+    "",
+    "Pay.settle(object : Gateway { override fun charge(cents: Int) = $G.charge(cents) }, 4)"
+   ],
+   [
+    "with",
+    "",
+    "",
+    "with($G) { Pay.settle(this, 4) }"
+   ],
+   [
+    "a helper",
+    "fun payWith(g: Gateway) = Pay.settle(g, 4)",
+    "",
+    "payWith($G)"
+   ]
+  ],
+  "forms": [
+   [
+    "an object of another file",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\nobject Kit$N {\n$T\n}\n"
+    },
+    "",
+    "Kit$N.gw"
+   ],
+   [
+    "all names of another object",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\nobject Kit$N {\n$T\n}\n"
+    },
+    "import shop.c$N.Kit$N.*\n",
+    "gw"
+   ],
+   [
+    "a name of the package",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\n$T\n"
+    },
+    "",
+    "gw"
+   ],
+   [
+    "another name of the package",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\n$T\n"
+    },
+    "import shop.c$N.gw as g\n",
+    "g"
+   ],
+   [
+    "a name of another object",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\nobject Kit$N {\n$T\n}\n"
+    },
+    "import shop.c$N.Kit$N.gw\n",
+    "gw"
+   ],
+   [
+    "another name",
+    {
+     "src/test/kotlin/shop/c$N/Kit$N.kt": "package shop.c$N\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\nimport shop.Bell\nimport shop.Gateway\nimport shop.Pay\nimport shop.Till\n\nobject Kit$N {\n$T\n}\n"
+    },
+    "import shop.c$N.Kit$N.gw as g\n",
+    "g"
+   ]
+  ],
+  "ran": [
+   "saved.xml",
+   "<?xml version=\"1.0\"?><testsuite name=\"shop\" tests=\"$I\" failures=\"0\" errors=\"0\" skipped=\"0\">",
+   "<testcase name=\"pays()[1]\" classname=\"shop.c$N.Pay$NTest\" time=\"0.01\"/><testcase name=\"pays()[2]\" classname=\"shop.c$N.Pay$NTest\" time=\"0.01\"/>",
+   "</testsuite>\n"
+  ],
+  "toml": "[project]\nname = \"pay\"\ntest_command = \"sh -c 'mkdir -p target && cp saved.xml target/TEST-shop.xml'\"\nresults = [\"target/TEST-shop.xml\"]\n",
+  "src": "src/main/",
+  "more": [
+   [
+    "with",
+    "val gw = Bell()\nval armed = with(gw) { on = $V }"
+   ],
+   [
+    "run",
+    "val gw = Bell()\nval armed = gw.run { on = $V }"
+   ],
+   [
+    "let",
+    "val gw = Bell()\nval armed = gw.let { it.on = $V }"
+   ],
+   [
+    "let and also",
+    "val gw = Bell()\nval armed = gw.let { b -> b.also { c -> c.on = $V } }"
+   ],
+   [
+    "the first of a list",
+    "val gw = Bell()\nval armed = run { listOf(gw).first().on = $V }"
+   ],
+   [
+    "an object",
+    "val gw = object : Gateway {\n    val f: (Int) -> Unit = $V\n    override fun charge(cents: Int) = f(cents)\n}"
+   ],
+   [
+    "a function that gives it",
+    "val gw = Bell()\nfun got() = gw\nval armed = run { got().on = $V }"
+   ],
+   [
+    "a function that gives it back",
+    "val gw = Bell()\nfun <T> same(b: T): T = b\nval armed = run { same(gw).on = $V }"
+   ],
+   [
+    "delegation",
+    "class Fake(g: Gateway) : Gateway by g\nval gw = Fake(Bell($V))"
+   ],
+   [
+    "a pair",
+    "val gw = Bell()\nval armed = run { val (b, _) = gw to 4; b.on = $V }"
+   ],
+   [
+    "takeIf",
+    "val gw = Bell()\nval armed = run { gw.takeIf { true }?.on = $V }"
+   ],
+   [
+    "!!",
+    "val gw = Bell()\nval armed = run { gw!!.on = $V }"
+   ],
+   [
+    "as",
+    "val gw = Bell()\nval armed = run { (gw as Bell).on = $V }"
+   ],
+   [
+    "if",
+    "val gw = Bell()\nval armed = run { (if (gw.limit > 0) gw else gw).on = $V }"
+   ],
+   [
+    "a closure",
+    "var f: (Int) -> Unit = {}\nval gw = Bell { n -> f(n) }\nval armed = run { f = $V }"
+   ],
+   [
+    "a loop",
+    "val gw = Bell()\nval armed = run { for (b in listOf(gw)) b.on = $V }"
+   ],
+   [
+    "a function that is named",
+    "val gw = Bell()\nfun arm(b: Bell) { b.on = $V }\nval armed = gw.also(::arm)"
+   ],
+   [
+    "named arguments",
+    "fun make(limit: Int = 4, on: (Int) -> Unit) = Bell(on)\nval gw = make(on = $V)"
+   ],
+   [
+    "an infix",
+    "val gw = Bell()\ninfix fun Bell.does(f: (Int) -> Unit) { on = f }\nval armed = gw does ($V)"
+   ],
+   [
+    "an operator",
+    "val gw = Bell()\noperator fun Bell.plusAssign(f: (Int) -> Unit) { on = f }\nval armed = run { gw += $V }"
+   ],
+   [
+    "a method of an interface",
+    "interface Checks : Gateway {\n    override fun charge(cents: Int) { val f: (Int) -> Unit = $V; f(cents) }\n}\nclass Fake : Checks\nval gw = Fake()"
+   ],
+   [
+    "a getter",
+    "val gw get() = Bell($V)"
+   ],
+   [
+    "apply in a function",
+    "fun make(set: Bell.() -> Unit) = Bell().apply(set)\nval gw = make { on = $V }"
+   ],
+   [
+    "an extension that applies",
+    "val gw = Bell()\nfun Bell.arm(f: (Int) -> Unit) = apply { on = f }\nval armed = gw.arm($V)"
+   ],
+   [
+    "an init",
+    "val gw = Bell()\nclass Kit(b: Bell) {\n    init { b.on = $V }\n}\nval armed = Kit(gw)"
+   ],
+   [
+    "a companion",
+    "class Kit {\n    companion object {\n        val made = Bell($V)\n    }\n}\nval gw = Kit.made"
+   ],
+   [
+    "by map",
+    "val all = mapOf(\"gw\" to Bell($V))\nval gw by all"
+   ],
+   [
+    "varargs",
+    "val gw = Bell()\nfun arm(vararg all: Bell) { all[0].on = $V }\nval armed = arm(gw)"
+   ]
+  ],
+  "more_uses": [
+   "itself",
+   "an object of a class of the tests",
+   "what a function gives",
+   "an object of the tested code"
+  ]
+ }
+}

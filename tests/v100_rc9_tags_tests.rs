@@ -11,6 +11,8 @@ use codeproof::language::Language;
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 fn write(root: &Path, files: &Value) {
@@ -48,14 +50,12 @@ fn strings(v: &Value) -> Vec<&str> {
 
 /// Runs `check` over the cases, some at a time, and reports all that differ.
 fn each(cases: Vec<(&String, &Value)>, check: impl Fn(&str, &Value) -> Option<String> + Sync) {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let wrong = std::sync::Mutex::new(Vec::new());
+    let next = AtomicUsize::new(0);
+    let wrong = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                while let Some((name, case)) =
-                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
+                while let Some((name, case)) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Some(why) = check(name, case) {
                         wrong.lock().unwrap().push(format!("{name}: {why}"));
                     }
@@ -106,6 +106,173 @@ fn subtests(language: &str, at_least: usize) {
     });
 }
 
+/// Repositories in which a subtest hands an object to the tested code: each way
+/// of putting a function into it, under each name that it can have.
+struct Handed {
+    of: &'static Value,
+    files: serde_json::Map<String, Value>,
+    /// The function that is put in, the way, and the name.
+    names: Vec<String>,
+    toml: String,
+    ran: String,
+}
+
+impl Handed {
+    /// With the functions `values`, and the ways `ways` of the list `list`.
+    fn new(of: &'static Value, values: &[usize], ways: &[(&str, &'static Value)]) -> Self {
+        let text = |v: &'static Value| v.as_str().unwrap_or("");
+        let list = |v: &'static Value| v.as_array().map_or(&[][..], Vec::as_slice);
+        let mut out = Handed {
+            of,
+            files: of["files"].as_object().unwrap().clone(),
+            names: Vec::new(),
+            toml: text(&of["toml"]).into(),
+            ran: text(&of["ran"][1]).into(),
+        };
+        let test = text(&of["test"][0]);
+        let direct = text(&of["uses"][0][3]);
+        for (value, (kind, way)) in values.iter().flat_map(|v| ways.iter().map(move |w| (v, w))) {
+            let put = text(&way[1]);
+            let fun = [text(&of["defs"][value]), text(&of["values"][value])];
+            let itself = *kind == "more" && put.contains("Test::");
+            let few = strings(&of["more_uses"]);
+            let uses = list(&of["uses"]).iter().filter(|u| {
+                let name = text(&u[0]);
+                *kind == "puts" || few.contains(&name) && (name == "itself" || !itself)
+            });
+            for u in uses {
+                let top = format!("{put}\n\n{}", text(&u[1]));
+                let with = [&top, "", "", text(&u[2]), text(&u[3]), "gw", "gw"];
+                let name = format!("{value}, {}, {}", text(&way[0]), text(&u[0]));
+                out.add(name, test, with, fun);
+            }
+            let one = match (*kind, itself) {
+                ("puts", _) => usize::MAX,
+                (_, itself) => usize::from(!itself),
+            };
+            for f in list(&of["forms"]).iter().take(one) {
+                let kit = f[1].as_object().unwrap();
+                if kit.is_empty() && *kind == "more" {
+                    continue;
+                }
+                let name = format!("{value}, {}, imported: {}", text(&way[0]), text(&f[0]));
+                let object = text(&f[3]);
+                let short = if object.ends_with(".Gw") { "Gw" } else { "gw" };
+                let top = if kit.is_empty() { put } else { "" };
+                let with = [top, text(&f[2]), text(&f[4]), "", direct, object, short];
+                out.add(name, test, with, fun);
+                let with = [put, text(&f[2]), text(&f[4]), "", direct, object, short];
+                for (path, t) in kit {
+                    out.fill(path, t.as_str().unwrap(), with, fun);
+                }
+            }
+        }
+        let end = text(&of["ran"][3]).replace("$I", &out.names.len().to_string());
+        let ran = out.ran.clone() + &end;
+        out.files.insert(text(&of["ran"][0]).into(), ran.into());
+        out.files
+            .insert("codeproof.toml".into(), out.toml.clone().into());
+        out
+    }
+
+    fn add(&mut self, name: String, path: &str, with: [&str; 7], fun: [&str; 2]) {
+        self.names.push(name);
+        let (i, n) = (self.names.len(), format!("{:04}", self.names.len()));
+        self.fill(path, self.of["test"][1].as_str().unwrap(), with, fun);
+        let ran = self.of["ran"][2].as_str().unwrap();
+        self.ran += &ran.replace("$N", &n).replace("$I", &i.to_string());
+        self.toml += &format!(
+            "\n[[requirements]]\nid = \"CASE-{n}\"\ntitle = \"{n}\"\nfiles = [\"{}\"]\ntests = [\"CASE-{n}\"]\n",
+            self.of["src"].as_str().unwrap()
+        );
+    }
+
+    fn fill(&mut self, path: &str, text: &str, with: [&str; 7], fun: [&str; 2]) {
+        let n = format!("{:04}", self.names.len());
+        let [top, import, extra, before, call, object, short] = with;
+        let indent = self.of["indent"].as_u64().unwrap_or(0) as usize;
+        let call = call.replace('\n', &format!("\n{}", " ".repeat(indent)));
+        let all = [
+            ("$T", top),
+            ("$I", import),
+            ("$X", extra),
+            ("$P", before),
+            ("$C", &call),
+            ("$G", object),
+            ("$W", short),
+            ("$D", fun[0]),
+            ("$V", fun[1]),
+            ("$N", &n),
+        ];
+        let text = all
+            .iter()
+            .fold(text.to_string(), |t, (of, with)| t.replace(of, with));
+        self.files.insert(path.replace("$N", &n), text.into());
+    }
+
+    /// The cases with another verdict than they may have, and how many of those
+    /// whose function checks nothing are refused.
+    fn wrong(&self) -> (Vec<String>, usize) {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), &Value::Object(self.files.clone()));
+        let args = ["verify", ".", "--no-cache", "--format", "json"];
+        let report = json(&codeproof(repo.path(), &args));
+        let all = report["requirements"].as_array().unwrap();
+        assert_eq!(all.len(), self.names.len());
+        let (mut wrong, mut refused) = (Vec::new(), 0);
+        for (name, r) in self.names.iter().zip(all) {
+            let has = |of: &str, text: &str| strings(&r[of]).iter().any(|l| l.contains(text));
+            let none = has("reasons", "no check was found");
+            let checked = r["status"] == "verified";
+            let note = has("limitations", "it is not known whether");
+            let plain = name.starts_with("1, ");
+            refused += usize::from(plain && none);
+            let is_right = match plain {
+                false => checked,
+                true => none || checked && note,
+            };
+            if !is_right || none == checked {
+                wrong.push(format!("{name}: {r}"));
+            }
+        }
+        (wrong, refused)
+    }
+}
+
+/// Each function that is put in with each way, in a repository of its own, and
+/// all of a language in one.
+fn handed(language: &str, refused: usize) {
+    static ALL: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../fixtures/static/rc9_held_cases.json")).unwrap()
+    });
+    let of = &ALL[language];
+    let of_list = |l: &'static str| of[l].as_array().into_iter().flatten().map(move |w| (l, w));
+    let ways: Vec<_> = of_list("puts").chain(of_list("more")).collect();
+    let single = ways
+        .iter()
+        .flat_map(|w| [0, 1].map(|v| (vec![v], vec![*w])));
+    let all: Vec<_> = single.chain([(vec![0, 1], ways.clone())]).collect();
+    let next = AtomicUsize::new(0);
+    let sum = Mutex::new((Vec::new(), 0));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((values, ways)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (wrong, n) = Handed::new(of, values, ways).wrong();
+                    let mut sum = sum.lock().unwrap();
+                    sum.0.extend(wrong);
+                    // How many it is among all others depends on them.
+                    sum.1 += if values.len() == 1 { n } else { 0 };
+                }
+            });
+        }
+    });
+    let (wrong, n) = sum.into_inner().unwrap();
+    let first = &wrong[..wrong.len().min(20)];
+    assert!(wrong.is_empty(), "{}: {}", wrong.len(), first.join("\n"));
+    assert!(n >= refused, "{language}: {n} without a check are refused");
+}
+
 // T1: a tag on `t.Run("refund", testRefund)` was verified though `testRefund`
 // checks nothing: only a body written in the call was read. It is now followed
 // to its definition: a function, a method value, a closure in a variable, a
@@ -129,14 +296,14 @@ fn subtests(language: &str, at_least: usize) {
 // @req(CP-76)
 #[test]
 fn what_a_go_subtest_runs_is_followed_to_its_definition() {
-    subtests("go", 169);
+    subtests("go", 172);
 }
 
 // The same for `t.test("refund", refund)` of node:test.
 // @req(CP-76)
 #[test]
 fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
-    subtests("js", 130);
+    subtests("js", 140);
 }
 
 // The same for `with self.subTest("refund"):` of unittest. An assertion that is
@@ -144,7 +311,7 @@ fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
 // @req(CP-76)
 #[test]
 fn what_a_python_subtest_runs_is_followed_to_its_definition() {
-    subtests("python", 33);
+    subtests("python", 37);
 }
 
 // The same for JUnit's dynamic tests: `this::refund`, a variable, a supplier.
@@ -154,7 +321,7 @@ fn what_a_python_subtest_runs_is_followed_to_its_definition() {
 #[test]
 fn what_a_dynamic_test_runs_is_followed_to_its_definition() {
     subtests("java", 71);
-    subtests("kotlin", 54);
+    subtests("kotlin", 57);
 }
 
 // A subtest whose only check can never fail (`if false`, after a `return`, a
@@ -215,6 +382,141 @@ fn a_check_counts_in_a_subtest_as_it_does_in_a_test() {
         let some = flagged >= 10 && flagged < shapes.len();
         (!some || !wrong.is_empty()).then(|| format!("{flagged} flagged; {}", wrong.join("\n")))
     });
+}
+
+/// A project in JavaScript with `tests` in one file, and the status of each of
+/// its `n` requirements, with whether it has the note.
+fn verified(helpers: &str, tests: &[&str]) -> Vec<(String, bool)> {
+    let repo = tempfile::tempdir().unwrap();
+    let mut toml = String::from("[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n");
+    let mut saved = String::from("TAP version 13\n");
+    let mut source = format!(
+        "import {{ test }} from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport {{ settle }} from \"../pay.js\";\n{helpers}\n"
+    );
+    for (i, fill) in tests.iter().enumerate() {
+        source += &format!(
+            "test(\"pays {i}\", async (t) => {{\n  const own = {{ charge() {{}} }};\n  {fill}\n  assert.equal(settle(own, 0), 0);\n  // @req(PAY-{i})\n  await t.test(\"sub\", () => {{ settle(own, 4); }});\n}});\n"
+        );
+        saved += &format!(
+            "# Subtest: pays {i}\n    # Subtest: sub\n    ok 1 - sub\n    1..1\nok {} - pays {i}\n",
+            i + 1
+        );
+        toml += &format!(
+            "\n[[requirements]]\nid = \"PAY-{i}\"\ntitle = \"{i}\"\nfiles = [\"pay.js\"]\ntests = [\"PAY-{i}\"]\n"
+        );
+    }
+    saved += &format!("1..{0}\n# tests {0}\n# pass {0}\n# fail 0\n", tests.len());
+    let product =
+        "export function settle(gateway, n) {\n  if (n > 0) gateway.charge(n);\n  return n;\n}\n";
+    let files = serde_json::json!({
+        "package.json": "{ \"name\": \"pay\", \"type\": \"module\" }\n",
+        "pay.js": product,
+        "test/pay.test.js": source,
+        "saved.txt": saved,
+        "codeproof.toml": toml,
+    });
+    write(repo.path(), &files);
+    let args = ["verify", ".", "--no-cache", "--format", "json"];
+    let report = json(&codeproof(repo.path(), &args));
+    let all = report["requirements"].as_array().unwrap().iter();
+    all.map(|r| {
+        let notes = strings(&r["limitations"]);
+        let note = notes.iter().any(|l| l.contains("it is not known whether"));
+        (r["status"].as_str().unwrap().to_string(), note)
+    })
+    .collect()
+}
+
+// Helpers that hand an object on in a circle were judged by what had been found
+// when the first of them was still open: whether a subtest was refused depended
+// on the test before it. And after eight helpers the search ended as if there
+// were nothing. A limit that is reached says that it is not known, and nothing
+// is kept that is not complete.
+// @req(CP-76)
+#[test]
+fn a_chain_of_helpers_is_followed_in_any_order_of_the_tests() {
+    let chain = |n: usize, circle: bool, fills: Option<usize>, one_name: bool| {
+        rep(n, |i| {
+            let x = if one_name {
+                "x".into()
+            } else {
+                format!("x{i}")
+            };
+            let fill = match fills {
+                Some(at) if at == i => format!("{x}.charge = (n) => {{ assert.equal(n, 5); }};"),
+                _ => format!("{x}.limit = 4;"),
+            };
+            let next = match i + 1 {
+                next if next < n => format!("f{next}({x}, d - 1);"),
+                _ if circle => format!("f0({x}, d - 1);"),
+                _ => String::new(),
+            };
+            format!("function f{i}({x}, d) {{\n  {fill}\n  if (d > 0) {{ {next} }}\n}}\n")
+        })
+    };
+    let known = ("verified".to_string(), true);
+    for (n, circle, at) in [
+        (3, true, 1),
+        (4, true, 0),
+        (9, false, 8),
+        (40, false, 39),
+        (40, true, 20),
+    ] {
+        for one_name in [true, false] {
+            let calls: Vec<String> = (0..n.min(4)).map(|i| format!("f{i}(own, 60);")).collect();
+            let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+            // Each that comes to the helper which fills it, whatever is before.
+            let calls = if circle { &calls[..] } else { &calls[..1] };
+            let turned: Vec<&str> = calls.iter().rev().copied().collect();
+            for calls in [calls, &turned[..]] {
+                let got = verified(&chain(n, circle, Some(at), one_name), calls);
+                assert!(
+                    got.iter().all(|g| *g == known),
+                    "{n} {circle} {calls:?}: {got:?}"
+                );
+                let none = verified(&chain(n, circle, None, one_name), calls);
+                let refused = none.iter().all(|(status, _)| status != "verified");
+                assert!(refused, "{n} {circle} {calls:?}: {none:?}");
+            }
+        }
+    }
+}
+
+// A subtest that hands an object of the tests to the tested code was refused
+// wherever no change to that object was seen, and there was always one more way
+// to put a check into one: under another name, by an import with `as`, in a
+// class or a loop, by a helper. It is refused now only when all that is done
+// with the object is understood and none of it brings a check; otherwise it
+// keeps its credit with the note. Each way of putting a function in is tried
+// under each name: one that checks is never refused, and one that does not is
+// never credited without a note. How many of those are refused may only grow.
+// @req(CP-76)
+#[test]
+fn an_object_of_a_javascript_test_holds_no_check_only_for_certain() {
+    handed("js", 786);
+    handed("ts", 84);
+}
+
+// The same in Python: attributes, `setattr`, `vars`, mocks, hooks of a class.
+// @req(CP-76)
+#[test]
+fn an_object_of_a_python_test_holds_no_check_only_for_certain() {
+    handed("python", 416);
+}
+
+// The same in Go: fields, methods, what is embedded, another file or package.
+// @req(CP-76)
+#[test]
+fn an_object_of_a_go_test_holds_no_check_only_for_certain() {
+    handed("go", 293);
+}
+
+// The same in Java and Kotlin: fields, setters, what a class inherits, `apply`.
+// @req(CP-76)
+#[test]
+fn an_object_of_a_jvm_test_holds_no_check_only_for_certain() {
+    handed("java", 259);
+    handed("kotlin", 294);
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -474,11 +776,13 @@ fn a_go_harness_is_known_by_what_it_is_given() {
 }
 
 // `onSuccess` of Kotlin's `runCatching` was taken for a place where a failure is
-// lost; it is outside of what is caught, as `onFailure` is.
+// lost; it is outside of what is caught, as `onFailure` is. Then any check in
+// what follows counted for the block too, though what that asserts is still
+// caught, and stays so unless the result is thrown again or looked at.
 // @req(CP-76)
 #[test]
 fn a_check_in_on_success_counts() {
-    item("L2b", 1);
+    item("L2b", 2);
 }
 
 // A `match` that only asks whether a call went well (`Ok(_) => Ok(()), other =>
@@ -701,6 +1005,22 @@ fn what_is_followed_is_linear_in_the_size_of_a_repository() {
                 )
             },
         )
+    });
+    let script = |helpers: &str, tests: Vec<String>| {
+        let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
+        let start = Instant::now();
+        assert_eq!(verified(helpers, &tests).len(), tests.len());
+        start.elapsed()
+    };
+    grows("objects that one helper is given", |n| {
+        let helpers =
+            "const all = { limit: 4 };\nfunction arm(g, f) { g.charge = f; g.all = all; }";
+        let test = |i| format!("arm(own, (n) => {{ assert.equal(n, {i}); }}); settle(all, 0);");
+        script(helpers, (0..n).map(test).collect())
+    });
+    grows("objects that one list holds", |n| {
+        let test = |_| "all.push(own); for (const g of all) g.limit = 4;".into();
+        script("const all = [];", (0..n).map(test).collect())
     });
     let rust = |rel_path: String, source: String| ScannedFile {
         abs_path: Path::new("/repo").join(&rel_path),

@@ -612,6 +612,22 @@
    ],
    "tests": 5,
    "exit": 1
+  },
+  "a check that runCatching keeps before an onSuccess": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport kotlin.test.*\n\nclass PayTest {\n    @Test\n    fun bad_both() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }\n    }\n\n    @Test\n    fun bad_print() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { println(\"no failures\") }\n    }\n\n    @Test\n    fun ok_handler() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }\n    }\n\n    @Test\n    fun bad_failure() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(\"no failures\") }\n    }\n\n    @Test\n    fun ok_throw() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { throw it }\n    }\n\n    @Test\n    fun ok_chain() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }.onFailure { throw it }\n    }\n\n    @Test\n    fun bad_chain() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(it) }.onSuccess { assertNotNull(it) }\n    }\n\n    @Test\n    fun bad_null() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.getOrNull()\n    }\n\n    @Test\n    fun ok_throw() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }.getOrThrow()\n    }\n\n    @Test\n    fun ok_val() {\n        val r = runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }\n        assertTrue(r.isSuccess)\n    }\n\n    @Test\n    fun bad_bare() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }\n    }\n\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:11",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:21",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:36",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:41",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:57",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:6"
+   ],
+   "tests": 11,
+   "exit": 1
   }
  },
  "L1b": {
