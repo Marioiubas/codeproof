@@ -2755,7 +2755,8 @@ impl JsResult<'_> {
         };
         if self.suites {
             // A class that is the same for all says nothing about this one.
-            if self.class.is_empty() || tree.one_class {
+            // Where all suites are given, one can be called like the test.
+            if exact || self.class.is_empty() || tree.one_class {
                 add(&self.said);
                 if !exact && !self.said.contains(BETWEEN) && !self.said.is_empty() {
                     inner = Some(self.said.as_str());
@@ -2769,7 +2770,7 @@ impl JsResult<'_> {
                 }
                 add(class.map_or(self.class.as_str(), str::trim_end));
             }
-            if self.is_class {
+            if self.is_class && !exact {
                 add("");
             }
         } else if exact && tree.nests {
@@ -2933,7 +2934,7 @@ fn fit_js(r: &JsResult<'_>, t: &TestCase, own: &Script, tree: &Tree<'_>) -> u32 
 /// How well the suites that a result is listed under are those around a
 /// test: [`WEAK`] when they are others.
 fn suite_fit(r: &JsResult<'_>, own: &Script, title: &str, tree: &Tree<'_>) -> u32 {
-    if !r.class.is_empty() {
+    if !r.class.is_empty() && !tree.exact_suites {
         let by_class = suites_in(&r.class, own, title, tree.exact_suites, false);
         // A class that is the same for all says nothing about this one.
         if by_class != WEAK || !tree.one_class {
@@ -2972,7 +2973,9 @@ fn suites_in(said: &str, own: &Script, title: &str, exact: bool, nested: bool) -
             _ => missing = true,
         }
     }
-    other.push_str(rest.strip_suffix(title).unwrap_or(rest));
+    // jest-junit puts the title behind the suites.
+    let end = rest.strip_suffix(title).filter(|_| !exact && !nested);
+    other.push_str(end.unwrap_or(rest));
     let is_other = other.chars().any(char::is_alphanumeric);
     match (missing, is_other) {
         // A suite that `describe` has another name for is written in the

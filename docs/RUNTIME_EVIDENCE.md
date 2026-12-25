@@ -46,7 +46,7 @@ Titles that are a constant, a sum of texts, a template of constants, or a member
 
 ### Subtests, computed titles and what is not seen
 
-A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty (Go calls it `#00`) or has a line break is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
+A subtest did not run when the results name others of its test and not this one, or when a subtest around it was skipped. Names are compared by their letters and digits, as reporters write quotes, brackets and other signs in different ways. A name of signs alone (`→`) is told only where the source writes the names of all subtests that are listed beside it, and one that is empty (outside Go, which calls it `#00`) or has a line break is not told: the subtest is then judged like one with a computed name. One whose own subtests are listed did run.
 
 A test whose subtests were all skipped, those in its subtests too, counts only if its own body asserts something outside them. An assertion in the body of a subtest that has subtests of its own is not enough: that it is there does not show that it ran. Put an assertion in the test itself, or let one of the innermost subtests run. Where the output names no tests and the exit code is the evidence, as with node's `spec` reporter, such an assertion keeps the test at `traced`.
 

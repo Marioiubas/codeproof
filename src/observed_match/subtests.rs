@@ -75,9 +75,14 @@ fn joined(path: &[Option<String>], go: bool) -> Option<String> {
     Some(parts?.join(&SEP.to_string()))
 }
 
+/// What Go calls a subtest with an empty name, the first in its test.
+const NAMELESS: &str = "#00";
+
 /// A `/` in a name looks like a subtest of a subtest in Go.
 fn reported_as(name: &str, go: bool) -> String {
-    if go {
+    if go && name.is_empty() {
+        NAMELESS.to_string()
+    } else if go {
         go_name(name).replace('/', &SEP.to_string())
     } else {
         name.to_string()
@@ -90,7 +95,11 @@ fn without_numbers(path: &str) -> String {
         let number = p
             .rsplit_once('#')
             .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        number.map_or(p, |(name, _)| name).to_string()
+        match number {
+            Some(("", _)) => NAMELESS.to_string(),
+            Some((name, _)) => name.to_string(),
+            None => p.to_string(),
+        }
     };
     path.split(SEP)
         .map(part)
@@ -540,7 +549,7 @@ fn says(
         // letters that it may write in another way proves nothing.
         let told = || {
             (!children.numbered || s.nth.is_some())
-                && s.path.iter().flatten().all(|n| children.tells(n))
+                && (s.path.iter().flatten()).all(|n| go && n.is_empty() || children.tells(n))
         };
         gone &= !of.is_empty() || (children.all && told()) || below_a_skip(s);
         // Two that the source gives the same name.
