@@ -426,6 +426,8 @@ pub(super) struct Titles {
     /// The titles of suites, those that are computed apart.
     suites: HashSet<String>,
     computed_suites: ByWord<Title>,
+    /// Those with what their open parts can be, and their file.
+    open_suites: ByWord<(Title, Rc<[Fill]>, Rc<str>)>,
     suites_of: HashMap<Rc<str>, Suites>,
     /// What a part that is only known at run time may be, and where that is
     /// written. Only read when it matters.
@@ -434,6 +436,11 @@ pub(super) struct Titles {
     titled: HashSet<(String, Rc<str>)>,
     /// The data files among the sources.
     data: BTreeSet<Rc<str>>,
+    /// Files that have values from outside the project: from data that is not
+    /// there, a command or the network.
+    outside: HashSet<Rc<str>>,
+    /// Whether a file or one that it imports is one of them.
+    from_outside: RefCell<HashMap<Rc<str>, bool>>,
     /// The texts that a file puts together, for those that a file with an
     /// open title has or imports.
     texts: HashMap<Rc<str>, ByWord<Title>>,
@@ -508,6 +515,8 @@ impl Titles {
                     }
                     _ => {
                         let word = telling_word(&title);
+                        let of = out.open_suites.entry(word.clone()).or_default();
+                        of.push((title.clone(), open.clone(), rel.clone()));
                         let of = out.computed_suites.entry(word).or_default();
                         of.push(title.clone());
                         suites.computed.push((title, open));
@@ -696,6 +705,7 @@ impl Titles {
         };
         let mut texts: HashMap<Rc<str>, Vec<Title>> = HashMap::new();
         let mut reads: HashMap<Rc<str>, (Vec<String>, Vec<String>)> = HashMap::new();
+        let mut needed: HashMap<String, Vec<Rc<str>>> = HashMap::new();
         for rel in scripts {
             let Some(source) = read(root, rel) else {
                 continue;
@@ -705,6 +715,12 @@ impl Titles {
                 add(value, rel);
             }
             texts.insert(rel.clone(), found.made);
+            if found.outside {
+                self.outside.insert(rel.clone());
+            }
+            for path in found.needed {
+                needed.entry(path).or_default().push(rel.clone());
+            }
             reads.insert(rel.clone(), (found.data, found.folders));
         }
         for from in self.with_imports(open.iter().cloned()) {
@@ -735,6 +751,10 @@ impl Titles {
                 || (!folders.is_empty() && above.into_iter().any(|d| ends(d, &folders)))
         };
         for rel in files(root, is_data) {
+            needed.remove(&rel);
+            for (i, _) in rel.match_indices('/') {
+                needed.remove(&rel[i + 1..]);
+            }
             if !read_by_a_test(&rel) {
                 continue;
             }
@@ -760,6 +780,8 @@ impl Titles {
             }
             self.data.insert(rel);
         }
+        // A file that is made by the run, or that Git ignores.
+        self.outside.extend(needed.into_values().flatten());
         self.values = values;
     }
 
@@ -801,6 +823,21 @@ impl Titles {
         near
     }
 
+    /// Whether the titles of `file` can have values that no file of the
+    /// project shows.
+    fn is_from_outside(&self, file: &Rc<str>) -> bool {
+        if self.outside.is_empty() {
+            return false;
+        }
+        if let Some(&is) = self.from_outside.borrow().get(file) {
+            return is;
+        }
+        let near = self.near(file, false);
+        let is = near.is_none_or(|n| n.iter().any(|f| self.outside.contains(f)));
+        self.from_outside.borrow_mut().insert(file.clone(), is);
+        is
+    }
+
     /// Whether `value` is written where a title of `from` can take it from,
     /// and in which data file. `name` is the whole title: a test that has it
     /// written is no source of it for a file that has nothing to do with it.
@@ -831,6 +868,14 @@ impl Titles {
         self.suites.contains(title)
             || near(&self.computed_suites, title)
                 .any(|s| letters(s) < TELLING || fits_pattern(title, s))
+    }
+
+    /// Whether a suite can have made a result of this title.
+    pub fn is_suite(&self, title: &str) -> bool {
+        self.suites.contains(title)
+            || near(&self.open_suites, title)
+                .take(MOST_MADE)
+                .any(|(of, open, file)| self.can_be(of, open, file, title).is_some())
     }
 
     /// The script of the project that a path in a result names.
@@ -900,8 +945,15 @@ impl Titles {
                 Some(at) => vec![&text[at..]],
                 None => vec![text],
             };
+            // Where the title is known, the calls of a file that are alike
+            // are looked at once: thousands of them can be in it.
+            let whole = reading.free || reading.title.is_some();
             for alike in near(&self.computed, ends[0]) {
-                ids.extend(alike.at(&ends).map(|i| alike.of[i].as_slice()));
+                let is = |i: &usize| {
+                    let c = &alike.all[*i];
+                    !whole || self.can_be(&c.title, &c.open, &c.file, ends[0]).is_some()
+                };
+                ids.extend(alike.at(&ends).filter(is).map(|i| alike.of[i].as_slice()));
             }
             for &i in ids.into_iter().flatten() {
                 let made = &self.made[i];
@@ -1086,7 +1138,7 @@ impl Titles {
         let [first, .., last] = title else {
             return None;
         };
-        self.of_values(title, name, name, from).or_else(|| {
+        let written = self.of_values(title, name, name, from).or_else(|| {
             // `test(titleOf(row))`: a text that the file, or one that it
             // imports, puts together.
             let value = name
@@ -1103,7 +1155,8 @@ impl Titles {
                     self.of_values(made, value, name, from)
                 }
             })
-        })
+        });
+        written.or_else(|| self.is_from_outside(from).then_some(None))
     }
 
     /// Whether what stands between the parts of `title` in `text`, which is
@@ -1526,6 +1579,10 @@ struct Calls {
     /// it lists.
     data: Vec<String>,
     folders: Vec<String>,
+    /// Those of the paths that something is read from.
+    needed: Vec<String>,
+    /// It runs a command or asks the network, which can give it any text.
+    outside: bool,
 }
 
 /// Where a call that makes a test stands.
@@ -2668,6 +2725,12 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
                 add(values.title_of(value, 0).parts);
             }
         }
+        let calls = matches!(next, Some(Token::Sign('(')));
+        if let Token::Word("fetch" | "exec" | "execSync" | "execFileSync" | "spawnSync") = t {
+            // `/a/.exec(text)` is no command.
+            out.outside |=
+                calls && (!matches!(before, Some(Token::Sign('.'))) || *t != Token::Word("exec"));
+        }
         match t {
             Token::Text(t) if !t.open.is_empty() => add(values.title_of(&tokens[i..=i], 0).parts),
             Token::Text(t) if t.parts[0].contains('%') => {
@@ -2715,6 +2778,17 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
             continue;
         }
         if is_data(Path::new(end)) && !end.contains('*') {
+            // `writeFileSync("out.json", …)` takes nothing from it.
+            let call = i.checked_sub(2).map(|c| &tokens[c]);
+            let is_made = |w: &str| {
+                let made = [
+                    "write", "append", "unlink", "rm", "exists", "access", "create",
+                ];
+                made.iter().any(|m| w.starts_with(m))
+            };
+            if !matches!(call, Some(Token::Word(w)) if is_made(w)) {
+                out.needed.push(end.to_string());
+            }
             out.data.push(end.to_string());
         } else if lists {
             // `fixtures`, `fixtures/*.json`.

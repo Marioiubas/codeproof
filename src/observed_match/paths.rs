@@ -299,7 +299,7 @@ pub(super) fn starts_of(command: &str) -> Option<BTreeSet<String>> {
                 }
             } else if is_runner(&first)
                 || (BEFORE.contains(&name(first).as_str())
-                    && (words.iter().any(|w| is_runner(w)) || words.contains(&"--test")))
+                    && (words.iter().any(&is_runner) || words.contains(&"--test")))
             {
                 let moves = |w: &&str| {
                     let flag = w.split('=').next().unwrap_or(w);

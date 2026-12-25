@@ -149,14 +149,17 @@ fn holds(condition: &[Token], depth: usize) -> Built {
         return None;
     }
     if let Some((name, of)) = arguments(condition) {
-        let mut of = of.iter().map(|c| holds(c, depth + 1));
+        let of: Vec<Built> = of.iter().map(|c| holds(c, depth + 1)).collect();
+        // One that is `Some(is)` settles it, whatever is not known.
+        let settled = |is: bool| match of.contains(&Some(is)) {
+            true => Some(is),
+            false if of.contains(&None) => None,
+            false => Some(!is),
+        };
         return match name {
-            "all" => of.fold(Some(true), both),
-            "any" => {
-                let not = of.fold(Some(true), |a, c| both(a, c.map(|c| !c)));
-                not.map(|n| !n)
-            }
-            "not" => of.next().flatten().map(|c| !c),
+            "all" => settled(false),
+            "any" => settled(true),
+            "not" => of.first().copied().flatten().map(|c| !c),
             _ => None,
         };
     }
@@ -195,7 +198,7 @@ impl Said {
         }
         match arguments(attribute) {
             Some(("cfg", of)) => {
-                let is = of.first().map_or(None, |c| holds(c, 0));
+                let is = of.first().and_then(|c| holds(c, 0));
                 // One that may not be there says less.
                 self.built.push(match when {
                     Some(true) => is,

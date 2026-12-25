@@ -175,9 +175,11 @@ const OTHER_CLASS: &str =
     "its result names another class, and nothing shows that it has the test from this one";
 const SEVERAL_CLASSES: &str = "several classes or modules of the project can have made its result. Give the test or its class a name of its own, or have the runner print the file and the class of each test (`pytest -v` from the root of the repository, `--junitxml`)";
 const SEVERAL_FILES: &str = "the path in its result can be of several files of the project. Run the tests of each package by a command of its own that starts in its directory (`cd svc && pytest -v`), or have the paths start at the root of the repository";
+const SEVERAL_PACKAGES: &str = "its result does not say of which package it is, and another one has a test of this name. Use `go test -json`, or a report that has the whole path of each package";
 const NOT_DECLARED: &str = "no `mod` declaration that CodeProof can read leads to its file, so the result can be of another one. Declare the module by a plain `mod` outside a macro, or put the test in a file that is";
 const OTHER_CRATE: &str = "several files of the project can have a test of this module path. Keep what cargo prints about each binary (`Running …`, on stderr) beside the results, or give the test a name of its own";
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
+const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` without the name of the test, and does not have them for each parameterised test of the class. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`)";
 
@@ -237,7 +239,16 @@ fn match_listed(
     // Those in JavaScript, which are looked up by their calls first.
     let mut titled: HashMap<String, Vec<usize>> = HashMap::new();
     let mut titles: Vec<(usize, Vec<String>)> = Vec::new();
+    // Those in Rust, by their whole paths: `tests::works` is in many files.
+    let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut in_go: HashMap<String, InPackages> = HashMap::new();
     for (i, t) in tests.iter().enumerate() {
+        if langs[i] == Some(Language::Rust) {
+            for path in rust_names(t, &tree.crates[i]) {
+                by_path.entry(path).or_default().push(i);
+            }
+            continue;
+        }
         let (by_name, patterns) = if is_script(langs[i]) {
             (&mut titled, &mut titles)
         } else {
@@ -247,7 +258,15 @@ fn match_listed(
         let mut names = vec![squeeze(&t.name)];
         names.extend(t.titles.iter().map(|s| squeeze(s)));
         names.extend(t.reported_as.iter().map(|s| squeeze(s)));
-        for n in names.into_iter().collect::<BTreeSet<_>>() {
+        let names: BTreeSet<String> = names.into_iter().collect();
+        if langs[i] == Some(Language::Go) {
+            let places = tree.go_places(&t.file);
+            for n in names {
+                in_go.entry(n).or_default().add(i, &places);
+            }
+            continue;
+        }
+        for n in names {
             by_name.entry(n).or_default().push(i);
         }
         if let Some(p) = title_pattern(t) {
@@ -274,8 +293,18 @@ fn match_listed(
         }
         let said = JsResult::new(r);
         let made = tree.made_by(&said);
+        // TAP has a suite like a test with subtests.
+        let a_suite = || {
+            r.outcome == Outcome::Passed
+                && tree.around.contains(&subtests::path_of(r))
+                && tree.titles().is_some_and(|t| t.is_suite(&said.name))
+        };
         if let Some(fit) = made.as_ref().filter(|f| !f.tests.is_empty()) {
-            return fit.clone();
+            let mut fit = fit.clone();
+            if fit.weak.is_none() && a_suite() {
+                fit.weak = Some(A_SUITE);
+            }
+            return fit;
         }
         let keys = keys(r.name);
         let of = keys.iter().filter_map(|k| titled.get(k)).flatten();
@@ -287,7 +316,7 @@ fn match_listed(
         // Another call made it: a test of its name only learns that.
         if made.is_some() {
             let other = fit.weak == Some(OTHER_SUITE) && r.outcome == Outcome::Passed;
-            return Some(fit).filter(|_| other).unwrap_or_default();
+            return if other { fit } else { Fit::default() };
         }
         if for_skips && fit.tests.is_empty() && r.outcome == Outcome::Ignored {
             unknown.borrow_mut().insert(squeeze(r.name));
@@ -295,6 +324,9 @@ fn match_listed(
         fit.guess = true;
         if fit.weak.is_none() {
             fit.weak = tree.other_maker(&said, &fit.tests);
+        }
+        if fit.weak.is_none() && !fit.tests.is_empty() && a_suite() {
+            fit.weak = Some(A_SUITE);
         }
         fit
     };
@@ -317,9 +349,14 @@ fn match_listed(
             for key in &keys {
                 let all = placed.left.get(key).map_or(&[][..], Vec::as_slice);
                 candidates.extend(all);
+                candidates.extend(in_go.get(key).into_iter().flat_map(|g| g.of(r, &tree)));
             }
             if let Some(line) = r.line {
                 candidates.extend(by_line.get(&line).into_iter().flatten());
+            }
+            if !by_path.is_empty() {
+                let of = paths_said(r).into_iter();
+                candidates.extend(of.filter_map(|p| by_path.get(&p)).flatten());
             }
             if candidates.is_empty() && in_class.is_none() && !patterns.is_empty() {
                 candidates = like(&patterns, r.name);
@@ -389,7 +426,7 @@ fn match_listed(
                 }
             }
             // One of them, and something that is not in the list.
-            _ if weak == Some(OTHER_FILE) => {
+            _ if matches!(weak, Some(OTHER_FILE | A_SUITE)) => {
                 for t in fit {
                     own[t].weak.push(r);
                     own[t].against = weak;
@@ -427,7 +464,10 @@ fn match_listed(
         why.extend(because.map(|b| (i, tree.reason(b, &tests[i]))));
     }
     for (members, rs) in &shared {
-        let Some(said) = of_several(members, rs, &seen, tests, &tree) else {
+        let said = of_several(members, rs, &seen, tests, &tree);
+        // The skip can be that of a test in a suite that was skipped as a
+        // whole, which is not listed: then it is that of another member.
+        let Some(said) = said.or(for_skips.then_some(Observation::Ambiguous)) else {
             continue;
         };
         for &t in members {
@@ -446,6 +486,12 @@ fn match_listed(
                 };
             }
         }
+    }
+    // Which of several tests a line is of does not matter for a subtest that
+    // was skipped in each of them.
+    if for_skips {
+        let all = by_test.iter().enumerate();
+        unsure.extend(all.filter_map(|(i, s)| (*s == Observation::Ambiguous).then_some(i)));
     }
     for t in unnamed_invocations(obs, tests, &langs, &tree, &mut by_test) {
         why.entry(t).or_insert_with(|| UNNAMED_CASES.to_string());
@@ -828,9 +874,8 @@ impl Own {
             }
             return (Observation::Ignored, None);
         }
-        if any(&self.weak, Outcome::Failed) {
-            (Observation::Failed, None)
-        } else if any(&self.weak, Outcome::Passed) {
+        // It can be another test that failed.
+        if any(&self.weak, Outcome::Failed) || any(&self.weak, Outcome::Passed) {
             (Observation::Ambiguous, self.against)
         } else if any(&self.weak, Outcome::Ignored) {
             (Observation::Ignored, None)
@@ -893,6 +938,19 @@ fn skipped_subtests(
             }
         }
     }
+}
+
+/// The paths that other results are in.
+fn paths_around(seen: &[Seen<'_>]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for path in seen.iter().map(subtests::path_of) {
+        for (i, _) in path.match_indices(subtests::SEP) {
+            if !out.contains(&path[..i]) {
+                out.insert(path[..i].to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Which passes are of a test whose every subtest was skipped: Go's
@@ -1291,6 +1349,9 @@ fn best(
         if weak.is_none() && tree.is_of_several_files(r, &out, tests, langs) {
             weak = Some(SEVERAL_FILES);
         }
+        if weak.is_none() && out.iter().all(|&i| langs[i] == Some(Language::Go)) {
+            weak = tree.other_package(r, &out, tests);
+        }
         return Fit {
             tests: out,
             weak,
@@ -1384,6 +1445,10 @@ impl<'a> Project<'a> {
     }
 }
 
+/// By the name of a Go test, with the last part of its package or without:
+/// the directory and the path of each file that declares it.
+type OtherPackages = HashMap<(String, Option<String>), Vec<(Vec<String>, String)>>;
+
 /// What the project's files say about where results are from.
 struct Tree<'a> {
     project: Project<'a>,
@@ -1399,8 +1464,12 @@ struct Tree<'a> {
     /// The names of the results with their suites, where one report has all
     /// of them.
     whole_names: HashSet<String>,
+    /// The results that others are in, by their paths.
+    around: HashSet<String>,
     /// How often the test files of a Go directory declare each function.
     functions: std::cell::RefCell<HashMap<String, HashMap<String, usize>>>,
+    /// The test files that declare a Go test of each name.
+    packages: std::cell::OnceCell<OtherPackages>,
     /// What the results are compared with, for each test in the list.
     scripts: Vec<Script>,
     crates: Vec<places::Crate>,
@@ -1484,7 +1553,9 @@ impl<'a> Tree<'a> {
             classes: Default::default(),
             elsewhere_too: Default::default(),
             whole_names: whole_names(obs, seen, langs),
+            around: paths_around(seen),
             functions: Default::default(),
+            packages: Default::default(),
             scripts,
             crates,
             exact_suites: obs.formats == ["tap"],
@@ -1576,6 +1647,69 @@ impl<'a> Tree<'a> {
             out
         });
         of.get(name).copied().unwrap_or(0)
+    }
+
+    /// Why a Go result that does not say its package by its whole path is not
+    /// known to be of `members`: a package without a test in the list has a
+    /// test of its name.
+    fn other_package(
+        &self,
+        r: &Seen<'_>,
+        members: &BTreeSet<usize>,
+        tests: &[TestCase],
+    ) -> Option<&'static str> {
+        static FUNC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?m)^func\s+((?:Test|Fuzz|Example|Benchmark)\w*)\s*\(")
+                .expect("a valid pattern")
+        });
+        let said = r.within.first().map(String::as_str);
+        let root = self.root.filter(|_| r.file.is_empty())?;
+        if said.is_some_and(|p| p.contains('/')) {
+            return None;
+        }
+        let dir_of = |file: &str| -> Vec<String> {
+            let mut p: Vec<String> = parts(file).iter().map(|s| s.to_string()).collect();
+            p.pop();
+            p
+        };
+        let known = self.packages.get_or_init(|| {
+            let mut out: OtherPackages = HashMap::new();
+            for file in self.sources.all() {
+                let dir = dir_of(file);
+                // Go does not look for packages there.
+                let hidden =
+                    |d: &String| d == "vendor" || d == "testdata" || d.starts_with(['_', '.']);
+                if !file.ends_with("_test.go") || dir.iter().any(hidden) {
+                    continue;
+                }
+                let at: Vec<&str> = dir.iter().map(String::as_str).collect();
+                let package = self.package_of(&at).unwrap_or_default();
+                let last = package.rsplit('/').next().unwrap_or_default();
+                for c in FUNC.captures_iter(&self.texts.get(file).whole) {
+                    for part in [Some(last.to_string()), None] {
+                        let of = out.entry((c[1].to_string(), part)).or_default();
+                        of.push((dir.clone(), file.clone()));
+                    }
+                }
+            }
+            out
+        });
+        let name = r.name.trim();
+        let name = name.split('/').next().unwrap_or(name).to_string();
+        let files = known.get(&(name, said.map(str::to_string)))?;
+        let own: BTreeSet<Vec<String>> = members.iter().map(|&i| dir_of(&tests[i].file)).collect();
+        let is_other = |(dir, file): &(Vec<String>, String)| {
+            !own.contains(dir) && self.go.builds(root, file).0 != Some(false)
+        };
+        // Go's module of that name alone is a whole path.
+        let whole = said.is_some_and(|p| {
+            let is = |d: &Vec<String>| {
+                let at: Vec<&str> = d.iter().map(String::as_str).collect();
+                self.package_of(&at).as_deref() == Some(p)
+            };
+            own.iter().any(is)
+        });
+        (!whole && files.iter().any(is_other)).then_some(SEVERAL_PACKAGES)
     }
 
     /// Whether one build has every one of these Go tests, and `passes` are
@@ -1802,6 +1936,16 @@ impl<'a> Tree<'a> {
         })
     }
 
+    /// What results can say of where a Go file is: its directory, its package
+    /// and the last part of that. `None` when it is in no module.
+    fn go_places(&self, file: &str) -> Option<BTreeSet<String>> {
+        let mut dir = parts(file);
+        dir.pop();
+        let package = self.package_of(&dir)?;
+        let last = package.rsplit('/').next().unwrap_or(&package).to_string();
+        Some([format!("./{}", dir.join("/")), last, package].into())
+    }
+
     /// The package of a directory: its module's name and what comes after.
     fn package_of(&self, dir: &[&str]) -> Option<String> {
         self.modules
@@ -1812,6 +1956,53 @@ impl<'a> Tree<'a> {
                 let rest = &dir[parts(d).len()..];
                 [&[m.as_str()][..], rest].concat().join("/")
             })
+    }
+}
+
+/// The Go tests of one name.
+#[derive(Default)]
+struct InPackages {
+    all: Vec<usize>,
+    /// By what [`Tree::go_places`] says; and those in no module.
+    at: HashMap<String, Vec<usize>>,
+    nowhere: Vec<usize>,
+}
+
+impl InPackages {
+    fn add(&mut self, t: usize, places: &Option<BTreeSet<String>>) {
+        self.all.push(t);
+        match places {
+            Some(places) => {
+                for p in places {
+                    self.at.entry(p.clone()).or_default().push(t);
+                }
+            }
+            None => self.nowhere.push(t),
+        }
+    }
+
+    /// Those that a result can be of: all to which [`go_place`] gives more
+    /// than nothing.
+    fn of<'a>(
+        &'a self,
+        r: &Seen<'_>,
+        tree: &Tree<'_>,
+    ) -> impl Iterator<Item = &'a usize> + use<'a> {
+        let place = match r.within.first() {
+            _ if !r.file.is_empty() => Some(format!("./{}", parts(r.file).join("/"))),
+            Some(p)
+                if !p.contains('/') || crate::observed::package_dir(&tree.modules, p).is_some() =>
+            {
+                Some(p.clone())
+            }
+            _ => None,
+        };
+        let (at, others) = match &place {
+            Some(p) => (self.at.get(p).map_or(&[][..], Vec::as_slice), &self.nowhere),
+            None => (&self.all[..], &self.nowhere),
+        };
+        let others = if place.is_some() { &others[..] } else { &[] };
+        at.iter().chain(others)
     }
 }
 
@@ -2073,6 +2264,39 @@ fn rust_paths(file: &str) -> Vec<(String, String, Vec<String>)> {
             rest.insert(0, first);
             out.push((krate, format!("{dir}/"), rest));
         }
+    }
+    out
+}
+
+/// The paths that a test can have in its crate, as results write them.
+fn rust_names(t: &TestCase, places: &places::Crate) -> BTreeSet<String> {
+    let usual = usual_places(&t.file).roots;
+    let name = t.name.trim_start_matches("r#");
+    let own = t.scope.iter().map(String::as_str).chain([name]);
+    let of = places.roots.iter().chain(&usual);
+    of.map(|of| {
+        let modules = of.modules.iter().map(String::as_str);
+        modules.chain(own.clone()).collect::<Vec<_>>().join("::")
+    })
+    .collect()
+}
+
+/// The paths of the Rust tests that a result can be of: all that
+/// [`fit_rust`] takes for one.
+fn paths_said(r: &Seen<'_>) -> BTreeSet<String> {
+    let part = |s: &str| s.trim().trim_start_matches("r#").to_string();
+    let said: Vec<String> = r.name.split("::").map(part).collect();
+    let mut whole: Vec<String> = r
+        .within
+        .iter()
+        .flat_map(|w| w.split("::"))
+        .map(str::to_string)
+        .collect();
+    whole.extend(said.iter().cloned());
+    let mut out = BTreeSet::new();
+    for path in [&said[..], &whole[..], &whole[1..]] {
+        out.insert(path.join("::"));
+        out.insert(path[..path.len().saturating_sub(1)].join("::"));
     }
     out
 }
@@ -2634,7 +2858,11 @@ fn fit_js(r: &JsResult<'_>, t: &TestCase, own: &Script, tree: &Tree<'_>) -> u32 
             .iter()
             .any(|s| pattern_of(&joined(0, s)).is_some_and(|p| fits_pattern(name, &p)))
     {
-        8
+        // The rest of the name can be that of another test in another suite.
+        match r.suites && suite_fit(r, own, name, tree) == WEAK {
+            true => WEAK,
+            false => 8,
+        }
     } else {
         0
     };

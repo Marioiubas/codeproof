@@ -453,7 +453,32 @@ impl Modules {
             return Vec::new();
         };
         let of = ends.at_the_end(&name);
+        if of.len() > 1
+            && let Some(own) = self.in_own_package(file, &name)
+        {
+            return vec![own];
+        }
         of.into_iter().map(|i| self.names[i]).collect()
+    }
+
+    /// The module `name` when it is in the outermost package that `file` is
+    /// in: a module of a package has that one loaded under its name.
+    fn in_own_package(&self, file: usize, name: &[&str]) -> Option<usize> {
+        let mut dir = parts(self.paths.get(file)?);
+        dir.pop();
+        let is_package = |d: &[&str]| {
+            let start = format!("{}/__init__.py", d.join("/"));
+            !d.is_empty() && self.files.contains_key(&start)
+        };
+        let mut top = None;
+        while is_package(&dir) {
+            top = dir.pop();
+        }
+        if top? != name[0] {
+            return None;
+        }
+        dir.extend(name);
+        self.file_at(&dir)
     }
 
     /// The module or package at a path without its ending.

@@ -30,10 +30,10 @@ fn tokens(text: &str, lines: bool) -> Vec<Token<'_>> {
             c.len_utf8()
         } else if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/*") {
-            rest[2..].find("*/").map_or(rest.len(), |i| i + 4)
-        } else if rest.starts_with("\"\"\"") {
-            let end = rest[3..].find("\"\"\"").map_or(rest.len(), |i| i + 6);
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            inner.find("*/").map_or(rest.len(), |i| i + 4)
+        } else if let Some(inner) = rest.strip_prefix("\"\"\"") {
+            let end = inner.find("\"\"\"").map_or(rest.len(), |i| i + 6);
             out.push(Token::Text(&rest[..end]));
             end
         } else if rest.starts_with("@\"") {

@@ -102,6 +102,9 @@ enum Origin {
     },
 }
 
+/// A function, the place of its parameter, and what is taken of that.
+type Parameter<'t> = (usize, usize, Vec<Step<'t>>);
+
 /// A name that stands for each value of a list in these tokens.
 struct Given<'t> {
     from: usize,
@@ -132,7 +135,7 @@ pub(super) struct Rows<'a, 't> {
     /// Where the brackets of the calls open of each function that only this
     /// file calls, and what they give to its parameters.
     calls: Vec<Vec<usize>>,
-    given_by_calls: RefCell<HashMap<(usize, usize, Vec<Step<'t>>), Fill>>,
+    given_by_calls: RefCell<HashMap<Parameter<'t>, Fill>>,
     /// How many tokens may still be looked at.
     left: Cell<usize>,
 }
