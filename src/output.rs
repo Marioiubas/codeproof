@@ -193,10 +193,76 @@ pub fn is_stream(path: &Path) -> bool {
     there.is_ok_and(|m| !m.is_file() && !m.is_symlink())
 }
 
-/// Prepares to write `content` to `path`, as [`write_file`] would.
-pub fn prepare(path: &Path, content: Vec<u8>) -> Result<Prepared> {
-    let place =
-        place(path, &content).with_context(|| format!("Failed to write {}", path.display()))?;
+/// What [`remove_older`] has found.
+#[derive(Default)]
+pub struct Older {
+    /// Whether there was anything to be read.
+    pub removed: bool,
+    /// The file that is gone: the next one gets its mode and owner.
+    pub like: Option<Metadata>,
+}
+
+/// Removes the file at `path`, so that nobody takes what it holds for what
+/// has yet to be written there. One that cannot be removed (behind a link of
+/// the user's, mounted on its own, in a directory that is not writable) is
+/// emptied. Pipes, devices and directories are left alone.
+pub fn remove_older(path: &Path) -> Result<Older> {
+    remove(path).with_context(|| format!("Failed to remove what is at {}", path.display()))
+}
+
+fn remove(path: &Path) -> Result<Older> {
+    refuse_planted_links(path)?;
+    if is_stream(path) {
+        return Ok(Older::default());
+    }
+    let is_link = is_link(path);
+    let followed = is_link && !is_in_checkout(path);
+    let there = if followed {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    let there = match there {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
+        there => there?,
+    };
+    let removed = is_link && !followed || there.len() > 0;
+    if !followed {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                let like = (!is_link).then_some(there);
+                return Ok(Older { removed, like });
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
+            Err(e) if is_link => return Err(e.into()),
+            Err(_) => {}
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    if !followed {
+        // Not through a link that has come there since.
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    }
+    let file = match options.open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
+        file => file?,
+    };
+    // Not in the middle of what another gate writes there.
+    let _turn = turn(&file);
+    file.set_len(0)?;
+    Ok(Older {
+        removed,
+        like: None,
+    })
+}
+
+/// Prepares to write `content` to `path`, as [`write_file`] would. If no file
+/// is there, the new one is `like` one that was.
+pub fn prepare(path: &Path, content: Vec<u8>, like: Option<&Metadata>) -> Result<Prepared> {
+    let place = place(path, &content, like)
+        .with_context(|| format!("Failed to write {}", path.display()))?;
     Ok(Prepared {
         path: path.to_path_buf(),
         content,
@@ -204,7 +270,7 @@ pub fn prepare(path: &Path, content: Vec<u8>) -> Result<Prepared> {
     })
 }
 
-fn place(path: &Path, content: &[u8]) -> Result<Place> {
+fn place(path: &Path, content: &[u8], like: Option<&Metadata>) -> Result<Place> {
     refuse_planted_links(path)?;
     std::fs::create_dir_all(parent(path))?;
     let is_link = is_link(path);
@@ -226,7 +292,7 @@ fn place(path: &Path, content: &[u8]) -> Result<Place> {
                 }
             }
             _ => {
-                let tmp = match write_beside(path, existing.as_ref(), content) {
+                let tmp = match write_beside(path, existing.as_ref().or(like), content) {
                     Ok(tmp) => tmp,
                     Err(Beside::NotMade(e) | Beside::NotWritten(e)) => return Err(e.into()),
                 };

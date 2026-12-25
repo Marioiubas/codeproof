@@ -105,7 +105,7 @@ pub(super) fn check_revocation(kind: &str, text: &str, record: &Value) -> Result
     match left_out {
         None => Ok(()),
         Some(name) if revocation => bail!(
-            "the revocation record names a key in {name:?}, which is not read: put every key id into the list \"revoked_key_ids\", or rename the field if it does not say what is revoked"
+            "the revocation record names a key in {name:?}, which is not read: put every key id (16 hex characters) into the list \"revoked_key_ids\", and a text about a key into a field such as \"revoked_key_note\""
         ),
         Some(name) => bail!(
             "a record of kind {kind:?} revokes nothing, but this one names a key in {name:?}: log it with `--kind revocation`"

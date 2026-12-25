@@ -239,7 +239,11 @@ pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
             let empty = std::fs::symlink_metadata(end).is_ok_and(|m| m.len() == 0);
             if empty && is_at(end, &file) {
                 drop(file);
-                std::fs::remove_file(end)?;
+                match std::fs::remove_file(end) {
+                    // Another gate has removed it.
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
             }
             Ok(answer)
         }
