@@ -1,5 +1,66 @@
 # Changelog
 
+## [1.0.0-rc.9] - 2026-12-25
+
+Seventh audit closure. The follow-up audit of rc.8, over the same four areas and with every finding re-checked by an independent verifier, confirmed nine high-severity defects. **rc.8 did not meet the first 1.0 criterion.** All nine are fixed with regression tests, and so are those that the reviews of the fixes found in rc.8 as well. None of the nine came with rc.8: one came with the fixes in rc.7, eight are older. Findings, method and what is not covered: [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md). The fixes are new code, so the criterion stays open until an audit of rc.9 finds no high-severity issue.
+
+### Changed
+These can change a verdict or an exit code.
+
+**Test results**
+- **A result counts for a test only when nothing else in the project can have made it.** JavaScript and Python results that name no file, or a path that fits several, are inconclusive; the reason names the test in the way. Use output with file names: JUnit, `pytest -v`, node's TAP.
+- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart.
+- **The path in a result is that of the directory in which the run started.** When a script or `make` starts it and a package has a file at the same path, all paths of the run decide; when they do not, the result is inconclusive. **Upgrade note:** a root test with a twin in a package can lose its credit this way; [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md) says how to tell them apart.
+- **A Rust file that no `mod` declares is not compiled,** and gets no result.
+- **A named skip is made up for only by a pass of the same test.** With `unittest -v`, a skipped test took the pass of a mixin's test of that name.
+- **"Never observed running" is said only of a test whose reported name is known.** Computed titles and display names are inconclusive instead.
+- **A run that says that nothing ran is no pass:** `make` with "is up to date" or "Nothing to be done", and `--co` in pytest's `addopts` or a `package.json` script. The same decision is now made for `codeproof remote`. A `make` target with a stamp file counts as a run without tests.
+- **A requirement whose `files` match no file is inconclusive.** It kept its verdict, so a rename could turn a failure into a pass.
+- **`--collect-coverage` with a run in which no test ran** is no coverage.
+- **Test commands get an empty stdin.** Before, they inherited CodeProof's and could wait for it.
+
+**Static analysis**
+- **A tag on a subtest needs a check that can fail that subtest,** also when its body is a named function, a helper, a wrapper or a table row. The rule is that of whole tests. When it is certain that nothing in it can fail, the requirement is not verified; when CodeProof cannot tell, it is verified and the report says so. That goes for fakes and other objects that a subtest hands over, too.
+- **CP013 is read from the syntax tree** (Python and JavaScript): `patch.object`, `mocker`, `monkeypatch`, `spyOn`, stand-ins over several lines. Reported only when it is certain that the asserted value is the test's own.
+- **CP001: a Python function that is only a docstring** is a placeholder when something says that it should do more: a value it is annotated or described to return, or a use that `None` would break.
+- **CP003:** checks in a pool or a future whose result nobody reads, page objects without `await`, and emptied `expect` wrappers are no checks. Playwright fixtures, Cypress commands and checks handed over by reference are followed.
+- **Rust tests that fail by returning `Err`** are credited. A test that only succeeds is still flagged. `cfg_attr(miri, ignore)` is no skip.
+- **One skipped row or `rstest` case** no longer parks the whole test.
+- **`scan --diff` judges the base by the base's configuration.** A change could call its own findings old by changing it.
+
+**Acceptance**
+- **How git checks a protected file out is part of the change.** A line in `.gitattributes` can turn an unchanged script into another. (Settings outside the repository, such as `core.autocrlf`, are not looked at.) **Upgrade note:** adding `* text=auto` counts as a change of every protected text file.
+- **A protected file that is changed in the commit and put back in the index or the work tree** is a change, and an approval covers a deletion only if it was given for one.
+- **A keyring without the key of `--log`** is refused (exit 2), as is a revoked or expired one.
+- **Limits outside their range are refused** (exit 2), for example `--max-overlap 5` or `min_mutation_score = -1`. Leave the key out for "no limit".
+- **Evidence at a confidence level below 80%** gets a warning, and is unresolved in strict mode, unless the policy sets `min_confidence`.
+- **An empty AegisQ report** no longer exits 0.
+- **A revocation that would revoke nothing is refused** by `audit append`: any 12 or more hexadecimal digits have to be in `revoked_key_ids`, or in a field for other things such as `note`. Logs with older records are read as before, and `audit verify-log` names what they mention and nobody revokes.
+- **`gate` refuses a `--decision-out` that is one of the files it reads** (exit 2). Other commands refuse to write over keys, policies, logs, configuration, approvals and attestations.
+- **A gate that fails after it has decided leaves an empty file** where an older decision was, with the same mode and owner. **Upgrade note:** a script that only looks whether the file exists has to look at the exit code. Every CodeProof command refuses an empty decision.
+
+**Commands**
+- **`compare` exits 1 for a requirement that went from inconclusive or not tested to failed.** It was listed as improved.
+- **A contract with an expectation of another kind** (`expected_status` in a `cli` or `sqlite` contract), or a `sqlite` contract without any, is an error.
+
+### Fixed
+- **A write that reaches a file-size limit** no longer ends CodeProof halfway through a log entry: the entry is taken back and the command exits 2. Interrupts wait for the write. rc.8 was said to do this and did not with the default signal action.
+- **One witness key in two spellings** counted as two witnesses.
+- **A linked directory below `.codeproof/aside`** could lead writes out of the checkout.
+- **A closed pipe on stdout** ended some commands with a panic. The verdict's exit code stays.
+- **Memory without bound** on overloads that call each other, and with very long JavaScript titles.
+- **Short tags that begin a commit id** were refused as ambiguous.
+- **The Buildkite hook** took a tag named `origin/x` for the branch.
+- **`files`** takes globs with `{…}` and `[…]`, and `.`.
+
+### Known limits
+- **Subtests:** a helper that asserts counts under its name, also where the test replaced it by one that does not; a check that *another* test file puts into a shared object through an alias, a global or the tested code is not seen, and the subtest can be refused.
+- **Results:** a script or `make` that reports only paths that a package has too leaves both tests inconclusive.
+- **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
+- All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
+
+Test suite growth: 731 to 1561 tests (+113.5%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
+
 ## [1.0.0-rc.8] - 2026-12-24
 
 The transparency log under failures. `audit append` and `gate --log` no longer report success for an entry that breaks the log: the four defects that rc.7 listed as known are fixed, each with a regression test. They were found outside the audits, by tests with injected failures ([codeproof#63](https://github.com/Marioiubas/codeproof/pull/63)). rc.7 and rc.8 still need a follow-up audit. The soak and the external review have not started.

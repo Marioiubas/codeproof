@@ -1,6 +1,6 @@
 # CodeProof Threat Model & Execution Security
 
-Current as of 1.0.0-rc.8. Every claim below cites the tests that check it (`Tests:`), and `tests/v390_security_tests.rs` fails CI when a cited test is missing or renamed, or when a claim cites none. A claim that states scope rather than a mechanism says `Untested:` and why.
+Current as of 1.0.0-rc.9. Every claim below cites the tests that check it (`Tests:`), and `tests/v390_security_tests.rs` fails CI when a cited test is missing or renamed, or when a claim cites none. A claim that states scope rather than a mechanism says `Untested:` and why.
 
 ## 1. Execution Modes (`ExecutionPolicy`)
 
