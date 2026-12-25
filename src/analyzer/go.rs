@@ -6,8 +6,8 @@ use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
-pub(crate) fn analyze(
-    root: Node<'_>,
+pub(crate) fn analyze<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -19,6 +19,30 @@ pub(crate) fn analyze(
     preorder(root, |node, _| {
         walk(node, &names, &shared, source, file, is_test_file, h, out)
     });
+    let nothing_skips = &Parking {
+        functions: &Default::default(),
+        suite: None,
+    };
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (f, body) in super::reading::others(root, source, body_of) {
+        let suite = super::decl::go_suite_receiver(f, source, &h.go_suites);
+        let names = names.of(f, source, suite, h);
+        count_go_assertions(
+            body,
+            source,
+            file,
+            "",
+            h,
+            &names,
+            &[],
+            nothing_skips,
+            &shared,
+            out,
+        );
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; says whether to read its children.

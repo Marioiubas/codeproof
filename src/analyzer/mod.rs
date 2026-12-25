@@ -17,12 +17,14 @@ pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
 pub mod python;
+mod reading;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
 pub mod setup;
 mod subtest_bodies;
 mod subtest_checks;
+mod subtest_fakes;
 mod subtest_judge;
 mod subtest_names;
 pub(crate) mod subtests;
@@ -1905,37 +1907,49 @@ pub(crate) fn subtest_tags(
     tests: &[crate::model::TestCase],
     config: &CodeProofConfig,
 ) -> Vec<subtests::Focus> {
-    with_large_stack(|| {
-        subtests::read(files, tests, &|with| {
-            let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-            let options = default_analysis_options();
-            let cache = options
-                .cache_dir
-                .as_deref()
-                .and_then(crate::analysis_cache::AnalysisCache::new);
-            let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
-            if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
-                packages.set_packs(v);
-            }
-            if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
-                packages.set_markers(m);
-            }
-            let declared = declared_test_modules(files);
-            let places = par_map(with, options.jobs, |file| {
-                let package = packages.for_file(file).or_else(|| go_package_of_one(file));
-                let mut read = false;
-                let places = inert::credited_during(|| {
-                    let known = declared.contains(&file.rel_path);
-                    read = analyze_contained(file, &ts_helpers, package.as_ref(), known).is_ok();
-                });
-                read.then(|| (file.rel_path.clone(), places))
-            });
-            subtests::Read {
-                places: places.into_iter().flatten().collect(),
-                packages,
-            }
-        })
-    })
+    with_large_stack(|| subtests::read(files, tests, &|| Again::new(files, config)))
+}
+
+/// What it takes to analyse one file of `files` again, for what the analysis
+/// says of the places in it ([`reading`]).
+pub(crate) struct Again {
+    ts_helpers: std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>,
+    declared: std::collections::BTreeSet<String>,
+    pub packages: PackageIndex,
+}
+
+impl Again {
+    fn new(files: &[ScannedFile], config: &CodeProofConfig) -> Self {
+        let options = default_analysis_options();
+        let cache = options
+            .cache_dir
+            .as_deref()
+            .and_then(crate::analysis_cache::AnalysisCache::new);
+        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
+            packages.set_packs(v);
+        }
+        if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
+            packages.set_markers(m);
+        }
+        Self {
+            ts_helpers: crate::dataflow::resolve_ts_helper_exports(files),
+            declared: declared_test_modules(files),
+            packages,
+        }
+    }
+
+    /// `None` when the file cannot be analysed.
+    pub fn read(&self, file: &ScannedFile) -> Option<reading::Reading> {
+        let package = (self.packages.for_file(file)).or_else(|| go_package_of_one(file));
+        let known = self.declared.contains(&file.rel_path);
+        let mut read = false;
+        let said = reading::during(|| {
+            let of = analyze_contained(file, &self.ts_helpers, package.as_ref(), known);
+            read = of.is_ok_and(|of| of.unanalyzed.is_none());
+        });
+        read.then_some(said)
+    }
 }
 
 /// The only file of a Go package is all of it.

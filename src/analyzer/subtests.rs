@@ -7,11 +7,12 @@
 //! the results.
 
 use super::inert::{Span, callee, named};
+use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, read as read_expr};
 use super::subtest_checks::{self as checks, Code, Helpers};
 use super::subtest_judge::{Judge, Known, Lookup, Of};
 use super::tags::Tags;
-use super::{PackageIndex, ScannedFile, node_text};
+use super::{Again, ScannedFile, node_text};
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
@@ -174,19 +175,13 @@ fn with_inner(subtests: &[Found<'_>]) -> Vec<(Span, Vec<Span>)> {
     out
 }
 
-/// What the analysis says of the files that have tags on subtests.
-pub(crate) struct Read {
-    /// The places whose assertions count for the tests.
-    pub places: Places,
-    pub packages: PackageIndex,
-}
-
-/// The tags of `files` that are about subtests of `tests`. `analyse` reads
-/// the files that have some once more, to see what they check.
+/// The tags of `files` that are about subtests of `tests`. The files that
+/// have some, and those that they call, are read once more, to see what they
+/// check.
 pub(crate) fn read(
     files: &[ScannedFile],
     tests: &[TestCase],
-    analyse: &dyn Fn(&[&ScannedFile]) -> Read,
+    again: &dyn Fn() -> Again,
 ) -> Vec<Focus> {
     let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, t) in tests.iter().enumerate() {
@@ -202,36 +197,35 @@ pub(crate) fn read(
         .collect();
     let jobs = super::default_analysis_options().jobs;
     let found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
-    let with: Vec<&ScannedFile> = open
+    let with: Vec<(usize, &ScannedFile)> = open
         .iter()
         .zip(&found)
         .filter(|(_, found)| !found.marks.is_empty())
-        .map(|((_, f, _), _)| *f)
+        .map(|((i, f, _), _)| (*i, *f))
         .collect();
     if with.is_empty() {
         return Vec::new();
     }
-    let read = analyse(&with);
+    let again = again();
+    let readings: Vec<OnceCell<Option<Reading>>> = files.iter().map(|_| OnceCell::new()).collect();
+    let read = super::par_map(&with, jobs, |(_, f)| again.read(f));
+    for ((i, _), read) in with.iter().zip(read) {
+        let _ = readings[*i].set(read);
+    }
     let codes: Vec<OnceCell<FileCode<'_>>> = files.iter().map(|_| OnceCell::new()).collect();
     let by_path: HashMap<&str, usize> = files
         .iter()
         .enumerate()
         .map(|(i, f)| (f.rel_path.as_str(), i))
         .collect();
-    let mut credited: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (path, places) in &read.places {
-        let mut starts: Vec<usize> = places.iter().map(|p| p.0).collect();
-        starts.sort_unstable();
-        credited.extend(by_path.get(path.as_str()).map(|i| (*i, starts)));
-    }
     let mut marked = Vec::new();
     for ((i, f, _), found) in open.iter().zip(found) {
         let _ = codes[*i].set(found.file);
         marked.push((*i, *f, found.marks, found.bodies));
     }
     // What the files define is read when a function is first looked up.
-    let index = read.packages.symbol_index();
-    let languages: Vec<Language> = with.iter().map(|f| f.language).collect();
+    let index = again.packages.symbol_index();
+    let languages: Vec<Language> = with.iter().map(|(_, f)| f.language).collect();
     let calls = OnceCell::new();
     let nearest = OnceCell::new();
     let definitions = OnceCell::new();
@@ -242,13 +236,17 @@ pub(crate) fn read(
                 nearest.get_or_init(|| super::as_nearest(calls, index, &Default::default()));
             crate::dataflow::nearest::Definitions::new(nearest, super::has_other_jvm(files))
         }),
-        index,
     };
     let judge = Judge {
         files,
         codes: &codes,
         by_path,
-        credited,
+        readings: &readings,
+        read: &|file| again.read(file),
+        index,
+        asserts: RefCell::default(),
+        handed: RefCell::default(),
+        depth: Cell::new(0),
         lookup: &lookup,
         found: OnceCell::new(),
         left: Cell::new(super::subtest_judge::MOST_OF_ALL),
@@ -266,7 +264,7 @@ pub(crate) fn read(
         }
         let helpers = helpers.iter().find(|(l, _)| *l == f.language);
         // Where nothing is known, nothing is held against them.
-        if let Some((_, helpers)) = helpers.filter(|_| judge.credited.contains_key(i)) {
+        if let Some((_, helpers)) = helpers.filter(|_| judge.reading(*i).is_some()) {
             let spans = &codes[*i].get().expect("set above").spans;
             // Several tags can be about one subtest.
             let mut known: HashMap<(usize, Option<Span>), Known> = HashMap::new();
@@ -317,9 +315,6 @@ fn has_subtests(language: Language, source: &str) -> bool {
         _ => false,
     }
 }
-
-/// Spans of each file.
-pub(crate) type Places = BTreeMap<String, Vec<Span>>;
 
 /// The subtests of one test: their places, and what several tags share.
 struct OfTest {

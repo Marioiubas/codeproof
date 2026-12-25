@@ -7,6 +7,7 @@
 use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
 use super::subtest_bodies::{Expr, Values, read as read_expr};
+use super::subtest_fakes::Made;
 use super::subtest_names::{
     BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std,
 };
@@ -60,6 +61,17 @@ pub(super) struct Code<'s> {
     pub(super) fields: Vec<(usize, &'s str)>,
     /// Where it is not: in calls, and where it is declared.
     kept: HashSet<usize>,
+    /// The functions that another one gives back: `return () => check(n)`.
+    /// And whether it is an object with functions.
+    pub(super) given_back: Vec<(Span, bool)>,
+    /// What is tried by something that keeps what went wrong, and goes on.
+    pub(super) tries: Vec<Span>,
+    /// What of it can stand for something with methods.
+    pub(super) made: Made<'s>,
+    /// The same by their names, before it is known what those stand for.
+    named_back: Vec<(&'s str, usize)>,
+    /// The parameters of every function, in order.
+    given: Vec<(&'s str, usize)>,
     /// Go: where the parameters stand that fail a test, in order.
     taken_by: Vec<usize>,
     /// Go: the type parameters of the function that is read, and its end.
@@ -139,6 +151,7 @@ impl<'s> Code<'s> {
     pub fn note(&mut self, language: Language, n: Node<'_>, source: &'s str) {
         let kind = n.kind();
         self.values.note(language, n, source);
+        self.made.note(language, n, source);
         if let Some(f) = callee(n) {
             self.note_call(language, n, f, source);
             return;
@@ -154,6 +167,20 @@ impl<'s> Code<'s> {
         match kind {
             "throw_statement" | "raise_statement" | "throw_expression" => {
                 self.throws.push(n.start_byte());
+            }
+            "try_statement" | "try_expression" => {
+                let mut handlers = named(n).into_iter().filter(|c| {
+                    matches!(c.kind(), "catch_clause" | "except_clause" | "catch_block")
+                });
+                let goes_on = |c: Node<'_>| {
+                    let ends = ["throw", "raise", "fail", "reject", "assert"];
+                    !ends.iter().any(|w| text(c, source).contains(w))
+                };
+                if handlers.any(goes_on)
+                    && let Some(body) = n.child_by_field_name("body").or(n.named_child(0))
+                {
+                    self.tries.push(span(body));
+                }
             }
             "assert_statement" => self.asserts.push(n.start_byte()),
             "new_expression" | "object_creation_expression" => self.note_new(language, n, source),
@@ -173,6 +200,27 @@ impl<'s> Code<'s> {
                 let of = n.child_by_field_name("type_parameters").map(named);
                 let names = of.into_iter().flatten().filter_map(|p| p.named_child(0));
                 self.generic = (n.end_byte(), names.map(|c| text(c, source)).collect());
+            }
+            "return_statement" => {
+                for c in named(n) {
+                    let all = match c.kind() {
+                        "expression_list" => named(c),
+                        _ => vec![c],
+                    };
+                    all.into_iter().for_each(|c| self.note_back(c, source));
+                }
+            }
+            // `fun check(n: Int) = { … }`
+            "function_body" => {
+                if let [one] = named(n)[..] {
+                    self.note_back(one, source);
+                }
+            }
+            // Kotlin's `Pay.find(4)!!`.
+            "postfix_expression" | "postfix_unary_expression" | "unary_expression"
+                if language == Language::Kotlin && short(n, source).ends_with("!!") =>
+            {
+                self.throws.push(n.start_byte());
             }
             // Kotlin's `throw` is a jump.
             "jump_expression" if short(n, source).starts_with("throw") => {
@@ -239,6 +287,10 @@ impl<'s> Code<'s> {
                 }
             }
             "arrow_function" | "lambda_expression" => {
+                let body = n.child_by_field_name("body");
+                if let Some(body) = body.filter(|b| b.kind() != "identifier") {
+                    self.note_back(body, source);
+                }
                 let one = n
                     .child_by_field_name("parameter")
                     .or_else(|| n.child_by_field_name("parameters"));
@@ -324,6 +376,28 @@ impl<'s> Code<'s> {
     pub fn takes_handle(&self, span: Span) -> bool {
         let from = self.taken_by.partition_point(|at| *at < span.0);
         self.taken_by.get(from).is_some_and(|at| *at < span.1)
+    }
+
+    /// The parameters of the function at `span`, and of those in it, in order.
+    pub fn given_in(&self, span: Span) -> &[(&'s str, usize)] {
+        let first = self.given.partition_point(|(_, at)| *at < span.0);
+        let last = self.given.partition_point(|(_, at)| *at < span.1);
+        &self.given[first..last.max(first)]
+    }
+
+    /// Notes the function that `n` is or names, which is given back.
+    fn note_back(&mut self, n: Node<'_>, source: &'s str) {
+        let object = matches!(
+            n.kind(),
+            "object" | "object_literal" | "object_creation_expression" | "composite_literal"
+        );
+        if n.kind() == "parenthesized_expression" {
+            named(n).into_iter().for_each(|c| self.note_back(c, source));
+        } else if object || is_closure(n, source) {
+            self.given_back.push((span(n), object));
+        } else if n.kind() == "identifier" {
+            self.named_back.push((text(n, source), n.start_byte()));
+        }
     }
 
     /// Whether a name is that of something that fails a test.
@@ -769,6 +843,21 @@ impl<'s> Code<'s> {
         }
         self.calls.sort_by_key(|c| c.at);
         self.patterns.sort_by_key(|(at, _)| *at);
+        let given = self.names.iter().flat_map(|(name, of)| {
+            let of = of.iter().filter(|(_, v)| matches!(v, Value::Given));
+            of.map(|(at, _)| (*name, *at))
+        });
+        let own = |(name, at): &(&str, usize)| {
+            !matches!(*name, "self" | "cls") && !self.receivers.contains(at)
+        };
+        self.given = given.filter(own).collect();
+        self.given.sort_by_key(|(_, at)| *at);
+        for (name, at) in std::mem::take(&mut self.named_back) {
+            if let Some(Value::Function(span)) = self.value_of(name, (0, usize::MAX), at) {
+                self.given_back.push((span, false));
+            }
+        }
+        self.given_back.sort_unstable();
         self.throws.sort_unstable();
         self.asserts.sort_unstable();
         self.loose.sort_unstable();
@@ -919,6 +1008,7 @@ pub(super) struct Helpers<'f> {
     /// The files that are test code, for whole tests as for subtests.
     test_code: &'f BTreeSet<String>,
     heads: OnceCell<Heads<'f>>,
+    operators: OnceCell<Vec<(&'static str, usize, Span)>>,
     asked: RefCell<HashMap<String, Option<Says>>>,
     /// Those that were looked into, by their place and whether they are what
     /// is tested.
@@ -936,6 +1026,9 @@ struct Heads<'f> {
     classes: HashMap<&'f str, Vec<(usize, usize)>>,
     /// Go's types.
     types: HashSet<&'f str>,
+    /// The types and the values of whole files that the tests have, by the
+    /// file, and whether it is a type.
+    in_tests: HashMap<&'f str, Vec<(usize, bool)>>,
 }
 
 /// What a function can do to a test that calls it.
@@ -965,6 +1058,7 @@ impl<'f> Helpers<'f> {
             files,
             test_code,
             heads: OnceCell::new(),
+            operators: OnceCell::new(),
             asked: RefCell::default(),
             bodies: RefCell::default(),
             packages: RefCell::default(),
@@ -1040,6 +1134,58 @@ impl<'f> Helpers<'f> {
             && !["constructor", "init", "static {", "static{", "\"", "'", "`"]
                 .iter()
                 .any(|w| body.contains(w))
+    }
+
+    /// The files of the tests that declare a type or a value of this name, and
+    /// whether it is a type.
+    pub fn declared_in_tests(&self, name: &str) -> &[(usize, bool)] {
+        let all = &self.heads().in_tests;
+        all.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Kotlin: the operators that the tests define, by their signs.
+    pub fn operators(&self) -> &[(&'static str, usize, Span)] {
+        #[rustfmt::skip]
+        const SIGNS: &[(&str, &str)] = &[
+            ("plus", "+"), ("minus", "-"), ("times", "*"), ("div", "/"), ("rem", "%"),
+            ("rangeTo", ".."), ("contains", " in "), ("get", "["), ("set", "["), ("invoke", "("),
+            ("compareTo", "<"), ("compareTo", ">"), ("not", "!"), ("unaryMinus", "-"),
+            ("unaryPlus", "+"), ("plusAssign", "+="), ("minusAssign", "-="), ("inc", "++"),
+            ("dec", "--"), ("rangeUntil", "..<"), ("equals", "=="),
+        ];
+        if self.language != Language::Kotlin {
+            return &[];
+        }
+        self.operators.get_or_init(|| {
+            let all = &self.heads().functions;
+            let of = SIGNS.iter().flat_map(|(name, sign)| {
+                let of = all.get(name).into_iter().flatten();
+                of.map(move |&(file, end)| (*sign, file, end))
+            });
+            let of = of.filter(|(_, file, end)| {
+                let source = &self.files[*file].source;
+                let line = source[..*end].rfind('\n').map_or(0, |i| i + 1);
+                self.is_test_code(*file) && has_word(&source[line..*end], "operator")
+            });
+            let span = |file: usize, end: usize| {
+                (end, end + self.body(&self.files[file].source, end).len())
+            };
+            of.map(|(sign, file, end)| (sign, file, span(file, end)))
+                .collect()
+        })
+    }
+
+    /// Whether what a class or a struct is made of is known: a type of the
+    /// tests, which is read with it, or a class of what is tested.
+    pub fn declares(&self, name: &str) -> bool {
+        !self.declared_in_tests(name).is_empty() || self.heads().classes.contains_key(name)
+    }
+
+    /// The name of a file as others import it: `fakes` for `test/fakes.js`.
+    pub fn stem(&self, file: usize) -> &'f str {
+        let path = self.files[file].rel_path.as_str();
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.split('.').next().unwrap_or(name)
     }
 
     /// Go: whether the project has a type of this name.
@@ -1210,6 +1356,11 @@ impl<'f> Helpers<'f> {
     }
 
     fn read(&self) -> Heads<'f> {
+        static MADE: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r"(?m)\b(?:class|object|record|enum|interface)\s+(\w+)|^type\s+(?P<go>\w+)|^(?:export\s+)?(?:(?:private|internal|const|lateinit)\s+)?(?:const|let|var|val)\s+(\w+)|^(?P<py>\w+)\s*=[^=]",
+            )
+        });
         static CLASS: LazyLock<Regex> = LazyLock::new(|| regex(r"\bclass\s+(\w+)"));
         static TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^type\s+(\w+)"));
         static GO: LazyLock<Regex> =
@@ -1255,6 +1406,18 @@ impl<'f> Helpers<'f> {
                 if !matches!(name, "if" | "for" | "while" | "switch" | "catch" | "with") {
                     let of = out.functions.entry(name).or_default();
                     of.push((i, m.end()));
+                }
+            }
+            if self.is_test_code(i) {
+                for c in MADE.captures_iter(&f.source) {
+                    let is_type = c.get(1).or(c.name("go"));
+                    let value = c.get(3).or(c.name("py"));
+                    let Some(of) = is_type.or(value) else {
+                        continue;
+                    };
+                    let is_type = is_type.is_some();
+                    let all = out.in_tests.entry(&f.source[of.range()]).or_default();
+                    all.push((i, is_type));
                 }
             }
             if self.language == Language::Go {

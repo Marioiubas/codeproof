@@ -66,7 +66,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    found for certain is not held against the tag, and the report says so. The
    answer is one of three (`subtests::Checks`): a check was found, nothing can
    fail the subtest for certain, or it is not known, which carries what was not
-   followed, so that no credit is given on it without the note. A
+   followed, so that no credit is given on it without the note. What is a
+   check is read once for whole tests, bodies and helpers alike
+   (`analyzer::reading`); a check in an object that the tests hand to the
+   tested code (`analyzer::subtest_fakes`) leaves it unknown. A
    requirement is refused on proof only: the runner names the subtest, or one
    around it, as skipped or names its siblings and not it,
    or all that its body calls is known and none of it can fail the test. What is not identified, a

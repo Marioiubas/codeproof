@@ -1915,6 +1915,15 @@ pub fn go_suite_test_receiver(
     if params.named_child_count() != 0 {
         return None;
     }
+    go_suite_receiver(func, source, suites)
+}
+
+/// The receiver's name of any method of one of `suites`.
+pub fn go_suite_receiver(
+    func: Node<'_>,
+    source: &str,
+    suites: &std::collections::BTreeSet<String>,
+) -> Option<String> {
     let receiver = func.child_by_field_name("receiver")?;
     let decl = receiver.named_child(0)?;
     let ty: String = node_text(decl.child_by_field_name("type")?, source)

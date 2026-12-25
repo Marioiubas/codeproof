@@ -2,6 +2,7 @@
 //! the project: the assertions of libraries, what ends the run, and the few
 //! functions that surely fail no test.
 
+use super::subtest_bodies::Expr;
 use super::subtest_checks::Call;
 use crate::language::Language;
 use regex::Regex;
@@ -158,6 +159,38 @@ pub(super) fn ends_the_run(language: Language, c: &Call<'_>, text: &str) -> bool
                 || bare && matches!(c.name, "exit" | "quit")
         }
         _ => c.root == "process" && matches!(c.name, "exit" | "abort" | "emitWarning" | "kill"),
+    }
+}
+
+/// Whether a function of a language's own library throws on what it is given,
+/// or on what it is called on: `JSON.parse(render(6))`, `Pay.find(4).get()`.
+/// It then fails the test for what the tested code gave.
+pub(super) fn can_throw(language: Language, c: &Call<'_>) -> bool {
+    let bare = c.root == c.name;
+    let known = c.args.iter().all(|a| matches!(a, Expr::Data));
+    let nothing = c.args.is_empty();
+    match language {
+        Language::Go => false,
+        Language::Java | Language::Kotlin => match c.name {
+            "get" | "getAsInt" | "getAsLong" | "getAsDouble" | "orElseThrow" | "next" => nothing,
+            "getOrThrow" | "getFirst" | "getLast" | "removeFirst" | "removeLast" | "getValue"
+            | "requireNonNull" | "toInt" | "toLong" | "toDouble" | "toBigDecimal" => true,
+            // `rows.first { it.paid }`, `rows.get(0)`
+            "first" | "last" | "single" | "elementAt" | "reduce" => language == Language::Kotlin,
+            "parseInt" | "parseLong" | "parseDouble" | "valueOf" | "parse" => !known,
+            _ => false,
+        },
+        Language::Python => {
+            bare && matches!(c.name, "int" | "float") && !known
+                || bare && c.name == "next" && c.args.len() == 1
+                || c.root == "json" && matches!(c.name, "load" | "loads") && !known
+        }
+        _ => {
+            c.root == "JSON" && c.name == "parse" && !known
+                || c.root == "fs" && !known
+                || c.name == "URL" && c.made && !known
+                || bare && matches!(c.name, "BigInt" | "structuredClone") && !known
+        }
     }
 }
 
