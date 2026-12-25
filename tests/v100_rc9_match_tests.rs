@@ -1,0 +1,1208 @@
+//! 1.0.0-rc.9: a result credits a test only when nothing else in the project
+//! can have made it (CP-76, findings O1, O2, O3, O5 and O6 of the 1.0.0-rc.8
+//! audit).
+//!
+//! The cases are in `tests/data/rc9_match`: small projects with what a real
+//! runner printed or reported for them, so no runner is needed here. The
+//! format is that of `tests/v100_rc7_outputs_tests.rs`. Those whose name has
+//! `control` are valid work, which must stay credited. Below them, projects
+//! are made from tables of layouts of which it is known what made each result.
+
+use codeproof::observed::{Observation, parse_observed_tests_in};
+use codeproof::observed_match::match_results_of;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Default)]
+struct Case<'a> {
+    name: &'a str,
+    /// The word expected of each test, and the test.
+    tests: Vec<(&'a str, &'a str)>,
+    command: &'a str,
+    files: Vec<(&'a str, String)>,
+    console: String,
+    reports: Vec<(&'a str, String)>,
+}
+
+fn cases(text: &str) -> Vec<Case<'_>> {
+    enum To {
+        Head,
+        File,
+        Console,
+        Report,
+    }
+    let mut out: Vec<Case> = Vec::new();
+    let mut to = To::Head;
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("=== ").filter(|n| n.contains(": ")) {
+            out.push(Case {
+                name,
+                ..Case::default()
+            });
+            to = To::Head;
+            continue;
+        }
+        let Some(case) = out.last_mut() else {
+            continue;
+        };
+        if let Some(part) = line.strip_prefix("@@@ ") {
+            let (kind, path) = part.split_once(' ').unwrap_or((part, ""));
+            to = match kind {
+                "file" => {
+                    case.files.push((path, String::new()));
+                    To::File
+                }
+                "report" => {
+                    case.reports.push((path, String::new()));
+                    To::Report
+                }
+                "console" => To::Console,
+                _ => panic!("{line}"),
+            };
+            continue;
+        }
+        let into = match to {
+            To::Head => {
+                match line.split_once(' ') {
+                    Some(("command", c)) => case.command = c,
+                    Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
+                        case.tests.push((word, test));
+                    }
+                    _ => assert!(line.is_empty(), "{line}"),
+                }
+                continue;
+            }
+            To::File => &mut case.files.last_mut().unwrap().1,
+            To::Report => &mut case.reports.last_mut().unwrap().1,
+            To::Console => &mut case.console,
+        };
+        into.push_str(line);
+        into.push('\n');
+    }
+    out
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// The report of `verify` on a case, whose command gives what was recorded.
+fn report(case: &Case) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (path, text) in &case.files {
+        write(dir, path, text);
+    }
+    // Git prints the recorded text: no other tool is needed.
+    let mut run = Vec::new();
+    for (i, (path, text)) in case.reports.iter().enumerate() {
+        write(dir, &format!("recorded/{i}"), text);
+        if let Some((above, _)) = path.rsplit_once('/') {
+            run.push(format!("mkdir -p {above}"));
+        }
+        run.push(format!("git show :recorded/{i} > {path}"));
+    }
+    if !case.console.is_empty() {
+        write(dir, "recorded/console", &case.console);
+        run.push("git show :recorded/console".to_string());
+    }
+    let mut command = run.join(" && ");
+    if !case.command.is_empty() {
+        command += &format!(" # {}", case.command);
+    }
+    let results: Vec<&str> = case.reports.iter().map(|(p, _)| *p).collect();
+    let mut toml = format!(
+        "[project]\nname = \"p\"\ntest_command = {}\nresults = {}\n",
+        json!(command),
+        json!(results)
+    );
+    for (i, (_, test)) in case.tests.iter().enumerate() {
+        // `@A-1` is what a tag in the source gives.
+        let (id, tests) = match test.strip_prefix('@') {
+            Some(id) => (id.to_string(), json!([])),
+            None => (format!("T-{i}"), json!([test])),
+        };
+        toml += &format!(
+            "[[requirements]]\nid = \"{id}\"\ntitle = \"t\"\ncriticality = \"high\"\nfiles = []\ntests = {tests}\n",
+        );
+    }
+    write(dir, "codeproof.toml", &toml);
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A", "-f"]);
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "verify", ".", "--format", "json"])
+        .current_dir(dir)
+        .env_remove("GOFLAGS")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
+}
+
+/// `ran` when the test was seen passing, `no` when that is not known.
+fn word(requirement: &Value) -> &str {
+    match (
+        requirement["status"].as_str(),
+        requirement["evidence_level"].as_str(),
+    ) {
+        (Some("verified"), Some("tested")) => "ran",
+        (Some("verified"), Some("traced")) => "traced",
+        (Some("not_tested" | "inconclusive"), Some("none")) => "no",
+        (Some("failed"), _) => "failed",
+        _ => "?",
+    }
+}
+
+/// Checks every case of a file, and says all that are wrong.
+fn check(text: &str, least: usize) {
+    let cases = cases(text);
+    assert!(cases.len() >= least, "{} cases", cases.len());
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for part in cases.chunks(cases.len().div_ceil(4)) {
+            let wrong = &wrong;
+            s.spawn(move || {
+                for case in part {
+                    let report = report(case);
+                    let requirements = report["requirements"].as_array().unwrap();
+                    assert_eq!(requirements.len(), case.tests.len(), "{}", case.name);
+                    for ((expected, test), r) in case.tests.iter().zip(requirements) {
+                        if word(r) != *expected {
+                            wrong.lock().unwrap().push(format!(
+                                "{}: {test} is not `{expected}`: {:#}\n{:#}",
+                                case.name, r["reasons"], report["test_run"]["observed_tests"]
+                            ));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+// O1: a title that another file has written out was taken for one of that
+// file, although the test's own file can have made it too, or a third one.
+// @req(CP-76)
+#[test]
+fn a_title_that_two_calls_can_have_credits_neither() {
+    check(include_str!("data/rc9_match/node.txt"), 22);
+}
+
+// O1: the same with jest, whose report names the file only when it is told to.
+// @req(CP-76)
+#[test]
+fn a_report_of_jest_without_files_credits_only_what_is_alone() {
+    check(include_str!("data/rc9_match/jest.txt"), 7);
+}
+
+// O5, O6: a title that is a constant was not read, so that its skip was not
+// seen in node's plain output, and its pass counted for nothing under TAP.
+// @req(CP-76)
+#[test]
+fn a_title_that_is_a_constant_is_read() {
+    check(include_str!("data/rc9_match/constants.txt"), 27);
+}
+
+// O2: a path was matched by its end although the whole of it exists, a class
+// was followed to any of its name, and an inherited method was taken for a
+// function of the module.
+// @req(CP-76)
+#[test]
+fn a_python_result_is_of_the_file_and_class_that_it_names() {
+    check(include_str!("data/rc9_match/python.txt"), 29);
+}
+
+// O2: the base of a Java class was looked for by its last name.
+// @req(CP-76)
+#[test]
+fn a_java_base_is_the_one_that_its_heir_names() {
+    check(include_str!("data/rc9_match/java.txt"), 5);
+}
+
+// O3: a Rust file was given the results of the module that its directory
+// makes one think of, whatever the crate declares.
+// @req(CP-76)
+#[test]
+fn a_rust_result_is_of_the_file_that_the_crate_declares() {
+    check(include_str!("data/rc9_match/rust.txt"), 21);
+}
+
+/// A made project, whose tests have the tags `T-0`, `T-1` and so on.
+#[derive(Default)]
+struct Made {
+    name: String,
+    files: Vec<(String, String)>,
+    command: &'static str,
+    /// What the runner prints, or a report that it writes.
+    console: String,
+    report: String,
+    /// Of each test, whether it ran.
+    ran: Vec<bool>,
+    /// Those that must be credited: nothing else can have made their result.
+    alone: Vec<usize>,
+}
+
+/// The wrong credits, and the credits that are missing.
+fn judge(made: &Made) -> Vec<String> {
+    judge_in(made).0
+}
+
+/// [`judge`], and how long it took to match the results.
+fn judge_in(made: &Made) -> (Vec<String>, f64) {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (path, text) in &made.files {
+        write(dir, path, text);
+    }
+    let (_, analyses) = codeproof::analyzer::analyze_repo(dir, &Default::default()).unwrap();
+    let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    let observed = if made.report.is_empty() {
+        parse_observed_tests_in(Some(dir), &made.console, "", true)
+    } else {
+        write(dir, "out.xml", &made.report);
+        let all = ["out.xml".to_string()];
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        codeproof::results_import::import(dir, &all, since).observed
+    };
+    let mut wrong = Vec::new();
+    let Some(observed) = observed else {
+        return (vec![format!("{}: no results are read", made.name)], 0.0);
+    };
+    let start = std::time::Instant::now();
+    let matches = match_results_of(Some(dir), Some(made.command), &observed, &tests);
+    let took = start.elapsed().as_secs_f64();
+    for (i, ran) in made.ran.iter().enumerate() {
+        let tag = format!("T-{i}");
+        let test = tests.iter().find(|t| t.requirement_ids.contains(&tag));
+        let test = test.unwrap_or_else(|| panic!("{}: no test has {tag}", made.name));
+        let said = matches.of(test);
+        let why = matches.why(test);
+        let is = if said == Observation::Passed && !ran {
+            "did not run"
+        } else if said == Observation::Failed {
+            "did not fail"
+        } else if made.alone.contains(&i) && said != Observation::Passed {
+            "ran, and nothing else can have made its result"
+        } else {
+            continue;
+        };
+        wrong.push(format!(
+            "{}: {tag} is {said:?} and {is}: {why:?}",
+            made.name
+        ));
+    }
+    (wrong, took)
+}
+
+fn judge_all(all: &[Made], least: usize) {
+    assert!(all.len() >= least, "{} layouts", all.len());
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for part in all.chunks(all.len().div_ceil(4)) {
+            let wrong = &wrong;
+            s.spawn(move || {
+                for made in part {
+                    wrong.lock().unwrap().extend(judge(made));
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// What a test did.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Did {
+    Pass,
+    Skip,
+    /// Its file was not run.
+    Nothing,
+}
+const DID: [Did; 3] = [Did::Pass, Did::Skip, Did::Nothing];
+
+// Two calls of `test`, each written in one of several ways, in suites or not.
+// @req(CP-76)
+#[test]
+fn no_layout_of_two_titles_credits_the_wrong_one() {
+    // How a title is written; the titles that it has; and whether one can see
+    // in the source that it is never `refunds`.
+    let ways: [(&str, &str, &[&str], bool); 9] = [
+        (
+            "literal",
+            "TAG\nit(\"refunds\", OPT() => { BODY });\n",
+            &["refunds"],
+            false,
+        ),
+        (
+            "constant",
+            "const REFUNDS = \"refunds\";\nTAG\nit(REFUNDS, OPT() => { BODY });\n",
+            &["refunds"],
+            false,
+        ),
+        (
+            "list",
+            "for (const n of [\"zero\", \"refunds\"]) {\n  TAG\n  it(n, OPT() => { BODY });\n}\n",
+            &["zero", "refunds"],
+            false,
+        ),
+        (
+            "other list",
+            "for (const n of [\"one\", \"two\"]) {\n  TAG\n  it(n, OPT() => { BODY });\n}\n",
+            &["one", "two"],
+            true,
+        ),
+        (
+            "json",
+            "for (const c of JSON.parse(fs.readFileSync(\"cases.json\"))) {\n  TAG\n  it(c.name, OPT() => { BODY });\n}\n",
+            &["zero"],
+            true,
+        ),
+        (
+            "json that has it",
+            "for (const c of JSON.parse(fs.readFileSync(\"found.json\"))) {\n  TAG\n  it(c.name, OPT() => { BODY });\n}\n",
+            &["refunds"],
+            false,
+        ),
+        (
+            "template",
+            "for (const k of Object.keys(all)) {\n  TAG\n  it(`${k}funds`, OPT() => { BODY });\n}\n",
+            &["refunds"],
+            false,
+        ),
+        (
+            "other template",
+            "for (const k of Object.keys(all)) {\n  TAG\n  it(`keeps ${k}`, OPT() => { BODY });\n}\n",
+            &["keeps it"],
+            true,
+        ),
+        (
+            "helper",
+            "function check(name) {\n  TAG\n  it(name, OPT() => { BODY });\n}\ncheck(\"refunds\");\n",
+            &["refunds"],
+            false,
+        ),
+    ];
+    let head = "import { describe, it } from \"node:test\";\nimport assert from \"node:assert\";\nimport fs from \"node:fs\";\nimport { all, refund } from \"./pay.mjs\";\n";
+    let write_test = |way: usize, suite: &str, tag: usize, did: Did| {
+        let text = ways[way]
+            .1
+            .replace("TAG", &format!("// @req(T-{tag})"))
+            .replace(
+                "OPT",
+                if did == Did::Skip {
+                    "{ skip: !process.env.DB }, "
+                } else {
+                    ""
+                },
+            )
+            .replace("BODY", "assert.equal(refund(2), -2);");
+        match suite {
+            "" => text,
+            _ => format!("describe(\"{suite}\", () => {{\n{text}}});\n"),
+        }
+    };
+    // In TAP, a suite has its tests before its own line; in JUnit around them.
+    let say = |tap: bool, titles: &[&str], suite: &str, did: Did| -> String {
+        let mut out = String::new();
+        if did == Did::Nothing {
+            return out;
+        }
+        let pad = if suite.is_empty() { "" } else { "    " };
+        for (i, t) in titles.iter().enumerate() {
+            let n = i + 1;
+            out += &match (tap, did) {
+                (true, Did::Skip) => format!("{pad}# Subtest: {t}\n{pad}ok {n} - {t} # SKIP\n"),
+                (true, _) => format!("{pad}# Subtest: {t}\n{pad}ok {n} - {t}\n"),
+                (false, Did::Skip) => format!(
+                    "<testcase name=\"{t}\" time=\"0.001\" classname=\"test\">\n<skipped type=\"skipped\" message=\"true\"/>\n</testcase>\n"
+                ),
+                (false, _) => {
+                    format!("<testcase name=\"{t}\" time=\"0.001\" classname=\"test\"/>\n")
+                }
+            };
+        }
+        let n = titles.len();
+        match (tap, suite) {
+            (_, "") => out,
+            (true, _) => format!("# Subtest: {suite}\n{out}    1..{n}\nok 1 - {suite}\n"),
+            (false, _) => {
+                format!("<testsuite name=\"{suite}\" tests=\"{n}\">\n{out}</testsuite>\n")
+            }
+        }
+    };
+    let mut all = Vec::new();
+    for a in 0..ways.len() {
+        for b in 0..ways.len() {
+            for (sa, sb) in [("", ""), ("pay", "pay"), ("fees", "pay"), ("", "pay")] {
+                for (n, did) in DID.into_iter().enumerate() {
+                    // One of the two ran, the other did not, or both did.
+                    for (da, db) in [(Did::Pass, did), (did, Did::Pass)] {
+                        // The tables are crossed, not multiplied out.
+                        let one_file = (a + b + n) % 3 == 0;
+                        let tap = (a * 2 + b + sa.len() + n) % 2 == 0;
+                        if one_file && did == Did::Nothing {
+                            continue;
+                        }
+                        let (one, two) = (write_test(a, sa, 0, da), write_test(b, sb, 1, db));
+                        let mut files = vec![(
+                            "pay.mjs".to_string(),
+                            "export const refund = (n) => 0 - n;\nexport const all = { re: 1 };\n"
+                                .to_string(),
+                        )];
+                        files.push(("cases.json".into(), "[{ \"name\": \"zero\" }]\n".into()));
+                        // Or it is made by the run, and nobody knows what it has.
+                        let is_there = (a + b * 2 + n) % 3 == 0;
+                        if is_there {
+                            files.push((
+                                "found.json".into(),
+                                "[{ \"name\": \"refunds\" }]\n".into(),
+                            ));
+                        }
+                        if one_file {
+                            // In blocks, as both can have a constant.
+                            files.push((
+                                "a.test.mjs".into(),
+                                format!("{head}{{\n{one}}}\n{{\n{two}}}\n"),
+                            ));
+                        } else {
+                            files.push(("a.test.mjs".into(), format!("{head}{one}")));
+                            files.push(("b.test.mjs".into(), format!("{head}{two}")));
+                        }
+                        let said = say(tap, ways[a].2, sa, da) + &say(tap, ways[b].2, sb, db);
+                        // What the source says of the two is enough to tell them
+                        // apart: the titles that they have, or their suites.
+                        let read = |w: usize| {
+                            !ways[w].0.starts_with("json") && !ways[w].0.contains("template")
+                        };
+                        // A result that is in no suite does not say so.
+                        let shown = |s: &str, d: Did| !s.is_empty() && d != Did::Nothing;
+                        let apart = sa != sb && (shown(sa, da) || shown(sb, db));
+                        let is_alone = |one: usize, other: usize| {
+                            let other_title = match (ways[one].0, ways[other].0) {
+                                // It has a title that no file of the project shows.
+                                (_, "json that has it") => false,
+                                // Both have `zero`, or a text that is written
+                                // elsewhere can be in the data.
+                                ("list" | "helper" | "constant", "json") => false,
+                                _ => ways[one].3 != ways[other].3,
+                            };
+                            // Who calls a function with a test is not followed.
+                            read(one) && (other_title || apart && ways[other].0 != "helper")
+                        };
+                        let mut alone = Vec::new();
+                        if da == Did::Pass && is_alone(a, b) {
+                            alone.push(0);
+                        }
+                        if db == Did::Pass && is_alone(b, a) {
+                            alone.push(1);
+                        }
+                        all.push(Made {
+                            name: format!("{} in `{sa}` {da:?}, {} in `{sb}` {db:?}, one file: {one_file}, tap: {tap}", ways[a].0, ways[b].0),
+                            files,
+                            command: "node --test",
+                            console: if tap { format!("TAP version 13\n{said}1..2\n") } else { String::new() },
+                            report: if tap { String::new() } else { format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{said}</testsuites>\n") },
+                            ran: vec![da == Did::Pass, db == Did::Pass],
+                            alone,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    judge_all(&all, 1000);
+}
+
+// Two Python classes that have a test of one name, their own or from a base.
+// @req(CP-76)
+#[test]
+fn no_layout_of_two_classes_credits_the_wrong_one() {
+    let method = |tag: usize, did: Did, tab: &str| {
+        let skip = if did == Did::Skip {
+            format!("{tab}@pytest.mark.skipif(True, reason=\"db\")\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "{tab}# @req(T-{tag})\n{skip}{tab}def test_refund({}):\n{tab}    assert refund(2) == -2\n",
+            if tab.is_empty() { "" } else { "self" }
+        )
+    };
+    let head = "import pytest\nfrom shop.pay import refund\n\n\n";
+    // The file of each, and the class; what is `Base` is inherited there.
+    let places = [
+        ("tests/test_store.py", "TestStore"),
+        ("svc/tests/test_store.py", "TestStore"),
+        ("svc/tests/test_store.py", "TestOther"),
+        ("svc/tests/test_other.py", "TestStore"),
+        ("tests/test_store.py", ""),
+        ("svc/tests/test_store.py", ""),
+    ];
+    let bases = [
+        "",
+        "from .base import StoreTests",
+        "from {}.base import StoreTests",
+        "from {} import base",
+    ];
+    let mut all = Vec::new();
+    for (a, &(fa, ca)) in places.iter().enumerate() {
+        for &(fb, cb) in &places[a + 1..] {
+            for base in bases {
+                for did in DID {
+                    for (da, db) in [(Did::Pass, did), (did, Did::Pass)] {
+                        for (form, below) in [
+                            ("console", false),
+                            ("xunit2", false),
+                            ("xunit1", false),
+                            ("console", true),
+                        ] {
+                            // From `svc`, only what is there runs.
+                            if below
+                                && (!fa.starts_with("svc/") && da != Did::Nothing
+                                    || !fb.starts_with("svc/") && db != Did::Nothing)
+                            {
+                                continue;
+                            }
+                            let mut files: Vec<(String, String)> =
+                                ["shop", "tests", "svc", "svc/tests"]
+                                    .iter()
+                                    .map(|d| (format!("{d}/__init__.py"), String::new()))
+                                    .collect();
+                            files.push((
+                                "shop/pay.py".into(),
+                                "def refund(n):\n    return 0 - n\n".into(),
+                            ));
+                            let mut texts: Vec<(&str, String)> = Vec::new();
+                            for (i, (f, c, d)) in
+                                [(fa, ca, da), (fb, cb, db)].into_iter().enumerate()
+                            {
+                                let dir = f.rsplit_once('/').unwrap().0;
+                                let text = if c.is_empty() {
+                                    method(i, d, "") + "\n\n"
+                                } else if base.is_empty()
+                                    || (dir == "tests") == (i == 1)
+                                        && fa.rsplit_once('/').unwrap().0
+                                            == fb.rsplit_once('/').unwrap().0
+                                {
+                                    format!("class {c}:\n{}\n\n", method(i, d, "    "))
+                                } else {
+                                    let path = format!("{dir}/base.py");
+                                    if files.iter().any(|(p, _)| *p == path) {
+                                        format!("class {c}:\n{}\n\n", method(i, d, "    "))
+                                    } else {
+                                        files.push((
+                                            path,
+                                            format!(
+                                                "{head}class StoreTests:\n{}",
+                                                method(i, d, "    ")
+                                            ),
+                                        ));
+                                        let import = base.replace("{}", &dir.replace('/', "."));
+                                        let name = if base.ends_with("import base") {
+                                            "base.StoreTests"
+                                        } else {
+                                            "StoreTests"
+                                        };
+                                        format!("{import}\n\n\nclass {c}({name}):\n    pass\n\n\n")
+                                    }
+                                };
+                                match texts.iter_mut().find(|(p, _)| *p == f) {
+                                    Some((_, t)) => *t += &text,
+                                    None => texts.push((f, format!("{head}{text}"))),
+                                }
+                            }
+                            files.extend(texts.into_iter().map(|(p, t)| (p.to_string(), t)));
+                            let mut said = String::new();
+                            for (f, c, d) in [(fa, ca, da), (fb, cb, db)] {
+                                if d == Did::Nothing {
+                                    continue;
+                                }
+                                let path = if below {
+                                    f.strip_prefix("svc/").unwrap()
+                                } else {
+                                    f
+                                };
+                                let module = path.trim_end_matches(".py").replace('/', ".");
+                                let class = if c.is_empty() {
+                                    module
+                                } else {
+                                    format!("{module}.{c}")
+                                };
+                                let sep = if c.is_empty() { "" } else { "::" };
+                                said += &match (form, d) {
+                                    ("console", Did::Skip) => {
+                                        format!("{path}::{c}{sep}test_refund SKIPPED (db) [ 50%]\n")
+                                    }
+                                    ("console", _) => {
+                                        format!("{path}::{c}{sep}test_refund PASSED [ 50%]\n")
+                                    }
+                                    (_, d) => {
+                                        let place = if form == "xunit1" {
+                                            format!(" file=\"{path}\" line=\"6\"")
+                                        } else {
+                                            String::new()
+                                        };
+                                        let skip = if d == Did::Skip {
+                                            "<skipped type=\"pytest.skip\" message=\"db\"></skipped>"
+                                        } else {
+                                            ""
+                                        };
+                                        format!(
+                                            "<testcase classname=\"{class}\" name=\"test_refund\"{place} time=\"0.001\">{skip}</testcase>"
+                                        )
+                                    }
+                                };
+                            }
+                            let console = form == "console";
+                            let ran = vec![da == Did::Pass, db == Did::Pass];
+                            // From the root each result has its whole path.
+                            let alone = if below {
+                                Vec::new()
+                            } else {
+                                (0..2).filter(|&i| ran[i]).collect()
+                            };
+                            all.push(Made {
+                                name: format!("{fa} {ca} {da:?}, {fb} {cb} {db:?}, `{base}`, {form}, below: {below}"),
+                                files,
+                                command: if below { "cd svc && python3 -m pytest -v tests" } else { "python3 -m pytest -v" },
+                                console: if console { format!("============================= test session starts ==============================\ncollected 2 items\n\n{said}\n============================== 2 passed in 0.01s ===============================\n") } else { String::new() },
+                                report: if console { String::new() } else { format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"2\" time=\"0.01\">{said}</testsuite></testsuites>") },
+                                ran,
+                                alone,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    judge_all(&all, 500);
+}
+
+// The file that a crate declares as a module, and one that looks like it.
+// @req(CP-76)
+#[test]
+fn no_layout_of_a_module_credits_the_wrong_file() {
+    let test = |tag: usize| {
+        format!(
+            "use super::*;\n// @req(T-{tag})\n#[test]\nfn refund_is_negative() {{\n    assert_eq!(refund(2), -2);\n}}\n"
+        )
+    };
+    let pay = "pub fn refund(n: i64) -> i64 {\n    0 - n\n}\n";
+    // The declaration in `pay.rs`, where its test is, and whether a file that
+    // CodeProof reads says so.
+    let declared: [(&str, &str); 9] = [
+        ("#[cfg(test)]\nmod tests;\n", "tests.rs"),
+        (
+            "#[cfg(test)]\n#[path = \"pay_test.rs\"]\nmod tests;\n",
+            "pay_test.rs",
+        ),
+        (
+            "#[path = \"pay_test.rs\"]\n#[cfg(test)]\nmod tests;\n",
+            "pay_test.rs",
+        ),
+        (
+            "#[cfg(test)]\n#[cfg_attr(all(), path = \"pay_test.rs\")]\nmod tests;\n",
+            "pay_test.rs",
+        ),
+        (
+            "#[cfg(test)]\n#[cfg_attr(any(), path = \"old.rs\")]\n#[cfg_attr(test, path = \"pay_test.rs\")]\nmod tests;\n",
+            "pay_test.rs",
+        ),
+        (
+            "#[cfg(test)]\nmod tests {\n    include!(\"pay_test.rs\");\n}\n",
+            "pay_test.rs",
+        ),
+        ("#[cfg(test)]\nmod tests {\nTEST}\n", "pay.rs"),
+        (
+            "// mod tests;\n#[cfg(test)]\nmod tests {\nTEST}\n",
+            "pay.rs",
+        ),
+        (
+            "#[cfg(any())]\nmod tests;\n#[cfg(all(test, not(any())))]\n#[path = \"pay_test.rs\"]\nmod tests;\n",
+            "pay_test.rs",
+        ),
+    ];
+    let mut all = Vec::new();
+    for (as_dir, root) in [
+        (false, "src/lib.rs"),
+        (true, "src/lib.rs"),
+        (false, "src/main.rs"),
+    ] {
+        for (text, its) in declared {
+            // The files where a directory is not looked into.
+            let module = if as_dir {
+                "src/pay/mod.rs"
+            } else {
+                "src/pay.rs"
+            };
+            let by_path = if as_dir { "src/pay/" } else { "src/" };
+            let own = match its {
+                "pay.rs" => module.to_string(),
+                "tests.rs" => "src/pay/tests.rs".to_string(),
+                f => format!("{by_path}{f}"),
+            };
+            for other in [
+                "src/pay/tests.rs",
+                "src/pay/tests/mod.rs",
+                "src/tests.rs",
+                "src/pay_test.rs",
+                "src/pay/pay_test.rs",
+                "tests/pay/tests.rs",
+            ] {
+                // Two files of one module do not compile.
+                if other == own || own == "src/pay/tests.rs" && other == "src/pay/tests/mod.rs" {
+                    continue;
+                }
+                let mut files = vec![
+                    (
+                        "Cargo.toml".to_string(),
+                        "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                            .to_string(),
+                    ),
+                    (
+                        root.to_string(),
+                        if root.ends_with("main.rs") {
+                            "mod pay;\nfn main() {}\n"
+                        } else {
+                            "pub mod pay;\n"
+                        }
+                        .to_string(),
+                    ),
+                    (
+                        module.to_string(),
+                        format!("{pay}{}", text.replace("TEST", &test(0))),
+                    ),
+                    (other.to_string(), test(1)),
+                ];
+                if own != module {
+                    files.push((own.clone(), test(0)));
+                }
+                all.push(Made {
+                    name: format!("{text:?} in {module} of {root}, beside {other}"),
+                    files,
+                    command: "cargo test",
+                    console: format!("     Running unittests {root} (target/debug/deps/shop-0123456789abcdef)\n\nrunning 1 test\ntest pay::tests::refund_is_negative ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"),
+                    ran: vec![true, false],
+                    alone: vec![0],
+                    ..Made::default()
+                });
+            }
+        }
+    }
+    judge_all(&all, 100);
+}
+
+// Go packages with a test of one name, one of which is not in the list, and
+// Java classes with bases of one name.
+// @req(CP-76)
+#[test]
+fn no_layout_of_two_packages_credits_the_wrong_one() {
+    let mut all = Vec::new();
+    let go = |package: &str, tag: usize| {
+        format!(
+            "package {package}\n\nimport \"testing\"\n\n// @req(T-{tag})\nfunc TestRefund(t *testing.T) {{\n\tif Refund(2) != -2 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"
+        )
+    };
+    for (da, db) in [
+        ("a/pay", "b/pay"),
+        ("a/pay", "b/fees"),
+        ("a", "a/b"),
+        ("", "a"),
+    ] {
+        for did in DID {
+            for (one, two) in [(Did::Pass, did), (did, Did::Pass)] {
+                // Whole paths, the last part of each, or none.
+                for form in ["whole", "last", "none", "text"] {
+                    let mut said = String::new();
+                    let mut names = Vec::new();
+                    let mut files = vec![(
+                        "go.mod".to_string(),
+                        "module example.org/shop\n\ngo 1.24\n".to_string(),
+                    )];
+                    for (i, (d, did)) in [(da, one), (db, two)].into_iter().enumerate() {
+                        let whole = if d.is_empty() {
+                            "example.org/shop".to_string()
+                        } else {
+                            format!("example.org/shop/{d}")
+                        };
+                        let last = whole.rsplit('/').next().unwrap().to_string();
+                        let at = if d.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{d}/")
+                        };
+                        files.push((
+                            format!("{at}pay.go"),
+                            format!("package {last}\n\nfunc Refund(n int) int {{ return -n }}\n"),
+                        ));
+                        files.push((format!("{at}pay_test.go"), go(&last, i)));
+                        let class = match form {
+                            "whole" => whole.clone(),
+                            "last" => last.clone(),
+                            _ => String::new(),
+                        };
+                        names.push(class.clone());
+                        let skip = if did == Did::Skip {
+                            "<skipped message=\"db\"></skipped>"
+                        } else {
+                            ""
+                        };
+                        let word = if did == Did::Skip { "SKIP" } else { "PASS" };
+                        if did != Did::Nothing {
+                            said += &if form == "text" {
+                                format!(
+                                    "=== RUN   TestRefund\n--- {word}: TestRefund (0.00s)\nPASS\nok  \t{whole}\t0.002s\n"
+                                )
+                            } else {
+                                format!(
+                                    "<testsuite name=\"{class}\" tests=\"1\"><testcase classname=\"{class}\" name=\"TestRefund\" time=\"0.001\">{skip}</testcase></testsuite>\n"
+                                )
+                            };
+                        }
+                    }
+                    let ran = vec![one == Did::Pass, two == Did::Pass];
+                    let apart = form == "text" || !names[0].is_empty() && names[0] != names[1];
+                    let text = form == "text";
+                    all.push(Made {
+                        name: format!("go: {da} {one:?}, {db} {two:?}, {form}"),
+                        files,
+                        command: "go test -v ./...",
+                        console: if text { said.clone() } else { String::new() },
+                        report: if text { String::new() } else { format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n{said}</testsuites>\n") },
+                        alone: if apart { (0..2).filter(|&i| ran[i]).collect() } else { Vec::new() },
+                        ran,
+                    });
+                }
+            }
+        }
+    }
+    // The heir's package and import, and the base that it has by that.
+    let java = |package: &str, import: &str, class: &str, body: &str| {
+        format!(
+            "package {package};\n\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n{import}\n{class} {{\n{body}}}\n"
+        )
+    };
+    let body = |tag: usize| {
+        format!(
+            "    // @req(T-{tag})\n    @Test\n    void refund() {{\n        assertEquals(-2, new Pay().refund(2));\n    }}\n"
+        )
+    };
+    for (package, import, base, of) in [
+        ("com.billing", "", "StoreContract", 0),
+        ("com.orders", "", "StoreContract", 1),
+        (
+            "com.shop",
+            "import com.billing.StoreContract;\n",
+            "StoreContract",
+            0,
+        ),
+        (
+            "com.shop",
+            "import com.orders.StoreContract;\n",
+            "StoreContract",
+            1,
+        ),
+        (
+            "com.billing",
+            "import com.orders.StoreContract;\n",
+            "StoreContract",
+            1,
+        ),
+        ("com.billing", "", "com.orders.StoreContract", 1),
+        ("com.shop", "", "com.billing.StoreContract", 0),
+        ("com.shop", "import com.billing.*;\n", "StoreContract", 0),
+    ] {
+        for deep in [false, true] {
+            let mut files = Vec::new();
+            for (i, p) in ["billing", "orders"].into_iter().enumerate() {
+                let at = format!("src/test/java/com/{p}");
+                let package = format!("com.{p}");
+                if deep {
+                    files.push((
+                        format!("{at}/StoreContract.java"),
+                        java(
+                            &package,
+                            "",
+                            "public abstract class StoreContract extends Contract",
+                            "",
+                        ),
+                    ));
+                    files.push((
+                        format!("{at}/Contract.java"),
+                        java(&package, "", "public abstract class Contract", &body(i)),
+                    ));
+                } else {
+                    files.push((
+                        format!("{at}/StoreContract.java"),
+                        java(
+                            &package,
+                            "",
+                            "public abstract class StoreContract",
+                            &body(i),
+                        ),
+                    ));
+                }
+            }
+            let at = package.replace('.', "/");
+            files.push((
+                format!("src/test/java/{at}/MemStoreTest.java"),
+                java(
+                    package,
+                    import,
+                    &format!("class MemStoreTest extends {base}"),
+                    "",
+                ),
+            ));
+            all.push(Made {
+                name: format!("java: {package} {import:?} {base}, deep: {deep}"),
+                files,
+                command: "mvn test",
+                report: format!("<?xml version=\"1.0\"?>\n<testsuite name=\"{package}.MemStoreTest\" tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\">\n<testcase name=\"refund\" classname=\"{package}.MemStoreTest\" time=\"0.01\"/>\n</testsuite>\n"),
+                ran: vec![of == 0, of == 1],
+                alone: vec![of],
+                ..Made::default()
+            });
+        }
+    }
+    judge_all(&all, 100);
+}
+
+// A Go result that has only the last part of its package was credited although
+// a package without a test in the list, one that `exclude` names say, can have
+// made it.
+// @req(CP-76)
+#[test]
+fn a_package_that_is_not_in_the_list_can_have_made_a_result() {
+    let test = |package: &str| {
+        format!(
+            "package {package}\n\nimport \"testing\"\n\nfunc TestRefund(t *testing.T) {{\n\tif 1+1 != 2 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"
+        )
+    };
+    for (other, said, expected) in [
+        ("old/pay", "pay", Observation::Ambiguous),
+        ("old/pay", "", Observation::Ambiguous),
+        ("old/pay", "example.org/shop/pay", Observation::Passed),
+        ("old/fees", "pay", Observation::Passed),
+        ("old/fees", "", Observation::Ambiguous),
+        // Go looks for no package there.
+        ("old/testdata/pay", "pay", Observation::Passed),
+        ("vendor/pay", "", Observation::Passed),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        write(dir, "go.mod", "module example.org/shop\n\ngo 1.24\n");
+        write(dir, "pay/pay_test.go", &test("pay"));
+        let last = other.rsplit('/').next().unwrap();
+        write(dir, &format!("{other}/pay_test.go"), &test(last));
+        write(
+            dir,
+            "out.xml",
+            &format!(
+                "<testsuites><testsuite name=\"{said}\" tests=\"1\"><testcase classname=\"{said}\" name=\"TestRefund\" time=\"0.001\"/></testsuite></testsuites>\n"
+            ),
+        );
+        let (_, analyses) = codeproof::analyzer::analyze_repo(dir, &Default::default()).unwrap();
+        let mut tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+        tests.retain(|t| t.file == "pay/pay_test.go");
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        let all = ["out.xml".to_string()];
+        let observed = codeproof::results_import::import(dir, &all, since).observed;
+        let matches =
+            match_results_of(Some(dir), Some("go test ./..."), &observed.unwrap(), &tests);
+        assert_eq!(matches.of(&tests[0]), expected, "{other}, `{said}`");
+        if expected == Observation::Ambiguous {
+            let why = matches.why(&tests[0]).unwrap_or_default();
+            assert!(why.contains("go test -json"), "{other}, `{said}`: {why}");
+        }
+    }
+}
+
+/// Eight times the parts take less than 16 times as long: see
+/// `stays_linear` in `tests/v100_rc7_outputs_tests.rs`.
+fn stays_linear(case: impl Fn(usize) -> Made) {
+    let (small, large) = (case(300), case(2400));
+    let (mut few, mut many) = (f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        for (made, best) in [(&small, &mut few), (&large, &mut many)] {
+            let (wrong, took) = judge_in(made);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+            *best = best.min(took);
+        }
+        eprintln!("{}: {few:.2} s for 300, {many:.2} s for 2400", small.name);
+        if many < 16.0 * few.max(0.25) {
+            return;
+        }
+    }
+    panic!("{}: {few} {many}", small.name);
+}
+
+// What looks for everything that can have made a result goes over each file,
+// each test and each result once.
+// @req(CP-76)
+#[test]
+fn the_makers_of_results_are_found_in_linear_time() {
+    // Titles that are alike in two files, and one list that has all of them.
+    stays_linear(|n| {
+        let head = "import { describe, it } from \"node:test\";\nimport assert from \"node:assert\";\nimport { refund } from \"./pay.mjs\";\n";
+        let (mut one, mut two) = (head.to_string(), head.to_string());
+        let mut said = "TAP version 13\n".to_string();
+        for i in 0..n {
+            let tag = match i {
+                0 => "// @req(T-0)\n",
+                1 => "// @req(T-1)\n",
+                _ => "",
+            };
+            one += &format!("{tag}it(\"case {i}\", () => {{ assert.equal(refund(2), -2); }});\n");
+            // Any of them can be `case 1`.
+            two += &format!(
+                "for (const c of read{i}()) it(`case ${{c.name}}`, () => {{ assert.equal(refund(2), -2); }});\n"
+            );
+            said += &format!("ok {} - case {i}\n", i + 1);
+        }
+        two += "const names = [\"case 1\"];\nfor (const n of names) it(n, () => { assert.equal(refund(2), -2); });\n";
+        Made {
+            name: "titles".into(),
+            files: vec![
+                (
+                    "pay.mjs".into(),
+                    "export const refund = (n) => 0 - n;\n".into(),
+                ),
+                ("a.test.mjs".into(), one),
+                ("b.test.mjs".into(), two),
+            ],
+            command: "node --test",
+            console: said,
+            ran: vec![true, false],
+            ..Made::default()
+        }
+    });
+    // Heirs of one class, each in a file of its own.
+    stays_linear(|n| {
+        let head = "from pay import refund\n\n\n";
+        let mut files = vec![
+            ("tests/__init__.py".to_string(), String::new()),
+            (
+                "pay.py".to_string(),
+                "def refund(n):\n    return 0 - n\n".to_string(),
+            ),
+            (
+                "tests/base.py".to_string(),
+                format!(
+                    "{head}class StoreTests:\n    # @req(T-0)\n    def test_refund(self):\n        assert refund(2) == -2\n"
+                ),
+            ),
+        ];
+        let mut said =
+            "============================= test session starts ==============================\n"
+                .to_string();
+        for i in 0..n {
+            files.push((
+                format!("tests/test_s{i}.py"),
+                "from tests.base import StoreTests\n\n\nclass TestStore(StoreTests):\n    pass\n"
+                    .to_string(),
+            ));
+            said += &format!("tests/test_s{i}.py::TestStore::test_refund PASSED [ 50%]\n");
+        }
+        Made {
+            name: "heirs".into(),
+            files,
+            command: "pytest -v",
+            console: said
+                + &format!(
+                    "============================== {n} passed in 0.01s ===============================\n"
+                ),
+            ran: vec![true],
+            alone: vec![0],
+            ..Made::default()
+        }
+    });
+    // Modules in files of their own, each beside one that looks like it.
+    stays_linear(|n| {
+        let test =
+            |tag: &str| format!("{tag}#[test]\nfn refunds() {{\n    assert_eq!(1 + 1, 2);\n}}\n");
+        let mut lib = String::new();
+        let mut files = vec![(
+            "Cargo.toml".to_string(),
+            "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".to_string(),
+        )];
+        let mut said = format!(
+            "     Running unittests src/lib.rs (target/debug/deps/shop-0123456789abcdef)\n\nrunning {n} tests\n"
+        );
+        for i in 0..n {
+            lib += &format!("#[path = \"own{i}.rs\"]\nmod m{i};\n");
+            files.push((
+                format!("src/own{i}.rs"),
+                test(if i == 0 { "// @req(T-0)\n" } else { "" }),
+            ));
+            files.push((
+                format!("src/m{i}.rs"),
+                test(if i == 0 { "// @req(T-1)\n" } else { "" }),
+            ));
+            said += &format!("test m{i}::refunds ... ok\n");
+        }
+        files.push(("src/lib.rs".to_string(), lib));
+        Made {
+            name: "modules".into(),
+            files,
+            command: "cargo test",
+            console: said
+                + &format!(
+                    "\ntest result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+                ),
+            ran: vec![true, false],
+            alone: vec![0],
+            ..Made::default()
+        }
+    });
+    // Go packages, in a report that has only the last part of their names.
+    stays_linear(|n| {
+        let mut files = vec![(
+            "go.mod".to_string(),
+            "module example.org/shop\n\ngo 1.24\n".to_string(),
+        )];
+        let mut said = String::new();
+        for i in 0..n {
+            let tag = if i == 0 { "// @req(T-0)\n" } else { "" };
+            files.push((
+                format!("p{i}/pay_test.go"),
+                format!("package p{i}\n\nimport \"testing\"\n\n{tag}func TestRefund(t *testing.T) {{\n\tif 1+1 != 2 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"),
+            ));
+            said += &format!(
+                "<testsuite name=\"p{i}\" tests=\"1\"><testcase classname=\"p{i}\" name=\"TestRefund\" time=\"0.001\"></testcase></testsuite>\n"
+            );
+        }
+        Made {
+            name: "packages".into(),
+            files,
+            command: "go test -v ./...",
+            report: format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n{said}</testsuites>\n"
+            ),
+            ran: vec![true],
+            alone: vec![0],
+            ..Made::default()
+        }
+    });
+}

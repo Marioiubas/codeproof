@@ -1,0 +1,1269 @@
+=== pytest: a path that the root has too, whose test was skipped
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    @pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="needs db")
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ console
+============================= test session starts ==============================
+
+svc/tests/test_store.py::TestStore::test_refund SKIPPED (needs db)       [ 50%]
+tests/test_store.py::TestStore::test_refund PASSED                       [100%]
+
+========================= 1 passed, 1 skipped in 0.01s =========================
+
+=== pytest: a path that the root has too, whose test was skipped, in a report
+no @P-1
+command python3 -m pytest -p no:cacheprovider --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    @pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="needs db")
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2" time="0.001"><testcase classname="svc.tests.test_store.TestStore" name="test_refund" time="0.001"><skipped type="pytest.skip" message="x"></skipped></testcase><testcase classname="tests.test_store.TestStore" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a path that the root has too, whose test was skipped, in a report of the older form
+no @P-1
+command python3 -m pytest -p no:cacheprovider -o junit_family=xunit1 --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    @pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="needs db")
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2" time="0.001"><testcase classname="svc.tests.test_store.TestStore" name="test_refund" file="svc/tests/test_store.py" line="6" time="0.001"><skipped type="pytest.skip" message="x"></skipped></testcase><testcase classname="tests.test_store.TestStore" name="test_refund" file="tests/contract.py" line="4" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a function of a module that imports one, whose namesake was skipped
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/checks.py
+from shop.fee import fee
+
+
+def test_refund():
+    assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.checks import test_refund
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+# @req(P-1)
+@pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="db")
+def test_refund():
+    assert refund(2) == -2
+@@@ console
+============================= test session starts ==============================
+
+svc/tests/test_store.py::test_refund SKIPPED (db)                        [ 50%]
+tests/test_store.py::test_refund PASSED                                  [100%]
+
+========================= 1 passed, 1 skipped in 0.01s =========================
+
+=== pytest: a path that the root has too, whose test did not run
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v tests
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::TestStore::test_refund PASSED                       [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: a path that the root has too, whose test did not run, in a report
+no @P-1
+command python3 -m pytest -p no:cacheprovider tests --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store.TestStore" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a path that the root has too, whose test did not run, in a report of the older form
+no @P-1
+command python3 -m pytest -p no:cacheprovider tests -o junit_family=xunit1 --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from shop.fee import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.contract import StoreContract
+
+
+class TestStore(StoreContract):
+    pass
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store.TestStore" name="test_refund" file="tests/contract.py" line="4" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a function of a module that imports one, whose namesake did not run
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v tests
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/checks.py
+from shop.fee import fee
+
+
+def test_refund():
+    assert fee(2) == 6
+@@@ file tests/test_store.py
+from tests.checks import test_refund
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::test_refund PASSED                                  [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: a base of the same name, by its module
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests.base import StoreBase
+
+
+class TestMem(StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a base of the same name, by a relative import
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from .base import StoreBase
+
+
+class TestMem(StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a base of the same name, through the module
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests import base
+
+
+class TestMem(base.StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a base of the same name, under another name
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests.base import StoreBase as Base
+
+
+class TestMem(Base, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a base of the same name, that did not run
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v billing
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests.base import StoreBase
+
+
+class TestMem(StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: a base of the same name, whose test is from its own base
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class Fees:
+    def test_refund(self):
+        assert fee(2) == 6
+
+
+class StoreBase(Fees):
+    pass
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests.base import StoreBase
+
+
+class TestMem(StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a base of the same name, that a package gives on
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+from .base import StoreBase
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests import StoreBase
+
+
+class TestMem(StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a class in a class of the same name
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class stores:
+    class StoreBase:
+        def test_refund(self):
+            assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+import unittest
+from billing.tests import base
+
+
+class TestMem(base.stores.StoreBase, unittest.TestCase):
+    pass
+@@@ file orders/tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file orders/tests/test_pay.py
+from orders.tests.base import StoreBase
+
+
+class TestPay(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_mem.py::TestMem::test_refund PASSED                   [ 33%]
+orders/tests/test_pay.py::StoreBase::test_refund SKIPPED (db)            [ 66%]
+orders/tests/test_pay.py::TestPay::test_refund SKIPPED (db)              [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== pytest: a function, and an inherited test of its name
+no @P-1
+command python3 -m pytest -p no:cacheprovider -o junit_family=xunit1 --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/test_store.py
+import os, pytest
+from svc.pay import refund
+from shop.fee import fee
+
+
+# @req(P-1)
+@pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="db")
+def test_refund():
+    assert refund(2) == -2
+
+
+class FeeContract:
+    def test_refund(self):
+        assert fee(2) == 6
+
+
+class TestMem(FeeContract):
+    def test_fee(self):
+        assert fee(1) == 3
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="3" time="0.001"><testcase classname="tests.test_store" name="test_refund" file="tests/test_store.py" line="6" time="0.001"><skipped type="pytest.skip" message="x"></skipped></testcase><testcase classname="tests.test_store.TestMem" name="test_refund" file="tests/test_store.py" line="12" time="0.001" /><testcase classname="tests.test_store.TestMem" name="test_fee" file="tests/test_store.py" line="17" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a function, and an inherited test of its name, of which one ran
+no @P-1
+command python3 -m pytest -p no:cacheprovider -o junit_family=xunit1 -k TestMem --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/test_store.py
+import os, pytest
+from svc.pay import refund
+from shop.fee import fee
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+class FeeContract:
+    def test_refund(self):
+        assert fee(2) == 6
+
+
+class TestMem(FeeContract):
+    def test_fee(self):
+        assert fee(1) == 3
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2" time="0.001"><testcase classname="tests.test_store.TestMem" name="test_refund" file="tests/test_store.py" line="11" time="0.001" /><testcase classname="tests.test_store.TestMem" name="test_fee" file="tests/test_store.py" line="16" time="0.001" /></testsuite></testsuites>
+
+=== pytest: a function, and an inherited test of its name, on the console
+no @P-1
+command python3 -m pytest -p no:cacheprovider -v -k TestMem
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/test_store.py
+import os, pytest
+from svc.pay import refund
+from shop.fee import fee
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+class FeeContract:
+    def test_refund(self):
+        assert fee(2) == 6
+
+
+class TestMem(FeeContract):
+    def test_fee(self):
+        assert fee(1) == 3
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::TestMem::test_refund PASSED                         [ 50%]
+tests/test_store.py::TestMem::test_fee PASSED                            [100%]
+
+======================= 2 passed, 1 deselected in 0.01s ========================
+
+=== pytest: control: an heir of an imported class
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+import os, pytest
+from svc.pay import refund
+
+
+class StoreContractTests:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_mem.py
+from tests.contract import StoreContractTests
+
+
+class TestMem(StoreContractTests):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+tests/test_mem.py::TestMem::test_refund PASSED                           [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: control: an heir of a class that a package gives on
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/lib/__init__.py
+from .contract import StoreContractTests
+@@@ file tests/lib/contract.py
+import os, pytest
+from svc.pay import refund
+
+
+class StoreContractTests:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_mem.py
+from tests.lib import StoreContractTests
+
+
+class TestMem(StoreContractTests):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+tests/test_mem.py::TestMem::test_refund PASSED                           [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: control: an heir of a class imported with all others
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+import os, pytest
+from svc.pay import refund
+
+
+class StoreContractTests:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_mem.py
+from tests.contract import *
+
+
+class TestMem(StoreContractTests):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+tests/test_mem.py::TestMem::test_refund PASSED                           [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: control: an heir of an imported class, in a report
+ran @P-1
+command python3 -m pytest -p no:cacheprovider --junitxml=junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+import os, pytest
+from svc.pay import refund
+
+
+class StoreContractTests:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_mem.py
+from tests.contract import StoreContractTests
+
+
+class TestMem(StoreContractTests):
+    pass
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_mem.TestMem" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== pytest: control: one heir was skipped, and one passed
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+import os, pytest
+from svc.pay import refund
+
+
+class StoreContractTests:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_contract.py
+import pytest
+from tests.contract import StoreContractTests
+
+
+@pytest.mark.skip(reason="abstract")
+class TestBase(StoreContractTests):
+    pass
+
+
+class TestMem(StoreContractTests):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+tests/test_contract.py::TestBase::test_refund SKIPPED (abstract)         [ 50%]
+tests/test_contract.py::TestMem::test_refund PASSED                      [100%]
+
+========================= 1 passed, 1 skipped in 0.01s =========================
+
+=== pytest: control: a run below the root
+ran @P-1
+command cd svc && PYTHONPATH=.. python3 -m pytest -p no:cacheprovider -v tests
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/__init__.py
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::TestStore::test_refund PASSED                       [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: control: a run below the root, in a report
+ran @P-1
+command cd svc && PYTHONPATH=.. python3 -m pytest -p no:cacheprovider tests --junitxml=../junit.xml
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/__init__.py
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store.TestStore" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== pytest: control: a second run has what the first one skipped
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v && PAY_DB=1 python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    @pytest.mark.skipif(not os.environ.get("PAY_DB"), reason="needs db")
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::TestStore::test_refund SKIPPED (needs db)           [100%]
+
+============================== 1 skipped in 0.01s ==============================
+============================= test session starts ==============================
+
+tests/test_store.py::TestStore::test_refund PASSED                       [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== pytest: control: one of two parameters was skipped
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file tests/test_store.py
+import pytest
+from svc.pay import refund
+
+
+# @req(P-1)
+@pytest.mark.parametrize("n", [pytest.param(1, marks=pytest.mark.skip), 2])
+def test_refund(n):
+    assert refund(n) == -n
+@@@ console
+============================= test session starts ==============================
+
+tests/test_store.py::test_refund[1] SKIPPED (unconditional skip)         [ 50%]
+tests/test_store.py::test_refund[2] PASSED                               [100%]
+
+========================= 1 passed, 1 skipped in 0.01s =========================
+
+=== pytest: control: two paths that end alike
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file tests/__init__.py
+@@@ file svc/tests/__init__.py
+@@@ file svc/tests/test_store.py
+import os, pytest
+from svc.pay import refund
+
+
+class TestStore:
+    # @req(P-1)
+    def test_refund(self):
+        assert refund(2) == -2
+@@@ file tests/test_store.py
+from shop.fee import fee
+
+
+class TestStore:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ console
+============================= test session starts ==============================
+
+svc/tests/test_store.py::TestStore::test_refund PASSED                   [ 50%]
+tests/test_store.py::TestStore::test_refund PASSED                       [100%]
+
+============================== 2 passed in 0.01s ===============================
+
+=== pytest: control: a base in the package of its heir, beside one of its name
+ran @P-1
+command python3 -m pytest -p no:cacheprovider -v
+@@@ file svc/pay.py
+def refund(n):
+    return 0 - n
+@@@ file svc/__init__.py
+@@@ file shop/__init__.py
+@@@ file shop/fee.py
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+@@@ file billing/__init__.py
+@@@ file billing/tests/__init__.py
+@@@ file orders/__init__.py
+@@@ file orders/tests/__init__.py
+@@@ file billing/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file billing/tests/test_mem.py
+@@@ file orders/tests/base.py
+from shop.fee import fee
+
+
+class StoreBase:
+    def test_refund(self):
+        assert fee(2) == 6
+@@@ file orders/tests/test_pay.py
+@@@ file tests/__init__.py
+@@@ file tests/base.py
+import os, unittest
+from svc.pay import refund
+
+
+class StoreBase(unittest.TestCase):
+    # @req(P-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file tests/test_disk.py
+from tests.base import StoreBase
+
+
+class TestDisk(StoreBase):
+    pass
+@@@ console
+============================= test session starts ==============================
+
+tests/test_disk.py::StoreBase::test_refund PASSED                        [ 50%]
+tests/test_disk.py::TestDisk::test_refund PASSED                         [100%]
+
+============================== 2 passed in 0.01s ===============================
+
