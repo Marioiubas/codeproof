@@ -599,5 +599,34 @@
    "tests": 2,
    "exit": 1
   }
+ },
+ "L2b": {
+  "a check in onSuccess": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.fail\n\nclass PayTest {\n    @Test\n    fun ok_fails() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { fail(\"refunded\") }\n    }\n\n    @Test\n    fun ok_asserts() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }\n    }\n\n    @Test\n    fun ok_both() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }.onFailure { fail(\"refused\") }\n    }\n\n    @Test\n    fun bad_prints() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { println(it) }\n    }\n\n    @Test\n    fun bad_caught() {\n        runCatching { assertEquals(7, Pay.refund(10, 4)) }.onSuccess { println(it) }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:23",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:28"
+   ],
+   "tests": 5,
+   "exit": 1
+  }
+ },
+ "L1b": {
+  "a match on true and false": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub fn is_paid(paid: i64, cents: i64) -> Result<bool, String> {\n    if paid < 0 {\n        return Err(\"negative\".into());\n    }\n    Ok(paid >= cents)\n}\n",
+    "tests/paid.rs": "use shop::is_paid;\n\n#[test]\nfn ok_true() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(true) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_false() -> Result<(), String> {\n    match is_paid(3, 4) {\n        Ok(false) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn bad_bound() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(paid) => {\n            let _ = paid;\n            Ok(())\n        }\n        Err(e) => Err(e),\n    }\n}\n\n#[test]\nfn bad_any() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(_) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/paid.rs:20",
+    "assertionless_test:tests/paid.rs:31"
+   ],
+   "tests": 4,
+   "exit": 1
+  }
  }
 }

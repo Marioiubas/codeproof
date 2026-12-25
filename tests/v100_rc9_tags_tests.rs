@@ -121,25 +121,40 @@ fn subtests(language: &str, at_least: usize) {
 // Code under test that throws or panics is no check, as for a whole test: a
 // subtest that only calls it was verified with a note. In a helper of the tests,
 // and with a name like a check, there is a note.
+//
+// A fake that got its check only after it was made (`till.On = func…`, a map, a
+// variable of the package, a function that fills it in) was read as it was
+// declared, and refused. It has the note now; plain data that is put in changes
+// nothing. The same for the languages below.
 // @req(CP-76)
 #[test]
 fn what_a_go_subtest_runs_is_followed_to_its_definition() {
-    subtests("go", 149);
+    subtests("go", 169);
 }
 
 // The same for `t.test("refund", refund)` of node:test.
 // @req(CP-76)
 #[test]
 fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
-    subtests("js", 80);
+    subtests("js", 130);
+}
+
+// The same for `with self.subTest("refund"):` of unittest. An assertion that is
+// handed on by its name (`self.addCleanup(self.assertEqual, …)`) was refused.
+// @req(CP-76)
+#[test]
+fn what_a_python_subtest_runs_is_followed_to_its_definition() {
+    subtests("python", 33);
 }
 
 // The same for JUnit's dynamic tests: `this::refund`, a variable, a supplier.
+// A lambda of one expression gave its value back, so a future that nobody waits
+// for was taken for a check; `Executable` drops it.
 // @req(CP-76)
 #[test]
 fn what_a_dynamic_test_runs_is_followed_to_its_definition() {
-    subtests("java", 43);
-    subtests("kotlin", 31);
+    subtests("java", 71);
+    subtests("kotlin", 54);
 }
 
 // A subtest whose only check can never fail (`if false`, after a `return`, a
@@ -458,6 +473,14 @@ fn a_go_harness_is_known_by_what_it_is_given() {
     item("M7", 4);
 }
 
+// `onSuccess` of Kotlin's `runCatching` was taken for a place where a failure is
+// lost; it is outside of what is caught, as `onFailure` is.
+// @req(CP-76)
+#[test]
+fn a_check_in_on_success_counts() {
+    item("L2b", 1);
+}
+
 // A `match` that only asks whether a call went well (`Ok(_) => Ok(()), other =>
 // Err(…)`), and an `if` on what a test needs before it starts, were taken for
 // checks of the result. A checking helper whose error is only worded anew, and a
@@ -466,6 +489,8 @@ fn a_go_harness_is_known_by_what_it_is_given() {
 #[test]
 fn a_test_that_only_asks_whether_it_went_well_checks_nothing() {
     item("L1", 2);
+    // `Ok(true)` was read as a name that takes any value.
+    item("L1b", 1);
 }
 
 // An interface of a product with the names of a test's methods, but not what
@@ -657,6 +682,22 @@ fn what_is_followed_is_linear_in_the_size_of_a_repository() {
             &|i| {
                 format!(
                     "type fake{i} struct{{ t *testing.T }}\n\nfunc (f fake{i}) Put(n int) {{ if n != {i} {{ f.t.Fatal(n) }} }}\n\nfunc newFake{i}(t *testing.T) fake{i} {{ return fake{i}{{t}} }}\n\n"
+                )
+            },
+        )
+    });
+    grows("a fake that gets a check for each subtest", |n| {
+        go(
+            n,
+            &|i| {
+                format!(
+                    "\tg{i} := &Till{{}}\n\tg{i}.On = made(t)\n\tfill(g{i})\n\tshared.On{i} = made(t)\n\t// @req(P-{i})\n\tt.Run(\"s{i}\", func(t *testing.T) {{ Settle(g{i}); Settle(shared) }})\n"
+                )
+            },
+            &|i| {
+                format!(
+                    "func fill{i}(to *Till) {{ to.On = nil; fill{}(to) }}\n\n",
+                    i + 1
                 )
             },
         )
