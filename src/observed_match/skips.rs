@@ -206,10 +206,10 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     let class = test.scope.last().map_or("", String::as_str);
     let last = class.rsplit("::").next().unwrap_or(class);
     let same_module =
-        note.module.is_empty() || is_module(&test.file, &note.module) && !is_apart(test, note);
+        || note.module.is_empty() || is_module(&test.file, &note.module) && !is_apart(test, note);
     // `setUpClass (m.TestA)`, `setUpModule (m)`.
     match note.name.as_str() {
-        "setUpClass" => return same_module && note.class == last,
+        "setUpClass" => return note.class == last && same_module(),
         "setUpModule" => {
             let module = match note.module.as_str() {
                 "" => note.class.clone(),
@@ -220,7 +220,7 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
         _ => {}
     }
     let name = numbered(&note.name);
-    same_module && note.class == last && (note.name == test.name || name == Some(&test.name))
+    note.class == last && (note.name == test.name || name == Some(&test.name)) && same_module()
 }
 
 /// Whether the note is on a module of the test file's name in another
@@ -488,13 +488,26 @@ impl CanSkip {
                 }
             }
         }
+        // By the class, or by the last name of the module: each of many
+        // classes can have a note.
+        let mut near_by: HashMap<&str, Vec<usize>> = HashMap::new();
+        for ((_, _, class), &i) in &around {
+            let last = class.rsplit('.').next().unwrap_or(class);
+            near_by.entry(last).or_default().push(i);
+        }
         // Many tests are in one class of one file.
         let mut places: BTreeMap<(&str, Option<&String>), Vec<usize>> = BTreeMap::new();
         for t in tests {
             let place = (t.file.as_str(), t.scope.last());
             let of_place = places.entry(place).or_insert_with(|| {
-                let of = around.values().copied();
-                of.filter(|&i| is_of(&skips.named[i], t)).collect()
+                let class = t.scope.last().map_or("", String::as_str);
+                let class = class.rsplit("::").next().unwrap_or(class);
+                let file = t.file.strip_suffix(".py").unwrap_or(&t.file);
+                let file = file.strip_suffix("/__init__").unwrap_or(file);
+                let module = file.rsplit('/').next().unwrap_or(file);
+                let keys = BTreeSet::from([class, module]);
+                let of = keys.into_iter().filter_map(|k| near_by.get(k)).flatten();
+                of.copied().filter(|&i| is_of(&skips.named[i], t)).collect()
             });
             let near = lines
                 .get(&t.line)

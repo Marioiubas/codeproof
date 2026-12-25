@@ -10,7 +10,8 @@ use super::{Seen, Tree, can_print, class_parts, is_script, squeeze};
 use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// The most of these results that are held against each test. Of more nobody
@@ -25,6 +26,8 @@ pub(super) struct Unread<'r, 's> {
     /// The classes that have a test of the source.
     classes: HashSet<&'r str>,
     formats: &'r [String],
+    /// The files that choose other names for all their tests.
+    renamed: RefCell<HashMap<&'r str, bool>>,
 }
 
 impl<'r, 's> Unread<'r, 's> {
@@ -45,6 +48,7 @@ impl<'r, 's> Unread<'r, 's> {
             all,
             classes,
             formats,
+            renamed: RefCell::default(),
         }
     }
 
@@ -52,7 +56,7 @@ impl<'r, 's> Unread<'r, 's> {
     pub fn why(
         &self,
         i: usize,
-        test: &TestCase,
+        test: &'r TestCase,
         lang: Option<Language>,
         tree: &Tree<'_>,
     ) -> Option<String> {
@@ -61,7 +65,17 @@ impl<'r, 's> Unread<'r, 's> {
         }
         let unknown = match is_script(lang) {
             true => tree.titles()?.unwritten(i)?,
-            false => unwritten(test, lang?, tree)?,
+            false => {
+                let lang = lang?;
+                let mut renamed = self.renamed.borrow_mut();
+                let of_all = renamed
+                    .entry(&test.file)
+                    .or_insert_with(|| renames_all(&test.file, lang, tree));
+                match of_all {
+                    true => DISPLAYED,
+                    false => unwritten(test, lang, tree)?,
+                }
+            }
         };
         let mut can_be = self.texts.iter().zip(&self.all).filter(|(text, r)| {
             self.is_there(r, test, lang, tree)
@@ -238,6 +252,34 @@ fn is_plain(name: &str, args: &str, lang: Language) -> bool {
     }
 }
 
+const DISPLAYED: &str = "an annotation or a setting chooses the name that it is displayed by";
+
+/// Whether something in the file, or a setting of its module, chooses the
+/// names of all tests in it.
+fn renames_all(file: &str, lang: Language, tree: &Tree<'_>) -> bool {
+    let words: &[&str] = match lang {
+        Language::Java | Language::Kotlin => &["DisplayNameGenerat", "ParameterizedClass"],
+        Language::Python => &[
+            "parameterized_class",
+            "ddt",
+            "setattr(",
+            "__name__ =",
+            "__qualname__",
+        ],
+        _ => return false,
+    };
+    let text = tree.texts.get(file);
+    if words.iter().any(|w| text.whole.contains(w)) {
+        return true;
+    }
+    let module = file.split_once("src/test/").map(|(module, _)| module);
+    lang != Language::Python
+        && module.is_some_and(|m| {
+            let set = format!("{m}src/test/resources/junit-platform.properties");
+            tree.texts.get(&set).whole.contains("displayname.generator")
+        })
+}
+
 /// What the source of a test does not say about the name that a runner gives
 /// it, for people.
 fn unwritten(test: &TestCase, lang: Language, tree: &Tree<'_>) -> Option<&'static str> {
@@ -248,7 +290,6 @@ fn unwritten(test: &TestCase, lang: Language, tree: &Tree<'_>) -> Option<&'stati
     static NOTES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)(?:@|^\s*#?\[|,\s*)([A-Za-z_][\w.:]*)").expect("a valid pattern")
     });
-    const DISPLAYED: &str = "an annotation or a setting chooses the name that it is displayed by";
     let text = tree.texts.get(&test.file);
     if text.whole.is_empty() {
         return None;
@@ -259,31 +300,6 @@ fn unwritten(test: &TestCase, lang: Language, tree: &Tree<'_>) -> Option<&'stati
         return (!is_written).then_some(
             "its description or that of a group around it is put together when it runs",
         );
-    }
-    // Of the whole class, or of all.
-    let of_all: &[&str] = match lang {
-        Language::Java | Language::Kotlin => &["DisplayNameGenerat", "ParameterizedClass"],
-        Language::Python => &[
-            "parameterized_class",
-            "ddt",
-            "setattr(",
-            "__name__ =",
-            "__qualname__",
-        ],
-        _ => &[],
-    };
-    if of_all.iter().any(|w| text.whole.contains(w)) {
-        return Some(DISPLAYED);
-    }
-    if matches!(lang, Language::Java | Language::Kotlin) {
-        let set = test.file.split_once("src/test/").map(|(module, _)| {
-            tree.texts.get(&format!(
-                "{module}src/test/resources/junit-platform.properties"
-            ))
-        });
-        if set.is_some_and(|s| s.whole.contains("displayname.generator")) {
-            return Some(DISPLAYED);
-        }
     }
     // The notes above the function, and those that are counted to it.
     let is_end = |line: &str| {
