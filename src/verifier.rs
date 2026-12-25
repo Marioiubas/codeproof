@@ -485,7 +485,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     Ok(report)
 }
 
-fn sanitize_finding(mut finding: Finding) -> Finding {
+pub(crate) fn sanitize_finding(mut finding: Finding) -> Finding {
     finding.snippet = crate::term::neutralize(&strip_escapes(&redact_secrets(&finding.snippet)));
     finding.message = crate::term::sanitize(&redact_secrets(&finding.message));
     // The title of a test can hold what it is about.

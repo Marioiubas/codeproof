@@ -312,14 +312,44 @@ impl CodeProofConfig {
             }
         };
 
-        let mut cfg = if let Some(ref path) = candidate {
+        let cfg = if let Some(ref path) = candidate {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
             Self::from_toml_str(&raw, path)?
         } else {
             CodeProofConfig::default()
         };
+        Ok((cfg.for_project(root), candidate))
+    }
 
+    /// The configuration that [`CodeProofConfig::load`] gave at the base of a
+    /// change, to be called within [`crate::earlier::scope`].
+    pub fn load_earlier(root: &Path, config_path: Option<&Path>) -> Result<Self> {
+        let path = match config_path {
+            None => root.join("codeproof.toml"),
+            // By the name that git has for it, if it is in the project.
+            Some(p) => {
+                let p = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let top = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                match p.strip_prefix(&top) {
+                    Ok(rel) => root.join(rel),
+                    Err(_) => p,
+                }
+            }
+        };
+        let cfg = if crate::earlier::is_file(&path) {
+            let raw = crate::earlier::read_text(&path, 4 << 20)
+                .with_context(|| format!("Failed to read config file {}", path.display()))?;
+            Self::from_toml_str(&raw, &path)?
+        } else {
+            CodeProofConfig::default()
+        };
+        Ok(cfg.for_project(root))
+    }
+
+    /// With what the project's directory says where the file is silent.
+    fn for_project(self, root: &Path) -> Self {
+        let mut cfg = self;
         if cfg.project.name == default_project_name()
             && let Some(dir_name) = root.file_name().and_then(|s| s.to_str())
         {
@@ -329,8 +359,7 @@ impl CodeProofConfig {
         if cfg.project.test_command.is_none() {
             cfg.project.test_command = detect_test_command(root);
         }
-
-        Ok((cfg, candidate))
+        cfg
     }
 
     /// Parses and checks the text of a `codeproof.toml` read from `path`
@@ -406,8 +435,9 @@ pub fn unknown_keys(path: &Path) -> Result<Vec<String>> {
 /// Each command is chosen so its output names every executed test, which is
 /// what per-test execution evidence needs (`pytest -rA`, `go test -v`).
 pub fn detect_test_commands(root: &Path) -> Vec<String> {
+    let there = |f: &str| crate::earlier::is_file(&root.join(f));
     let mut cmds = Vec::new();
-    if root.join("Cargo.toml").exists() {
+    if there("Cargo.toml") {
         cmds.push("cargo test".to_string());
     }
     if package_json_has_test_script(root) {
@@ -415,23 +445,23 @@ pub fn detect_test_commands(root: &Path) -> Vec<String> {
     }
     if ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
         .iter()
-        .any(|f| root.join(f).exists())
+        .any(|f| there(f))
     {
         cmds.push("python -m pytest -rA".to_string());
     }
-    if root.join("go.mod").exists() {
+    if there("go.mod") {
         cmds.push("go test -v ./...".to_string());
     }
-    if root.join("pom.xml").exists() {
+    if there("pom.xml") {
         cmds.push("mvn -q test".to_string());
-    } else if root.join("build.gradle").exists() || root.join("build.gradle.kts").exists() {
+    } else if there("build.gradle") || there("build.gradle.kts") {
         cmds.push("./gradlew test".to_string());
     }
     cmds
 }
 
 fn package_json_has_test_script(root: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(root.join("package.json")) else {
+    let Some(raw) = crate::earlier::read_text(&root.join("package.json"), 1 << 24) else {
         return false;
     };
     serde_json::from_str::<serde_json::Value>(&raw)

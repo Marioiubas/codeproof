@@ -35,11 +35,7 @@ fn digest_bytes(bytes: &[u8]) -> String {
 /// The contents of `path` if it is a regular file of a sane size (a FIFO
 /// or device is never opened).
 fn read_regular(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_PROBE {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
+    crate::earlier::read_text(path, MAX_PROBE)
 }
 
 impl Probes {

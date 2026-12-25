@@ -941,6 +941,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     .partition(|f| scope.touches_file(&f.file));
                 let caused = codeproof::analyzer::findings_caused_elsewhere(
                     &root,
+                    config.as_deref(),
                     &scan.config,
                     &scan.files,
                     &elsewhere,
@@ -954,6 +955,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 for path in &caused.absent {
                     note!(
                         "note: this change moves the submodule {path}, which is not checked out, so what it does to the tests here is not known; run `git submodule update --init` to compare"
+                    );
+                }
+                if let Some(why) = &caused.not_judged {
+                    note!(
+                        "note: the base could not be judged by its own configuration ({}), so findings in files this change does not touch are shown whether they are new or not",
+                        term::sanitize(why)
                     );
                 }
                 let caused = caused.findings;
