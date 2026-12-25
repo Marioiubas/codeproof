@@ -98,9 +98,8 @@ pub(super) fn visit_rust_tests(
         let is_test = attrs
             .iter()
             .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
-        let is_ignored = attrs
-            .iter()
-            .any(|a| crate::analyzer::decl::rust_ignore_attribute(a));
+        let is_ignored =
+            crate::analyzer::decl::rust_ignored(&attrs) == crate::analyzer::decl::RustIgnored::All;
         // A property returning its verdict is checked through the result.
         let should_panic = attrs.iter().any(|a| a.contains("should_panic")) || {
             let returns = node.child_by_field_name("return_type").is_some();

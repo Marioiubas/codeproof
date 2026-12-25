@@ -61,6 +61,15 @@ pub(crate) fn analyze_with(
             out,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    for (f, _) in super::reading::others(root, source, Some) {
+        let mut builders = BTreeSet::new();
+        collect_request_builders(f, source, &mut builders);
+        let lost = &mut Vec::new();
+        count_js_assertions(f, f, source, file, "", &ctx, &builders, lost, out);
+    }
+    out.findings.truncate(findings);
     // A focused test or suite stops every other test in the file from
     // running: those are skipped for traceability, whatever they assert.
     if state.any {
@@ -562,6 +571,20 @@ fn count_js_assertions<'t>(
     count
 }
 
+/// Whether the function `f` is what `t.test("refund", f)` runs.
+fn is_body_of_subtest<'t>(f: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
+    let Some(args) = links.parent(f).filter(|a| a.kind() == "arguments") else {
+        return false;
+    };
+    let last = args.named_child(args.named_child_count().saturating_sub(1));
+    last.is_some_and(|l| l.id() == f.id())
+        && links
+            .parent(args)
+            .and_then(|call| call.child_by_field_name("function"))
+            .and_then(|callee| callee.child_by_field_name("property"))
+            .is_some_and(|name| node_text(name, source) == "test")
+}
+
 /// The assertions `node` itself makes, reporting a tautological or
 /// unawaited one, and whether its children may hold more (an assertion is
 /// not searched for nested ones).
@@ -760,6 +783,10 @@ fn js_assertions_at<'t>(
                     | "method_definition"
                     | "class_body"
             ) {
+                // That of `t.test("refund", () => { … })` fails the test.
+                if branched && is_body_of_subtest(p, &ctx.links, source) {
+                    return (count + 1, false);
+                }
                 break;
             }
             if matches!(p.kind(), "if_statement" | "else_clause" | "switch_case") {

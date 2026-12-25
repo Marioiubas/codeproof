@@ -118,15 +118,32 @@ pub(crate) fn unchecked_subtests(
     test: &TestCase,
     spec: &RequirementSpec,
 ) -> Option<String> {
-    let ids = crate::matcher::only_tags(test, spec)?;
-    focuses
-        .iter()
-        .filter(|f| {
-            tests[f.test].line == test.line
-                && tests[f.test].file == test.file
-                && ids.iter().any(|id| id.eq_ignore_ascii_case(&f.id))
-        })
-        .find_map(subtests::unchecked)
+    of_requirement(focuses, tests, test, spec).find_map(subtests::unchecked)
+}
+
+/// What is not known of the subtests that a tag of a requirement is about:
+/// whether something that one of them runs can fail it.
+pub(crate) fn unread_subtests(
+    focuses: &[Focus],
+    tests: &[TestCase],
+    test: &TestCase,
+    spec: &RequirementSpec,
+) -> Option<String> {
+    of_requirement(focuses, tests, test, spec).find_map(subtests::unread)
+}
+
+fn of_requirement<'a>(
+    focuses: &'a [Focus],
+    tests: &'a [TestCase],
+    test: &'a TestCase,
+    spec: &RequirementSpec,
+) -> impl Iterator<Item = &'a Focus> {
+    let ids = crate::matcher::only_tags(test, spec).unwrap_or_default();
+    focuses.iter().filter(move |f| {
+        tests[f.test].line == test.line
+            && tests[f.test].file == test.file
+            && ids.iter().any(|id| id.eq_ignore_ascii_case(&f.id))
+    })
 }
 
 /// Whether relative paths in the results start at the repository's root.

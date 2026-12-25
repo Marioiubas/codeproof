@@ -11,6 +11,7 @@
 
 use super::ScannedFile;
 use super::jest::{self, Project};
+use crate::earlier;
 use crate::language::Language;
 use serde_json::Value;
 use std::cell::Cell;
@@ -84,8 +85,7 @@ pub struct Setup {
 const LARGEST: u64 = 1 << 20;
 
 pub(super) fn read(path: &Path) -> Option<String> {
-    let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < LARGEST);
-    small.then(|| std::fs::read_to_string(path).ok()).flatten()
+    earlier::read_text(path, LARGEST - 1)
 }
 
 fn is_js(l: Language) -> bool {
@@ -283,7 +283,7 @@ fn javascript(dir: &Path, command: Option<&str>, d: &mut Directory) {
 }
 
 fn jvm(dir: &Path, d: &mut Directory) {
-    d.maven = dir.join("pom.xml").is_file();
+    d.maven = earlier::is_file(&dir.join("pom.xml"));
     d.maven_unread = d.maven && maven_unread(dir);
     d.gradle = [
         "build.gradle",
@@ -292,7 +292,7 @@ fn jvm(dir: &Path, d: &mut Directory) {
         "settings.gradle.kts",
     ]
     .iter()
-    .any(|f| dir.join(f).is_file());
+    .any(|f| earlier::is_file(&dir.join(f)));
 }
 
 /// XML without its comments.
@@ -345,7 +345,7 @@ fn maven_unread(dir: &Path) -> bool {
             Some(p) => p,
             None => "../pom.xml",
         });
-        let next = if next.is_dir() {
+        let next = if earlier::is_dir(&next) {
             next.join("pom.xml")
         } else {
             next
@@ -501,15 +501,13 @@ fn requirements(dir: &Path) -> (Vec<PathBuf>, bool) {
     let mut out: Vec<PathBuf> = FILES.iter().map(|f| dir.join(f)).collect();
     let mut unread = false;
     let listed = |of: PathBuf, all: bool, out: &mut Vec<PathBuf>, unread: &mut bool| {
-        let Ok(entries) = std::fs::read_dir(of) else {
-            return;
-        };
-        for (i, e) in entries.flatten().enumerate() {
+        for (i, path) in earlier::list(&of).enumerate() {
             if i >= MOST * 16 || out.len() >= MOST {
                 *unread = true;
                 break;
             }
-            let name = e.file_name().to_string_lossy().to_lowercase();
+            let name = path.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().to_lowercase();
             let kind = [".txt", ".in", ".yml", ".yaml"]
                 .iter()
                 .any(|x| name.ends_with(x));
@@ -517,7 +515,7 @@ fn requirements(dir: &Path) -> (Vec<PathBuf>, bool) {
                 .iter()
                 .any(|w| name.contains(w));
             if kind && (all || own) {
-                out.push(e.path());
+                out.push(path);
             }
         }
     };
@@ -551,7 +549,7 @@ fn python(dir: &Path, d: &mut Directory) {
     for path in OWN.iter().map(|f| dir.join(f)) {
         let Some(text) = read(&path) else {
             // Too large, or no text.
-            let there = path.is_file();
+            let there = earlier::is_file(&path);
             d.awaits |= there;
             d.names_files |= there;
             continue;
@@ -614,7 +612,7 @@ fn python(dir: &Path, d: &mut Directory) {
     for path in files {
         match read(&path) {
             Some(text) => d.awaits |= awaits(&text) || text.contains("pytest11"),
-            None => d.awaits |= path.is_file(),
+            None => d.awaits |= earlier::is_file(&path),
         }
     }
     let conftest = dir.join("conftest.py");
@@ -639,7 +637,7 @@ fn python(dir: &Path, d: &mut Directory) {
                 .any(|w| text.contains(w));
         }
         None => {
-            let there = conftest.is_file();
+            let there = earlier::is_file(&conftest);
             d.awaits |= there;
             d.names_files |= there;
         }

@@ -301,8 +301,9 @@ quickcheck! {
     assert_eq!(test_named(&a, "rev_rev").assertions, 1);
     assert!(flagged(&a, FindingKind::AssertionlessTest, "renders"));
     assert_eq!(test_named(&a, "fetches").assertions, 1);
-    assert!(test_named(&a, "slow").skipped);
-    assert!(flagged(&a, FindingKind::SkippedTest, "slow"));
+    // Left out under Miri only, so an ordinary run has it.
+    assert!(!test_named(&a, "slow").skipped);
+    assert!(!flagged(&a, FindingKind::SkippedTest, "slow"));
     assert!(!test_named(&a, "not_ignored").skipped);
     assert_eq!(test_named(&a, "roundtrip").assertions, 1);
     // `prop_assert!(true)` checks nothing.
@@ -313,7 +314,7 @@ quickcheck! {
     ));
     assert_eq!(test_named(&a, "prop_sorted").assertions, 1);
     assert_eq!(count(&a, FindingKind::AssertionlessTest), 4);
-    assert_eq!(count(&a, FindingKind::SkippedTest), 1);
+    assert_eq!(count(&a, FindingKind::SkippedTest), 0);
 }
 
 // @req(CP-54)

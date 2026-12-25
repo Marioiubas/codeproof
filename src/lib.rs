@@ -87,6 +87,7 @@ pub mod deadline;
 pub mod discover;
 #[doc(hidden)]
 pub mod doctor;
+pub mod earlier;
 #[doc(hidden)]
 pub mod exec;
 #[doc(hidden)]

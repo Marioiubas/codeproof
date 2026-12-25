@@ -27,8 +27,8 @@ pub(crate) fn analyze(
 }
 
 /// The syntax rules over `root` with the file's helpers already built.
-pub(crate) fn analyze_with(
-    root: Node<'_>,
+pub(crate) fn analyze_with<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -39,6 +39,13 @@ pub(crate) fn analyze_with(
     preorder(root, |node, _| {
         walk(node, &fam, source, file, is_test_file, h, out)
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (_, body) in super::reading::others(root, source, body_of) {
+        count_python_assertions(body, source, file, "", h, out);
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; says whether to read its children.

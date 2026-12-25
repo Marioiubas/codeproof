@@ -688,7 +688,49 @@ pub fn rust_test_attribute(attr: &str) -> Option<TestKind> {
     }
 }
 
-/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`.
+/// How much of a Rust test its attributes leave out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RustIgnored {
+    Nothing,
+    /// Of the cases of an rstest test, so many, but not all.
+    Cases(usize),
+    All,
+}
+
+/// Reads `attrs`, those above a test from the last to the first. rstest gives
+/// an attribute to the `#[case]` after it; what follows the last `#[case]`
+/// is for all of them.
+pub fn rust_ignored(attrs: &[String]) -> RustIgnored {
+    let is_case = |a: &String| {
+        let a = a.trim_start_matches("#[").trim_start();
+        let a = a.strip_prefix("rstest::").unwrap_or(a);
+        a.strip_prefix("case")
+            .is_some_and(|r| r.trim_start().starts_with(['(', ':', ']']))
+    };
+    let (mut cases, mut left_out) = (0, 0);
+    let mut counted = false;
+    for a in attrs {
+        if is_case(a) {
+            cases += 1;
+            counted = false;
+        } else if rust_ignore_attribute(a) {
+            if cases == 0 {
+                return RustIgnored::All;
+            }
+            left_out += usize::from(!counted);
+            counted = true;
+        }
+    }
+    match left_out {
+        0 => RustIgnored::Nothing,
+        n if n == cases => RustIgnored::All,
+        n => RustIgnored::Cases(n),
+    }
+}
+
+/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`,
+/// but not for `cfg_attr(miri, ignore)`: that is left out under an
+/// interpreter that no ordinary run uses.
 pub fn rust_ignore_attribute(attr: &str) -> bool {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
     // `ignore` or `ignore = "…"`, by the names of the packs.
@@ -725,7 +767,7 @@ pub fn rust_ignore_attribute(attr: &str) -> bool {
         }
     }
     parts.push(&args[start..]);
-    parts.iter().skip(1).any(|p| skips(p))
+    parts.first() != Some(&"miri") && parts.iter().skip(1).any(|p| skips(p))
 }
 
 /// True when a framework pack names the annotation `a` (`@Disabled`,
@@ -1879,6 +1921,15 @@ pub fn go_suite_test_receiver(
     if params.named_child_count() != 0 {
         return None;
     }
+    go_suite_receiver(func, source, suites)
+}
+
+/// The receiver's name of any method of one of `suites`.
+pub fn go_suite_receiver(
+    func: Node<'_>,
+    source: &str,
+    suites: &std::collections::BTreeSet<String>,
+) -> Option<String> {
     let receiver = func.child_by_field_name("receiver")?;
     let decl = receiver.named_child(0)?;
     let ty: String = node_text(decl.child_by_field_name("type")?, source)
@@ -2615,6 +2666,21 @@ impl GoTestNames {
             || (!GO_TEST_METHODS.contains(&method) && self.asserters.iter().any(|a| a == recv))
     }
 
+    /// Testify's `assert.Fail(t, "…")` and `require.FailNow(t, "…")`: they
+    /// fail the test where they run, and compare nothing.
+    pub fn is_outright_failure(&self, callee: &str) -> bool {
+        let method = callee.rsplit('.').next().unwrap_or(callee).trim();
+        matches!(method, "Fail" | "Failf" | "FailNow" | "FailNowf") && self.is_assert_call(callee)
+    }
+
+    /// Whether `callee` is the test's own `t.Run`, and not a method `Run` that
+    /// the project has and that asserts.
+    pub fn is_t_run(&self, callee: &str) -> bool {
+        callee
+            .strip_suffix(".Run")
+            .is_some_and(|t| self.is_t(t.trim()))
+    }
+
     /// True when `arg` is a testing name (the leading `t` of a testify call).
     pub fn is_t(&self, arg: &str) -> bool {
         self.t.iter().any(|t| t == arg)
@@ -2672,7 +2738,8 @@ mod tests {
         );
         assert_eq!(rust_test_attribute("#[cfg(test)]"), None);
         assert_eq!(rust_test_attribute("#[tokio::main]"), None);
-        assert!(rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
+        assert!(rust_ignore_attribute("#[cfg_attr(windows, ignore)]"));
+        assert!(!rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
         assert!(rust_ignore_attribute(
             "#[cfg_attr(not(feature = \"x\"), ignore = \"slow\")]"
         ));

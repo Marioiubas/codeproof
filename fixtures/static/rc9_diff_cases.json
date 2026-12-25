@@ -1,0 +1,496 @@
+{
+ "pytest.ini no longer names the file": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "pytest.ini": "[pytest]\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   "pytest.ini": "[pytest]\naddopts = \"-q\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ ".pytest.ini no longer names the file": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   ".pytest.ini": "[pytest]\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   ".pytest.ini": "[pytest]\naddopts = \"-q\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "tox.ini no longer names the file": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "tox.ini": "[pytest]\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   "tox.ini": "[pytest]\naddopts = \"-q\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "setup.cfg no longer names the file": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "setup.cfg": "[tool:pytest]\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   "setup.cfg": "[tool:pytest]\naddopts = \"-q\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "pyproject.toml no longer names the file": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "pyproject.toml": "[tool.pytest.ini_options]\npython_files = [\"test_*.py\", \"*_checks.py\"]\n"
+  },
+  "change": {
+   "pyproject.toml": "[tool.pytest.ini_options]\naddopts = \"-q\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "pytest.ini is removed": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "pytest.ini": "[pytest]\npythonpath = .\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   "pytest.ini": null
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "a nearer pytest.ini is changed": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "tests/pytest.ini": "[pytest]\npythonpath = .\npython_files = test_*.py *_checks.py\n"
+  },
+  "change": {
+   "tests/pytest.ini": "[pytest]\npythonpath = .\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "the conftest that collects it is changed": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "conftest.py": "def pytest_collect_file(parent, file_path):\n    return None\n"
+  },
+  "change": {
+   "conftest.py": "import os\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "codeproof.toml names other files to run": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v tests/price_checks.py tests/test_empty.py\"\n"
+  },
+  "change": {
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v tests\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "codeproof.toml is added": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n"
+  },
+  "change": {
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "the Makefile runs other files": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"make test\"\n",
+   "Makefile": "test:\n\tpytest tests/price_checks.py tests/test_empty.py\n"
+  },
+  "change": {
+   "Makefile": "test:\n\tpytest tests\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "an old finding with an unrelated change of pytest.ini": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "pytest.ini": "[pytest]\npythonpath = .\n"
+  },
+  "change": {
+   "pytest.ini": "[pytest]\npythonpath = .\naddopts = -q\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "an old finding with an unrelated change of codeproof.toml": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n"
+  },
+  "change": {
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v -x\"\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "an old finding with an unrelated change of the code": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n"
+  },
+  "change": {
+   "price.py": "def total(p):\n    return sum(p)\n\n\ndef more():\n    return 1\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "asyncio_mode is no longer auto": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "pytest.ini": "[pytest]\npythonpath = .\nasyncio_mode = auto\n"
+  },
+  "change": {
+   "pytest.ini": "[pytest]\npythonpath = .\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "requirements-dev.txt drops the plugin that awaits": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "requirements-dev.txt": "pytest==8.3.4\npytest-tornasync==0.6\n"
+  },
+  "change": {
+   "requirements-dev.txt": "pytest==8.3.4\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "requirements/dev.in drops the plugin that awaits": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "requirements/dev.in": "pytest\npytest-tornasync\n"
+  },
+  "change": {
+   "requirements/dev.in": "pytest\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "uv.lock drops the plugin that awaits": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "uv.lock": "name = \"pytest-tornasync\"\n"
+  },
+  "change": {
+   "uv.lock": "name = \"pytest\"\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ ".github/workflows/ci.yml drops the plugin that awaits": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   ".github/workflows/ci.yml": "run: pip install pytest-tornasync\n"
+  },
+  "change": {
+   ".github/workflows/ci.yml": "run: pip install pytest\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "requirements-dev.txt with the plugin is removed": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "requirements-dev.txt": "pytest-tornasync\n"
+  },
+  "change": {
+   "requirements-dev.txt": null
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "requirements-dev.txt with the plugin is renamed": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "requirements-dev.txt": "pytest-tornasync\n"
+  },
+  "change": {
+   "requirements-dev.txt": null,
+   "notes.md": "pytest-tornasync\n"
+  },
+  "shown": [
+   "test_price.py:4"
+  ]
+ },
+ "an old test that nothing awaits": {
+  "base": {
+   "price.py": "async def total(p):\n    return sum(p)\n",
+   "tests/test_one.py": "import price\n\n\ndef test_one():\n    assert price.__name__ == \"price\"\n",
+   "tests/test_price.py": "from price import total\n\n\nasync def test_total():\n    assert await total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
+   "requirements-dev.txt": "pytest==8.3.4\n"
+  },
+  "change": {
+   "requirements-dev.txt": "pytest==8.3.5\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "package.json sets jsdom": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n },\n \"jest\": {\n  \"testEnvironment\": \"node\"\n }\n}\n"
+  },
+  "change": {
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n },\n \"jest\": {\n  \"testEnvironment\": \"jsdom\"\n }\n}\n"
+  },
+  "shown": [
+   "price.test.js:3"
+  ]
+ },
+ "jest.config.js sets jsdom": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n }\n}\n",
+   "jest.config.js": "module.exports = { testEnvironment: \"node\" };\n"
+  },
+  "change": {
+   "jest.config.js": "module.exports = { testEnvironment: \"jsdom\" };\n"
+  },
+  "shown": [
+   "price.test.js:3"
+  ]
+ },
+ "jest.config.json is added": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n }\n}\n"
+  },
+  "change": {
+   "jest.config.json": "{ \"testEnvironment\": \"jsdom\" }\n"
+  },
+  "shown": [
+   "price.test.js:3"
+  ]
+ },
+ "a shared jest preset sets jsdom": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n }\n}\n",
+   "jest.config.js": "module.exports = { ...require(\"./jest.base.json\") };\n",
+   "jest.base.json": "{ \"testEnvironment\": \"node\" }\n"
+  },
+  "change": {
+   "jest.base.json": "{ \"testEnvironment\": \"jsdom\" }\n"
+  },
+  "shown": [
+   "price.test.js:3"
+  ]
+ },
+ "the configuration that the command names sets jsdom": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest --config jest.ui.json\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n }\n}\n",
+   "jest.ui.json": "{ \"testEnvironment\": \"node\" }\n"
+  },
+  "change": {
+   "jest.ui.json": "{ \"testEnvironment\": \"jsdom\" }\n"
+  },
+  "shown": [
+   "price.test.js:3"
+  ]
+ },
+ "an old subscriber in jsdom": {
+  "base": {
+   "src/price.js": "const { of } = require(\"rxjs\");\nexports.total = (p) => of(p.reduce((a, b) => a + b, 0));\n",
+   "src/price.test.js": "const { total } = require(\"./price\");\n\ntest(\"adds prices\", () => {\n  total([1, 2]).subscribe((sum) => {\n    expect(sum).toBe(3);\n  });\n});\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"npx jest\"\n",
+   "package.json": "{\n \"name\": \"shop\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n },\n \"jest\": {\n  \"testEnvironment\": \"jsdom\"\n }\n}\n"
+  },
+  "change": {
+   "package.json": "{\n \"name\": \"store\",\n \"scripts\": {\n  \"test\": \"jest\"\n },\n \"dependencies\": {\n  \"rxjs\": \"^7.8.1\"\n },\n \"devDependencies\": {\n  \"jest\": \"^29.7.0\",\n  \"jest-environment-jsdom\": \"^29.7.0\"\n },\n \"jest\": {\n  \"testEnvironment\": \"jsdom\"\n }\n}\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "pom.xml drops the includes of Surefire": {
+  "base": {
+   "src/main/java/shop/Price.java": "package shop;\npublic class Price { public static int total(int a, int b) { return a + b; } }\n",
+   "src/test/java/shop/PriceTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Nested;\nimport org.junit.jupiter.api.Test;\n\nclass PriceTest {\n    @Test\n    void adds() {\n        assertEquals(3, Price.total(1, 2));\n    }\n\n    @Nested\n    static class WithZero {\n        @Test\n        void keeps() {\n            assertEquals(1, Price.total(1, 0));\n        }\n    }\n}\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"mvn -q test\"\n",
+   "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>shop</artifactId><version>1</version><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/*Test$*.java</include><include>**/*Test.java</include></includes></configuration></plugin></plugins></build></project>\n"
+  },
+  "change": {
+   "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>shop</artifactId><version>1</version><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>\n"
+  },
+  "shown": [
+   "PriceTest.java:16"
+  ]
+ },
+ "Gradle gives way to Maven": {
+  "base": {
+   "src/main/java/shop/Price.java": "package shop;\npublic class Price { public static int total(int a, int b) { return a + b; } }\n",
+   "src/test/java/shop/PriceTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Nested;\nimport org.junit.jupiter.api.Test;\n\nclass PriceTest {\n    @Test\n    void adds() {\n        assertEquals(3, Price.total(1, 2));\n    }\n\n    @Nested\n    static class WithZero {\n        @Test\n        void keeps() {\n            assertEquals(1, Price.total(1, 0));\n        }\n    }\n}\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"./run-tests.sh\"\n",
+   "build.gradle": "plugins { id \"java\" }\n",
+   "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>shop</artifactId><version>1</version><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>\n"
+  },
+  "change": {
+   "build.gradle": null
+  },
+  "shown": [
+   "PriceTest.java:16"
+  ]
+ },
+ "an old nested class that Surefire leaves out": {
+  "base": {
+   "src/main/java/shop/Price.java": "package shop;\npublic class Price { public static int total(int a, int b) { return a + b; } }\n",
+   "src/test/java/shop/PriceTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Nested;\nimport org.junit.jupiter.api.Test;\n\nclass PriceTest {\n    @Test\n    void adds() {\n        assertEquals(3, Price.total(1, 2));\n    }\n\n    @Nested\n    static class WithZero {\n        @Test\n        void keeps() {\n            assertEquals(1, Price.total(1, 0));\n        }\n    }\n}\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"mvn -q test\"\n",
+   "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>shop</artifactId><version>1</version><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>\n"
+  },
+  "change": {
+   "pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>shop</artifactId><version>2</version><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>\n"
+  },
+  "shown": [],
+  "hidden": 1
+ },
+ "the configuration of the base is not valid": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project\n"
+  },
+  "change": {
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ],
+  "note": "could not be judged"
+ },
+ "what was left out is no longer": {
+  "base": {
+   "price.py": "def total(p):\n    return sum(p)\n",
+   "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+   "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\nexclude = [\"tests/price_checks.py\"]\n"
+  },
+  "change": {
+   "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n"
+  },
+  "shown": [
+   "price_checks.py:4"
+  ]
+ },
+ "a second finding on one line": {
+  "base": {
+   "go.mod": "module example.com/p\n\ngo 1.24\n",
+   "h_test.go": "package p\n\nimport \"testing\"\n\nfunc check(t *testing.T, n int) { if n != 3 { t.Fatal(n) } }\n\nfunc other(t *testing.T, n int) {}\n",
+   "a_test.go": "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { other(t, 1) }; func TestB(t *testing.T) { check(t, 3) }\n"
+  },
+  "change": {
+   "h_test.go": "package p\n\nimport \"testing\"\n\nfunc check(t *testing.T, n int) {}\n\nfunc other(t *testing.T, n int) {}\n"
+  },
+  "shown": [
+   "a_test.go:5"
+  ],
+  "hidden": 1
+ }
+}

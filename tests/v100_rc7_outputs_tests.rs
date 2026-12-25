@@ -10,6 +10,7 @@
 //! === go: what it is
 //! ran a_test.go::TestA        what each test must be said to have done
 //! no @A-1                     the same for the tests with this tag
+//! noted @A-1                  as `ran`, and the report says what is not known
 //! traced @A-2                 the suite passed and names no test
 //! command go test ./...       the command, when it matters
 //! exclude src/a.rs            `[project] exclude`
@@ -76,7 +77,7 @@ fn cases(text: &str) -> Vec<Case<'_>> {
                 match line.split_once(' ') {
                     Some(("command", c)) => case.command = c,
                     Some(("exclude", e)) => case.exclude.push(e),
-                    Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
+                    Some((word @ ("ran" | "noted" | "no" | "failed" | "traced"), test)) => {
                         case.tests.push((word, test));
                     }
                     // Recorded on Unix. On Windows the results could be those
@@ -183,6 +184,16 @@ fn word(requirement: &Value) -> &str {
     }
 }
 
+/// Whether the report says `expected` of a test; `noted` is `ran`, with a
+/// limitation that it is not known whether the test checks anything.
+fn says(requirement: &Value, expected: &str) -> bool {
+    let notes = requirement["limitations"].to_string();
+    match expected {
+        "noted" => word(requirement) == "ran" && notes.contains("it is not known whether"),
+        _ => word(requirement) == expected,
+    }
+}
+
 /// Checks every case of a file, and says all that are wrong.
 fn check(text: &str, least: usize) {
     let cases = cases(text);
@@ -197,7 +208,7 @@ fn check(text: &str, least: usize) {
                     let requirements = report["requirements"].as_array().unwrap();
                     assert_eq!(requirements.len(), case.tests.len(), "{}", case.name);
                     for ((expected, test), r) in case.tests.iter().zip(requirements) {
-                        if word(r) != *expected {
+                        if !says(r, expected) {
                             wrong.lock().unwrap().push(format!(
                                 "{}: {test} is not `{expected}`: {:#}\n{:#}",
                                 case.name, r["reasons"], report["test_run"]["observed_tests"]
@@ -618,10 +629,9 @@ fn took(n: usize, case: impl Fn(usize) -> Case<'static>) -> f64 {
         .iter()
         .zip(report["requirements"].as_array().unwrap())
     {
-        assert_eq!(
-            word(r),
-            *expected,
-            "{}: {test}: {}",
+        assert!(
+            says(r, expected),
+            "{}: {test} is not `{expected}`: {}",
             case.name,
             r["reasons"]
         );
@@ -721,7 +731,7 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
         Case {
             name: "chain",
             // Past the most that are looked into, it is not known.
-            tests: vec![("ran", "@X-0"), ("no", last)],
+            tests: vec![("noted", "@X-0"), ("no", last)],
             files: vec![
                 ("a.js", "export const two = () => 2;\n".to_string()),
                 ("helpers.js", helpers),

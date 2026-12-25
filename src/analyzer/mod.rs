@@ -19,11 +19,17 @@ pub mod kotlin;
 pub(crate) mod parked;
 mod pools;
 pub mod python;
+mod reading;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
 pub mod setup;
+mod subtest_bodies;
+mod subtest_changes;
 mod subtest_checks;
+mod subtest_fakes;
+mod subtest_judge;
+mod subtest_names;
 pub(crate) mod subtests;
 mod tags;
 pub(crate) mod unwritten;
@@ -628,12 +634,15 @@ pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     const STACK: usize = ANALYSIS_STACK;
     // The analysis thread inherits the caller's deadline and trace.
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     std::thread::scope(|s| {
         match std::thread::Builder::new()
             .stack_size(STACK)
             .spawn_scoped(s, move || {
-                crate::telemetry::with_context(span, || crate::deadline::scope(deadline, f))
+                crate::telemetry::with_context(span, || {
+                    crate::deadline::scope(deadline, || crate::earlier::scope(earlier, f))
+                })
             }) {
             Ok(h) => match h.join() {
                 Ok(v) => v,
@@ -1516,17 +1525,20 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
     let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
     slots.resize_with(items.len(), || None);
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     let work = || {
         crate::telemetry::with_context(span.clone(), || {
             crate::deadline::scope(deadline, || {
-                let mut out = Vec::new();
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(item) = items.get(i) else { break };
-                    out.push((i, f(item)));
-                }
-                out
+                crate::earlier::scope(earlier.clone(), || {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        out.push((i, f(item)));
+                    }
+                    out
+                })
             })
         })
     };
@@ -1599,15 +1611,20 @@ pub struct CausedElsewhere {
     /// Changed submodules that are not checked out. They have files on
     /// neither side, so nothing here is known to come from them.
     pub absent: Vec<String>,
+    /// Why the base could not be judged by its own configuration: `findings`
+    /// holds all that were given.
+    pub not_judged: Option<String>,
 }
 
 /// The findings of `analyses` in files the change since `base` leaves alone
 /// that were not there before it: what the change does to code elsewhere,
-/// such as a test whose shared helper no longer asserts anything. Those files
-/// are analysed again beside the base's version of each changed file, those of
-/// a changed submodule included.
+/// such as a test whose shared helper no longer asserts anything, or one that
+/// a changed `pytest.ini` no longer has collected. The project is analysed as
+/// it was: with the base's version of every file that the change touches,
+/// sources and configuration alike, those of a changed submodule included.
 pub fn findings_caused_elsewhere(
     root: &Path,
+    config_path: Option<&Path>,
     config: &CodeProofConfig,
     files: &[ScannedFile],
     findings: &[Finding],
@@ -1620,31 +1637,112 @@ pub fn findings_caused_elsewhere(
     let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
         .into_iter()
         .collect();
-    let excludes = build_exclude_globset(&config.project.exclude)?;
-    let built_in = config.project.exclude == crate::config::default_excludes();
-    let options = default_analysis_options();
-    // A tracked file is left out only by an exclude the project wrote.
-    let read = |p: &str| {
-        (built_in || !excludes.is_match(p))
-            .then(|| Language::from_path(Path::new(p)))
-            .flatten()
-    };
-    let of_base: Vec<(&String, Language)> =
-        changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+    let outside: Vec<String> = crate::git_diff::changed_files_outside(root, base)?;
+    let mut submodules = crate::git_diff::changed_submodules(root, &commit, &changed, |p| {
+        Language::from_path(Path::new(p)).is_some() || crate::earlier::may_configure(p)
+    })?;
     // git names a changed submodule, not the files in it.
     let is_changed = |path: &str| {
         std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(dir, _)| dir))
             .any(|p| changed.contains(p))
     };
-    let mut before: Vec<ScannedFile> = files
+
+    // A `package.json` or a `pom.xml` above the project counts, too.
+    let up = crate::git::top_and_prefix(root).map_or(String::new(), |(_, below)| {
+        "../".repeat(below.matches('/').count())
+    });
+    let outside: Vec<String> = outside.iter().map(|p| format!("{up}{p}")).collect();
+    let asked: Vec<&str> = changed
         .iter()
-        .filter(|f| !is_changed(&f.rel_path))
-        .cloned()
+        .chain(&outside)
+        .map(String::as_str)
+        .filter(|p| crate::earlier::may_configure(p))
         .collect();
-    let submodules =
-        crate::git_diff::changed_submodules(root, &commit, &changed, |p| read(p).is_some())?;
-    // What these held cannot be compared: nothing that may use it is said to
-    // be old.
+    let mut earlier = crate::earlier::Earlier::read(root, &commit, &asked)?;
+    let not_read = |p: &String| submodules.unreadable.contains(p) || submodules.absent.contains(p);
+    for path in changed.iter().filter(|p| !not_read(p)) {
+        if root.join(path).is_dir() {
+            earlier.replace(&root.join(path));
+        }
+    }
+    for (path, bytes) in &mut submodules.files {
+        if crate::earlier::may_configure(path) {
+            // Only what is no source is asked for there alone.
+            let bytes = match Language::from_path(Path::new(path)) {
+                Some(_) => bytes.clone(),
+                None => std::mem::take(bytes),
+            };
+            earlier.add(&root.join(&*path), bytes);
+        }
+    }
+    let earlier = std::sync::Arc::new(earlier);
+
+    let judged = crate::earlier::scope(Some(earlier), || -> Result<Vec<FileAnalysis>> {
+        let was = CodeProofConfig::load_earlier(root, config_path)?;
+        let excludes = build_exclude_globset(&was.project.exclude)?;
+        let built_in = was.project.exclude == crate::config::default_excludes();
+        let options = default_analysis_options();
+        // A tracked file is left out only by an exclude the project wrote.
+        let read = |p: &str| {
+            (built_in || !excludes.is_match(p))
+                .then(|| Language::from_path(Path::new(p)))
+                .flatten()
+        };
+        // What the project left out then is not what it leaves out now.
+        let others = (was.project.exclude != config.project.exclude)
+            .then(|| collect_source_files_reporting(root, &was))
+            .transpose()?;
+        let now = others.as_ref().map_or(files, |(files, _)| files);
+        let mut before: Vec<ScannedFile> = now
+            .iter()
+            .filter(|f| !is_changed(&f.rel_path))
+            .cloned()
+            .collect();
+        before.extend(submodules.files.iter().filter_map(|(path, bytes)| {
+            Some(ScannedFile {
+                abs_path: root.join(path),
+                language: read(path)?,
+                rel_path: path.clone(),
+                source: source_lossy(bytes.clone()),
+            })
+        }));
+        let of_base: Vec<(&String, Language)> =
+            changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+        before.extend(
+            par_map(&of_base, options.jobs, |(path, language)| {
+                let out = crate::git::hardened_git(root)
+                    .args(["cat-file", "blob", &format!("{commit}:./{path}")])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())?;
+                Some(ScannedFile {
+                    abs_path: root.join(path),
+                    rel_path: (*path).clone(),
+                    language: *language,
+                    source: source_lossy(out.stdout),
+                })
+            })
+            .into_iter()
+            .flatten(),
+        );
+        before.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        Ok(analyze_files(&before, &[], &was, &options)?.0)
+    });
+    let analyses = match judged {
+        Ok(a) => a,
+        Err(e) if e.is::<crate::deadline::Exceeded>() => return Err(e),
+        // Nothing is said to be old that was not found to be.
+        Err(e) => {
+            return Ok(CausedElsewhere {
+                findings: findings.to_vec(),
+                unreadable: submodules.unreadable,
+                absent: submodules.absent,
+                not_judged: Some(format!("{e:#}")),
+            });
+        }
+    };
+    // What a changed submodule held that git could not give cannot be
+    // compared: nothing that may use it is said to be old.
     let unknown: std::collections::BTreeSet<&str> = files
         .iter()
         .filter(|f| {
@@ -1655,37 +1753,21 @@ pub fn findings_caused_elsewhere(
         })
         .map(|f| f.rel_path.as_str())
         .collect();
-    before.extend(submodules.files.into_iter().filter_map(|(path, bytes)| {
-        Some(ScannedFile {
-            abs_path: root.join(&path),
-            language: read(&path)?,
-            rel_path: path,
-            source: source_lossy(bytes),
-        })
-    }));
-    before.extend(
-        par_map(&of_base, options.jobs, |(path, language)| {
-            let out = crate::git::hardened_git(root)
-                .args(["cat-file", "blob", &format!("{commit}:./{path}")])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())?;
-            Some(ScannedFile {
-                abs_path: root.join(path),
-                rel_path: (*path).clone(),
-                language: *language,
-                source: source_lossy(out.stdout),
-            })
-        })
-        .into_iter()
-        .flatten(),
-    );
-    before.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    let (analyses, _) = analyze_files(&before, &[], config, &options)?;
-    let key = |f: &Finding| (f.file.clone(), f.line, f.kind.slug());
+    // The line stays the same in a file that is left alone; two findings of
+    // one kind can stand on it, and one can become worse.
+    let key = |f: &Finding| {
+        (
+            f.file.clone(),
+            f.line,
+            f.kind.slug(),
+            f.symbol.clone(),
+            f.severity,
+        )
+    };
     let old: std::collections::BTreeSet<_> = analyses
-        .iter()
-        .flat_map(|a| a.findings.iter().map(key))
+        .into_iter()
+        .flat_map(|a| a.findings)
+        .map(|f| key(&crate::verifier::sanitize_finding(f)))
         .collect();
     Ok(CausedElsewhere {
         findings: findings
@@ -1695,6 +1777,7 @@ pub fn findings_caused_elsewhere(
             .collect(),
         unreadable: submodules.unreadable,
         absent: submodules.absent,
+        not_judged: None,
     })
 }
 
@@ -1828,34 +1911,49 @@ pub(crate) fn subtest_tags(
     tests: &[crate::model::TestCase],
     config: &CodeProofConfig,
 ) -> Vec<subtests::Focus> {
-    with_large_stack(|| {
-        subtests::read(files, tests, &|with| {
-            let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-            let options = default_analysis_options();
-            let cache = options
-                .cache_dir
-                .as_deref()
-                .and_then(crate::analysis_cache::AnalysisCache::new);
-            let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
-            if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
-                packages.set_packs(v);
-            }
-            if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
-                packages.set_markers(m);
-            }
-            let declared = declared_test_modules(files);
-            let places = par_map(with, options.jobs, |file| {
-                let package = packages.for_file(file).or_else(|| go_package_of_one(file));
-                let mut read = false;
-                let places = inert::credited_during(|| {
-                    let known = declared.contains(&file.rel_path);
-                    read = analyze_contained(file, &ts_helpers, package.as_ref(), known).is_ok();
-                });
-                read.then(|| (file.rel_path.clone(), places))
-            });
-            places.into_iter().flatten().collect()
-        })
-    })
+    with_large_stack(|| subtests::read(files, tests, &|| Again::new(files, config)))
+}
+
+/// What it takes to analyse one file of `files` again, for what the analysis
+/// says of the places in it ([`reading`]).
+pub(crate) struct Again {
+    ts_helpers: std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>,
+    declared: std::collections::BTreeSet<String>,
+    pub packages: PackageIndex,
+}
+
+impl Again {
+    fn new(files: &[ScannedFile], config: &CodeProofConfig) -> Self {
+        let options = default_analysis_options();
+        let cache = options
+            .cache_dir
+            .as_deref()
+            .and_then(crate::analysis_cache::AnalysisCache::new);
+        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
+            packages.set_packs(v);
+        }
+        if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
+            packages.set_markers(m);
+        }
+        Self {
+            ts_helpers: crate::dataflow::resolve_ts_helper_exports(files),
+            declared: declared_test_modules(files),
+            packages,
+        }
+    }
+
+    /// `None` when the file cannot be analysed.
+    pub fn read(&self, file: &ScannedFile) -> Option<reading::Reading> {
+        let package = (self.packages.for_file(file)).or_else(|| go_package_of_one(file));
+        let known = self.declared.contains(&file.rel_path);
+        let mut read = false;
+        let said = reading::during(|| {
+            let of = analyze_contained(file, &self.ts_helpers, package.as_ref(), known);
+            read = of.is_ok_and(|of| of.unanalyzed.is_none());
+        });
+        read.then_some(said)
+    }
 }
 
 /// The only file of a Go package is all of it.
@@ -2142,12 +2240,13 @@ impl PackageIndex {
                 stored
             });
             let (h, classes, symbols) = extract?;
+            let harness = helpers::go_harness_scope(&f.rel_path, &h);
+            let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
         let started = std::time::Instant::now();
-        let mut support: BTreeSet<String> = BTreeSet::new();
         // Stored once the calls are judged too, below.
         let mut unstored = None;
         let mixed = has_other_jvm(files);
@@ -2188,15 +2287,17 @@ impl PackageIndex {
                     Some(ix) => (ix, true),
                     None => {
                         let probes = crate::index::cache::Probes::default();
-                        let ix = crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
-                        support = supporting(&inputs);
+                        let mut ix =
+                            crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
+                        ix.test_code = supporting(&inputs);
                         unstored = Some((c, k.clone(), probes));
                         (ix, false)
                     }
                 },
                 _ => {
-                    support = supporting(&inputs);
-                    (crate::index::SymbolIndex::build(&inputs, jobs), false)
+                    let mut ix = crate::index::SymbolIndex::build(&inputs, jobs);
+                    ix.test_code = supporting(&inputs);
+                    (ix, false)
                 }
             }
         };
@@ -2294,6 +2395,7 @@ impl PackageIndex {
                     Share::Nothing => continue,
                     Share::Macros => {
                         h.asserting.clear();
+                        h.by_error.retain(|n| n.ends_with('!'));
                         h.no_return.clear();
                         h.returns_value.clear();
                         h.calls.clear();
@@ -2324,7 +2426,7 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &support);
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2575,8 +2677,64 @@ fn has_other_jvm(files: &[ScannedFile]) -> bool {
                 return false;
             };
             OTHERS.iter().any(|o| own.ends_with(o))
-                || seen.insert(of) && OTHERS.iter().any(|o| of.join(o).is_dir())
+                || seen.insert(of) && OTHERS.iter().any(|o| crate::earlier::is_dir(&of.join(o)))
         })
+}
+
+fn as_nearest<'a>(
+    calls: &'a [Calls<'a>],
+    index: &'a crate::index::SymbolIndex,
+    support: &std::collections::BTreeSet<String>,
+) -> Vec<crate::dataflow::nearest::File<'a>> {
+    let file = |c: &'a Calls<'a>| crate::dataflow::nearest::File {
+        path: c.path,
+        defs: &c.defs,
+        imports: c.imports.as_deref().unwrap_or_default(),
+        package: c.package.as_deref().unwrap_or(""),
+        deps: index.imports_of(c.path),
+        group: c.scope.clone(),
+        support: support.contains(c.path),
+        modules: &index.rust,
+    };
+    calls.iter().map(file).collect()
+}
+
+/// The files of `languages` as [`crate::dataflow::nearest::Definitions`] needs
+/// them. The index keeps no more of what each defines than its verdicts.
+fn read_definitions<'a>(
+    files: &'a [ScannedFile],
+    languages: &[Language],
+    jobs: usize,
+) -> Vec<Calls<'a>> {
+    use crate::dataflow::helpers;
+    let of: Vec<&ScannedFile> = (files.iter())
+        .filter(|f| languages.contains(&f.language))
+        .collect();
+    let read = par_map(&of, jobs, |f| {
+        let tree = parse_guarded(f.language, &f.source).ok()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = tree.root_node();
+            let mut h = helpers::file_helpers(f.language, root, &f.source);
+            let symbols = crate::index::file_symbols(f.language, root, &f.source);
+            let dir = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+            let shared = helpers::go_harness_scope(&f.rel_path, &h)
+                .map(|s| (s, helpers::Share::All))
+                .or_else(|| helpers::package_scope(f.language, &f.rel_path));
+            Calls {
+                path: &f.rel_path,
+                scope: match shared {
+                    Some((scope, _)) if !scope.is_empty() => scope,
+                    _ => format!("!{dir}"),
+                },
+                defs: std::mem::take(&mut h.defs),
+                own: Default::default(),
+                package: symbols.package,
+                imports: Some(symbols.imports),
+            }
+        }))
+        .ok()
+    });
+    read.into_iter().flatten().collect()
 }
 
 /// What each call of each file does, by the function it names.
@@ -2587,18 +2745,7 @@ fn judge_calls(
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
-    let files: Vec<crate::dataflow::nearest::File<'_>> = calls
-        .iter()
-        .map(|c| crate::dataflow::nearest::File {
-            path: c.path,
-            defs: &c.defs,
-            imports: c.imports.as_deref().unwrap_or_default(),
-            package: c.package.as_deref().unwrap_or(""),
-            deps: index.imports_of(c.path),
-            group: c.scope.clone(),
-            support: support.contains(c.path),
-        })
-        .collect();
+    let files = as_nearest(calls, index, support);
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
         c.own.credits(

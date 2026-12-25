@@ -348,9 +348,10 @@ fn drops_result(call: Node<'_>, source: &str) -> bool {
         }
         let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
         let drops = match method {
-            "getOrNull" | "exceptionOrNull" | "getOrDefault" | "onSuccess" => true,
-            // `.onFailure { println(it) }`, but not `{ throw it }`.
-            "onFailure" | "getOrElse" => {
+            "getOrNull" | "exceptionOrNull" | "getOrDefault" => true,
+            // `.onFailure { println(it) }`, but not `{ throw it }`; what the
+            // function given to `onSuccess` throws comes through as well.
+            "onSuccess" | "onFailure" | "getOrElse" => {
                 let handler = named(n).last().map_or("", |l| node_text(*l, source));
                 !["throw", "fail", "assert", "error(", "should", "exit"]
                     .iter()

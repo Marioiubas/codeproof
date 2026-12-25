@@ -61,6 +61,28 @@ pub(crate) fn analyze_with<'t>(
             &mut tests,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| match f.kind() {
+        "function_declaration" => fun_body(f),
+        _ => Some(f),
+    };
+    for (_, body) in super::reading::others(root, source, body_of) {
+        with_rules(source, h, |is_assertion, call_name| {
+            common::count_assertions(
+                body,
+                source,
+                file,
+                "",
+                Family::Kotlin,
+                is_assertion,
+                h,
+                call_name,
+                out,
+            )
+        });
+    }
+    out.findings.truncate(findings);
     tests
 }
 
@@ -565,31 +587,44 @@ fn record<'t>(
             checked_outside: t.hook_asserts,
         });
     }
+    with_rules(source, h, |is_assertion, call_name| {
+        common::record_test(
+            t,
+            source,
+            file,
+            Family::Kotlin,
+            is_assertion,
+            h,
+            call_name,
+            out,
+        )
+    });
+}
+
+/// Gives `read` what says of a node whether it is an assertion, and what it
+/// calls.
+fn with_rules<T>(
+    source: &str,
+    h: &FileHelpers,
+    read: impl FnOnce(&dyn Fn(Node<'_>) -> Assertion, &dyn Fn(Node<'_>) -> Option<String>) -> T,
+) -> T {
     let memo = ChainMemo::default();
-    common::record_test(
-        t,
-        source,
-        file,
-        Family::Kotlin,
-        &|n| {
-            // `throw AssertionError("...")`: the test fails explicitly.
-            if matches!(n.kind(), "jump_expression" | "throw_expression") {
-                let t = node_text(n, source).trim();
-                if let Some(rest) = t.strip_prefix("throw")
-                    && rest.trim_start().starts_with("AssertionError")
-                {
-                    return Assertion::Yes;
-                }
+    let is_assertion = |n: Node<'_>| {
+        // `throw AssertionError("...")`: the test fails explicitly.
+        if matches!(n.kind(), "jump_expression" | "throw_expression") {
+            let t = node_text(n, source).trim();
+            if let Some(rest) = t.strip_prefix("throw")
+                && rest.trim_start().starts_with("AssertionError")
+            {
+                return Assertion::Yes;
             }
-            if is_hollow(n, source, h) {
-                return Assertion::No;
-            }
-            assertion_in(n, source, &memo)
-        },
-        h,
-        &|n| written_callee(n, source),
-        out,
-    );
+        }
+        if is_hollow(n, source, h) {
+            return Assertion::No;
+        }
+        assertion_in(n, source, &memo)
+    };
+    read(&is_assertion, &|n| written_callee(n, source))
 }
 
 /// A node [`production_fun`] may report: a `TODO()` call, a throw, a

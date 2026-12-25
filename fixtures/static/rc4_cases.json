@@ -2911,8 +2911,10 @@
    "files": {
     "tests/a.rs": "#[test]\nfn a() -> Result<(), String> {\n    if let Err(e) = run() {\n        return Err(format!(\"run failed: {e}\"));\n    }\n    Ok(())\n}\n"
    },
-   "findings": [],
-   "exit": 0,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ],
+   "exit": 1,
    "tests": 1
   },
   "more_java_latch": {
@@ -3366,8 +3368,10 @@
    "files": {
     "tests/a.rs": "#[test]\nfn a() -> Result<(), E> { if let Err(e) = run() { return Err(e); } Ok(()) }\n"
    },
-   "findings": [],
-   "exit": 0,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ],
+   "exit": 1,
    "tests": 1
   },
   "cs_catch_flag_throw": {

@@ -134,6 +134,12 @@ pub(super) fn short<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
     (n.end_byte() - n.start_byte() <= SHORT).then(|| node_text(n, source).trim())
 }
 
+/// [`short`] for a name that is looked up or compared: `""`, which none has,
+/// for a long one.
+pub(super) fn brief<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    short(n, source).unwrap_or("")
+}
+
 /// The beginning of a node's text, whatever its length.
 pub(super) fn head<'s>(n: Node<'_>, source: &'s str) -> &'s str {
     let mut end = n.end_byte().min(n.start_byte() + SHORT).min(source.len());
@@ -240,7 +246,8 @@ fn literal_condition(
         said.push_str(rest);
     }
     let text = if said.is_empty() { text } else { &said };
-    let holds = crate::dataflow::assertion::truth(family, text)?;
+    let holds = crate::dataflow::assertion::truth(family, text)
+        .or_else(|| crate::dataflow::assertion::numbers_in_order(text.trim_matches(['(', ')'])))?;
     match compared_with_itself(text) {
         Some(name) if !is_no_float(name, n, source) => None,
         _ => Some(holds),
@@ -1656,7 +1663,7 @@ fn drops_the_value(call: Node<'_>, statement: bool, source: &str) -> bool {
     let name = head.split(['(', '{', '<', ' ']).next().unwrap_or(head);
     match name.rsplit('.').next().unwrap_or(name) {
         "runTest" | "runBlocking" | "runBlockingTest" | "runComposeUiTest" | "testApplication"
-        | "launch" | "repeat" => true,
+        | "launch" | "repeat" | "dynamicTest" => true,
         "run" | "let" | "with" | "coroutineScope" | "supervisorScope" | "withContext" => statement,
         _ => false,
     }
@@ -1849,7 +1856,9 @@ impl<'s> Inert<'s> {
         family: Family,
         helpers: &FileHelpers,
     ) -> Self {
-        Self::read(body, source, family, helpers, false)
+        let is = Self::read(body, source, family, helpers, false);
+        super::reading::note_body(body, &is.dead);
+        is
     }
 
     fn read(
@@ -2176,31 +2185,13 @@ impl<'s> Inert<'s> {
 
     /// `count` assertions at `n`, less those that cannot fail the test.
     pub(crate) fn credit(&self, n: Node<'_>, count: usize) -> usize {
-        if count > 0 && (self.covers(n) || self.needs_failure(n)) {
-            0
-        } else {
-            if count > 0 {
-                CREDITED.with_borrow_mut(|places| {
-                    if let Some(places) = places {
-                        places.push(span(n));
-                    }
-                });
-            }
-            count
+        if count == 0 {
+            return 0;
         }
+        let counts = !(self.covers(n) || self.needs_failure(n));
+        super::reading::note_assertion(n, counts);
+        if counts { count } else { 0 }
     }
-}
-
-thread_local! {
-    /// Where assertions were credited, while someone asks for it.
-    static CREDITED: std::cell::RefCell<Option<Vec<Span>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Where the assertions stand that `analysis` credits on this thread.
-pub(super) fn credited_during(analysis: impl FnOnce()) -> Vec<Span> {
-    CREDITED.set(Some(Vec::new()));
-    analysis();
-    CREDITED.take().unwrap_or_default()
 }
 
 /// Where code in the bodies of a file's helpers runs and can fail the test
@@ -2416,7 +2407,9 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if at.statement && r.family == Family::Rust && is_catch_unwind(n, source) && at.bare {
                 f.inert.push(span(n));
             }
-            if at.statement
+            // Before the last line of a lambda it is a statement too.
+            let dropped = at.statement || at.line.is_some_and(|last| n.start_byte() < last);
+            if dropped
                 && r.family == Family::Kotlin
                 && callee(n).is_some_and(|c| is(c, source, "runCatching"))
             {
