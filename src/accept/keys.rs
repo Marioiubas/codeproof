@@ -65,52 +65,74 @@ pub fn is_key_id(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Fields of a revocation record that may hold a key id, or anything like
+/// one, that is not revoked, each also with `revocation_` before its name.
+/// docs/OPERATIONS.md lists them.
+const FREE: [&str; 15] = [
+    "approved_by",
+    "comment",
+    "commit",
+    "new_key_id",
+    "note",
+    "notes",
+    "reason",
+    "replaced_by",
+    "request_id",
+    "revocation_id",
+    "revoked_by",
+    "signature",
+    "signed_by",
+    "ticket",
+    "url",
+];
+/// The same for a time, in digits.
+const TIMES: [&str; 6] = ["at", "at_us", "date", "revoked_at", "time", "time_us"];
+
 /// Refuses a record of a revocation of which a part would have no effect.
 ///
 /// The general rule: whoever writes down that a key is revoked must not have
 /// to know which spelling is read. What is read is `revoked_key_ids`, a list
-/// of key ids, or, without it, one `key_id`; anything else that says so is an
-/// error here, in every kind of record. Fields that say something else are
-/// free. Only what is appended is checked: a log that holds such a record
-/// stays readable.
+/// of key ids, or, without it, one `key_id`. Whatever else looks like a key
+/// id or a fingerprint (12 hex characters or more, [`hex_in`]), in any field
+/// at any depth, has to be in that list as well, or in a field that is known
+/// to say something else ([`FREE`]). A field that is called `revoked_keys` or
+/// nearly so must not hold a text without an id either: that is one cut
+/// short, or a name nobody can look up.
 ///
-/// A field says so by its name: `revoked` and the like, whatever else is in
-/// it, and beside the list also `keys` or `key_ids`. It must not hold an id
-/// that is not in the list, alone or in a longer text; and one that is
-/// called `revoked_keys` must not hold a text without an id either, which is
-/// one cut short, or a name nobody can look up. Free are fields that say who
-/// did it, why, when, or what comes instead ([`says_else`]), also inside such
-/// a field, and all others about a key that is itself in the list.
+/// Records of other kinds revoke nothing: there, a key id in a field that
+/// says `revoked` is an error. Only what is appended is checked: a log that
+/// holds such a record stays readable ([`unread`]).
 pub(super) fn check_revocation(kind: &str, text: &str, record: &Value) -> Result<()> {
-    let revocation = kind == "revocation";
-    let mut listed = BTreeSet::new();
-    if revocation {
-        if let Some(name) = crate::schemas::repeated_key(text) {
-            bail!("the revocation record has the field {name:?} twice, and only one would count");
-        }
-        for id in listed_ids(record)? {
-            if !is_key_id(&id) {
-                bail!("{id:?} is not a key id (16 hex characters, as `codeproof` prints them)");
-            }
-            listed.insert(id);
-        }
+    if kind != "revocation" {
+        let nothing = BTreeSet::new();
+        let look = Look { listed: &nothing };
+        return match look.said_revoked(record) {
+            None => Ok(()),
+            Some(name) => bail!(
+                "a record of kind {kind:?} revokes nothing, but this one names a key in {name:?}: log it with `--kind revocation`"
+            ),
+        };
     }
-    let mut left_out = None;
-    each_field(record, true, &mut |name, value, top| {
-        let read = revocation && top && matches!(name, "revoked_key_ids" | "key_id");
-        if !read && left_out.is_none() && says_revoked(name, value, revocation, top, &listed) {
-            left_out = Some(name.to_string());
-        }
-    });
-    match left_out {
+    if let Some(name) = crate::schemas::repeated_key(text) {
+        bail!("the revocation record has the field {name:?} twice, and only one would count");
+    }
+    let listed = listed_ids(record)?;
+    if let Some(id) = listed.iter().find(|id| !is_key_id(id)) {
+        bail!("{id:?} is not a key id (16 hex characters, as `codeproof` prints them)");
+    }
+    match unread(record, &listed.into_iter().collect()) {
         None => Ok(()),
-        Some(name) if revocation => bail!(
-            "the revocation record names a key in {name:?}, which is not read: put every key id (16 hex characters) into the list \"revoked_key_ids\", and a text about a key into a field such as \"revoked_key_note\""
-        ),
         Some(name) => bail!(
-            "a record of kind {kind:?} revokes nothing, but this one names a key in {name:?}: log it with `--kind revocation`"
+            "the revocation record has in {name:?} what may be a key, and is not read there: put every key id (16 hex characters) that is revoked into the list \"revoked_key_ids\", and anything else into \"note\""
         ),
     }
+}
+
+/// The first field of a revocation record that names what may be a key which
+/// is not among the `revoked` ones, unless the field says something else.
+pub fn unread(record: &Value, revoked: &BTreeSet<String>) -> Option<String> {
+    let look = Look { listed: revoked };
+    look.left_out(record, "", false)
 }
 
 /// The ids in the fields that are read, all of them.
@@ -154,94 +176,96 @@ fn listed_ids(record: &Value) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Whether a field says that a key is revoked that is not `listed`.
-fn says_revoked(
-    name: &str,
-    value: &Value,
-    revocation: bool,
-    top: bool,
-    listed: &BTreeSet<String>,
-) -> bool {
-    let plain = letters(name);
-    let of_key = plain.contains("key") || plain.contains("kid");
-    let revokes = plain.contains("revok") || plain.contains("revoc");
-    let only = is_made_of(&plain, &["revocation", "revoked", "revoke", "list"]);
-    // `revokd_key_ids`: whatever is in it was meant for the list.
-    let nearly = !only && edits_at_most(&plain, "revokedkeyids", 2);
-    // `revocation_id` is that of the act, as in a ticket.
-    let of_act = matches!(plain.as_str(), "revocationid" | "revokeid");
-    if says_else(name, value)
-        || of_act
-        || !(revokes || nearly || revocation && top && only && of_key)
-    {
-        return false;
-    }
-    let of_keys = of_key || plain.contains("revokedid");
-    let look = Look {
-        listed,
-        only_ids: nearly || revocation && revokes && only && of_keys,
-        act: matches!(plain.as_str(), "revocation" | "revocations" | "revoke"),
-    };
-    look.finds_other(value, false)
-}
-
-/// What a value that says which keys are revoked is searched for.
+/// Searches a record for keys that are not `listed`.
 struct Look<'a> {
     listed: &'a BTreeSet<String>,
-    /// Whether a text without an id is one that nobody reads.
-    only_ids: bool,
-    /// Whether it is about the act, with an `id` of its own.
-    act: bool,
 }
 
 impl Look<'_> {
-    /// Whether `value` names a key that is not listed. If it is about one
-    /// that is (`known`), its fields say what else there is to say of it.
-    fn finds_other(&self, value: &Value, known: bool) -> bool {
-        match value {
-            Value::Null | Value::Bool(_) => false,
-            // Outside the list, a number is a time or a count.
-            Value::Number(n) => {
-                let n = n.to_string();
-                self.only_ids && is_key_id(&n) && !self.listed.contains(&n)
-            }
-            Value::String(s) => self.is_other(s, self.only_ids && !known),
-            Value::Array(items) => items.iter().any(|v| self.finds_other(v, known)),
+    /// The field, in or below `value`, that names one. `name` is the field
+    /// that `value` is in; in a `free` one, only what says `revoked` counts.
+    fn left_out(&self, value: &Value, name: &str, free: bool) -> Option<String> {
+        let found = match value {
             Value::Object(fields) => {
-                let names_key = |name: &str| is_made_of(&letters(name), &[]);
-                let known = known
-                    || fields.iter().any(|(name, v)| {
-                        names_key(name) && v.as_str().is_some_and(|s| !self.is_other(s, true))
-                    });
-                fields.iter().any(|(name, v)| {
-                    if self.is_other(name, false) {
-                        return true;
+                return fields.iter().find_map(|(inner, v)| {
+                    if !free && self.is_other(inner) {
+                        let at = if name.is_empty() { inner } else { name };
+                        return Some(at.to_string());
                     }
-                    if says_else(name, v) || self.act && letters(name) == "id" {
-                        return false;
+                    let free = says_else(inner, v) || free && !says_revoked(inner);
+                    if !free && is_list(inner) && self.is_no_id(v, false) {
+                        return Some(inner.clone());
                     }
-                    let about = !ids_in(name).0.is_empty();
-                    if names_key(name) {
-                        return self.finds_other(v, known);
-                    }
-                    let inside = Look {
-                        only_ids: false,
-                        ..*self
-                    };
-                    // `{"<id>": "lost"}`, `{"<id>": {"owner": ...}}`
-                    (!known || about && !v.is_object()) && inside.finds_other(v, about)
-                })
+                    self.left_out(v, inner, free)
+                });
             }
+            Value::Array(items) => {
+                return items.iter().find_map(|v| self.left_out(v, name, free));
+            }
+            Value::String(s) => !free && self.is_other(s),
+            // Elsewhere than in a list of keys, a time or a count.
+            Value::Number(_) | Value::Null | Value::Bool(_) => false,
+        };
+        found.then(|| name.to_string())
+    }
+
+    /// The field that says `revoked` and holds a key id.
+    fn said_revoked(&self, record: &Value) -> Option<String> {
+        match record {
+            Value::Object(fields) => fields.iter().find_map(|(name, v)| {
+                let mut ids = Vec::new();
+                if says_revoked(name) && !says_else(name, v) {
+                    each_text(v, &mut |text| ids.extend(ids_in(text).0));
+                }
+                let here = (!ids.is_empty()).then(|| name.clone());
+                here.or_else(|| self.said_revoked(v))
+            }),
+            Value::Array(items) => items.iter().find_map(|v| self.said_revoked(v)),
+            _ => None,
         }
     }
 
-    /// Whether `text` holds an id that is not listed or, if it must hold
-    /// `only_ids`, none or something like the rest of one.
-    fn is_other(&self, text: &str, only_ids: bool) -> bool {
-        let (ids, rest) = ids_in(text);
-        let unread = !text.trim().is_empty() && (ids.is_empty() || rest);
-        ids.iter().any(|id| !self.listed.contains(id)) || only_ids && unread
+    /// Whether `text` holds what looks like a key and is not listed.
+    fn is_other(&self, text: &str) -> bool {
+        let of_listed = |hex: &String| {
+            // Of the SHA-256 of a key, its id is the beginning.
+            self.listed.contains(hex) || hex.len() == 64 && self.listed.contains(&hex[..16])
+        };
+        !hex_in(text).iter().all(of_listed)
     }
+
+    /// Whether `value`, which is to hold keys, holds a text without an id. An
+    /// object about a listed key may have others.
+    fn is_no_id(&self, value: &Value, known: bool) -> bool {
+        match value {
+            Value::Null | Value::Bool(_) => false,
+            Value::Number(n) => is_key_id(&n.to_string()),
+            Value::String(s) => {
+                let (ids, rest) = ids_in(s);
+                !known && !s.trim().is_empty() && (ids.is_empty() || rest)
+            }
+            Value::Array(items) => items.iter().any(|v| self.is_no_id(v, known)),
+            Value::Object(fields) => {
+                let mut of_key = fields.iter().filter(|(name, _)| is_made_of(name, &[]));
+                let known = known
+                    || of_key
+                        .clone()
+                        .any(|(_, v)| v.as_str().is_some_and(|s| !ids_in(s).0.is_empty()));
+                of_key.any(|(_, v)| self.is_no_id(v, known))
+            }
+        }
+    }
+}
+
+/// Whether a field is one of those that say something else than which keys
+/// are revoked.
+fn says_else(name: &str, value: &Value) -> bool {
+    let is_one_of = |names: &[&str]| {
+        let short = name.strip_prefix("revocation_").unwrap_or(name);
+        names.contains(&name) || names.contains(&short)
+    };
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    is_one_of(&FREE) || is_one_of(&TIMES) && value.as_str().is_some_and(digits)
 }
 
 /// `Revoked-Key_IDs` as `revokedkeyids`.
@@ -250,67 +274,61 @@ fn letters(name: &str) -> String {
     kept.map(|c| c.to_ascii_lowercase()).collect()
 }
 
+/// Whether a field says that something is revoked: `alsoRevoked`,
+/// `revokd_key_ids`.
+fn says_revoked(name: &str) -> bool {
+    let plain = letters(name);
+    plain.contains("revok") || plain.contains("revoc") || edits_at_most(&plain, "revokedkeyids", 2)
+}
+
+/// Whether a field is called a list of revoked keys.
+fn is_list(name: &str) -> bool {
+    let words = ["revocation", "revoked", "revoke", "list"];
+    let plain = letters(name);
+    let of_key = ["key", "kid", "revokedid"]
+        .iter()
+        .any(|w| plain.contains(w));
+    of_key && says_revoked(name) && is_made_of(name, &words)
+        || edits_at_most(&plain, "revokedkeyids", 2)
+}
+
 /// Whether nothing is left of `name` but `words` and those for a key.
 fn is_made_of(name: &str, words: &[&str]) -> bool {
-    let mut rest = name.to_string();
-    for word in words
-        .iter()
-        .chain(&["keys", "key", "kids", "kid", "ids", "id"])
-    {
+    let name = letters(name);
+    let mut rest = name.clone();
+    let of_key = [
+        "public", "signing", "keys", "key", "kids", "kid", "ids", "id",
+    ];
+    for word in words.iter().chain(&of_key) {
         rest = rest.replace(word, "");
     }
     !name.is_empty() && rest.is_empty()
-}
-
-/// Whether a field is about somebody or something else than the keys that
-/// are revoked: `revoked_by`, `new_key_id`, `revocationReason`.
-fn says_else(name: &str, value: &Value) -> bool {
-    let revokes = letters(name).contains("revok");
-    let is_time = || {
-        let text = value.as_str().unwrap_or("-");
-        text.bytes().all(|b| b.is_ascii_digit())
-    };
-    let mut keys = false;
-    words(name).iter().any(|word| {
-        keys |= matches!(word.as_str(), "keys" | "kids" | "ids");
-        match word.as_str() {
-            // `newly_revoked` and `new_revoked_keys` are revoked.
-            "new" | "next" => !revokes,
-            "reason" | "comment" | "note" | "notes" => true,
-            "at" => is_time(),
-            // `replacedby` is one word as well; `revoked_keys_by_owner`
-            // holds the keys.
-            _ => {
-                word.ends_with("by") && !keys
-                    || word.starts_with("replac")
-                    || word.starts_with("success")
-            }
-        }
-    })
-}
-
-/// `revokedKey_id` as `revoked`, `key` and `id`.
-fn words(name: &str) -> Vec<String> {
-    let mut spaced = String::new();
-    let mut before = ' ';
-    for c in name.chars() {
-        if before.is_lowercase() && c.is_uppercase() {
-            spaced.push(' ');
-        }
-        spaced.push(if c.is_alphanumeric() { c } else { ' ' });
-        before = c;
-    }
-    let words = spaced.split_whitespace();
-    words.map(str::to_lowercase).collect()
 }
 
 /// The key ids in `text`, also within other text (`<id> (alice)`) and in
 /// groups (`AA:BB:..`), and whether something of the length of a part of one
 /// is left.
 fn ids_in(text: &str) -> (Vec<String>, bool) {
-    let mut ids = Vec::new();
-    let mut rest = false;
-    // Runs of hex characters, with what is between each and the next.
+    let (ids, rest): (Vec<String>, Vec<String>) =
+        hex_runs(text).into_iter().partition(|hex| is_key_id(hex));
+    let part = |hex: &String| hex.len() >= 8 && hex.bytes().any(|b| b.is_ascii_alphabetic());
+    (ids, rest.iter().any(part))
+}
+
+/// What looks like a key id or a fingerprint in `text`: 12 hex characters or
+/// more. A UUID is none.
+fn hex_in(text: &str) -> Vec<String> {
+    let mut found = hex_runs(text);
+    found.retain(|hex| hex.len() >= 12);
+    found
+}
+
+/// The runs of hex characters in `text`, in lower case; those that are of one
+/// length and apart by one same character are one, unless they are ids
+/// themselves.
+fn hex_runs(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    // Each run with what is between it and the next.
     let mut runs: Vec<(String, String)> = Vec::new();
     for c in text.chars() {
         let hex = c.is_ascii_hexdigit();
@@ -323,7 +341,10 @@ fn ids_in(text: &str) -> (Vec<String>, bool) {
     }
     let mut at = 0;
     while let Some((run, between)) = runs.get(at) {
-        // As many as are of one length and apart by one same character.
+        if is_uuid(&runs[at..]) {
+            at += 5;
+            continue;
+        }
         let mut end = at + 1;
         while matches!(between.as_str(), ":" | " " | "-" | ".")
             && runs[end - 1].1 == *between
@@ -335,18 +356,26 @@ fn ids_in(text: &str) -> (Vec<String>, bool) {
         }
         let group = &runs[at..end];
         let whole: String = group.iter().map(|(run, _)| run.as_str()).collect();
-        // Digits in groups are a date or the number of something.
-        let has_letter = whole.bytes().any(|b| b.is_ascii_alphabetic());
-        if is_key_id(run) {
-            ids.extend(group.iter().map(|(run, _)| run.clone()));
-        } else if is_key_id(&whole) && has_letter {
-            ids.push(whole);
+        // Digits in groups are a date or the number of something, letters
+        // are words.
+        let mixed = whole.bytes().any(|b| b.is_ascii_alphabetic())
+            && (between != " " || whole.bytes().any(|b| b.is_ascii_digit()));
+        if run.len() < 12 && mixed {
+            found.push(whole);
         } else {
-            rest |= whole.len() >= 8 && has_letter;
+            found.extend(group.iter().map(|(run, _)| run.clone()));
         }
         at = end;
     }
-    (ids, rest)
+    found
+}
+
+/// Whether the next runs are `3f2b8c1e-9d4a-4c6b-8a1f-0e2d4c6b8a1f`.
+fn is_uuid(runs: &[(String, String)]) -> bool {
+    runs.get(..5).is_some_and(|runs| {
+        let lengths = runs.iter().map(|(run, _)| run.len());
+        lengths.eq([8, 4, 4, 4, 12]) && runs[..4].iter().all(|(_, between)| between == "-")
+    })
 }
 
 /// The key ids that a revocation record names without revoking them, each
@@ -364,20 +393,6 @@ pub fn named_only(record: &Value) -> Vec<(String, String)> {
         );
     }
     found
-}
-
-/// Calls `f` with every field at any depth, and whether it is at the top.
-fn each_field(value: &Value, top: bool, f: &mut dyn FnMut(&str, &Value, bool)) {
-    match value {
-        Value::Object(fields) => {
-            for (name, v) in fields {
-                f(name, v, top);
-                each_field(v, false, f);
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|v| each_field(v, false, f)),
-        _ => {}
-    }
 }
 
 /// Calls `f` with every string and field name in `value`.

@@ -208,7 +208,8 @@ impl Disk {
 /// other writer can add one between that check and this entry, nor before
 /// `then` is done: what `then` leaves is that of the last entry. It gets
 /// what `ready` has prepared, which is dropped if nothing is logged. Both
-/// must be short: an interrupt waits for `then`, and other writers for both.
+/// must be short and wait for no reader: an interrupt waits for `then`, and
+/// other writers for both.
 #[doc(hidden)]
 pub fn append_then<P, T>(
     disk: &Disk,
@@ -280,16 +281,25 @@ pub fn append_then<P, T>(
             path.display()
         );
     };
-    write_line(disk, path, text.len() as u64, &line, seq)?;
-    let done = then(&e, prepared);
-    // The command ends with the signal before it can say so.
-    if crate::interrupt::signalled().is_some() {
-        eprintln!(
-            "interrupted: the record is in the log, as entry {seq} of {} ({})",
-            crate::term::sanitize(&path.display().to_string()),
-            e.hash
-        );
+    let log = path.display();
+    hold.say(format!(
+        "interrupted while entry {seq} of {log} was being written: it may be there, or a part of it; check with `codeproof audit verify-log`"
+    ));
+    let written = write_line(disk, path, text.len() as u64, &line, seq);
+    if let Err(why) = &written {
+        hold.say(format!("interrupted: {why:#}"));
     }
+    written?;
+    // From here on a signal can end the command before it says so itself.
+    let logged = format!(
+        "interrupted: the record is in the log, as entry {seq} of {log} ({})",
+        e.hash
+    );
+    hold.say(format!(
+        "{logged}; what was to be written after that may be missing"
+    ));
+    let done = then(&e, prepared);
+    hold.say(logged);
     drop(lock);
     drop(hold);
     Ok((e, done))

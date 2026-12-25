@@ -5,6 +5,7 @@
 //! and is removed afterwards, because that is all that releases up to
 //! 1.0.0-rc.7 look at: for them the lock is held while the file is there.
 
+use crate::output::same_file;
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -267,25 +268,6 @@ fn parent(p: &Path) -> &Path {
 /// An error if the directory that `path` is in is not there.
 pub(super) fn directory(path: &Path) -> std::io::Result<()> {
     std::fs::metadata(parent(path)).map(|_| ())
-}
-
-/// Whether two paths lead to one file, or directory, that is there.
-fn same_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!(
-            (std::fs::metadata(a), std::fs::metadata(b)),
-            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-    }
 }
 
 fn not_allowed(e: &anyhow::Error) -> bool {

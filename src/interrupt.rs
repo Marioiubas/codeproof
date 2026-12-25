@@ -18,7 +18,9 @@
 //!
 //! What must not end halfway, an entry of the transparency log, is written
 //! under a [`hold`]: a signal waits until it is whole, or taken back, but no
-//! longer than [`HOLD_AT_MOST`].
+//! longer than [`HOLD_AT_MOST`]. What there is to say then says the watcher
+//! ([`Hold::say`]), and only for as long as [`SAY_AT_MOST`]: nobody may be
+//! reading. So nothing that waits for a reader belongs under a hold.
 //!
 //! SIGXFSZ, which ends a process that writes beyond its file-size limit
 //! (`ulimit -f`), does nothing: the write fails instead, like one on a full
@@ -62,11 +64,25 @@ static SIGNALLED: AtomicI32 = AtomicI32::new(0);
 static HELD: AtomicUsize = AtomicUsize::new(0);
 /// How long an interrupt waits for a [`Hold`]: a disk may never answer.
 pub const HOLD_AT_MOST: Duration = Duration::from_secs(5);
+/// How long the end of CodeProof waits for its last words to be read.
+pub const SAY_AT_MOST: Duration = Duration::from_millis(500);
+/// What is true if CodeProof ends now.
+static LAST_WORDS: Mutex<Option<String>> = Mutex::new(None);
 
 /// Keeps an interrupt from ending CodeProof until it is dropped.
 #[derive(Debug)]
 #[must_use = "the interrupt goes on when this is dropped"]
 pub struct Hold(());
+
+impl Hold {
+    /// Sets what an interrupt is to say from now on, also when nothing is
+    /// held any more: what has been done stays true.
+    pub fn say(&self, words: String) {
+        if let Ok(mut w) = LAST_WORDS.lock() {
+            *w = Some(words);
+        }
+    }
+}
 
 impl Drop for Hold {
     fn drop(&mut self) {
@@ -207,7 +223,7 @@ pub fn run_cleanups() {
 
 #[cfg(unix)]
 mod imp {
-    use super::{HELD, HOLD_AT_MOST, SIGNALLED};
+    use super::{HELD, HOLD_AT_MOST, LAST_WORDS, SAY_AT_MOST, SIGNALLED};
     use std::sync::Once;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -270,12 +286,36 @@ mod imp {
         while HELD.load(Ordering::SeqCst) > 0 {
             if since.elapsed() >= HOLD_AT_MOST {
                 GIVEN_UP.store(true, Ordering::SeqCst);
-                eprintln!(
-                    "interrupted while an entry of the log was being written: it may be there, or a part of it; check with `codeproof audit verify-log`"
-                );
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Writes the last words to standard error, if anybody takes them soon.
+    /// Not with `eprintln!`: the thread that waits for a reader holds the lock
+    /// that this takes.
+    fn say_last_words() {
+        let words = LAST_WORDS.lock().ok().and_then(|mut w| w.take());
+        let Some(words) = words else {
+            return;
+        };
+        let line = format!("{}\n", crate::term::sanitize(&words));
+        let (said, all) = std::sync::mpsc::channel();
+        let writer = std::thread::Builder::new().spawn(move || {
+            let mut rest = line.as_bytes();
+            while !rest.is_empty() {
+                // SAFETY: `rest` is valid for its length.
+                let n = unsafe { libc::write(2, rest.as_ptr().cast(), rest.len()) };
+                match usize::try_from(n) {
+                    Ok(n) if n > 0 => rest = &rest[n..],
+                    _ => break,
+                }
+            }
+            let _ = said.send(());
+        });
+        if writer.is_ok() {
+            let _ = all.recv_timeout(SAY_AT_MOST);
         }
     }
 
@@ -311,6 +351,7 @@ mod imp {
                     }
                     let sig = SIGNALLED.load(Ordering::SeqCst);
                     wait_for_holds();
+                    say_last_words();
                     super::run_cleanups();
                     // SAFETY: restore the default action and re-raise, so the
                     // process ends with the signal's usual status.

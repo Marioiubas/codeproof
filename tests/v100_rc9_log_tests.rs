@@ -97,6 +97,12 @@ impl Gate {
     }
 }
 
+/// A public key that belongs to nobody.
+const PUBLIC: &str = "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+-----END PUBLIC KEY-----
+";
+
 const VERDICTS: [(CheckVerdict, i32); 3] = [
     (CheckVerdict::Pass, 0),
     (CheckVerdict::Fail, 1),
@@ -348,7 +354,7 @@ fn a_revocation_record_of_which_a_part_has_no_effect_is_refused() {
         (
             json!({"revoked_key_ids": [a], "reason": "lost", "ticket": "SEC-12", "at": 7,
                 "revoked_by": "sam", "revoked_at": "2026-12-24", "revocation_id": "cccccccccccccccc",
-                "id": "dddddddddddddddd", "replaced_by": b, "revoked_key": a,
+                "id": "SEC-12", "replaced_by": b, "revoked_key": a,
                 "revoked_key_owner": {"name": "sam"}, "signature": {"key_id": b}}),
             vec![a],
         ),
@@ -392,7 +398,7 @@ fn a_key_that_is_said_to_be_revoked_is_revoked_however_it_is_written() {
         ),
         (
             json!({"revoked_keys": [&pairs[..20]]}),
-            json!({"rotated_keys": [&pairs[..20]]}),
+            json!({"rotated_keys": [&pairs[..14]]}),
         ),
         (
             json!({"revoked_keys": ["bbbb bbbb bbbb bbb0"]}),
@@ -455,11 +461,11 @@ fn a_key_that_is_said_to_be_revoked_is_revoked_however_it_is_written() {
         ),
         (
             json!({"revocation": {"key_id": b}}),
-            json!({"revocation": {"approved_by_key": b}}),
+            json!({"revocation": {"approved_by": b}}),
         ),
         (
             json!({"revocation": {"keys": [b]}}),
-            json!({"revocation": {"id": "4711471147114711"}}),
+            json!({"revocation": {"request_id": "4711471147114711"}}),
         ),
         (
             json!({"revoked": {"by": "sam", "key": b}}),
@@ -467,7 +473,7 @@ fn a_key_that_is_said_to_be_revoked_is_revoked_however_it_is_written() {
         ),
         (
             json!({"revoke_ids": [b]}),
-            json!({"revoke_id": "4711471147114711"}),
+            json!({"revocation_id": "4711471147114711"}),
         ),
         (
             json!({"revoked": ["4711471147114711"]}),
@@ -499,12 +505,12 @@ fn a_key_that_is_said_to_be_revoked_is_revoked_however_it_is_written() {
     }
     // The message says what to write instead.
     let (_dir, log) = small_log();
-    let free = with(json!({"revoked_key_note": "alice's laptop"})).to_string();
-    let named = free.replace("_note", "");
+    let free = with(json!({"note": "alice's laptop"})).to_string();
+    let named = free.replace("note", "revoked_key");
     let e = translog::append(&log, "revocation", named.as_bytes()).unwrap_err();
     let e = format!("{e:#}");
     assert!(e.contains("into the list \"revoked_key_ids\""), "{e}");
-    assert!(e.contains("a field such as \"revoked_key_note\""), "{e}");
+    assert!(e.contains("anything else into \"note\""), "{e}");
     translog::append(&log, "revocation", free.as_bytes()).unwrap();
     // In a record of another kind it is an error to name one at all.
     let (_dir, log) = small_log();
@@ -519,6 +525,104 @@ fn a_key_that_is_said_to_be_revoked_is_revoked_however_it_is_written() {
     }
 }
 
+// Which fields of a revocation record could name a key was known, not which
+// could not: `revoked_standby_key` was taken for one that says by whom, and an
+// id that lacked a character went by without a word. Now whatever looks like a
+// key is in the list, or in a field that is known to say something else.
+// @req(CP-76)
+#[test]
+fn what_looks_like_a_key_is_revoked_or_in_a_field_for_something_else() {
+    let (a, b) = ("3095abbcefcde69c", "8b56d0f53c4d9a3a");
+    let print = format!("{b}{}", "1".repeat(48));
+    let append = |more: &Value| {
+        let mut record = json!({"revoked_key_ids": [a]});
+        let fields = record.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        let (_dir, log) = small_log();
+        translog::append(&log, "revocation", record.to_string().as_bytes()).map(|_| ())
+    };
+    for record in [
+        json!({"revoked_standby_key": b}),
+        json!({"revoked_replacement_key": b}),
+        json!({"revoked_successor_key": b}),
+        json!({"revoked_reason_keys": [b]}),
+        json!({"revoked_note_signing_key": b}),
+        json!({"revked_keys": [b]}),
+        json!({"r\u{435}voked_key_ids": [b]}),
+        json!({"crl": [b]}),
+        json!({"revoked": [{"key_id": a, "second_key_id": b}]}),
+        json!({"revoked": {"key_id": a, "others": [b]}}),
+        json!({"revoked": {a: {"also": b}}}),
+        json!({"revocations": [{"id": a}, {"id": b}]}),
+        json!({"revocation": {"key": {"id": b}}}),
+        json!({"id": b}),
+        json!({"details": [[{"which": [b]}]]}),
+        json!({"details": {b: "lost"}}),
+        // One character short, or too many; most of one; a fingerprint.
+        json!({"also": &b[..15]}),
+        json!({"also": &b[..12]}),
+        json!({"also": format!("{b}e")}),
+        json!({"also": format!("{b}{a}")}),
+        json!({"also": print}),
+        json!({"also": format!("SHA256:{print}")}),
+        json!({"also": format!("0x{b}_alice")}),
+        json!({"also": "8B:56:D0:F5:3C:4D:9A:3A"}),
+        json!({"also": "8b56 d0f5 3c4d 9a3a"}),
+        json!({"revoked_public_key": "MCowBQYDK2VwAyEA"}),
+        // In a field for something else, one that says `revoked`.
+        json!({"reason": {"revoked_keys": [b]}}),
+        // The names are exact, and those for a time are for digits.
+        json!({"revoked_byKey": b}),
+        json!({"ticket_key": b}),
+        json!({"revoked_at": b}),
+        json!({"sequence": "1766620800000000"}),
+    ] {
+        let e = append(&record).expect_err(&record.to_string());
+        assert!(format!("{e:#}").contains("\"note\""), "{e:#}");
+    }
+    // The list in docs/OPERATIONS.md.
+    let docs = include_str!("../docs/OPERATIONS.md");
+    let mut free = vec![
+        json!({"reason": {"replaced_by": {"key_id": b}, "all": [&b[..15], print]}}),
+        json!({"revoked": [{"key_id": a, "owner": "alice", "replaced_by": b}]}),
+        json!({"fingerprint": format!("SHA256:{a}{}", "0".repeat(48))}),
+        json!({"also": format!("{a} (alice, a decade facade)")}),
+        json!({"key_owner": "alice", "count": 1766620800000000u64}),
+        json!({"event": "3f2b8c1e-9d4a-4c6b-8a1f-0e2d4c6b8a1f"}),
+        json!({"seen": "2026-12-25T01:02:03Z", "phone": "1234 5678 9012"}),
+        json!({"short": &b[..11]}),
+    ];
+    for name in [
+        "approved_by",
+        "comment",
+        "commit",
+        "new_key_id",
+        "note",
+        "notes",
+        "reason",
+        "replaced_by",
+        "request_id",
+        "revocation_id",
+        "revoked_by",
+        "signature",
+        "signed_by",
+        "ticket",
+        "url",
+    ] {
+        assert!(docs.contains(&format!("`{name}`")), "{name}");
+        free.push(json!({name: format!("see {b}")}));
+        free.push(json!({format!("revocation_{name}"): {"at": [b]}}));
+    }
+    for name in ["at", "at_us", "date", "revoked_at", "time", "time_us"] {
+        assert!(docs.contains(&format!("`{name}`")), "{name}");
+        free.push(json!({name: "1766620800000000"}));
+        free.push(json!({format!("revocation_{name}"): "1766620800000000"}));
+    }
+    for record in free {
+        append(&record).unwrap_or_else(|e| panic!("{record}: {e:#}"));
+    }
+}
+
 // The search for ids goes over each text once.
 // @req(CP-76)
 #[test]
@@ -528,7 +632,9 @@ fn a_long_revocation_record_is_searched_in_time() {
         let text = part.repeat(2_000_000 / part.len());
         let record = json!({"revoked_key_ids": ["aaaaaaaaaaaaaaaa"], "revoked": text});
         let start = std::time::Instant::now();
-        translog::append(&log, "revocation", record.to_string().as_bytes()).unwrap();
+        let logged = translog::append(&log, "revocation", record.to_string().as_bytes());
+        // One long fingerprint, as far as anybody can tell.
+        assert_eq!(logged.is_ok(), part != "aa:", "{part}");
         assert!(start.elapsed().as_secs() < 20, "{part}");
         std::fs::write(&log, "").unwrap();
     }
@@ -565,7 +671,22 @@ fn a_log_with_an_old_revocation_record_is_read_as_before() {
         revoked.into_iter().collect::<Vec<_>>(),
         [("aaaaaaaaaaaaaaaa".into(), 2)]
     );
+    // The command says what the record names, until that is revoked.
+    let verify = || {
+        let mut c = codeproof();
+        let o = c.args(["audit", "verify-log"]).arg(&log).output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        stderr(&o)
+    };
+    assert!(
+        verify().contains("entry 2 has in \"key_id\""),
+        "{}",
+        verify()
+    );
     assert_eq!(translog::append(&log, "policy", b"{}").unwrap().seq, 3);
+    let later = b"{\"key_id\":\"bbbbbbbbbbbbbbbb\",\"replaced_by\":\"cccccccccccccccc\"}";
+    translog::append(&log, "revocation", later).unwrap();
+    assert_eq!(verify(), "");
 }
 
 // The command says which keys it has revoked, and which it has not.
@@ -1161,6 +1282,183 @@ fn a_server_whose_client_has_gone_fails_and_help_does_not() {
     }
 }
 
+// An empty file is what a gate leaves that did not log its decision. Nobody
+// takes it for one.
+// @req(CP-76)
+#[test]
+fn an_empty_file_is_no_decision() {
+    let g = Gate::new(CheckVerdict::Pass);
+    let dir = g.dir.path();
+    let good = dir.join("good.json");
+    assert!(g.command(Some(&good)).status().unwrap().success());
+    std::fs::write(dir.join("empty.json"), "").unwrap();
+    std::fs::write(dir.join("key.pem"), PUBLIC).unwrap();
+    for (command, expected) in [
+        (&["check-decision", "DECISION"][..], 0),
+        (
+            &[
+                "audit", "append", "a.jsonl", "--kind", "decision", "DECISION",
+            ],
+            0,
+        ),
+        (
+            &[
+                "export",
+                "intelos",
+                "--decision",
+                "DECISION",
+                "--subject",
+                "release:svc@1",
+            ],
+            0,
+        ),
+        (
+            &[
+                "remediation",
+                "--original",
+                "DECISION",
+                "--fresh",
+                "good.json",
+            ],
+            1,
+        ),
+        (
+            &[
+                "remediation",
+                "--original",
+                "good.json",
+                "--fresh",
+                "DECISION",
+            ],
+            1,
+        ),
+    ] {
+        for (file, expected) in [("good.json", expected), ("empty.json", 2)] {
+            let mut c = codeproof();
+            c.current_dir(dir)
+                .args(command.iter().map(|a| a.replace("DECISION", file)));
+            if command[0] == "remediation" {
+                c.args(["--gate-key", "key.pem", "--proposer-key", "key.pem"]);
+            }
+            let o = c.output().unwrap();
+            let case = format!("{command:?} {file}: {}", stderr(&o));
+            assert_eq!(o.status.code(), Some(expected), "{case}");
+        }
+    }
+    // Nor for evidence.
+    let mut c = g.command(None);
+    let o = c.args(["--report", "../empty.json"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+}
+
+// `--decision-out` with the name of a file that the gate was to read
+// destroyed that, a private key even before it had signed.
+// @req(CP-76)
+#[test]
+fn no_file_that_the_gate_reads_is_overwritten() {
+    let g = Gate::new(CheckVerdict::Pass);
+    let dir = g.dir.path();
+    let at = |name: &str| dir.join(name);
+    let keygen = codeproof()
+        .args(["keygen", "--out-dir"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    if !keygen.status.success() {
+        eprintln!("not tested: no openssl");
+        return;
+    }
+    let key = "codeproof-ed25519.pem";
+    let public = "codeproof-ed25519.pub.pem";
+    std::fs::create_dir(at("sub")).unwrap();
+    std::fs::copy(at(public), at("other.pub.pem")).unwrap();
+    std::fs::write(at("revoked.txt"), "# none\n").unwrap();
+    std::fs::write(at("changed.txt"), "src/a.rs\n").unwrap();
+    std::fs::write(
+        at("keys.toml"),
+        "[[key]]\npublic_key = \"other.pub.pem\"\nroles = [\"decision\", \"evidence\"]\n",
+    )
+    .unwrap();
+    std::fs::hard_link(at("p.toml"), at("hard.toml")).unwrap();
+    let mut outs = vec![
+        ("p.toml", "--policy"),
+        ("./sub/../p.toml", "--policy"),
+        ("hard.toml", "--policy"),
+        ("r.json", "--report"),
+        (key, "--sign-key"),
+        (public, "--evidence-key"),
+        ("revoked.txt", "--revoked"),
+        ("changed.txt", "--changed-files"),
+        ("keys.toml", "--keyring"),
+        ("other.pub.pem", "keyring key"),
+    ];
+    if cfg!(unix) {
+        outs.push(("link.toml", "--policy"));
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("p.toml", at("link.toml")).unwrap();
+    let gate = |out: &str, log: bool| {
+        let mut c = codeproof();
+        c.current_dir(dir.join("repo"))
+            .args(["gate", "--policy", "../p.toml", "--report", "../r.json"])
+            .args(["--repo", ".", "--revoked", "../revoked.txt"])
+            .args(["--changed-files", "../changed.txt"])
+            .args(["--keyring", "../keys.toml", "--sign-key"])
+            .arg(format!("../{key}"))
+            .arg("--evidence-key")
+            .arg(format!("../{public}"))
+            .arg("--decision-out")
+            .arg(format!("../{out}"));
+        if log {
+            c.args(["--log", "../audit.jsonl"]);
+        }
+        c.output().unwrap()
+    };
+    let all = |dir: &Path| {
+        let files = names(dir).into_iter();
+        let held = files.map(|n| (std::fs::read(dir.join(&n)).ok(), n));
+        held.collect::<Vec<_>>()
+    };
+    let before = all(dir);
+    for (out, option) in outs {
+        for log in [false, true] {
+            let o = gate(out, log);
+            let e = stderr(&o);
+            assert_eq!(o.status.code(), Some(2), "{out}: {e}");
+            assert!(e.contains(option), "{out}: {e}");
+            assert!(e.contains("would be overwritten"), "{out}: {e}");
+            assert!(all(dir) == before, "{out} {log}");
+        }
+    }
+    // Any other file is the user's to overwrite.
+    std::fs::write(at("d.json"), "an older decision").unwrap();
+    let o = gate("d.json", true);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read_to_string(at("d.json")).unwrap(),
+        g.last_record() + "\n"
+    );
+    // Other commands do not write over what says whom to trust, and still
+    // replace a report by one that is made from it.
+    let run = |args: &[&str]| codeproof().current_dir(dir).args(args).output().unwrap();
+    let checkpoint = ["audit", "checkpoint", "audit.jsonl", "--sign-key", key];
+    let before = all(dir);
+    for out in [key, "audit.jsonl"] {
+        let o = run(&[&checkpoint[..], &["--output", out]].concat());
+        assert_eq!(o.status.code(), Some(2), "{out}: {}", stderr(&o));
+        assert!(all(dir) == before, "{out}");
+    }
+    let o = run(&[&checkpoint[..], &["--output", "cp.json"]].concat());
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    for args in [
+        &["seal", "r.json", "--sign-key", key, "--output", "r.json"][..],
+        &["evidence", "--from", "r.json", "--output", "r.json"],
+    ] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", stderr(&o));
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -1389,7 +1687,7 @@ mod unix {
         }
         let mut gate = c.spawn().unwrap();
         let start = Instant::now();
-        while out.exists() && start.elapsed() < Duration::from_secs(20) {
+        while std::fs::read(&out).unwrap() != b"" && start.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(300));
@@ -1402,8 +1700,9 @@ mod unix {
         // Neither the decision nor the file it was prepared in.
         assert_eq!(
             names(g.dir.path()),
-            ["audit.jsonl.lock", "p.toml", "r.json", "repo"]
+            ["audit.jsonl.lock", "d.json", "p.toml", "r.json", "repo"]
         );
+        assert_eq!(std::fs::read(&out).unwrap(), b"");
     }
 
     // What a gate leaves that decided and did not log it: nothing, not the
@@ -1499,6 +1798,19 @@ mod unix {
         false
     }
 
+    /// A signer that can say its public key, but not sign.
+    fn signer(g: &Gate) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let signer = g.dir.path().join("signer.sh");
+        std::fs::write(
+            &signer,
+            format!("#!/bin/sh\ncat >/dev/null\n[ \"$1\" = sign ] && exit 1\ncat <<E\n{PUBLIC}E\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!("command:{}", signer.display())
+    }
+
     // The same for a gate whose key does not sign, and what is not to be
     // touched: a gate that never came to decide, and one that logs keeps the
     // mode of the file.
@@ -1521,77 +1833,291 @@ mod unix {
         );
         let mode = std::fs::metadata(&out).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o640);
-        // It can say its public key, but not sign.
-        let pem = format!(
-            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA{}=\n-----END PUBLIC KEY-----",
-            "A".repeat(43)
-        );
-        let signer = g.dir.path().join("signer.sh");
-        std::fs::write(
-            &signer,
-            format!("#!/bin/sh\ncat >/dev/null\n[ \"$1\" = sign ] && exit 1\ncat <<E\n{pem}\nE\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut c = g.command(Some(&out));
-        c.arg("--sign-key")
-            .arg(format!("command:{}", signer.display()));
+        c.arg("--sign-key").arg(signer(&g));
         let o = c.output().unwrap();
         assert_eq!(o.status.code(), Some(2));
         assert!(stderr(&o).contains("d.json was removed"), "{}", stderr(&o));
-        assert!(!out.exists());
+        assert_eq!(std::fs::read(&out).unwrap(), b"");
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
         assert_eq!(valid(&g.log), 1);
     }
 
-    // An interrupt between the entry and the line that tells of it ended the
-    // command without a word: here while standard output takes nothing.
-    // @req(CP-76)
-    #[test]
-    fn an_interrupted_append_says_that_the_record_is_logged() {
-        use std::io::Read;
+    /// The writing end of a pipe that is full, and the one who does not read.
+    fn full() -> (std::io::PipeReader, std::io::PipeWriter) {
         use std::os::fd::AsRawFd;
-        let (dir, log) = small_log();
-        let record = dir.path().join("r.json");
-        std::fs::write(&record, "{}").unwrap();
-        let (mut reader, mut writer) = std::io::pipe().unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
         let fd = writer.as_raw_fd();
         // SAFETY: changes the flags of a descriptor that is open.
         let flags = |f: libc::c_int| unsafe { libc::fcntl(fd, libc::F_SETFL, f) };
         assert_eq!(flags(libc::O_NONBLOCK), 0);
-        let mut full = 0;
         for size in [4096, 1] {
-            while let Ok(n) = writer.write(&vec![b'.'; size]) {
-                full += n;
-            }
+            while writer.write(&vec![b'.'; size]).is_ok() {}
         }
         assert_eq!(flags(0), 0);
-        let mut c = codeproof();
-        c.args(["audit", "append", "--kind", "policy"])
-            .args([&log, &record])
-            .stdout(writer);
-        // SAFETY: async-signal-safe.
-        unsafe {
-            c.pre_exec(|| {
-                libc::signal(libc::SIGTERM, libc::SIG_DFL);
-                Ok(())
+        (reader, writer)
+    }
+
+    // An interrupt waited for as long as nobody read standard error: the line
+    // that tells of the entry was written under the hold, and the one who
+    // ends the command had something to say as well. And an append whose
+    // standard output nobody read was said to have been interrupted while the
+    // entry was being written, which was whole.
+    // @req(CP-76)
+    #[test]
+    fn an_interrupt_needs_nobody_to_read() {
+        for (gate, out_full, err_full) in [
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            let g = Gate::new(CheckVerdict::Pass);
+            let out = g.dir.path().join("d.json");
+            let mut c = if gate {
+                g.command(Some(&out))
+            } else {
+                let mut c = codeproof();
+                c.args(["audit", "append", "--kind", "policy"])
+                    .args([&g.log, &g.dir.path().join("r.json")]);
+                c
+            };
+            let (_reader, writer) = full();
+            c.stdout(Stdio::null()).stderr(Stdio::piped());
+            if out_full {
+                c.stdout(writer.try_clone().unwrap());
+            }
+            if err_full {
+                c.stderr(writer.try_clone().unwrap());
+            }
+            // SAFETY: async-signal-safe.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
+            let mut child = c.spawn().unwrap();
+            let start = Instant::now();
+            while std::fs::read(&g.log).unwrap_or_default().last() != Some(&b'\n') {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(child.try_wait().unwrap().is_none());
+            let signalled = Instant::now();
+            // SAFETY: a signal to a child that has not been waited for.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            while child.try_wait().unwrap().is_none() && signalled.elapsed().as_secs() < 8 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let took = signalled.elapsed();
+            let _ = child.kill();
+            let o = child.wait_with_output().unwrap();
+            let case = format!("{gate} {out_full} {err_full}: {took:?} {}", stderr(&o));
+            assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{case}");
+            assert!(took < Duration::from_secs(4), "{case}");
+            assert_eq!(valid(&g.log), 1, "{case}");
+            if !err_full {
+                let said = "interrupted: the record is in the log, as entry 0 of ";
+                assert!(stderr(&o).contains(said), "{case}");
+                assert!(!stderr(&o).contains("may be"), "{case}");
+            }
+            if gate {
+                let written = std::fs::read_to_string(&out).unwrap();
+                assert_eq!(written, g.last_record() + "\n", "{case}");
+            }
+        }
+    }
+
+    const HANGS: &str = "CODEPROOF_TEST_HANGS";
+
+    // The same for a disk that never answers. What is said is what is true
+    // then. This test runs itself: there is no such disk to be had.
+    // @req(CP-76)
+    #[test]
+    fn an_interrupt_does_not_wait_for_a_disk_that_hangs() {
+        fn hang() {
+            println!("hangs");
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        if let Ok(what) = std::env::var(HANGS) {
+            codeproof::interrupt::install();
+            let mut disk = Disk::REAL;
+            if what == "write" {
+                disk.write = |_, _| {
+                    hang();
+                    Ok(())
+                };
+            }
+            let log = std::env::var("CODEPROOF_TEST_LOG").unwrap();
+            let ready = |_: &[translog::Entry]| Ok(());
+            let _ = translog::append_then(&disk, log.as_ref(), "policy", b"{}", ready, |_, ()| {
+                hang();
             });
+            return;
         }
-        let mut append = c.spawn().unwrap();
-        drop(c);
-        let start = Instant::now();
-        while valid(&log) < 3 && start.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(5));
+        let run = |what: &str| {
+            use std::io::BufRead;
+            let (dir, log) = small_log();
+            let mut c = Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "--nocapture", "--test-threads=1"])
+                .arg("unix::an_interrupt_does_not_wait_for_a_disk_that_hangs")
+                .env(HANGS, what)
+                .env("CODEPROOF_TEST_LOG", &log)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // SAFETY: async-signal-safe.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
+            let mut child = c.spawn().unwrap();
+            let lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut lines = lines.map(Result::unwrap);
+            assert!(lines.any(|l| l.ends_with("hangs")));
+            let signalled = Instant::now();
+            // SAFETY: a signal to a child that has not been waited for.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            let o = child.wait_with_output().unwrap();
+            assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{}", stderr(&o));
+            assert!(signalled.elapsed() < Duration::from_secs(20));
+            let entries = valid(&log);
+            drop(dir);
+            (entries, stderr(&o))
+        };
+        std::thread::scope(|s| {
+            let then = s.spawn(|| run("then"));
+            let (entries, e) = run("write");
+            assert_eq!(entries, 2);
+            assert!(
+                e.contains("while entry 2 of ") && e.contains("may be there"),
+                "{e}"
+            );
+            let (entries, e) = then.join().unwrap();
+            assert_eq!(entries, 3);
+            assert!(e.contains("the record is in the log, as entry 2"), "{e}");
+            assert!(e.contains("after that may be missing"), "{e}");
+        });
+    }
+
+    /// The mode and the owner.
+    fn like(path: &Path) -> (u32, u32) {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).unwrap();
+        (m.mode() & 0o777, m.uid())
+    }
+
+    // The older decision was removed, and only the gate that had removed it
+    // knew its mode and owner: if that one was killed, or another was faster,
+    // everybody could read what had been for its owner alone.
+    // @req(CP-76)
+    #[test]
+    fn whoever_writes_the_next_decision_it_has_the_mode_of_the_last() {
+        use std::os::unix::fs::PermissionsExt;
+        let private = |g: &Gate| {
+            let out = g.dir.path().join("d.json");
+            std::fs::write(&out, "an older decision").unwrap();
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).unwrap();
+            // As root also the owner.
+            let _ = std::os::unix::fs::chown(&out, Some(7), Some(7));
+            (like(&out), out)
+        };
+        // Gates at the same time.
+        for _ in 0..6 {
+            let g = Gate::new(CheckVerdict::Pass);
+            let (before, out) = private(&g);
+            let gates: Vec<_> = (0..4)
+                .map(|_| {
+                    let mut c = g.command(Some(&out));
+                    c.stdout(Stdio::null()).stderr(Stdio::null());
+                    c.spawn().unwrap()
+                })
+                .collect();
+            for mut gate in gates {
+                assert_eq!(gate.wait().unwrap().code(), Some(0));
+            }
+            assert_eq!(like(&out), before);
+            let written = std::fs::read_to_string(&out).unwrap();
+            assert_eq!(written, g.last_record() + "\n");
         }
-        std::thread::sleep(Duration::from_millis(300));
-        // SAFETY: a signal to a child that has not been waited for.
-        unsafe { libc::kill(append.id() as libc::pid_t, libc::SIGTERM) };
-        std::thread::sleep(Duration::from_millis(300));
-        let mut told = Vec::new();
-        reader.read_to_end(&mut told).unwrap();
-        append.wait().unwrap();
-        let told = String::from_utf8_lossy(&told[full..]);
-        assert!(told.starts_with("appended entry 2 ("), "{told}");
-        assert_eq!(valid(&log), 3);
+        // One that is killed or refused while it waits, and the next.
+        for killed in [true, false] {
+            let g = Gate::new(CheckVerdict::Pass);
+            let (before, out) = private(&g);
+            let other = g.dir.path().join("other-name.json");
+            std::fs::hard_link(&out, &other).unwrap();
+            let mut c = g.command(Some(&out));
+            if !killed {
+                c.env("CODEPROOF_LOG_LOCK_WAIT_SECS", "1");
+            }
+            let mut gate = waiting_as(&g, c);
+            if killed {
+                gate.kill().unwrap();
+            }
+            gate.wait().unwrap();
+            assert_eq!(std::fs::read(&out).unwrap(), b"");
+            assert_eq!(like(&out), before);
+            // Only this name was given.
+            assert_eq!(std::fs::read(&other).unwrap(), b"an older decision");
+            std::fs::remove_file(g.dir.path().join("audit.jsonl.lock")).unwrap();
+            assert!(g.command(Some(&out)).status().unwrap().success());
+            assert_eq!(like(&out), before);
+        }
+        // Where nothing was, nothing is left.
+        let g = Gate::new(CheckVerdict::Pass);
+        let out = g.dir.path().join("d.json");
+        let mut c = g.command(Some(&out));
+        c.env("CODEPROOF_LOG_LOCK_WAIT_SECS", "1");
+        assert_eq!(waiting_as(&g, c).wait().unwrap().code(), Some(2));
+        assert!(!out.exists());
+    }
+
+    // The same rule without a log: a gate that had decided and could not sign
+    // left the ACCEPT of an earlier run.
+    // @req(CP-76)
+    #[test]
+    fn a_gate_without_a_log_that_decided_leaves_no_older_decision() {
+        let g = Gate::new(CheckVerdict::Fail);
+        let out = g.dir.path().join("d.json");
+        let gate = |more: &[&str]| {
+            let mut c = codeproof();
+            c.current_dir(g.dir.path().join("repo"))
+                .args(["gate", "--policy", "../p.toml", "--report", "../r.json"])
+                .args(["--repo", ".", "--decision-out", "../d.json"])
+                .args(more);
+            std::fs::write(&out, "an older decision").unwrap();
+            c.output().unwrap()
+        };
+        let o = gate(&["--sign-key", &signer(&g)]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(stderr(&o).contains("d.json was removed"), "{}", stderr(&o));
+        assert_eq!(std::fs::read(&out).unwrap(), b"");
+        // One that has not decided leaves it, and one that writes says nothing.
+        let o = gate(&["--report", "../missing.json"]);
+        assert_eq!(o.status.code(), Some(2));
+        assert_eq!(std::fs::read(&out).unwrap(), b"an older decision");
+        let o = gate(&[]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(!stderr(&o).contains("was removed"), "{}", stderr(&o));
+        assert!(std::fs::read_to_string(&out).unwrap().contains("block"));
+        // Without room there is nothing, not a part, also behind a link.
+        std::fs::remove_file(&out).unwrap();
+        std::os::unix::fs::symlink("target.json", &out).unwrap();
+        let mut c = codeproof();
+        c.current_dir(g.dir.path().join("repo"))
+            .args(["gate", "--policy", "../p.toml", "--report", "../r.json"])
+            .args(["--repo", ".", "--decision-out", "../d.json"]);
+        std::fs::write(&out, "an older decision").unwrap();
+        limit(&mut c, 500, libc::SIG_DFL);
+        let o = c.output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(stderr(&o).contains("d.json was removed"), "{}", stderr(&o));
+        assert_eq!(std::fs::read(&out).unwrap(), b"");
     }
 
     /// What somebody does to the place of a decision.
@@ -1688,7 +2214,7 @@ mod unix {
             for (n, can_be) in can_be.into_iter().enumerate() {
                 let dir = tempfile::tempdir().unwrap();
                 let out = &a_place(dir.path())[n];
-                let prepared = output::prepare(out, b"new".to_vec(), None).unwrap();
+                let prepared = output::prepare(out, b"new".to_vec()).unwrap();
                 change(dir.path());
                 let put = prepared.put();
                 assert_eq!(put.is_ok(), can_be, "{what}, {n}: {put:?}");
@@ -1702,7 +2228,7 @@ mod unix {
         // A pipe that has come there would keep the log until it is read.
         let dir = tempfile::tempdir().unwrap();
         let out = &a_place(dir.path())[1];
-        let prepared = output::prepare(out, b"new".to_vec(), None).unwrap();
+        let prepared = output::prepare(out, b"new".to_vec()).unwrap();
         std::fs::remove_file(out).unwrap();
         let made = Command::new("mkfifo").arg(out).status().unwrap();
         assert!(made.success());

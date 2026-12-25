@@ -156,9 +156,8 @@ fn write_beside(
 ///
 /// For content that counts only once something else has happened: a decision
 /// that has to be in the log first, which can then not be taken back because
-/// the disk is full. Whatever was at the path is gone once this is prepared,
-/// and what is dropped without [`Prepared::put`] leaves nothing readable
-/// there.
+/// the disk is full. Whatever was at the path is gone once this is prepared:
+/// a file is empty until [`Prepared::put`], and stays so without it.
 ///
 /// The general rule: the content belongs to the path as the user wrote it,
 /// not to the file that was there. If directories are moved or links are
@@ -193,50 +192,45 @@ pub fn is_stream(path: &Path) -> bool {
     there.is_ok_and(|m| !m.is_file() && !m.is_symlink())
 }
 
-/// What [`remove_older`] has found.
-#[derive(Default)]
-pub struct Older {
-    /// Whether there was anything to be read.
-    pub removed: bool,
-    /// The file that is gone: the next one gets its mode and owner.
-    pub like: Option<Metadata>,
-}
-
-/// Removes the file at `path`, so that nobody takes what it holds for what
-/// has yet to be written there. One that cannot be removed (behind a link of
+/// Replaces the file at `path` by an empty one of the same mode and owner,
+/// and says whether it held anything: nobody is to take that for what has yet
+/// to be written there, and that is to be like it, whoever writes it. Where
+/// no file is, none is made. One that cannot be exchanged (behind a link of
 /// the user's, mounted on its own, in a directory that is not writable) is
-/// emptied. Pipes, devices and directories are left alone.
-pub fn remove_older(path: &Path) -> Result<Older> {
-    remove(path).with_context(|| format!("Failed to remove what is at {}", path.display()))
+/// emptied. A link in the repository is removed. Pipes, devices and
+/// directories are left alone.
+pub fn empty_older(path: &Path) -> Result<bool> {
+    empty(path).with_context(|| format!("Failed to empty {}", path.display()))
 }
 
-fn remove(path: &Path) -> Result<Older> {
+fn empty(path: &Path) -> Result<bool> {
     refuse_planted_links(path)?;
     if is_stream(path) {
-        return Ok(Older::default());
+        return Ok(false);
     }
-    let is_link = is_link(path);
-    let followed = is_link && !is_in_checkout(path);
+    let none_if_gone = |e: std::io::Error| match e.kind() {
+        ErrorKind::NotFound => Ok(false),
+        _ => Err(e.into()),
+    };
+    let followed = is_link(path) && !is_in_checkout(path);
     let there = if followed {
         std::fs::metadata(path)
     } else {
         std::fs::symlink_metadata(path)
     };
     let there = match there {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
-        there => there?,
+        Err(e) => return none_if_gone(e),
+        Ok(there) => there,
     };
-    let removed = is_link && !followed || there.len() > 0;
-    if !followed {
-        match std::fs::remove_file(path) {
-            Ok(()) => {
-                let like = (!is_link).then_some(there);
-                return Ok(Older { removed, like });
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
-            Err(e) if is_link => return Err(e.into()),
-            Err(_) => {}
-        }
+    if there.is_symlink() {
+        return std::fs::remove_file(path).map_or_else(none_if_gone, |()| Ok(true));
+    }
+    if there.len() == 0 {
+        return Ok(false);
+    }
+    // Not in place: the file may have other names, which keep what they hold.
+    if !followed && exchange(path, &there) {
+        return Ok(true);
     }
     let mut options = OpenOptions::new();
     options.write(true);
@@ -246,23 +240,29 @@ fn remove(path: &Path) -> Result<Older> {
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     }
     let file = match options.open(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Older::default()),
-        file => file?,
+        Err(e) => return none_if_gone(e),
+        Ok(file) => file,
     };
     // Not in the middle of what another gate writes there.
     let _turn = turn(&file);
     file.set_len(0)?;
-    Ok(Older {
-        removed,
-        like: None,
-    })
+    Ok(true)
 }
 
-/// Prepares to write `content` to `path`, as [`write_file`] would. If no file
-/// is there, the new one is `like` one that was.
-pub fn prepare(path: &Path, content: Vec<u8>, like: Option<&Metadata>) -> Result<Prepared> {
-    let place = place(path, &content, like)
-        .with_context(|| format!("Failed to write {}", path.display()))?;
+/// Puts an empty file in the place of the one that is `there`, if it can be
+/// exchanged.
+fn exchange(path: &Path, there: &Metadata) -> bool {
+    let Ok(tmp) = write_beside(path, Some(there), b"") else {
+        return false;
+    };
+    let _undo = interrupt::register(interrupt::Cleanup::Temporary(tmp.path().into()));
+    tmp.persist(path).is_ok()
+}
+
+/// Prepares to write `content` to `path`, as [`write_file`] would.
+pub fn prepare(path: &Path, content: Vec<u8>) -> Result<Prepared> {
+    let place =
+        place(path, &content).with_context(|| format!("Failed to write {}", path.display()))?;
     Ok(Prepared {
         path: path.to_path_buf(),
         content,
@@ -270,7 +270,7 @@ pub fn prepare(path: &Path, content: Vec<u8>, like: Option<&Metadata>) -> Result
     })
 }
 
-fn place(path: &Path, content: &[u8], like: Option<&Metadata>) -> Result<Place> {
+fn place(path: &Path, content: &[u8]) -> Result<Place> {
     refuse_planted_links(path)?;
     std::fs::create_dir_all(parent(path))?;
     let is_link = is_link(path);
@@ -284,23 +284,23 @@ fn place(path: &Path, content: &[u8], like: Option<&Metadata>) -> Result<Place> 
     if existing.as_ref().is_some_and(|m| !m.is_file()) {
         return Ok(Place::Stream(open_stream(path)?));
     }
-    if !followed {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                if is_link {
-                    return Err(e.into());
-                }
-            }
-            _ => {
-                let tmp = match write_beside(path, existing.as_ref().or(like), content) {
-                    Ok(tmp) => tmp,
-                    Err(Beside::NotMade(e) | Beside::NotWritten(e)) => return Err(e.into()),
-                };
-                let undo = interrupt::register(interrupt::Cleanup::Temporary(tmp.path().into()));
-                tmp.as_file().sync_all()?;
-                return Ok(Place::Beside(tmp, undo));
-            }
-        }
+    if is_link && !followed {
+        std::fs::remove_file(path)?;
+    }
+    // Whether it can be exchanged is found by doing so. An empty file stays
+    // there until the content is put, or for good.
+    let beside = match &existing {
+        Some(there) => !followed && exchange(path, there),
+        None => !followed,
+    };
+    if beside {
+        let tmp = match write_beside(path, existing.as_ref(), content) {
+            Ok(tmp) => tmp,
+            Err(Beside::NotMade(e) | Beside::NotWritten(e)) => return Err(e.into()),
+        };
+        let undo = interrupt::register(interrupt::Cleanup::Temporary(tmp.path().into()));
+        tmp.as_file().sync_all()?;
+        return Ok(Place::Beside(tmp, undo));
     }
     let open = |read| {
         let mut options = OpenOptions::new();
@@ -452,6 +452,37 @@ pub(crate) fn refuse_planted_append(path: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Refuses to write `out` if that is the file `input`, given as `what`, by
+/// whatever names, links and spellings the two are reached.
+pub fn refuse_input(option: &str, out: &Path, what: &str, input: &Path) -> Result<()> {
+    if std::fs::metadata(input).is_ok_and(|m| m.is_file()) && same_file(input, out) {
+        anyhow::bail!(
+            "{option} {} is the file given as {what}, which would be overwritten",
+            out.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether two paths lead to one file, or directory, that is there.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!(
+            (std::fs::metadata(a), std::fs::metadata(b)),
+            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
 }
 
 fn is_link(path: &Path) -> bool {
