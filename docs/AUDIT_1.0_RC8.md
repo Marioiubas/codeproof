@@ -55,7 +55,7 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | B4 | medium | A revocation record in an unusual form was logged and revoked nothing. | Fixed: refused, and the message says what to write. |
 | B5 | medium | Limits outside their range (`--max-overlap 5`) were accepted and never failed. | Fixed: checked in one place. |
 | B6 | medium | Evidence at a low confidence level counted like any other. | Fixed: a warning, and unresolved in strict mode, without `min_confidence`. |
-| A6 | low | An empty AegisQ report exited 0. | Fixed. |
+| A6 | low | An AegisQ report that only counts exits 0, which the documentation did not say. | Documented, and the message says that it is an inventory. |
 | A7 | low | The documentation claimed more of Kubernetes' Pod Security rules than is checked. | Documented. |
 | B7 | low | OPERATIONS described `rollback` wrongly. | Documented. |
 | F1 | low | The message was wrong when taking back an entry failed. Found before the audit. | Fixed. |
@@ -69,7 +69,7 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | E2 | medium | Test commands inherited stdin and could hang or read from it. | Fixed: it is empty. |
 | E4 | medium | A linked directory below `.codeproof/aside` led writes out of the checkout. | Fixed. |
 | E8 | medium | A requirement whose `files` match nothing kept its verdict, so a rename turned FAIL into PASS. | Fixed: inconclusive. |
-| T8 | medium | A contract with an expectation of another kind ignored it. | Fixed: an error. |
+| T8 | medium | A contract with an expectation of another kind ignored it. | Fixed: it fails its requirement. |
 | E5 | low | In the Buildkite hook a tag named `origin/x` was taken for the branch. | Fixed. |
 | E6 | low | Short tags that begin a commit id were refused. New in rc.7. | Fixed. |
 | E7 | low | A closed pipe on stdout ended some commands with a panic. | Fixed: the verdict's exit code stays. |
@@ -181,7 +181,8 @@ unless a finding above closes them. New or more exactly known:
   believed.
 - For runners other than pytest an expected failure under a condition is not
   counted as one.
-- Playwright's `const i = info; i.fail()` is not seen.
+- Playwright's `fail()` is not seen through another variable, in a helper, taken
+  apart from `test`, or in a body declared elsewhere, among others.
 - Without the name of an expected failure (`pytest -q`) the mapped plain tests
   are inconclusive. `-v` or a JUnit file names it.
 
@@ -201,7 +202,11 @@ unless a finding above closes them. New or more exactly known:
 
 - A kill, a CPU limit or a power cut during a write can leave half an entry.
   [OPERATIONS.md](OPERATIONS.md) has the repair. A kill can also leave a
-  `.codeproof-*` file.
+  `.codeproof-*` file, as, rarely, can an interrupt (an empty one).
+- `verify`, `scan` and others do not refuse to write a report over the
+  `codeproof.toml` that they found by themselves.
+- `verify-log` calls an empty log valid. Use a checkpoint to notice one that was
+  emptied.
 - A gate that is killed between logging and writing its decision leaves the
   decision in the log only.
 - On a read-only mount an older decision stays at `--decision-out`. The gate
@@ -214,7 +219,8 @@ unless a finding above closes them. New or more exactly known:
 - a subtest that only compares values it wrote itself, compares a value with
   itself through a helper (`n != n` too), or checks only behind an environment
   variable; whole tests of these kinds are credited or flagged under CP009;
-- a loop over `as_completed` without `result()`, Java's `invokeAll`, and a local
+- a loop over `as_completed` without `result()` when the check is a function
+  inside the test, Java's `invokeAll`, and a local
   check under `gather(return_exceptions=True)`;
 - tests that a `conftest.py` removes or marks while it collects them;
 - doubles of Go's `testing.TB` with its exact signatures and empty bodies;
@@ -229,8 +235,8 @@ Still refused, though valid:
   on what the tested code gave (an index, a key, unpacking, a member of `null`);
 - a subtest that gets its check from another test file, by an import that is
   not found there, through a global or by a change to the tested code;
-- Playwright's `mergeTests` and fixtures that give an object of page objects,
-  `Cypress.Commands.addAll`, custom Chai assertions;
+- Playwright's `mergeTests`, fixtures from another file that give an object of
+  page objects, `Cypress.Commands.addAll`, custom Chai assertions;
 - a Go harness whose maker declares an interface as its result; a Rust
   `ExitCode`; a C# test that throws its own exception;
 - a test that puts a stand-in in place and takes it out again by

@@ -218,7 +218,7 @@ When the log is the gate's, it writes the decision to a file beside the place, s
 
 The limit: of two gates with one `--decision-out`, one that fails can empty the decision that the other has just logged. It is still in the log. Give each gate a path of its own where that matters.
 
-A gate that is killed (SIGKILL, a power cut) in that moment can leave a file `.codeproof-…` beside the place, or the blanks. The file may hold a decision that is not in the log: delete it.
+A gate that is killed (SIGKILL, a power cut) in that moment can leave a file `.codeproof-…` beside the place, or the blanks. The file may hold a decision that is not in the log: delete it. Rarely, an interrupt leaves such a file, too; it is empty.
 
 ### Concurrent writers
 

@@ -9,7 +9,7 @@ These can change a verdict or an exit code.
 
 **Test results**
 - **A result counts for a test only when nothing else in the project can have made it.** JavaScript and Python results that name no file, or a path that fits several, are inconclusive; the reason names the test in the way. Use output with file names: JUnit, `pytest -v`, node's TAP.
-- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart.
+- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart. **Upgrade note:** so `pytest -q` with an `xfail` that has a condition or comes from `conftest.py` can now exit 3. With `pytest -q -ra` a test that was skipped or deselected without being named can be verified, as with `-q` alone; the report has a note on it.
 - **The path in a result is that of the directory in which the run started.** When a script or `make` starts it and a package has a file at the same path, all paths of the run decide; when they do not, the result is inconclusive. **Upgrade note:** a root test with a twin in a package can lose its credit this way; [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md) says how to tell them apart.
 - **A Rust file that no `mod` declares is not compiled,** and gets no result.
 - **A named skip is made up for only by a pass of the same test.** With `unittest -v`, a skipped test took the pass of a mixin's test of that name.
@@ -17,7 +17,7 @@ These can change a verdict or an exit code.
 - **A run that says that nothing ran is no pass:** `make` with "is up to date" or "Nothing to be done", and `--co` in pytest's `addopts` or a `package.json` script. The same decision is now made for `codeproof remote`. A `make` target with a stamp file counts as a run without tests.
 - **A requirement whose `files` match no file is inconclusive.** It kept its verdict, so a rename could turn a failure into a pass.
 - **`--collect-coverage` with a run in which no test ran** is no coverage.
-- **Test commands get an empty stdin.** Before, they inherited CodeProof's and could wait for it.
+- **Test commands get an empty stdin.** Before, they inherited CodeProof's and could wait for it. **Upgrade note:** what is piped into `codeproof verify` no longer reaches them.
 
 **Static analysis**
 - **A tag on a subtest needs a check that can fail that subtest,** also when its body is a named function, a helper, a wrapper or a table row. The rule is that of whole tests. When it is certain that nothing in it can fail, the requirement is not verified; when CodeProof cannot tell, it is verified and the report says so. That goes for fakes and other objects that a subtest hands over, too.
@@ -31,17 +31,17 @@ These can change a verdict or an exit code.
 **Acceptance**
 - **How git checks a protected file out is part of the change.** A line in `.gitattributes` can turn an unchanged script into another. (Settings outside the repository, such as `core.autocrlf`, are not looked at.) **Upgrade note:** adding `* text=auto` counts as a change of every protected text file.
 - **A protected file that is changed in the commit and put back in the index or the work tree** is a change, and an approval covers a deletion only if it was given for one.
-- **A keyring without the key of `--log`** is refused (exit 2), as is a revoked or expired one.
+- **A keyring without the key of `--log-key`** is refused (exit 2), as is a revoked or expired one. **Upgrade note:** list that key in the keyring before you upgrade.
 - **Limits outside their range are refused** (exit 2), for example `--max-overlap 5` or `min_mutation_score = -1`. Leave the key out for "no limit".
 - **Evidence at a confidence level below 80%** gets a warning, and is unresolved in strict mode, unless the policy sets `min_confidence`.
-- **An empty AegisQ report** no longer exits 0.
+- **An AegisQ report that only counts** still exits 0; the message now says that it is an inventory and neither pass nor fail.
 - **A revocation that would revoke nothing is refused** by `audit append`: any 12 or more hexadecimal digits have to be in `revoked_key_ids`, or in a field for other things such as `note`. Logs with older records are read as before, and `audit verify-log` names what they mention and nobody revokes.
-- **`gate` refuses a `--decision-out` that is one of the files it reads** (exit 2). Other commands refuse to write over keys, policies, logs, configuration, approvals and attestations.
-- **A gate that fails after it has decided leaves an empty file** where an older decision was, with the same mode and owner. **Upgrade note:** a script that only looks whether the file exists has to look at the exit code. Every CodeProof command refuses an empty decision.
+- **`gate` refuses a `--decision-out` that is one of the files it reads** (exit 2). Other commands refuse to write over keys, policies, logs, configuration, approvals and attestations that they are given by an option or an argument. A `codeproof.toml` that they find by themselves is not checked.
+- **A gate that fails after it has decided leaves an empty file** where an older decision was, with the same mode and owner; a symbolic link inside the repository is removed instead. **Upgrade note:** a script that only looks whether the file exists has to look at the exit code. Every CodeProof command refuses an empty decision.
 
 **Commands**
 - **`compare` exits 1 for a requirement that went from inconclusive or not tested to failed.** It was listed as improved.
-- **A contract with an expectation of another kind** (`expected_status` in a `cli` or `sqlite` contract), or a `sqlite` contract without any, is an error.
+- **A contract with an expectation of another kind** (`expected_status` in a `cli` or `sqlite` contract), or a `sqlite` contract without any, fails its requirement (exit 1 with `--run-contracts`).
 
 ### Fixed
 - **A write that reaches a file-size limit** no longer ends CodeProof halfway through a log entry: the entry is taken back and the command exits 2. Interrupts wait for the write. rc.8 was said to do this and did not with the default signal action.
@@ -49,7 +49,7 @@ These can change a verdict or an exit code.
 - **A linked directory below `.codeproof/aside`** could lead writes out of the checkout.
 - **A closed pipe on stdout** ended some commands with a panic. The verdict's exit code stays.
 - **Memory without bound** on overloads that call each other, and with very long JavaScript titles.
-- **Short tags that begin a commit id** were refused as ambiguous.
+- **Tags of up to six characters that begin a commit id** were refused as ambiguous. Longer ones still are.
 - **The Buildkite hook** took a tag named `origin/x` for the branch.
 - **`files`** takes globs with `{…}` and `[…]`, and `.`.
 
