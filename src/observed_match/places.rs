@@ -2,12 +2,13 @@
 //! it: Cargo's packages and `#[path]` modules, and whether a test asserts
 //! outside its subtests.
 
+use super::crates::{Place, Target, Trees};
 use super::parts;
 use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -150,6 +151,14 @@ fn dir_of(file: &str) -> Vec<&str> {
 
 // ---------------------------------------------------------------- Cargo
 
+/// The kinds of targets, and where Cargo looks for them.
+const AUTO: [(&str, &str); 4] = [
+    ("bin", "src/bin"),
+    ("test", "tests"),
+    ("bench", "benches"),
+    ("example", "examples"),
+];
+
 /// A Cargo package.
 struct Package {
     dir: String,
@@ -158,14 +167,17 @@ struct Package {
     of_src: BTreeSet<String>,
     /// Targets with a `path` of their own, and their names.
     targets: Vec<(String, String)>,
+    /// The root files of all that the manifest names, where they can be.
+    named: Vec<String>,
+    /// The directories in which Cargo does not look by itself: `autotests =
+    /// false`.
+    not_auto: Vec<&'static str>,
 }
 
 /// Where a test in a Rust file can be.
 #[derive(Default, Clone)]
 pub(super) struct Crate {
     pub package: Option<usize>,
-    /// How many of `roots` are where Cargo looks by itself.
-    pub usual: usize,
     pub roots: Vec<RootFile>,
 }
 
@@ -180,13 +192,12 @@ pub(super) struct RootFile {
     pub names: Option<BTreeSet<String>>,
 }
 
-/// The packages below the root, and the files that a `#[path]` attribute or
-/// an `include!` puts somewhere else.
+/// The packages below the root, and the modules of their crates.
 #[derive(Default)]
 pub(super) struct Cargo {
     packages: Vec<Package>,
     names: BTreeSet<String>,
-    moved: std::cell::OnceCell<BTreeMap<String, BTreeSet<String>>>,
+    trees: Trees,
 }
 
 impl Cargo {
@@ -204,6 +215,7 @@ impl Cargo {
             let name = under(&name);
             let mut of_src = BTreeSet::from([name.clone()]);
             let mut targets = Vec::new();
+            let mut named = Vec::new();
             let lib = toml.get("lib").into_iter().map(|t| ("lib", t));
             let lists = ["bin", "test", "bench", "example"]
                 .into_iter()
@@ -217,7 +229,16 @@ impl Cargo {
                     of_src.insert(called.clone());
                 }
                 if let Some(path) = text(t, "path") {
-                    targets.push((parts(&path).join("/"), called));
+                    let path = parts(&path).join("/");
+                    named.push(path.clone());
+                    targets.push((path, called));
+                } else if let Some(name) = text(t, "name") {
+                    let dir = AUTO.iter().find(|(k, _)| *k == kind).map(|(_, d)| d);
+                    named.extend(
+                        dir.into_iter().flat_map(|d| {
+                            [format!("{d}/{name}.rs"), format!("{d}/{name}/main.rs")]
+                        }),
+                    );
                 }
             }
             packages.push(Package {
@@ -225,17 +246,91 @@ impl Cargo {
                 name,
                 of_src,
                 targets,
+                named,
+                not_auto: AUTO
+                    .iter()
+                    .filter(|(kind, _)| {
+                        let key = match *kind {
+                            "bench" => "autobenches".to_string(),
+                            kind => format!("auto{kind}s"),
+                        };
+                        let of = toml.get("package").and_then(|p| p.get(&key));
+                        of.and_then(|v| v.as_bool()) == Some(false)
+                    })
+                    .map(|(_, dir)| *dir)
+                    .collect(),
             });
         }
         let names = packages
             .iter()
             .flat_map(|p| p.of_src.iter().cloned().chain([p.name.clone()]))
             .collect();
-        Self {
+        let mut out = Self {
             packages,
             names,
-            moved: Default::default(),
+            trees: Trees::default(),
+        };
+        let all: BTreeSet<String> = files(root, |p| p.extension().is_some_and(|e| e == "rs"))
+            .into_iter()
+            .collect();
+        // Also one that the project ignores.
+        let text = |f: &str| {
+            let is = all.contains(f) || root.join(f).is_file();
+            is.then(|| read(root, f)).flatten()
+        };
+        out.trees = Trees::new(out.targets(&all), &text);
+        out
+    }
+
+    /// The crates that Cargo builds of these files.
+    fn targets(&self, files: &BTreeSet<String>) -> Vec<Target> {
+        let mut out = BTreeSet::new();
+        for file in files {
+            let package = self.package(file);
+            let p = parts(file);
+            // Without a manifest, a directory with one of Cargo's.
+            let from = package.map_or_else(
+                || {
+                    let usual = |d: &&str| matches!(*d, "src" | "tests" | "benches" | "examples");
+                    p.iter().position(usual).unwrap_or(0)
+                },
+                |i| parts(&self.packages[i].dir).len(),
+            );
+            let not_auto = package.map_or(&[][..], |i| &self.packages[i].not_auto);
+            let within = &p[from..];
+            let (dir, rest) = match within {
+                ["src", "bin", rest @ ..] => ("src/bin", rest),
+                ["src", rest @ ..] => ("src", rest),
+                [dir @ ("tests" | "benches" | "examples"), rest @ ..] => (*dir, rest),
+                _ => ("", &[][..]),
+            };
+            let is = match (dir, rest) {
+                ("src", ["lib.rs" | "main.rs"]) => true,
+                ("src" | "", _) => false,
+                (_, [_] | [_, "main.rs"]) => !not_auto.contains(&dir),
+                _ => false,
+            };
+            let root = within.join("/");
+            let named = package.is_some_and(|i| self.packages[i].named.contains(&root));
+            if is || named {
+                out.insert(Target {
+                    package,
+                    dir: p[..from].join("/"),
+                    root,
+                });
+            }
         }
+        // One whose `path` leaves the package.
+        for (i, package) in self.packages.iter().enumerate() {
+            for (root, _) in &package.targets {
+                out.insert(Target {
+                    package: Some(i),
+                    dir: package.dir.clone(),
+                    root: root.clone(),
+                });
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The package that `file` is in, by its place in the list.
@@ -249,27 +344,46 @@ impl Cargo {
             .map(|(i, _)| i)
     }
 
-    /// Where a test in `file` can be, `usual` being Cargo's own places.
-    pub fn places(&self, file: &str, usual: Vec<(String, String, Vec<String>)>) -> Crate {
-        let package = self.package(file);
-        let own = package.map(|k| self.under_own_paths(&self.packages[k], file));
-        let count = usual.len();
-        let own = own.into_iter().flatten();
-        let roots = usual
-            .into_iter()
-            .chain(own.map(|(root, modules)| (String::new(), root, modules)))
-            .map(|(krate, root, modules)| RootFile {
-                names: self.crates(package, &root),
-                krate,
-                root,
-                modules,
-            })
-            .collect();
+    /// Where the crates of the project have `file`.
+    pub fn places(&self, file: &str) -> Crate {
+        let roots = self.trees.places(file).iter().map(|p| self.root_file(p));
         Crate {
-            package,
-            usual: count,
-            roots,
+            package: self.package(file),
+            roots: roots.collect(),
         }
+    }
+
+    fn root_file(&self, place: &Place) -> RootFile {
+        let target = &self.trees.targets[place.krate];
+        let dir = parts(&target.dir).pop().unwrap_or_default();
+        RootFile {
+            krate: dir.replace('-', "_"),
+            names: self.crates(target.package, &target.root),
+            root: target.root.clone(),
+            modules: place.modules.clone(),
+        }
+    }
+
+    /// Where else a test with this whole path is: its file and its place.
+    pub fn others(&self, path: &[&str], file: &str) -> Vec<RootFile> {
+        let whole = path.join("::");
+        let of = self.trees.tests(&whole);
+        let modules = &path[..path.len().saturating_sub(1)];
+        of.filter(|(_, f)| f != file)
+            .map(|(krate, _)| {
+                self.root_file(&Place {
+                    krate: *krate,
+                    modules: modules.iter().map(|m| (*m).to_string()).collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a crate of the package has a module of this path.
+    pub fn has_module(&self, package: Option<usize>, modules: &[&str]) -> bool {
+        let of = self.trees.targets.iter().enumerate();
+        of.filter(|(_, t)| t.package == package)
+            .any(|(krate, _)| self.trees.has(krate, modules))
     }
 
     /// The names that a crate built from `root_file` of a package has in
@@ -289,105 +403,6 @@ impl Cargo {
     pub fn has(&self, krate: &str) -> bool {
         self.names.contains(krate)
     }
-
-    /// Where the targets with a `path` of their own have `file`: the root
-    /// file and the modules below it.
-    fn under_own_paths(&self, package: &Package, file: &str) -> Vec<(String, Vec<String>)> {
-        let p = parts(file);
-        let within = p[parts(&package.dir).len()..].join("/");
-        let mut out = Vec::new();
-        for (path, _) in &package.targets {
-            if within == *path {
-                out.push((path.clone(), Vec::new()));
-                continue;
-            }
-            let dir = dir_of(path);
-            let w = parts(&within);
-            let usual = matches!(w.first(), Some(&("src" | "tests" | "benches" | "examples")));
-            if dir.is_empty() || usual || !w.starts_with(&dir) {
-                continue;
-            }
-            let mut modules: Vec<String> = w[dir.len()..].iter().map(|s| s.to_string()).collect();
-            let last = modules.pop().unwrap_or_default();
-            let stem = last.strip_suffix(".rs").unwrap_or(&last);
-            if stem != "mod" {
-                modules.push(stem.to_string());
-            }
-            out.push((path.clone(), modules));
-        }
-        out
-    }
-
-    /// Whether `file` can be the module that ends in `said`: one that an
-    /// attribute or an `include!` names, or one in its directory.
-    pub fn moved_to(&self, root: &Path, file: &str, said: &[&str]) -> bool {
-        let moved = self.moved.get_or_init(|| moved_files(root));
-        if let Some(names) = moved.get(file) {
-            // An included file has no module name of its own.
-            return names
-                .iter()
-                .any(|n| n.is_empty() || said.contains(&n.as_str()));
-        }
-        let p = parts(file);
-        moved.keys().any(|m| {
-            let mut dir = dir_of(m);
-            let stem = parts(m).pop().and_then(|n| n.strip_suffix(".rs"));
-            if let Some(s) = stem.filter(|s| *s != "mod") {
-                dir.push(s);
-            }
-            !dir.is_empty() && p.len() > dir.len() && p.starts_with(&dir)
-        })
-    }
-}
-
-/// Files that a `path = "…"` attribute or an `include!` names, each with the
-/// names of the modules it becomes; an empty name for an included one.
-fn moved_files(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
-    static PATH: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r#"\bpath\s*=\s*"([^"]+\.rs)"\s*\)?\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)"#,
-        )
-    });
-    static INCLUDE: LazyLock<Regex> =
-        LazyLock::new(|| regex(r#"\binclude!\s*[({\[][^;]{0,200}?"([^"]+\.rs)""#));
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for rel in files(root, |p| p.extension().is_some_and(|e| e == "rs")) {
-        let Some(text) = read(root, &rel) else {
-            continue;
-        };
-        if !text.contains("path") && !text.contains("include!") {
-            continue;
-        }
-        let named = PATH.captures_iter(&text).map(|c| {
-            let name = c.get(2).map_or("", |m| m.as_str());
-            (
-                c.get(1).map_or("", |m| m.as_str()).to_string(),
-                name.to_string(),
-            )
-        });
-        let included = INCLUDE.captures_iter(&text).map(|c| {
-            let path = c.get(1).map_or("", |m| m.as_str());
-            (path.trim_start_matches('/').to_string(), String::new())
-        });
-        let here = dir_of(&rel);
-        // Inside an inline module the directory of the file's own modules.
-        let mut below = here.clone();
-        below.extend(parts(&rel).pop().and_then(|n| n.strip_suffix(".rs")));
-        for (path, name) in named.chain(included) {
-            // `concat!(env!("CARGO_MANIFEST_DIR"), "/x.rs")`: any directory
-            // above.
-            let mut dirs = vec![below.clone()];
-            dirs.extend((0..=here.len()).rev().map(|n| here[..n].to_vec()));
-            if let Some(file) = dirs
-                .iter()
-                .filter_map(|d| join(d, &path))
-                .find(|f| root.join(f).is_file())
-            {
-                out.entry(file).or_default().insert(name);
-            }
-        }
-    }
-    out
 }
 
 /// The crate that Cargo makes of a root file by itself: `tests/api.rs`,
@@ -428,43 +443,6 @@ pub(super) fn simple_commands(line: &str) -> Vec<String> {
             continue;
         }
         out.last_mut().expect("never empty").push(c);
-    }
-    out
-}
-
-// -------------------------------------------------------------- Kotlin
-
-/// The classes that Kotlin source declares, each with what comes between
-/// its name and its body: `class A(b: B) : C(b)` needs no body.
-pub(super) fn kotlin_classes(text: &str) -> Vec<(&str, &str)> {
-    static CLASS: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"\b(?:class|interface|object)[ \t]+(\w+)"));
-    static NEXT: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"^\s*(?:$|@|//|/\*|\}|(?:class|interface|object|fun|val|var|abstract|open|final|sealed|data|enum|annotation|value|inline|internal|private|public|protected|typealias|import)\b)",
-        )
-    });
-    let mut out = Vec::new();
-    for c in CLASS.captures_iter(text) {
-        let name = c.get(1).expect("the group always matches");
-        let rest = &text[name.end()..];
-        let mut depth = 0usize;
-        let end = rest.char_indices().find(|&(i, c)| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            match c {
-                '{' | '}' | ';' => true,
-                '\n' if depth == 0 => {
-                    let line = rest[i + 1..].lines().next().unwrap_or_default();
-                    NEXT.is_match(line)
-                }
-                _ => false,
-            }
-        });
-        out.push((name.as_str(), &rest[..end.map_or(rest.len(), |(i, _)| i)]));
     }
     out
 }
@@ -968,45 +946,6 @@ fn ends_in_call(before: &str, names: &[&str]) -> bool {
     })
 }
 
-/// What each class of a Python file has of its own, methods and what it sets
-/// (`test_a = None`), by where its first line starts.
-pub(super) fn python_members(text: &str) -> HashMap<usize, BTreeSet<String>> {
-    static MEMBER: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"^\s*(?:(?:async\s+)?def\s+(\w+)|(\w+)\s*(?::[^=]*)?=[^=])"));
-    let mut out: HashMap<usize, BTreeSet<String>> = HashMap::new();
-    // The blocks around a line: where a class starts, or none for others.
-    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        let own = line.trim_start();
-        if own.is_empty() || own.starts_with(['#', ')']) {
-            continue;
-        }
-        let indent = line.len() - own.len();
-        while open.last().is_some_and(|(i, _)| indent <= *i) {
-            open.pop();
-        }
-        if own.starts_with("class ") {
-            open.push((indent, Some(start)));
-            out.entry(start).or_default();
-            continue;
-        }
-        let member = MEMBER.captures(line);
-        if let (Some((_, Some(class))), Some(c)) = (open.last(), &member)
-            && let Some(name) = c.get(1).or(c.get(2))
-        {
-            let of = out.entry(*class).or_default();
-            of.insert(name.as_str().to_string());
-        }
-        if own.starts_with("def ") || own.starts_with("async def ") {
-            open.push((indent, None));
-        }
-    }
-    out
-}
-
 static OPENS_SUBTEST: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^\s*(?:async\s+)?with\b.*\b(?:subTest|subtests\.test)\s*\("));
 
@@ -1159,21 +1098,5 @@ mod tests {
         ] {
             assert_eq!(py(body), expected, "{body}");
         }
-    }
-
-    #[test]
-    fn a_kotlin_class_needs_no_body() {
-        let text = "class A : B(C())\nclass D(\n    private val e: E,\n) : F(e)\n\n@Tag(\"x\")\nclass G :\n    H() {\n    fun i() {}\n}\nobject J : K()";
-        let bases: Vec<(&str, String)> = kotlin_classes(text)
-            .into_iter()
-            .map(|(n, h)| (n, h.split_whitespace().collect()))
-            .collect();
-        let expected = [
-            ("A", ":B(C())"),
-            ("D", "(privatevale:E,):F(e)"),
-            ("G", ":H()"),
-            ("J", ":K()"),
-        ];
-        assert_eq!(bases, expected.map(|(n, h)| (n, h.to_string())));
     }
 }

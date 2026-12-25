@@ -308,10 +308,8 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
             std::iter::successors(results.rsplit_once('/'), |(d, _)| d.rsplit_once('/'))
                 .any(|(dir, _)| is(&format!("{dir}/{n}")))
         };
-        if names
-            .iter()
-            .any(|n| crate::observed_match::is_js_file(n) && nearer(n))
-        {
+        let by_path = |n: &String| crate::observed_match::is_js_file(n) || n.ends_with(".py");
+        if names.iter().any(|n| by_path(n) && nearer(n)) {
             place.file = String::new();
             place.class = None;
             place

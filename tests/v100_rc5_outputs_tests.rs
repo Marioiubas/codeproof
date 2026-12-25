@@ -325,7 +325,8 @@ fn a_test_that_did_not_run_is_not_credited_with_its_namesake_on_the_console() {
             &rust,
             Console(&both_modules),
             &rust_ids,
-            "ran ran",
+            // No `mod` leads to the second file, so another one can have it.
+            "ran no",
         ),
         // Only the `Running` line says which file this is.
         (

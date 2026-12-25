@@ -1302,6 +1302,10 @@ fn evaluate_single_requirement(
                     }
                     Some(Skipped::Counted) => counted.push(t.name.clone()),
                     Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
+                    Some(Skipped::Unread) => unchecked.push(format!(
+                        "{} ({}:{}: a test was skipped whose title nothing in the source has, and this one has a title that cannot be read there. Write the title out in the call)",
+                        t.name, t.file, t.line
+                    )),
                     None => {}
                 }
             }

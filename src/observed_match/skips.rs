@@ -117,6 +117,9 @@ pub(crate) enum Skipped {
     Counted,
     /// It can be one of those that were skipped.
     Perhaps,
+    /// Its title is not known, and nothing in the source has that of one that
+    /// was skipped.
+    Unread,
 }
 
 /// What a run's skips say of `test` for `spec`.
@@ -331,6 +334,11 @@ impl Listed {
             let fits = |p: &Vec<String>| self.skipped.iter().any(|n| super::fits_pattern(n, p));
             return (self.skipped.contains(&name) || pattern.as_ref().is_some_and(fits))
                 .then_some(Skipped::Shared);
+        }
+        // A title that the source does not tell, and a skip of a title that
+        // nothing in the source has.
+        if said == Observation::NotObserved && self.matches.is_unread(test) {
+            return Some(Skipped::Unread);
         }
         // A subtest that is not there, where its siblings are.
         why.filter(|_| self.complete).map(Skipped::Named)
