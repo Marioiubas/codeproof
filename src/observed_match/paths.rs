@@ -308,13 +308,40 @@ impl Paths {
 /// tests: `--junitxml=reports/unit.xml`.
 fn names_in<'w>(words: &'w [&str]) -> impl Iterator<Item = &'w str> {
     const OTHER: &[&str] = &["ignore", "exclude", "junit", "output", "report", "coverage"];
+    // Only these take the word after them. After any other (`--coverage`,
+    // `--doctest-ignore-import-errors`) it can be the directory of the tests.
+    const TAKES: &[&str] = &[
+        "--ignore",
+        "--ignore-glob",
+        "--exclude",
+        "--exclude-dir",
+        "--junitxml",
+        "--junit-xml",
+        "--junit-prefix",
+        "--cov-report",
+        "--report-log",
+        "--json-report-file",
+        "--reporter",
+        "--reporters",
+        "--reporter-option",
+        "--reporter-options",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--output",
+        "--output-file",
+        "--outputfile",
+        "--coveragedirectory",
+        "--coveragereporters",
+        "--testpathignorepatterns",
+        "--coveragepathignorepatterns",
+    ];
     let mut other = false;
     let left = words.iter().filter(move |word| {
         let is_flag = word.starts_with('-');
         let flag = word.split('=').next().unwrap_or(word).to_lowercase();
         let is_other = is_flag && OTHER.iter().any(|o| flag.contains(o));
         let drop = is_other || other && !is_flag;
-        other = is_other && !word.contains('=');
+        other = TAKES.contains(&flag.as_str()) && !word.contains('=');
         !drop
     });
     // `-cunit/pytest.ini`.
@@ -889,6 +916,16 @@ mod tests {
             (Some("pytest lib"), a, true, &[a, lib_a]),
             (Some("pytest --ignore=lib --ignore svc"), a, true, &[a]),
             (Some("pytest --ignore=lib/x lib"), a, true, &[a, lib_a]),
+            // A switch takes no word, whatever its name has in it.
+            (
+                Some("pytest --doctest-ignore-import-errors svc"),
+                a,
+                true,
+                &[a, svc_a],
+            ),
+            (Some("pytest --json-report svc"), a, true, &[a, svc_a]),
+            (Some("jest --coverage svc"), a, true, &[a, svc_a]),
+            (Some("pytest --junit-xml svc/o.xml"), a, true, &[a]),
             (Some("pytest */tests"), a, true, every),
             // What it prints starts where it was started.
             (Some("pytest */tests"), a, false, &[a]),
