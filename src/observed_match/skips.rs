@@ -9,7 +9,9 @@ use crate::analyzer::subtests::Focus;
 use crate::config::RequirementSpec;
 use crate::language::Language;
 use crate::matcher;
-use crate::model::{ObservedTests, RunSkips, SkipNote, TestCase, TestKind};
+use crate::model::{
+    LocatedResult, ObservedTests, ResultHints, RunSkips, SkipNote, TestCase, TestKind,
+};
 use crate::observed::Observation;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -33,6 +35,13 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
     out
 }
 
+/// `pkg.mod.TestA.test_a`, or before Python 3.11 `pkg.mod.TestA`, as the
+/// class and the test.
+fn of_class((at, name): (String, String)) -> (String, String) {
+    let class = at.strip_suffix(&name).and_then(|c| c.strip_suffix('.'));
+    (class.unwrap_or(&at).to_string(), name)
+}
+
 fn read_into(text: &str, out: &mut RunSkips) {
     static UNITTEST: LazyLock<Regex> = LazyLock::new(|| {
         regex(r"^\s*([\w.]+) \(([\w.<>]+)\)(?: \[(.*)\])?(?: \((.*)\))?(?: \.\.\. (.*))?$")
@@ -54,14 +63,14 @@ fn read_into(text: &str, out: &mut RunSkips) {
     for line in text.lines() {
         let line = line.trim_end();
         if let Some(c) = UNITTEST.captures(line) {
-            out.passed.extend(open.take().map(|(_, name)| name));
+            out.passed.extend(open.take().map(of_class));
             let at = (c[2].to_string(), c[1].to_string());
             let title = c.get(3).or(c.get(4)).map(|m| m.as_str().to_string());
             match c.get(5).map(|m| m.as_str()) {
                 Some(said) if said.starts_with("skipped") => {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
                 }
-                Some("ok") => drop(out.passed.insert(at.1)),
+                Some("ok") => drop(out.passed.insert(of_class(at))),
                 // Its docstring comes next, or what it prints.
                 _ => open = Some(at),
             }
@@ -72,7 +81,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
                     name: c[2].to_string(),
                     ..SkipNote::default()
                 }),
-                "." => drop(out.passed.insert(c[2].to_string())),
+                "." => drop(out.passed.insert((c[1].to_string(), c[2].to_string()))),
                 _ => {}
             }
         } else if let Some((said, (class, name))) =
@@ -81,7 +90,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
             if said.starts_with("skipped") {
                 out.named.push(SkipNote::unittest(&class, &name, None));
             } else if said == "ok" {
-                out.passed.insert(name);
+                out.passed.insert(of_class((class, name)));
             }
             open = None;
         } else if let Some(c) = [&MINITEST_SUM, &UNITTEST_SUM, &PYTEST_SUM]
@@ -103,7 +112,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
             });
         }
     }
-    out.passed.extend(open.map(|(_, name)| name));
+    out.passed.extend(open.map(of_class));
 }
 
 /// What the skips of a run say of a mapped test.
@@ -142,7 +151,7 @@ pub(crate) fn of(
         }
     }
     let named: Vec<&SkipNote> = can.notes(test).map(|i| &skips.named[i]).collect();
-    if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(skips, test) {
+    if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(test) {
         return Some(Skipped::Named("the runner says that it was skipped".into()));
     }
     // A subtest: it matters to the tag that is about it.
@@ -239,8 +248,10 @@ pub(crate) struct CanSkip {
     /// The fewest skips that can be all of them, by the language and whether
     /// unittest counts. None where one test can be counted several times.
     fewest: HashMap<(Language, bool), usize>,
-    /// The tests by name, and the notes of a run that can be about each.
-    names: BTreeMap<String, usize>,
+    /// The tests that a pass is of, by the class that it names: another class
+    /// with a test of that name says nothing.
+    passed: BTreeSet<Test>,
+    /// The notes of a run that can be about each.
     notes: BTreeMap<Test, Vec<usize>>,
     /// What node lists, and then what others printed.
     listed: Vec<Listed>,
@@ -345,6 +356,19 @@ impl Listed {
     }
 }
 
+/// A result of the test `name` in `class`, as pytest's reports have it.
+fn result(class: String, name: &str, outcome: &str) -> LocatedResult {
+    LocatedResult {
+        name: name.to_string(),
+        file: String::new(),
+        outcome: outcome.to_string(),
+        within: vec![class],
+        suites: Vec::new(),
+        line: None,
+        times: 1,
+    }
+}
+
 /// A test by its file and line.
 type Test = (String, usize);
 
@@ -385,12 +409,51 @@ impl CanSkip {
                 .collect(),
             ..Self::default()
         };
-        for t in tests {
-            *out.names.entry(t.name.clone()).or_default() += 1;
-        }
         if !skips.named.is_empty() {
+            let of = |said: Vec<LocatedResult>, is: Observation| -> BTreeSet<Test> {
+                if said.is_empty() {
+                    return BTreeSet::new();
+                }
+                let obs = ObservedTests {
+                    formats: Vec::new(),
+                    complete: true,
+                    passed: Vec::new(),
+                    failed: Vec::new(),
+                    ignored: Vec::new(),
+                    located: said,
+                    hints: ResultHints::default(),
+                };
+                let matches = super::match_results_of(Some(root), command, &obs, tests);
+                let of = tests.iter().filter(|t| matches.of(t) == is);
+                of.map(|t| (t.file.clone(), t.line)).collect()
+            };
+            let passed = skips.passed.iter();
+            let passed = passed.map(|(class, name)| result(class.clone(), name, "passed"));
+            out.passed = of(passed.collect(), Observation::Passed);
             out.read_notes(skips, tests);
             out.read_heirs(skips, files, tests);
+            // Those that only the imports lead to, from the class that was
+            // skipped.
+            let skipped = skips.named.iter().filter(|n| {
+                n.subtest.is_none()
+                    && n.line.is_none()
+                    && !matches!(n.name.as_str(), "setUpClass" | "setUpModule")
+            });
+            let skipped = skipped.map(|n| {
+                let class = match n.module.as_str() {
+                    "" => n.class.clone(),
+                    module => format!("{module}.{}", n.class),
+                };
+                result(class, &n.name, "ignored")
+            });
+            let whole = skips.named.iter().position(|n| n.subtest.is_none());
+            for test in of(skipped.collect(), Observation::Ignored) {
+                if !out.passed.contains(&test) {
+                    out.notes
+                        .entry(test)
+                        .or_insert_with(|| whole.into_iter().collect());
+                }
+            }
         } else if skips.counted > 0 {
             out.read_source(files, tests);
             // Pytest counts one that is skipped like any other test.
@@ -509,8 +572,9 @@ impl CanSkip {
                     of_name.get(&(*base, &note.name))
                 };
                 for t in of.into_iter().flatten() {
-                    if !skips.passed.contains(&t.name) {
-                        let of = self.notes.entry((t.file.clone(), t.line));
+                    let test = (t.file.clone(), t.line);
+                    if !self.passed.contains(&test) {
+                        let of = self.notes.entry(test);
                         of.or_insert_with(|| vec![i]);
                     }
                 }
@@ -523,10 +587,10 @@ impl CanSkip {
         of.into_iter().flatten().copied()
     }
 
-    /// Whether a class without a test of its own by that name passed it: it
-    /// has the test from this one.
-    fn passed_elsewhere(&self, skips: &RunSkips, test: &TestCase) -> bool {
-        skips.passed.contains(&test.name) && self.names.get(&test.name) == Some(&1)
+    /// Whether the test itself passed all the same: in a second run, or in a
+    /// class that has it from this one.
+    fn passed_elsewhere(&self, test: &TestCase) -> bool {
+        self.passed.contains(&(test.file.clone(), test.line))
     }
 
     fn read_source(&mut self, files: &[ScannedFile], tests: &[TestCase]) {
@@ -878,6 +942,71 @@ fn classes_of<'a>(file: &'a str, lines: &[&'a str]) -> Vec<Class<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Outputs that name only the skipped, and the files that are read with
+    /// them, cut off at every byte: no letter of several is ever parted.
+    #[test]
+    fn letters_of_several_bytes_are_read_wherever_an_output_ends() {
+        const PYTHON: &str = "# ~\nimport unittest\nfrom base import Base~\nclass Test~(Base~, unittest.TestCase):\n    '~'\n    @unittest.skipIf(X, '~')\n    def test_a~(self):\n        self.skipTest(\"~\")\n        self.assertEqual(1, 1, '~')\n";
+        const RUBY: &str = "# ~\nclass PayTest < Minitest::Test\n  include Mix~\n  def test_a\n    skip '~'\n    assert \"~\"\n  end\nend\n";
+        const JS: &str = "// ~\nimport { it } from 'node:test';\nimport assert from 'node:assert';\nconst x~ = '~\\~';\nit.skip(`~${x~}`, () => { assert.ok(1); });\nit('pays ~', { skip: '~' }, () => { assert.ok(1); });\n";
+        const OUTPUTS: [&str; 3] = [
+            "test_a~ (test_pay.Test~.test_a~)\n~ told ~ ... skipped '~'\ntest_a~ (test_pay.Test2) [~] (~='~') ... skipped \"~\"\ntest_a~ (test_pay.T~.test_a~) ... ok\n\nRan 3 tests in 0.001s\n\nOK (skipped=2)\n",
+            "PayTest#test_a = 0.00 s = S\nPay~::T~#test_~ = 0.00 s = .\n\n  1) Skipped:\nPayTest#test_a [test/pay_test.rb:5]:\n~\n\n2 runs, 1 assertions, 0 failures, 0 errors, 1 skips\n",
+            "\u{2714} pays ~ (0.5ms)\n\u{25b6} ~ ~\n  \u{fe63} ~~ (0.1ms) # ~\n\u{25b6} ~ ~ (1ms)\n\u{2139} tests 3\n\u{2139} skipped 1\n",
+        ];
+        for letter in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            let dir = tempfile::tempdir().unwrap();
+            let files = [
+                ("test_pay.py", PYTHON),
+                ("base.py", PYTHON),
+                ("test/pay_test.rb", RUBY),
+                ("a.test.mjs", JS),
+            ];
+            std::fs::create_dir(dir.path().join("test")).unwrap();
+            for (path, text) in files {
+                std::fs::write(dir.path().join(path), text.replace('~', letter)).unwrap();
+            }
+            let (files, analyses) =
+                crate::analyzer::analyze_repo(dir.path(), &Default::default()).unwrap();
+            let tests: Vec<TestCase> = analyses.into_iter().flat_map(|a| a.tests).collect();
+            assert!(tests.len() >= 4, "{}", tests.len());
+            let spec = RequirementSpec {
+                id: "P-1".into(),
+                title: String::new(),
+                criticality: Default::default(),
+                files: Vec::new(),
+                tests: Vec::new(),
+                min_assertions: 1,
+                evidence: Default::default(),
+            };
+            let judge = |skips: &RunSkips, files: &[ScannedFile]| {
+                let can = CanSkip::read(skips, dir.path(), None, files, &tests, &[]);
+                for test in &tests {
+                    of(skips, &can, &tests, &[], test, &spec);
+                }
+            };
+            for output in OUTPUTS {
+                let output = output.replace('~', letter);
+                for at in 0..=output.len() {
+                    for part in [&output.as_bytes()[..at], &output.as_bytes()[at..]] {
+                        judge(&read(&String::from_utf8_lossy(part), ""), &files);
+                    }
+                }
+                let skips = read(&output, "");
+                for i in 0..files.len() {
+                    let whole = files[i].source.clone();
+                    let mut files = files.clone();
+                    for at in (0..=whole.len()).filter(|&at| whole.is_char_boundary(at)) {
+                        for part in [&whole[..at], &whole[at..]] {
+                            files[i].source = part.into();
+                            judge(&skips, &files);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn skips_are_read_from_plain_and_verbose_outputs() {
