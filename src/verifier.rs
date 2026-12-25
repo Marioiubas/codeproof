@@ -1314,11 +1314,10 @@ fn evaluate_single_requirement(
         let by_junit =
             observed.is_some_and(|(obs, _)| obs.formats.iter().all(|f| f == "junit-xml"));
         for t in &active_tests {
-            match beside.expected.of(t, observed.is_some()) {
+            match beside.expected.of(t, observed.is_some(), by_junit) {
                 Some(Failure::Failed) => as_expected.push(at(t)),
                 Some(Failure::Unclear) => unclear_which.push(at(t)),
                 Some(Failure::Perhaps) => perhaps_not.push(at(t)),
-                Some(Failure::InSubtest) if by_junit => {}
                 Some(Failure::InSubtest) => in_subtest.push(at(t)),
                 None => {}
             }
@@ -1348,7 +1347,7 @@ fn evaluate_single_requirement(
             force_not_tested = true;
         } else if !in_subtest.is_empty() {
             reasons.push(format!(
-                "Mapped test(s) that are expected to fail passed, but a subtest in them can have failed as expected, and pytest does not always say so: {}. Run it with -v and without `verbosity_subtests = 0`, or let it write JUnit XML for `[project] results`, or map a test without the mark",
+                "Mapped test(s) that are expected to fail passed, but a subtest in them can have failed as expected, and pytest does not always say so: {}. Run all of pytest with -v and without `verbosity_subtests = 0`, or let it write JUnit XML for `[project] results`, or map a test without the mark",
                 in_subtest.join(", ")
             ));
             force_inconclusive = true;

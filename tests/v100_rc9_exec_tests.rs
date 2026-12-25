@@ -2792,3 +2792,85 @@ fn a_subtest_of_another_worker_is_not_taken_for_this_one() {
         );
     }
 }
+
+// The fourth review: each run of pytest is judged by its own lines and its own
+// sum, and points without a file are `-q` only if the sum is bare.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn each_run_of_pytest_is_judged_by_its_own_sum() {
+    let head = "import pytest, unittest\nfrom calc import add\n\n";
+    let own = format!(
+        "{head}@pytest.mark.xfail(reason=\"x\")\n# @req(R-1)\ndef test_add(subtests):\n    assert add(1, 2) == 3\n    with subtests.test(\"two\"):\n        assert add(1, 2) == 4\n"
+    );
+    let plain = format!("{head}@pytest.mark.xfail(reason=\"x\")\n{TAGGED}");
+    let class = format!(
+        "{head}class TestAdd(unittest.TestCase):\n    # @req(R-1)\n    @pytest.mark.xfail\n    def test_add(self):\n        for n in [1, 2]:\n            with self.subTest(n=n):\n                self.assertEqual(add(n, 0), n)\n"
+    );
+    let other = "test_o.py::test_o SUBPASSED[q] [ 50%]\ntest_o.py::test_o PASSED [100%]\n";
+    let unclear = "a subtest in them can have failed as expected";
+    let workers = "X      [100%]\n==== 1 xpassed in 0.30s ====\n";
+    let hidden = "test_calc.py::test_add XPASS (x) [100%]\n==== 1 xpassed in 0.03s ====\n";
+    let known = "test_k.py::test_known XFAIL (k) [ 50%]\n";
+    let cases = [
+        // pytest-xdist twice, and after a run that shows a subtest.
+        (&own, format!("{workers}{workers}"), "inconclusive", unclear),
+        (
+            &own,
+            format!("u.      [100%]\n1 passed, 1 subtests passed in 0.01s\n{workers}"),
+            "inconclusive",
+            unclear,
+        ),
+        // `-o verbosity_subtests=0 -v`, twice, and after another run.
+        (&own, format!("{hidden}{hidden}"), "inconclusive", unclear),
+        (
+            &own,
+            format!("{other}==== 1 passed, 1 subtests passed in 0.01s ====\n{hidden}"),
+            "inconclusive",
+            unclear,
+        ),
+        // The word in the reason of another test is no failure of that test.
+        (
+            &class,
+            format!("{other}test_s.py::test_s SKIPPED (waiting for XFAIL fix) [ 90%]\ntest_calc.py::TestAdd::test_add XPASS [100%]\n==== 1 passed, 1 skipped, 1 xfailed, 1 xpassed, 1 subtests passed in 0.03s ====\n"),
+            "inconclusive",
+            unclear,
+        ),
+        // Subtests of unittest that passed are only counted.
+        (
+            &class,
+            "test_calc.py::TestAdd::test_add XPASS [100%]\n==== 3 xpassed in 0.03s ====\n".into(),
+            "verified",
+            "",
+        ),
+        // Another test failed as expected, in another run, or where it prints.
+        (
+            &plain,
+            format!("x      [100%]\n1 xfailed in 0.01s\n{hidden}"),
+            "verified",
+            "",
+        ),
+        (
+            &plain,
+            "test_k.py::test_known hello\nXFAIL (k)\ntest_calc.py::test_add XPASS (x)\n==== 1 xfailed, 1 xpassed in 0.03s ====\n".into(),
+            "verified",
+            "",
+        ),
+        (
+            &plain,
+            format!("{known}test_calc.py::test_add XPASS (x) [100%]\n==== 1 xfailed, 1 xpassed in 0.03s ====\n"),
+            "verified",
+            "",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, output, status, needle) in cases {
+        let d = project("test_calc.py", test, "pytest", &output);
+        let (got, why) = d.requirement();
+        let noted = why.contains(unclear) || why.contains("may have failed as expected");
+        if got != status || !why.contains(needle) || needle.is_empty() && noted {
+            wrong.push(format!("{got}, not {status}: {why}\n{test}\n{output}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n=====\n"));
+}

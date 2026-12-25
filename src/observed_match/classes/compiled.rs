@@ -200,6 +200,11 @@ impl Reader {
         let (mut shown, mut again, mut part) = (None, false, false);
         // After a `=`, a word before a bracket is called and not declared.
         let mut value = false;
+        // `("name"`
+        let given = |i: usize| match tokens.get(i..i + 2) {
+            Some([Token::Sign('('), Token::Text(name)]) => Some(*name),
+            _ => None,
+        };
         let mut i = 0;
         while let Some(&t) = tokens.get(i) {
             let here = open.last().copied();
@@ -266,20 +271,16 @@ impl Reader {
                 Token::Sign('=') if round == 0 => value = true,
                 Token::Line if round == 0 => value = false,
                 Token::Word("DisplayName")
-                    if before == Some(Token::Sign('@'))
-                        && let Some([Token::Sign('('), Token::Text(name)]) =
-                            tokens.get(i..i + 2) =>
+                    if before == Some(Token::Sign('@')) && given(i).is_some() =>
                 {
+                    let name = given(i).unwrap_or_default();
                     shown = Some(plain(&name.replace("\\\"", "\"")));
                 }
                 Token::Word("ParameterizedClass" | "ClassTemplate") => again = true,
                 Token::Word("partial") if sharp => part = true,
-                Token::Word("JvmName")
-                    if open.is_empty()
-                        && let Some([Token::Sign('('), Token::Text(name)]) =
-                            tokens.get(i..i + 2) =>
-                {
-                    called = (*name).to_string();
+                Token::Word("JvmName") if open.is_empty() && given(i).is_some() => {
+                    let name = given(i).unwrap_or_default();
+                    called = name.to_string();
                 }
                 Token::Word("package") if open.is_empty() && !sharp => {
                     let (name, end) = dotted(&tokens, i);
@@ -372,9 +373,12 @@ impl Reader {
                         && outside
                         && !value
                         && !matches!(before, Some(Token::Sign('.' | ':')))
-                        && let Some(&Token::Word(name)) = tokens.get(i)
-                        && !matches!(name, "class" | "interface" | "struct") =>
+                        && matches!(tokens.get(i), Some(Token::Word(name))
+                            if !matches!(*name, "class" | "interface" | "struct")) =>
                 {
+                    let Some(&Token::Word(name)) = tokens.get(i) else {
+                        break;
+                    };
                     i += 1;
                     // Its head: to the body, or the end of the line.
                     let start = i;

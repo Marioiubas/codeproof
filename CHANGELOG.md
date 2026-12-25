@@ -59,7 +59,7 @@ These can change a verdict or an exit code.
 - **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
 - All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
 
-Test suite growth: 731 to 1565 tests (+114.1%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
+Test suite growth: 731 to 1566 tests (+114.2%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 

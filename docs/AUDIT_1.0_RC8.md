@@ -123,13 +123,14 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | Static analysis | 3 | none | none |
 | Test results | 4 | 3 | 1 |
 | Tags and subtests | 5 | 2 | 1 |
-| The joined branch | 3 | 1 | 1 (O4 in a subtest) |
+| The joined branch | 4 | 2 | 1 (O4 in a subtest) |
 
-The six that came with a fix never left the branches: a crash on a Python file
+The seven that came with a fix never left the branches: a crash on a Python file
 with non-ASCII text; two ways for a test that never ran to pass when the command
 names its directories by a pattern or through a script; Rust tests that only
 succeed taken for checks; a subtest whose only check cannot fail; and, with
-pytest-xdist, a subtest credited with the pass of another test's. The last
+pytest-xdist, a subtest credited with the pass of another test's, and one that
+failed as expected credited when the command runs pytest twice. The last
 corrections of the acceptance layer, the execution surfaces and the log came
 after their second round and were only looked at in the review of the joined
 branch.
@@ -143,8 +144,10 @@ found that the fix of the high missed subtests in a helper of another file and
 the output of pytest-xdist. The third found that following helpers by name
 missed some and refused others, and that reading pytest-xdist had brought in the
 sixth of the highs above. The fix now goes by what pytest names and counts, and
-gives a note where that does not tell. The reviewer's cases were run again on
-it.
+gives a note where that does not tell. The fourth round found that it took
+several runs of pytest for one, which was the seventh, and refused projects
+without subtests. Each run is now judged by itself. The reviewer's cases were
+run again on it.
 
 **In rc.8 too, and missed by the audit:**
 

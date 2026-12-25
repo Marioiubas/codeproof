@@ -423,12 +423,16 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 /// `HTTPLogger`, and not `dialog`, `catalog` or `CATALOG`.
 fn is_logger(on: &str) -> bool {
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
-        let whole = r"(?i:logger|logging|timber|slf4j|logback|log4j|(?:app|sys|my|audit)logs?)|^(?:[lL]|(?i:k?logs?\d*))$";
+        let whole =
+            r"(?:^|[^bB])(?i:logg(?:er|ing))|(?i:slf4j|logback|log4j)|^(?:[lL]|(?i:k?logs?\d*))$";
+        let words = r"(?i:timber|(?:app|sys|my|audit)logs?)(?:[^a-z]|$)";
         let part =
             r"Logs?(?:[^a-z]|$)|(?:^|[^A-Za-z])logs?(?:[^a-z]|$)|(?:^|[^A-Z])LOGS?(?:[^A-Z]|$)";
-        Regex::new(&format!("{whole}|{part}")).expect("a pattern")
+        Regex::new(&format!("{whole}|{words}|{part}")).expect("a pattern")
     });
-    NAMES.is_match(on)
+    static DOORS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[lL]og(?:In|Out)").expect("a pattern"));
+    NAMES.is_match(&DOORS.replace_all(on, ""))
 }
 
 /// `Assertions.fail<Unit>(it)`, `fail<Unit> { "x" }`: with one argument the

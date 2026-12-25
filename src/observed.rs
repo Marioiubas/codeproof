@@ -707,6 +707,19 @@ pub(crate) fn package_dir(modules: &[(String, String)], package: &str) -> Option
 /// `PASSED tests/test_x.py::test_b` (`-rA` summary). Parameters, and so the
 /// id, may hold spaces.
 fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
+    pytest_word(line).map(|(id, _, outcome)| (id, outcome))
+}
+
+/// The id of a test, and whether pytest calls it `XPASS` or `XFAIL`, on the
+/// line that `-v` has for it.
+pub(crate) fn pytest_expected(line: &str) -> Option<(&str, bool)> {
+    let (rest, of_worker) = without_worker(line.trim());
+    let (id, word, _) = pytest_word(line)?;
+    let by_line = of_worker || !rest.starts_with(word);
+    (by_line && word.starts_with('X')).then_some((id, word == "XPASS"))
+}
+
+fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     const WORDS: [(&str, Outcome); 6] = [
         ("PASSED", Outcome::Passed),
         ("XPASS", Outcome::Passed),
@@ -733,7 +746,7 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
             let from = id.find("] - ").map_or(0, |i| i + 1);
             let id = id[from..].find(" - ").map_or(id, |i| &id[..from + i]);
             let file = id.split("::").next().unwrap_or(id);
-            return (id.contains("::") && !file.contains(' ')).then_some((id, outcome));
+            return (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome));
         }
     }
     let mut last: Option<(usize, &str, Outcome)> = None;
@@ -750,10 +763,10 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
             last = Some((i, word, outcome));
         }
     }
-    let (at, _, outcome) = last?;
+    let (at, word, outcome) = last?;
     let id = line[..at].trim_end();
     let file = id.split("::").next().unwrap_or(id);
-    (id.contains("::") && !file.contains(' ')).then_some((id, outcome))
+    (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome))
 }
 
 /// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED
