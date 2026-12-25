@@ -1,3 +1,4 @@
+use crate::analyzer::expected::{self, Failure};
 use crate::analyzer::{ScannedFile, analyze_repo};
 use crate::artifact::{
     AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
@@ -205,6 +206,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     } else {
         None
     };
+    let (test_run, expected_failures) = test_run.unzip();
     crate::deadline::check()?;
 
     let runtime_status = classify_runtime_status(test_run.as_ref());
@@ -349,6 +351,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .filter(|t| t.observed_tests.is_none())
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
+    let expected = expected::Expected::read(
+        &scanned_files,
+        &tests,
+        expected_failures.unwrap_or_default(),
+    );
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -372,6 +379,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                     )
                 })
                 .unwrap_or_default(),
+            expected,
+            dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files),
             focuses,
             skips,
             root: &root,
@@ -695,7 +704,7 @@ fn run_baseline_tests(
     root: &Path,
     config: &CodeProofConfig,
     policy: &ExecutionPolicy,
-) -> Result<Option<TestRunSummary>> {
+) -> Result<Option<(TestRunSummary, expected::Run)>> {
     let Some(ref cmd) = config.project.test_command else {
         return Ok(None);
     };
@@ -707,6 +716,7 @@ fn run_baseline_tests(
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
     // Whether the console says that a test ran, whatever the results files do.
     let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).some_ran();
+    let expected = expected::Run::read(&exec.stdout, &exec.stderr);
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
@@ -733,7 +743,7 @@ fn run_baseline_tests(
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
-    Ok(Some(summary))
+    Ok(Some((summary, expected)))
 }
 
 fn path_matches_spec(file_path: &str, pattern: &str) -> bool {
@@ -946,6 +956,30 @@ fn collect_diff_invalidation_findings(
     }
 }
 
+/// The patterns in the `files` of requirements that match nothing there is,
+/// scanned or not (a schema, a template).
+fn dead_patterns(
+    root: &Path,
+    specs: &[RequirementSpec],
+    scanned: &[ScannedFile],
+) -> BTreeSet<String> {
+    let mut dead: BTreeSet<String> = specs.iter().flat_map(|s| s.files.clone()).collect();
+    dead.retain(|p| !scanned.iter().any(|f| path_matches_spec(&f.rel_path, p)));
+    // One that git ignores (generated code) is there all the same.
+    dead.retain(|p| {
+        let own = !Path::new(p).is_absolute() && !p.contains("..");
+        let at = root.join(p);
+        let holds_some = std::fs::read_dir(&at).is_ok_and(|mut d| d.next().is_some());
+        !(own && (at.is_file() || holds_some))
+    });
+    if !dead.is_empty() {
+        let files = crate::artifact::project_files(root).unwrap_or_default();
+        let files: Vec<String> = files.iter().map(|f| crate::paths::to_slash(f)).collect();
+        dead.retain(|p| !files.iter().any(|f| path_matches_spec(f, p)));
+    }
+    dead
+}
+
 /// What is known of the tests beside their results.
 struct Beside<'a> {
     /// The tags that are about subtests.
@@ -953,6 +987,10 @@ struct Beside<'a> {
     /// The skips of an output that names no tests.
     skips: Option<&'a crate::model::RunSkips>,
     can_skip: crate::observed_match::CanSkip,
+    /// The tests that are expected to fail.
+    expected: expected::Expected,
+    /// The patterns in `files` that no file of the project matches.
+    dead_patterns: BTreeSet<String>,
     root: &'a Path,
 }
 
@@ -1177,6 +1215,29 @@ fn evaluate_single_requirement(
         force_inconclusive = true;
     }
 
+    // Without the files, what is found in them is found for no requirement: a
+    // rename made a pass of a failure (1.0.0-rc.8 audit).
+    let dead: Vec<String> = spec
+        .files
+        .iter()
+        .filter(|p| beside.dead_patterns.contains(*p))
+        .map(|p| format!("`{p}`"))
+        .collect();
+    if !dead.is_empty() && dead.len() == spec.files.len() {
+        if !hard_failed && !force_not_tested {
+            reasons.push(format!(
+                "`files` of this requirement matches no file of the project, so nothing found in its code counts here: {}. Name the files as they are called now, or leave `files` out",
+                dead.join(", ")
+            ));
+            force_inconclusive = true;
+        }
+    } else if !dead.is_empty() {
+        limitations.push(format!(
+            "In `files` of this requirement, nothing in the project matches {}: name the files as they are called now.",
+            dead.join(", ")
+        ));
+    }
+
     // Set once each mapped test has been observed passing by name.
     let mut per_test_confirmed = false;
 
@@ -1188,9 +1249,52 @@ fn evaluate_single_requirement(
         && !force_inconclusive
         && runtime_status == RuntimeEvidenceStatus::Passed
     {
+        // A test that failed as it was expected to shows the contrary.
+        let at = |t: &TestCase| format!("{} ({}:{})", t.name, t.file, t.line);
+        let (mut as_expected, mut perhaps_not, mut unclear_which) =
+            (Vec::new(), Vec::new(), Vec::new());
+        for t in &active_tests {
+            match beside.expected.of(t, observed.is_some()) {
+                Some(Failure::Failed) => as_expected.push(at(t)),
+                Some(Failure::Unclear) => unclear_which.push(at(t)),
+                Some(Failure::Perhaps) => perhaps_not.push(at(t)),
+                None => {}
+            }
+        }
+        if let Some((_, matches)) = observed {
+            as_expected.extend(
+                active_tests
+                    .iter()
+                    .filter(|t| beside.expected.is_marked(t))
+                    .filter(|t| matches.for_requirement(t, spec).0 == Observation::Ignored)
+                    .map(|t| at(t))
+                    .filter(|t| !as_expected.contains(t))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if !perhaps_not.is_empty() {
+            limitations.push(format!(
+                "These mapped test(s) are expected to fail under a condition, and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it.",
+                perhaps_not.join(", ")
+            ));
+        }
+        if !as_expected.is_empty() {
+            reasons.push(format!(
+                "Mapped test(s) that are expected to fail, and did, are no evidence for the requirement: {}. Fix what they test and take the mark away, or map a test that passes",
+                as_expected.join(", ")
+            ));
+            force_not_tested = true;
+        } else if !unclear_which.is_empty() {
+            reasons.push(format!(
+                "Tests failed as they were expected to, and the runner's output does not tell whether these mapped test(s) are among them: {}. Use one that names each test (pytest -v, or JUnit XML in `[project] results`)",
+                unclear_which.join(", ")
+            ));
+            force_inconclusive = true;
+        }
         // Those that the results cannot name.
         let mut unlisted: Vec<&TestCase> = Vec::new();
         match observed {
+            _ if force_not_tested || force_inconclusive => {}
             Some((obs, matches)) => {
                 per_test_confirmed = true;
                 let mut failed = Vec::new();

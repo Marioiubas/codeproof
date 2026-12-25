@@ -4,6 +4,7 @@ pub(crate) mod collected;
 pub mod common;
 pub mod csharp;
 pub mod decl;
+pub(crate) mod expected;
 mod flushed;
 pub mod go;
 mod go_main;
