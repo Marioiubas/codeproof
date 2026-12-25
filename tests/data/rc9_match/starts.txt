@@ -1,0 +1,722 @@
+=== starts: a pattern
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider */tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a pattern after a point
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider ./*/tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a class of letters
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider [a-c]illing/tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a question mark
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider billin?/tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a command
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider $(ls -d */tests) --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a command in the old signs
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider `ls -d */tests` --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a variable
+no @P-1
+no @P-2
+command SVC=billing; export SVC; python3 -m pytest -p no:cacheprovider $SVC/tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: braces
+no @P-1
+no @P-2
+command bash -c 'python3 -m pytest -p no:cacheprovider billing/{tests,tests} --junitxml=out.xml'
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a search, and xargs
+no @P-1
+no @P-2
+command find billing -name "test_*.py" | xargs python3 -m pytest -p no:cacheprovider --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a directory that a variable names
+no @P-1
+no @P-2
+command DIR=billing; cd $DIR && python3 -m pytest -p no:cacheprovider --junitxml=out.xml tests && mv out.xml ..
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a script
+no @P-1
+no @P-2
+command sh run.sh
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ file run.sh
+cd billing
+python3 -m pytest -p no:cacheprovider --junitxml=../out.xml tests
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a makefile
+no @P-1
+no @P-2
+command make -s test
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ file Makefile
+test:
+	cd billing && python3 -m pytest -p no:cacheprovider --junitxml=../out.xml tests
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: a project file, and a pattern
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider */tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pyproject.toml
+[tool.pytest.ini_options]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: control: a pattern on the console
+no @P-1
+ran @P-2
+command python3 -m pytest -p no:cacheprovider */tests -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ console
+============================= test session starts ==============================
+
+billing/tests/test_store.py::test_refund PASSED                          [100%]
+
+============================== 1 passed in 0.01s ===============================
+
+=== starts: the directory by its name, beside a file at that path
+no @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider billing/tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: control: a plain cd
+no @P-1
+ran @P-2
+command cd billing && python3 -m pytest -p no:cacheprovider tests --junitxml=../out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: control: a pattern, and no configuration below
+no @P-1
+ran @P-2
+command python3 -m pytest -p no:cacheprovider */tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="billing.tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: control: a pattern, and one test that can be meant
+ran @P-2
+command python3 -m pytest -p no:cacheprovider */tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+
+=== starts: control: the root by its name
+ran @P-1
+no @P-2
+command python3 -m pytest -p no:cacheprovider tests --junitxml=out.xml
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+@@@ file tests/test_store.py
+from pay import refund
+
+
+# @req(P-1)
+def test_refund():
+    assert refund(2) == -2
+@@@ file billing/tests/test_store.py
+from pay import fee
+
+
+# @req(P-2)
+def test_refund():
+    assert fee(2) == 6
+@@@ file billing/pytest.ini
+[pytest]
+@@@ file billing/conftest.py
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.001"><testcase classname="tests.test_store" name="test_refund" time="0.001" /></testsuite></testsuites>
+

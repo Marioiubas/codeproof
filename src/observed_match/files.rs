@@ -13,6 +13,8 @@ use std::path::Path;
 const MANIFESTS: &[&str] = &[
     "pytest.ini",
     ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
     "pyproject.toml",
     "tox.ini",
     "setup.cfg",

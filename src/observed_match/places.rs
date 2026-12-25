@@ -420,16 +420,23 @@ pub(super) fn crate_of_root(root: &str) -> String {
 /// The commands of a shell line, apart at `&&`, `||`, `;`, `|`, `&` and line
 /// ends outside quotes.
 pub(super) fn simple_commands(line: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
+    let of = joined_commands(line).into_iter();
+    of.map(|(_, command)| command).collect()
+}
+
+/// The same, each with the signs that stand before it.
+pub(super) fn joined_commands(line: &str) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), String::new())];
     let mut quote = None;
     let mut escaped = false;
     for c in line.chars() {
+        let (_, last) = out.last_mut().expect("never empty");
         if escaped {
             escaped = false;
             if c == '\n' {
                 // A command goes on in the next line.
-                out.last_mut().expect("never empty").pop();
-                out.last_mut().expect("never empty").push(' ');
+                last.pop();
+                last.push(' ');
                 continue;
             }
         } else if c == '\\' && quote != Some('\'') {
@@ -439,10 +446,13 @@ pub(super) fn simple_commands(line: &str) -> Vec<String> {
         } else if quote.is_none() && matches!(c, '"' | '\'') {
             quote = Some(c);
         } else if quote.is_none() && matches!(c, '&' | '|' | ';' | '\n') {
-            out.push(String::new());
+            match out.last_mut() {
+                Some((signs, next)) if !signs.is_empty() && next.is_empty() => signs.push(c),
+                _ => out.push((c.to_string(), String::new())),
+            }
             continue;
         }
-        out.last_mut().expect("never empty").push(c);
+        last.push(c);
     }
     out
 }

@@ -2,12 +2,14 @@
 //!
 //! The rule: a path that exists as it is reported names that file and no
 //! other. A longer path that ends in it is only meant when the reported one
-//! does not exist, or when the run is known to have started in the directory
-//! in between. Where both can be meant, each of them is a candidate, and a
-//! result with several candidates credits no test.
+//! does not exist, or when the run can have started in the directory in
+//! between. What rules that out is the command alone, and only where it names
+//! the directories in plain words: behind a pattern, a variable, another
+//! command or a script there can be any. Where both can be meant, each of
+//! them is a candidate, and a result with several candidates credits no test.
 
 use super::parts;
-use super::places::simple_commands;
+use super::places::joined_commands;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -72,15 +74,29 @@ impl Ends {
     }
 }
 
-/// What the relative paths of all results say about where the run started.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Started {
-    /// Some exist at the root alone, and none only below it.
-    AtRoot,
-    /// Some exist only below it, and none at the root alone.
+/// What the words of a command say of the directories that its runners test.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Given {
+    /// They are plain words, or there are none.
+    Named,
+    /// A pattern can be any that is below the start: `*/tests`.
     Below,
-    #[default]
-    Unknown,
+    /// Any at all: `$DIR`, `../svc`, `$(cat dirs)`.
+    Any,
+}
+
+/// Where a command starts its test runners.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Starts {
+    /// In these directories, from the root, with these words.
+    In {
+        dirs: BTreeSet<String>,
+        given: Given,
+    },
+    /// It goes to a directory that it does not write out: `cd $DIR`.
+    Anywhere,
+    /// Something else starts them: a script or `make`.
+    Unsaid,
 }
 
 /// The paths of one kind: files, or Python modules by their dotted names.
@@ -89,11 +105,12 @@ pub(super) struct Paths {
     /// The directory of each, where a run of its own can start: it has a
     /// manifest or a configuration of a test runner.
     apart: Vec<Vec<bool>>,
-    /// The first directory of each.
-    tops: Vec<String>,
-    /// Where the command starts its runner, when it says so.
-    starts: Option<BTreeSet<String>>,
-    started: Started,
+    /// The paths themselves, with `/` between the parts.
+    all: Vec<String>,
+    starts: Starts,
+    /// Some results have paths that exist only below the root, and none has
+    /// one that exists at the root alone.
+    below: bool,
     command: String,
     known: RefCell<HashMap<(String, bool), Meant>>,
 }
@@ -108,12 +125,9 @@ impl Paths {
                 .iter()
                 .map(|p| (0..p.len()).map(|n| n > 0 && is_project(&p[..n])).collect())
                 .collect(),
-            tops: all
-                .iter()
-                .map(|p| p.first().map_or(String::new(), |d| (*d).to_string()))
-                .collect(),
+            all: all.iter().map(|p| p.join("/")).collect(),
             starts: starts_of(command),
-            started: Started::Unknown,
+            below: false,
             command: command.to_string(),
             known: RefCell::default(),
         }
@@ -128,11 +142,9 @@ impl Paths {
             root |= !same.is_empty() && longer.is_empty();
             below |= same.is_empty() && !longer.is_empty();
         }
-        self.started = match (root, below) {
-            (true, false) => Started::AtRoot,
-            (false, true) => Started::Below,
-            _ => Started::Unknown,
-        };
+        // That others are at the root says nothing: `make` can start several
+        // runs, and each result is of one of them.
+        self.below = below && !root;
     }
 
     /// Whether any can be meant by `path` as it is.
@@ -172,34 +184,32 @@ impl Paths {
         let (same, longer): (Vec<_>, Vec<_>) =
             self.ends.ending_in(path).partition(|(same, _)| *same);
         let longer = || longer.iter().map(|(_, i)| *i);
-        let mut out: Vec<usize> = same.iter().map(|(_, i)| *i).collect();
-        let mut at_root = !out.is_empty();
-        if let Some(starts) = &self.starts {
-            let below: Vec<usize> = starts
+        let mut out: Vec<usize> = match &self.starts {
+            Starts::In { dirs, .. } => dirs
                 .iter()
-                .filter(|dir| !dir.is_empty())
                 .flat_map(|dir| self.exactly(&[&parts(dir)[..], path].concat()))
-                .collect();
-            if !below.is_empty() {
-                at_root &= starts.contains("");
-                if !at_root {
-                    out.clear();
-                }
-                out.extend(below);
-                return out;
-            }
+                .collect(),
+            _ => Vec::new(),
+        };
+        if out.is_empty() {
+            out.extend(same.iter().map(|(_, i)| *i));
         }
         if out.is_empty() {
             out.extend(longer());
-        } else if self.started != Started::AtRoot && (report || self.starts.is_none()) {
-            // A runner that is given files takes its paths from where their
-            // configuration is, and a script can start it anywhere.
-            let opaque = self.starts.is_none();
-            let below = opaque && self.started == Started::Below;
-            out.extend(longer().filter(|&i| {
-                let above = self.apart[i].len() - path.len();
-                let given = || self.tops[i].is_empty() || self.command.contains(&self.tops[i]);
-                below || (self.apart[i][above] && (opaque || given()))
+        } else {
+            let first: BTreeSet<usize> = out.iter().copied().collect();
+            let others = longer().filter(|i| !first.contains(i));
+            out.extend(others.filter(|&i| {
+                // A runner takes the paths in its report from where the
+                // configuration of what it was given is.
+                let is_apart = self.apart[i][self.apart[i].len() - path.len()];
+                match &self.starts {
+                    Starts::Anywhere => true,
+                    Starts::Unsaid => is_apart || self.below,
+                    Starts::In { dirs, given } => {
+                        report && is_apart && dirs.iter().any(|d| self.is_given(i, d, *given))
+                    }
+                }
             }));
         }
         if out.is_empty() {
@@ -209,9 +219,78 @@ impl Paths {
     }
 }
 
-/// The directories, from the root, in which a command starts test runners;
-/// `None` when it does not say: a script or `make` does it.
-pub(super) fn starts_of(command: &str) -> Option<BTreeSet<String>> {
+impl Paths {
+    /// Whether a runner that starts in `dir` can have been given the
+    /// directory there that the path `i` is in.
+    fn is_given(&self, i: usize, dir: &str, given: Given) -> bool {
+        let below = match dir {
+            "" => Some(self.all[i].as_str()),
+            _ => self.all[i]
+                .strip_prefix(dir)
+                .and_then(|p| p.strip_prefix('/')),
+        };
+        let first = below.and_then(|p| p.split('/').next());
+        match given {
+            Given::Named => first.is_some_and(|d| self.command.contains(d)),
+            Given::Below => first.is_some(),
+            Given::Any => true,
+        }
+    }
+}
+
+/// The signs of a shell that make several names, or any, of a word.
+const PATTERN: [char; 4] = ['*', '?', '[', ']'];
+const COMPUTED: [char; 10] = ['{', '}', '$', '`', '~', '(', ')', '\\', '"', '\''];
+
+/// Whether a word is what it says: no pattern, variable or list of files.
+fn is_plain(word: &str) -> bool {
+    !word.contains(PATTERN) && !word.contains(COMPUTED) && !word.starts_with('@')
+}
+
+/// What a word given to a runner can be: `svc/test_*.py` names its directory,
+/// and `--junitxml=$OUT` or `-k` is none.
+fn given_by(word: &str) -> Given {
+    if let Some(flag) = word.strip_prefix('-') {
+        // The configuration says where the paths start.
+        let (flag, value) = flag.split_once('=').unwrap_or((flag, ""));
+        let is_config = flag == "c" || flag.contains("config") || flag.contains("ini-file");
+        return match flag.contains(['$', '`']) || (is_config && !is_plain(value)) {
+            true => Given::Any,
+            false => Given::Named,
+        };
+    }
+    // Below, a `\\` would count as the sign between directories.
+    let first = match word.starts_with('/') || word.contains('\\') {
+        true => Some(".."),
+        false => parts(word).into_iter().find(|p| *p != "."),
+    };
+    match first {
+        None => Given::Named,
+        Some("..") => Given::Any,
+        Some(d) if d.contains(COMPUTED) || d.starts_with('@') => Given::Any,
+        // A pattern for the files of the start names none below it, but
+        // nothing tells them from directories.
+        Some(d) if d.contains(PATTERN) => Given::Below,
+        Some(_) => Given::Named,
+    }
+}
+
+/// The commands of a line, with the signs before each: `2>&1` is of one.
+fn joined(command: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (signs, c) in joined_commands(command) {
+        match out.last_mut() {
+            Some((_, last)) if signs == "&" && (last.ends_with('>') || c.starts_with('>')) => {
+                last.push_str(&c);
+            }
+            _ => out.push((signs.trim_matches('\n').to_string(), c)),
+        }
+    }
+    out
+}
+
+/// The directories, from the root, in which a command starts test runners.
+pub(super) fn starts_of(command: &str) -> Starts {
     /// What starts a runner where it is itself.
     const RUNNERS: &[&str] = &[
         "pytest",
@@ -237,8 +316,8 @@ pub(super) fn starts_of(command: &str) -> Option<BTreeSet<String>> {
     ];
     /// What goes on in the same directory and runs no test.
     const OTHERS: &[&str] = &[
-        "export", "set", "echo", "printf", "true", ":", "mkdir", "rm", "cp", "mv", "cat", "test",
-        "[", "sleep", "pip", "pip3", "touch", "source", ".", "unset", "tee", "grep", "tail",
+        "export", "set", "exit", "false", "echo", "printf", "true", ":", "mkdir", "rm", "cp", "mv",
+        "cat", "test", "[", "sleep", "pip", "pip3", "touch", "unset", "tee", "grep", "tail",
         "head",
     ];
     /// What starts it somewhere else.
@@ -261,66 +340,115 @@ pub(super) fn starts_of(command: &str) -> Option<BTreeSet<String>> {
         "--manifest-path",
         "--dir",
     ];
+    let elsewhere = |words: &[&str]| {
+        words.iter().enumerate().any(|(i, w)| {
+            let (flag, value) = match w.split_once('=') {
+                Some((flag, value)) => (flag, Some(value)),
+                None => (*w, words.get(i + 1).copied()),
+            };
+            // `--root .` says that it is here.
+            ELSEWHERE.contains(&flag) && !matches!(value, Some("." | "./"))
+                || w.len() > 2 && w.starts_with("-C")
+        })
+    };
     let mut out = BTreeSet::new();
+    let mut given = Given::Named;
+    let mut unsaid = false;
     let mut here: Vec<String> = Vec::new();
-    let mut around: Vec<Vec<String>> = Vec::new();
-    for c in simple_commands(command) {
+    // `[ -d svc ] && cd svc; pytest`: after the chain it is there or not.
+    let mut by_chance = false;
+    let mut around: Vec<(Vec<String>, bool)> = Vec::new();
+    let commands = joined(command);
+    for (i, (before, c)) in commands.iter().enumerate() {
         let mut text = c.trim();
         while let Some(rest) = text.strip_prefix('(') {
-            around.push(here.clone());
+            around.push((here.clone(), by_chance));
             text = rest.trim_start();
         }
         let opened = text.matches('(').count();
         let mut closed = text.matches(')').count().saturating_sub(opened);
         let text = text.trim_end_matches([')', ' ']);
+        let is_set = |w: &&str| {
+            w.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
+        };
         let mut words = text
             .split_whitespace()
             .map(|w| w.trim_matches(['"', '\'']))
-            .skip_while(|w| {
-                w.split_once('=').is_some_and(|(name, _)| {
-                    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-                })
-            });
+            .peekable();
+        if words.peek() == Some(&"export") {
+            words.next();
+        }
+        while let Some(set) = words.next_if(is_set) {
+            // `PYTEST_ADDOPTS="--rootdir=svc"`.
+            let (name, value) = set.split_once('=').unwrap_or((set, ""));
+            let value = value.trim_start_matches(['"', '\'']);
+            let options = name.contains("OPT") || name.contains("ARG");
+            if elsewhere(&[value]) || (options && !is_plain(value)) {
+                return Starts::Anywhere;
+            }
+        }
         if let Some(first) = words.next() {
             let words: Vec<&str> = words.collect();
             let name = |w: &str| parts(w).pop().unwrap_or_default().to_string();
             let is_runner = |w: &&str| RUNNERS.contains(&name(w).as_str());
             if first == "cd" {
-                let [to] = words[..] else { return None };
-                if to.starts_with(['/', '~', '-']) || to.contains(['$', '`', '*']) {
-                    return None;
+                let [to] = words[..] else {
+                    return Starts::Anywhere;
+                };
+                // `cd a || cd b`; one in a pipe moves nothing after it.
+                let after = commands.get(i + 1).map_or("", |(signs, _)| signs);
+                let is_sure = |signs: &str| matches!(signs, "" | "&&" | ";" | "\n");
+                if !is_sure(before)
+                    || !is_sure(after)
+                    || to.starts_with(['/', '-'])
+                    || !is_plain(to)
+                {
+                    return Starts::Anywhere;
                 }
                 for p in parts(to) {
-                    if p == ".." {
-                        here.pop()?;
-                    } else {
+                    if p != ".." {
                         here.push(p.to_string());
+                    } else if here.pop().is_none() {
+                        return Starts::Anywhere;
                     }
                 }
+                by_chance |= before == "&&";
             } else if is_runner(&first)
                 || (BEFORE.contains(&name(first).as_str())
                     && (words.iter().any(&is_runner) || words.contains(&"--test")))
             {
-                let moves = |w: &&str| {
-                    let flag = w.split('=').next().unwrap_or(w);
-                    ELSEWHERE.contains(&flag)
-                };
                 // `pytest -r a` is about its summary.
                 let py = is_runner(&first) || words.iter().any(|w| name(w) == "pytest");
-                if words.iter().any(|w| moves(w) && !(py && *w == "-r")) {
-                    return None;
+                let mut words = words;
+                words.retain(|w| !(py && *w == "-r"));
+                if elsewhere(&words) || (by_chance && before != "&&") {
+                    return Starts::Anywhere;
                 }
+                let words = words.iter().map(|w| given_by(w));
+                given = words.fold(given, Given::max);
                 out.insert(here.join("/"));
+            } else if [".", "source"].contains(&first) {
+                // Another script can go anywhere.
+                let activates = |w: &&str| w.ends_with("/bin/activate");
+                unsaid |= !words.first().is_some_and(activates);
             } else if !OTHERS.contains(&name(first).as_str()) {
-                return None;
+                unsaid = true;
             }
         }
         while closed > 0 {
-            here = around.pop()?;
+            let Some(before) = around.pop() else {
+                return Starts::Anywhere;
+            };
+            (here, by_chance) = before;
             closed -= 1;
         }
     }
-    (!out.is_empty()).then_some(out)
+    match unsaid || out.is_empty() {
+        true => Starts::Unsaid,
+        false => Starts::In { dirs: out, given },
+    }
 }
 
 #[cfg(test)]
@@ -330,29 +458,97 @@ mod tests {
     #[test]
     fn a_command_says_where_its_runner_starts() {
         for (command, dirs) in [
-            ("pytest -v", Some(&[""][..])),
-            ("PAY=1 python3 -m pytest -v tests", Some(&[""])),
-            ("cd svc && pytest", Some(&["svc"])),
-            ("cd ./svc/api; python -m pytest ..", Some(&["svc/api"])),
-            ("pytest && cd svc && pytest", Some(&["", "svc"])),
+            ("pytest -v", &[""][..]),
+            ("PAY=1 python3 -m pytest -v tests", &[""]),
+            ("pytest 2>&1 | tee log", &[""]),
+            ("pytest &> log", &[""]),
+            ("vitest run --root .", &[""]),
+            ("cd svc && pytest", &["svc"]),
+            ("cd svc\npytest || exit 1", &["svc"]),
+            ("cd ./svc/api; python -m pytest .", &["svc/api"]),
+            ("pytest && cd svc && pytest", &["", "svc"]),
             (
-                "(cd a && npx jest) && (cd b && npx jest)",
-                Some(&["a", "b"]),
+                ". venv/bin/activate && pip install x && cd svc && pytest",
+                &["svc"],
             ),
-            ("cd a && jest && cd ../b && jest", Some(&["a", "b"])),
-            ("node --test test/*.mjs | tee log", Some(&[""])),
-            ("make test", None),
-            ("npm test", None),
-            ("sh run.sh && pytest", None),
-            ("node run.js", None),
-            ("cd $DIR && pytest", None),
-            ("cd .. && pytest", None),
-            ("pytest --rootdir=svc", None),
-            ("npm --prefix svc test", None),
-            ("echo ok", None),
+            ("export CI=1; pytest -m \"not slow\"", &[""]),
+            ("(cd a && npx jest) && (cd b && npx jest)", &["a", "b"]),
+            ("cd a && jest && cd ../b && jest", &["a", "b"]),
+            ("node --test test/*.mjs | tee log", &[""]),
+            (
+                "pytest -k 'a or b' --junitxml=$OUT/a.xml svc/test_*.py",
+                &[""],
+            ),
         ] {
-            let dirs = dirs.map(|d| d.iter().map(|s| s.to_string()).collect());
-            assert_eq!(starts_of(command), dirs, "{command}");
+            let dirs = dirs.iter().map(|s| s.to_string()).collect();
+            let given = Given::Named;
+            assert_eq!(starts_of(command), Starts::In { dirs, given }, "{command}");
+        }
+        for (words, given) in [
+            ("*/tests", Given::Below),
+            ("./*/tests", Given::Below),
+            ("./s*", Given::Below),
+            ("?vc", Given::Below),
+            ("[a-s]*", Given::Below),
+            ("$DIR/tests", Given::Any),
+            ("${DIR}", Given::Any),
+            ("{a,b}/tests", Given::Any),
+            ("$(ls -d */tests)", Given::Any),
+            ("`cat dirs`", Given::Any),
+            ("~/svc", Given::Any),
+            ("@dirs.txt", Given::Any),
+            ("../svc", Given::Any),
+            ("/repo/svc", Given::Any),
+            ("s\"v\"c", Given::Any),
+            ("s\\vc", Given::Any),
+            ("-c $INI", Given::Any),
+            ("--config=$INI", Given::Any),
+            ("$ARGS", Given::Any),
+        ] {
+            let dirs = [String::new()].into();
+            let command = format!("python3 -m pytest {words} --junitxml=a.xml");
+            assert_eq!(starts_of(&command), Starts::In { dirs, given }, "{command}");
+        }
+        for command in [
+            "cd $DIR && pytest",
+            "cd s* && pytest",
+            "cd ~/svc && pytest",
+            "cd .. && pytest",
+            "cd a || cd b; pytest",
+            "cd a | pytest",
+            "[ -d svc ] && cd svc; pytest",
+            "PYTEST_ADDOPTS=$OPTS pytest",
+            "export PYTEST_ADDOPTS=--rootdir=svc && pytest",
+            "pytest --rootdir=svc",
+            "pytest --rootdir svc",
+            "PYTEST_ADDOPTS=\"--rootdir=svc\" pytest",
+            "env -C svc pytest",
+            "env -Csvc pytest",
+        ] {
+            assert_eq!(starts_of(command), Starts::Anywhere, "{command}");
+        }
+        for command in [
+            "make test",
+            "npm test",
+            "sh run.sh && pytest",
+            "node run.js",
+            "npm --prefix svc test",
+            "find . -name 'test_*.py' | xargs pytest",
+            "for d in a b; do (cd $d && pytest); done",
+            "bash -c \"cd svc && pytest\"",
+            "pushd svc && pytest",
+            ". ./env.sh && pytest",
+            "find . -name tests -exec pytest {} +",
+            "echo ok",
+        ] {
+            assert_ne!(
+                std::mem::discriminant(&starts_of(command)),
+                std::mem::discriminant(&Starts::In {
+                    dirs: BTreeSet::new(),
+                    given: Given::Named
+                }),
+                "{command}"
+            );
         }
     }
 
@@ -372,7 +568,11 @@ mod tests {
             let of = paths.meant(&parts(path), path.starts_with('/'), report);
             of.iter().map(|&i| files[i]).collect::<Vec<_>>()
         };
-        let (a, svc_a) = ("tests/test_a.py", "svc/tests/test_a.py");
+        let (a, svc_a, lib_a) = (
+            "tests/test_a.py",
+            "svc/tests/test_a.py",
+            "lib/tests/test_a.py",
+        );
         for (command, seen, path, report, says) in [
             (Some("pytest"), &[][..], a, false, &[a][..]),
             (Some("cd svc && pytest"), &[], a, false, &[svc_a]),
@@ -380,8 +580,27 @@ mod tests {
             // The configuration can be in `svc`, and not in `lib`.
             (Some("pytest svc"), &[], a, true, &[a, svc_a]),
             (Some("pytest"), &["tests/test_c.py"], a, true, &[a]),
+            (Some("pytest */tests"), &[], a, true, &[a, svc_a]),
+            (
+                Some("pytest */tests"),
+                &["tests/test_c.py"],
+                a,
+                true,
+                &[a, svc_a],
+            ),
+            // What it prints starts where it was started.
+            (Some("pytest */tests"), &[], a, false, &[a]),
+            (Some("cd lib && pytest */tests"), &[], a, true, &[lib_a]),
+            (
+                Some("cd lib && pytest ../svc/tests"),
+                &[],
+                a,
+                true,
+                &[lib_a, svc_a],
+            ),
+            (Some("cd $DIR && pytest"), &[], a, true, &[a, lib_a, svc_a]),
             (None, &[], a, false, &[a, svc_a]),
-            (None, &["tests/test_c.py"], a, false, &[a]),
+            (None, &["tests/test_c.py"], a, false, &[a, svc_a]),
             (
                 None,
                 &["tests/test_c.py", "tests/test_b.py"],
