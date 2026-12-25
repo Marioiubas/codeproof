@@ -11,6 +11,7 @@
 //! method is called, `kit.left(6)`, hands nothing over: that call is followed.
 
 use super::inert::{Span, named, span};
+use super::subtest_changes::{Changes, FILE};
 use super::subtest_checks::Helpers;
 use crate::language::Language;
 use std::collections::HashMap;
@@ -42,7 +43,7 @@ fn name_of<'t>(n: Node<'t>) -> Option<Node<'t>> {
 }
 
 /// What a declaration gives a name, and the name.
-fn variables<'t>(n: Node<'t>, depth: usize, out: &mut Vec<(Node<'t>, Node<'t>)>) {
+fn variables<'t>(n: Node<'t>, depth: usize, source: &str, out: &mut Vec<(Node<'t>, Node<'t>)>) {
     let field = |f: &str| n.child_by_field_name(f);
     match n.kind() {
         "export_statement"
@@ -56,17 +57,21 @@ fn variables<'t>(n: Node<'t>, depth: usize, out: &mut Vec<(Node<'t>, Node<'t>)>)
             if depth < 4 =>
         {
             for c in named(n) {
-                variables(c, depth + 1, out);
+                variables(c, depth + 1, source, out);
             }
         }
         "variable_declarator" => {
             out.extend(field("name").zip(field("value")));
         }
-        "var_spec" => out.extend(field("name").zip(field("value"))),
+        // `var store wantStore`: an empty one.
+        "var_spec" => out.extend(field("name").zip(field("value").or(field("type")))),
         "field_definition" | "public_field_definition" => {
             out.extend(field("property").or(field("name")).zip(field("value")));
         }
-        "short_var_declaration" | "assignment" | "assignment_expression" => {
+        "short_var_declaration"
+        | "assignment"
+        | "assignment_expression"
+        | "assignment_statement" => {
             let Some((left, right)) = field("left").zip(field("right")) else {
                 return;
             };
@@ -76,11 +81,9 @@ fn variables<'t>(n: Node<'t>, depth: usize, out: &mut Vec<(Node<'t>, Node<'t>)>)
                     out.extend(names.map(|name| (name, right)));
                 }
                 // `self.gateway = Four()`
-                "attribute" | "member_expression" => {
+                "attribute" | "member_expression" | "field_access" | "navigation_expression" => {
                     let of = left.named_child(0);
-                    let own = of.is_some_and(|o| {
-                        o.kind() == "this" || o.kind() == "identifier" && o.byte_range().len() == 4
-                    });
+                    let own = of.is_some_and(|o| matches!(text(o, source), "this" | "self"));
                     out.extend(named(left).pop().filter(|_| own).map(|name| (name, right)));
                 }
                 _ => out.push((left, right)),
@@ -193,6 +196,7 @@ impl<'s> Made<'s> {
             | "short_var_declaration"
             | "var_declaration"
             | "assignment"
+            | "assignment_statement"
             | "local_variable_declaration"
             | "property_declaration" => {
                 self.note_variables(n, false, source);
@@ -205,11 +209,13 @@ impl<'s> Made<'s> {
 
     fn note_variables(&mut self, n: Node<'_>, outer: bool, source: &'s str) {
         let mut all = Vec::new();
-        variables(n, 0, &mut all);
+        variables(n, 0, source, &mut all);
         for (name, value) in all {
             let kind = value.kind();
-            // A name or a number has no methods that are written here.
-            if value.named_child_count() == 0 || kind.contains("string") {
+            // A number has no methods, and a name those of what it stands for.
+            let is_name = matches!(kind, "identifier" | "simple_identifier" | "type_identifier");
+            let nothing = value.named_child_count() == 0 && !is_name;
+            if nothing || kind.contains("string") || text(name, source) == "_" {
                 continue;
             }
             let own = name.kind().contains("property")
@@ -223,6 +229,16 @@ impl<'s> Made<'s> {
                 // One of a file is met once more by itself.
                 Some(last) if last.0 == new.0 => last.1 |= new.1,
                 _ => of.push(new),
+            }
+        }
+    }
+
+    /// To be called when every node was noted: what a hook gives to a variable
+    /// of the file (`gateway = { … }`) is one of the file.
+    pub fn finish(&mut self, changes: &Changes<'_>) {
+        for (name, all) in &mut self.variables {
+            for (value, outer) in all.iter_mut().filter(|v| !v.1) {
+                *outer = changes.scope(name, value.0) == FILE;
             }
         }
     }
@@ -304,9 +320,38 @@ pub(super) struct Mention<'s> {
     pub of: Option<&'s str>,
     /// It is called: `Fake(4)`, `new Fake()`.
     pub called: bool,
+    pub used: Used,
+    /// Where it stands in the text.
+    pub at: usize,
 }
 
-/// The names in `text` of which more than a method is used, each once.
+impl<'s> Mention<'s> {
+    /// An object of a class.
+    pub fn class(name: &'s str) -> Self {
+        Mention {
+            name,
+            of: None,
+            called: true,
+            used: Used::Whole,
+            at: 0,
+        }
+    }
+}
+
+/// What is done with a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Used {
+    /// It may be handed to someone.
+    Whole,
+    /// A method of something that it has is called: `group.kit.left(6)`.
+    Inner,
+    /// Only a method of it is called.
+    Method,
+    /// It is given a value, or it is a key.
+    Set,
+}
+
+/// The names in `text`: each once, and where a method is called every time.
 pub(super) fn mentions<'s>(language: Language, text: &'s str, own: &Own<'_>) -> Vec<Mention<'s>> {
     let bytes = text.as_bytes();
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
@@ -341,21 +386,25 @@ pub(super) fn mentions<'s>(language: Language, text: &'s str, own: &Own<'_>) -> 
             name: &text[at..end],
             of: of.map(|(from, to)| &text[from..to]),
             called: next(bytes, end) == b'(',
+            used: Used::Whole,
+            at,
         };
         last = Some((at, end));
         let start = at;
         at = end;
         let digit = b.is_ascii_digit();
-        if digit || known.contains(&(mention.name, mention.of)) {
+        if digit || known.contains(&(mention.name, mention.of, Used::Whole)) {
             continue;
         }
-        let used = match mention.of.is_none() && own.names().any(|n| n == mention.name) {
-            true => is_itself_only_used(text, (start, end)),
-            false => is_only_used(bytes, (start, end), mention.called),
+        let itself = mention.of.is_none() && own.names().any(|n| n == mention.name);
+        let used = match itself {
+            true if is_itself_only_used(text, (start, end)) => Used::Method,
+            true => Used::Whole,
+            false => use_of(bytes, (start, end), mention.called),
         };
-        if !used {
-            known.insert((mention.name, mention.of));
-            out.push(mention);
+        let new = known.insert((mention.name, mention.of, used));
+        if new || matches!(used, Used::Inner | Used::Method) {
+            out.push(Mention { used, ..mention });
         }
     }
     out
@@ -448,9 +497,9 @@ fn next(bytes: &[u8], at: usize) -> u8 {
 }
 
 /// Whether a name that ends at `end` is there for a method of it that is
-/// called, for a value that it is given, or as a key: `kit.left(6)`,
-/// `new Kit(4).left(6)`, `kit = …`, `kit: …`.
-fn is_only_used(bytes: &[u8], (start, mut end): (usize, usize), called: bool) -> bool {
+/// called, `kit.left(6)`, `new Kit(4).left(6)`, or for a value that it is
+/// given, or as a key: `kit = …`, `kit: …`.
+fn use_of(bytes: &[u8], (start, mut end): (usize, usize), called: bool) -> Used {
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
     let skip = |mut i: usize| {
         while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
@@ -467,7 +516,7 @@ fn is_only_used(bytes: &[u8], (start, mut end): (usize, usize), called: bool) ->
         if matches!(two.first(), Some(b'=')) && !matches!(two, b"==" | b"=>")
             || matches!(two.first(), Some(b':')) && two != b"::" && !either
         {
-            return true;
+            return Used::Set;
         }
     } else {
         // Behind the bracket that closes the call.
@@ -475,7 +524,7 @@ fn is_only_used(bytes: &[u8], (start, mut end): (usize, usize), called: bool) ->
         let mut i = skip(end);
         loop {
             match bytes.get(i) {
-                None => return false,
+                None => return Used::Whole,
                 Some(b'"' | b'\'' | b'`') => {
                     i = after_string(bytes, i);
                     continue;
@@ -493,14 +542,27 @@ fn is_only_used(bytes: &[u8], (start, mut end): (usize, usize), called: bool) ->
     }
     let mut i = skip(end);
     if !matches!(bytes.get(i), Some(b'.')) {
-        return false;
+        return Used::Whole;
     }
-    i = skip(i + 1);
-    let from = i;
-    while bytes.get(i).copied().is_some_and(is_word) {
-        i += 1;
+    let mut found = Used::Method;
+    loop {
+        i = skip(i + 1);
+        let from = i;
+        while bytes.get(i).copied().is_some_and(is_word) {
+            i += 1;
+        }
+        if i == from {
+            return Used::Whole;
+        }
+        match next(bytes, i) {
+            b'(' => return found,
+            b'.' if skip(i) < bytes.len() => {
+                i = skip(i);
+                found = Used::Inner;
+            }
+            _ => return Used::Whole,
+        }
     }
-    i > from && next(bytes, i) == b'('
 }
 
 /// Where a mention may be declared in another file: by the types, and the

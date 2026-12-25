@@ -165,13 +165,17 @@ pub(super) fn ends_the_run(language: Language, c: &Call<'_>, text: &str) -> bool
 /// Whether a function of a language's own library throws on what it is given,
 /// or on what it is called on: `JSON.parse(render(6))`, `Pay.find(4).get()`.
 /// It then fails the test for what the tested code gave.
-pub(super) fn can_throw(language: Language, c: &Call<'_>) -> bool {
+pub(super) fn can_throw(language: Language, c: &Call<'_>, text: &str) -> bool {
     let bare = c.root == c.name;
-    let known = c.args.iter().all(|a| matches!(a, Expr::Data));
+    // `new URL(base + render(6))` is a text as well.
+    let calls = text.split_once('(').is_some_and(|(_, a)| a.contains('('));
+    let known = !calls && c.args.iter().all(|a| matches!(a, Expr::Data));
     let nothing = c.args.is_empty();
     match language {
         Language::Go => false,
         Language::Java | Language::Kotlin => match c.name {
+            // `rows.get(0)`
+            "get" if c.args.len() == 1 => language == Language::Java,
             "get" | "getAsInt" | "getAsLong" | "getAsDouble" | "orElseThrow" | "next" => nothing,
             "getOrThrow" | "getFirst" | "getLast" | "removeFirst" | "removeLast" | "getValue"
             | "requireNonNull" | "toInt" | "toLong" | "toDouble" | "toBigDecimal" => true,
@@ -188,10 +192,20 @@ pub(super) fn can_throw(language: Language, c: &Call<'_>) -> bool {
         _ => {
             c.root == "JSON" && c.name == "parse" && !known
                 || c.root == "fs" && !known
-                || c.name == "URL" && c.made && !known
+                || matches!(c.name, "URL" | "RegExp") && c.made && !known
                 || bare && matches!(c.name, "BigInt" | "structuredClone") && !known
         }
     }
+}
+
+/// Whether an argument is an assertion by its name, which who gets it can run:
+/// `self.addCleanup(self.assertEqual, total, 6)`, `this::assertPaid`.
+pub(super) fn names_an_assertion(argument: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | ':');
+    let last = argument.rsplit(['.', ':']).next().unwrap_or(argument);
+    let of = argument.split(['.', ':']).next().unwrap_or("");
+    argument.chars().all(word)
+        && (is_assertion(last) || of != last && matches!(of, "assert" | "expect" | "require"))
 }
 
 /// Go: `Errorf`, `Fatal`, `FailNow`; `err.Error()` is none.

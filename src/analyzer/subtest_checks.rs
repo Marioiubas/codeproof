@@ -7,9 +7,10 @@
 use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
 use super::subtest_bodies::{Expr, Values, read as read_expr};
+use super::subtest_changes::Changes;
 use super::subtest_fakes::Made;
 use super::subtest_names::{
-    BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std,
+    BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std, names_an_assertion,
 };
 use super::subtests::{Named, has_word, literal};
 use crate::dataflow::helpers::{GoHandle, go_handle};
@@ -68,6 +69,8 @@ pub(super) struct Code<'s> {
     pub(super) tries: Vec<Span>,
     /// What of it can stand for something with methods.
     pub(super) made: Made<'s>,
+    /// What is put into it apart from where it is made.
+    pub(super) changes: Changes<'s>,
     /// The same by their names, before it is known what those stand for.
     named_back: Vec<(&'s str, usize)>,
     /// The parameters of every function, in order.
@@ -111,6 +114,8 @@ pub(super) struct Call<'s> {
     pub made: bool,
     /// An assertion about nothing but constants: `assert.True(t, true)`.
     pub vain: bool,
+    /// It is given an assertion by its name.
+    pub names_assertion: bool,
     /// JavaScript: an assertion under a name of the file's own: `eq(total, 6)`
     /// after `import { equal as eq } from "node:assert"`.
     pub alias: bool,
@@ -152,11 +157,13 @@ impl<'s> Code<'s> {
         let kind = n.kind();
         self.values.note(language, n, source);
         self.made.note(language, n, source);
+        self.changes.note(language, n, source);
         if let Some(f) = callee(n) {
             self.note_call(language, n, f, source);
             return;
         }
         let go = language == Language::Go;
+        let jvm = matches!(language, Language::Java | Language::Kotlin);
         let name = |c: Node<'_>| -> Option<&'s str> {
             matches!(
                 c.kind(),
@@ -221,6 +228,21 @@ impl<'s> Code<'s> {
                 if language == Language::Kotlin && short(n, source).ends_with("!!") =>
             {
                 self.throws.push(n.start_byte());
+            }
+            // `value as Int`, but not `as?`; `(Integer) value`.
+            "as_expression" | "cast_expression" if jvm => {
+                let safe = short(n, source).contains(" as? ");
+                let of = n.child_by_field_name("type").map_or("", |t| t.kind());
+                if !safe && !of.contains("integral") && !of.contains("floating") {
+                    self.throws.push(n.start_byte());
+                }
+            }
+            // `totals[refund(10, 4)]`
+            "index_expression" | "array_access" if jvm => {
+                let index = named(n).pop().map_or("", |i| short(i, source));
+                if index.contains('(') {
+                    self.throws.push(n.start_byte());
+                }
             }
             // Kotlin's `throw` is a jump.
             "jump_expression" if short(n, source).starts_with("throw") => {
@@ -695,6 +717,7 @@ impl<'s> Code<'s> {
             self.kept.extend(all.iter().map(|a| a.start_byte()));
         }
         let mut given = Vec::new();
+        let mut names_assertion = false;
         if let Some(args) = args {
             let mut w = args.walk();
             for a in args.named_children(&mut w).take(64) {
@@ -703,6 +726,7 @@ impl<'s> Code<'s> {
                 } else {
                     a
                 };
+                names_assertion |= names_an_assertion(text(a, source));
                 match a.kind() {
                     "identifier" | "simple_identifier" | "self" => given.push(text(a, source)),
                     // `s.T()` of testify.
@@ -751,6 +775,7 @@ impl<'s> Code<'s> {
             args: args_of(language, args, source),
             unnamed: unnamed.then(|| read_expr(language, f, source, 0)),
             made: false,
+            names_assertion,
             alias: false,
             vain: is_known_assertion(first, name) && says_nothing(short(n, source), handle),
         });
@@ -774,6 +799,7 @@ impl<'s> Code<'s> {
             args: args_of(language, args, source),
             unnamed: None,
             made: true,
+            names_assertion: false,
             alias: false,
             vain: false,
         });
@@ -798,6 +824,7 @@ impl<'s> Code<'s> {
             args: vec![right],
             unnamed: None,
             made: false,
+            names_assertion: false,
             alias: false,
             vain: false,
         });
@@ -863,6 +890,8 @@ impl<'s> Code<'s> {
         self.loose.sort_unstable();
         self.fields.sort_unstable();
         self.values.finish();
+        self.changes.finish();
+        self.made.finish(&self.changes);
     }
 
     /// What `name` stands for in the function at `within`: the last value

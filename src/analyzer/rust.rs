@@ -612,12 +612,16 @@ fn arms_of_smoke(body: Node<'_>, source: &str, h: &FileHelpers) -> HashSet<usize
 }
 
 /// `Ok(_)`, `Ok(left)`, `(Ok(_), Ok(_))`: a pattern that asks for no more than
-/// that it went well.
+/// that it went well. `Ok(true)` asks for more.
 fn is_only_ok(pattern: &str) -> bool {
     let mut words = pattern
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|w| !w.is_empty() && !matches!(*w, "ref" | "mut" | "Result"));
-    let binds = |w: &str| !w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+    let binds = |w: &str| {
+        let is_literal =
+            matches!(w, "true" | "false") || w.starts_with(|c: char| c.is_ascii_digit());
+        !is_literal && !w.starts_with(char::is_uppercase)
+    };
     let plain = !pattern.contains(['"', '\'', '|', '{', '[']) && !pattern.contains("..");
     plain && pattern.contains("Ok(") && words.all(|w| w == "Ok" || binds(w) && w != "if")
 }

@@ -26,6 +26,7 @@ use super::ScannedFile;
 use super::inert::Span;
 use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, Follow, Runs};
+use super::subtest_changes::FILE;
 use super::subtest_checks::{Call, Code, Helpers, Says, Value};
 use super::subtest_fakes as fakes;
 use super::subtest_names as names;
@@ -50,7 +51,19 @@ pub(super) struct Lookup<'c> {
     pub definitions: &'c Definitions<'c>,
 }
 
-type Parts = Rc<Vec<Part>>;
+/// A part of a file, what is around it, and what it does with a handle.
+type Place = (usize, Span, Span, Gives);
+
+/// What a part may hand to someone.
+#[derive(Default)]
+pub(super) struct Handed {
+    parts: Vec<Part>,
+    /// Where it names something that the tests change ([`super::subtest_changes`]).
+    changed: Vec<usize>,
+}
+
+/// Where something is changed, and the scope that its name has there.
+type Places = Rc<Vec<(usize, Span)>>;
 
 pub(super) struct Judge<'c, 'f> {
     pub files: &'f [ScannedFile],
@@ -66,7 +79,7 @@ pub(super) struct Judge<'c, 'f> {
     pub asserts: RefCell<HashMap<(usize, Span, Gives), bool>>,
     /// What a part of a file may hand to someone, by where it stands and what
     /// is around it.
-    pub handed: RefCell<HashMap<(usize, Span, Span, Gives), Parts>>,
+    pub handed: RefCell<HashMap<Place, Rc<Handed>>>,
     /// The functions are looked up when one is first asked for.
     pub lookup: &'c dyn Fn() -> Lookup<'c>,
     pub found: OnceCell<Lookup<'c>>,
@@ -76,6 +89,8 @@ pub(super) struct Judge<'c, 'f> {
     /// than their own gives something to.
     pub packages: OnceCell<HashMap<&'f str, Vec<usize>>>,
     pub changed: RefCell<HashMap<(usize, String), bool>>,
+    /// Where the tests change what a name of a file stands for.
+    pub changes: RefCell<HashMap<(usize, String), Places>>,
 }
 
 /// Code that a subtest runs.
@@ -272,7 +287,23 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     /// handle of a test: `assert.Equal(&recorder{}, 6, n)`.
     fn fails_another(&self, part: &Part, c: &Call<'_>) -> bool {
         let file = &self.files[part.file];
-        if file.language != Language::Go || !matches!(c.root, "assert" | "require") {
+        if file.language != Language::Go {
+            return false;
+        }
+        let made = &self.code(part.file).code.made;
+        let held_by = |name: &str, is: &dyn Fn(&str) -> bool| {
+            let mut of = made.variables(name, part.within);
+            of.any(|s| is(file.source.get(s.0..s.1).unwrap_or("")))
+        };
+        // `tt := &testing.T{}`: it fails, and nobody looks at it.
+        let by_hand = |s: &str| {
+            let words = ["testing.T{", "new(testing.T)"];
+            s == "testing.T" || words.iter().any(|w| s.contains(w))
+        };
+        if c.direct && names::fails_go_test(c) && held_by(c.root, &by_hand) {
+            return true;
+        }
+        if !matches!(c.root, "assert" | "require") {
             return false;
         }
         let text = file.source.get(c.at..c.end).unwrap_or("");
@@ -291,10 +322,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             code.value_of(first, part.within, c.at),
             Some(Value::Other(false))
         );
-        let mut held = code.made.variables(first, part.within);
-        is_other
-            && !code.is_handle(first)
-            && held.any(|s| !has_handle(file.source.get(s.0..s.1).unwrap_or("")))
+        is_other && !code.is_handle(first) && held_by(first, &|s| !has_handle(s))
     }
 
     /// Whether a call is made on a parameter of the function around it.
@@ -397,7 +425,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let mut calls = calls.take_while(|c| c.at < part.span.1);
         calls.any(|c| {
             let dead = read.is_none_or(|r| r.dead_at(c.at).is_some());
-            let fails = names::fails_go_test(c) && c.root != c.name;
+            let fails = names::fails_go_test(c) && c.root != c.name && !self.fails_another(part, c);
             let to = || self.called(helpers, part.file, (c.at, c.end));
             let given = |name: &&str| {
                 let is = code.value_of(name, part.within, c.at);
@@ -606,6 +634,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let mut left = MOST_CALLS;
         // The first thing that is not known.
         let mut unknown: Option<Unread> = None;
+        let mut runs_tested = false;
         while let Some(part) = open.pop() {
             if !done.insert(part) {
                 continue;
@@ -669,7 +698,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             }
             if part.is != Is::Tested {
                 let handed = self.handed(helpers, &part);
-                open.extend(handed.iter().filter(|p| !done.contains(p)));
+                if let Some(at) = within(&handed.changed) {
+                    note(at);
+                }
+                open.extend(handed.parts.iter().filter(|p| !done.contains(p)));
             }
             for (at, ty) in code.made.embeds(part.span) {
                 if !out(*at) && !helpers.declares(ty) {
@@ -692,13 +724,33 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 }
                 self.left.set(of_all - 1);
                 let row = row.filter(|_| of_row == Some(part.file));
+                let language = self.files[part.file].language;
+                runs_tested |= part.is == Is::Tested || !names::is_harmless(language, c);
                 match self.does(helpers, &part, code, c, row, &mut open) {
                     Does::Unknown => note(c.at),
                     Does::Nothing => {}
                 }
             }
         }
+        // `price.notify = (n) => assert.equal(n, 4)`
+        let reached = first.filter(|_| unknown.is_none() && runs_tested);
+        if let Some(at) = reached.and_then(|f| self.reached(helpers, f, &done)) {
+            unknown = Some(at);
+        }
         unknown.map_or(Checks::Nothing, Checks::Unknown)
+    }
+
+    /// What the tests of a file change that is none of theirs, so that all
+    /// that is tested can come to it; but not in what was read of `done`.
+    fn reached(&self, helpers: &Helpers<'f>, file: usize, done: &HashSet<Part>) -> Option<Unread> {
+        let mut all = self.code(file).code.changes.reached().iter();
+        let (_, at) = all.find(|(name, at)| {
+            let read = |p: &Part| p.file == file && p.span.0 <= *at && *at < p.span.1;
+            // `const mail = require("../src/mail")` is none of theirs.
+            let mut theirs = helpers.declared_in_tests(name).iter();
+            theirs.all(|(f, _)| *f == file) && !done.iter().any(read)
+        })?;
+        Some(Unread::Within(called(&self.files[file].source, *at)))
     }
 
     /// Gives `add` where the tests declare what `m` names in a part: a class
@@ -743,7 +795,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     /// What the tests have that a part of them may hand to someone, where it is
     /// not only called: the classes of it, and what its variables hold. A
     /// check in them is none for certain.
-    fn handed(&self, helpers: &Helpers<'f>, part: &Part) -> Parts {
+    fn handed(&self, helpers: &Helpers<'f>, part: &Part) -> Rc<Handed> {
         let key = (part.file, part.span, part.within, part.gives);
         if let Some(known) = self.handed.borrow().get(&key) {
             return known.clone();
@@ -780,17 +832,21 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         let own = fakes::own(helpers.language, whole);
         let text = text.as_ref();
+        let (mut changed, mut inner) = (Vec::new(), HashSet::new());
         for m in fakes::mentions(helpers.language, text, &own) {
+            if self.is_filled(helpers, part, &m) {
+                changed.push(part.span.0 + m.at);
+            }
+            let inner = m.used == fakes::Used::Inner && inner.insert((m.name, m.of));
+            if m.used != fakes::Used::Whole && !inner {
+                continue;
+            }
             // `Settle(k, 4)` in a method of `k`.
             if m.of.is_none() && own.names().any(|n| n == m.name) {
                 let made = &self.code(file).code.made;
                 match own.ty {
                     Some(name) => {
-                        let m = fakes::Mention {
-                            name,
-                            of: None,
-                            called: true,
-                        };
+                        let m = fakes::Mention::class(name);
                         self.declared(helpers, part, &m, &mut add);
                     }
                     None => made
@@ -808,9 +864,109 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 add(*file, *span, *span);
             }
         }
-        let out = Rc::new(out);
+        let parts = out;
+        let out = Rc::new(Handed { parts, changed });
         self.handed.borrow_mut().insert(key, out.clone());
         out
+    }
+
+    /// Whether the tests change what `m` names in a part, by what the part has
+    /// not in itself: that is read with it.
+    fn is_filled(&self, helpers: &Helpers<'f>, part: &Part, m: &fakes::Mention<'_>) -> bool {
+        let of_field = m.of.is_some_and(|o| matches!(o, "this" | "self"));
+        if m.used == fakes::Used::Set || m.of.is_some() && !of_field {
+            return false;
+        }
+        let here = part.span;
+        // `kit.left(6)`: a method that is followed.
+        let at = here.0 + m.at;
+        let follows = || {
+            let calls = &self.code(part.file).code.calls;
+            let from = calls.partition_point(|c| c.at < at);
+            let mut calls = calls[from..].iter().take_while(|c| c.at == at);
+            calls.any(|c| {
+                let to = self.called(helpers, part.file, (c.at, c.end));
+                to.is_some_and(|p| p.is != Is::Tested)
+            })
+        };
+        if m.used != fakes::Used::Whole && follows() {
+            return false;
+        }
+        let scope = match of_field {
+            true => FILE,
+            false => self.code(part.file).code.changes.scope(m.name, at),
+        };
+        let known = |c: &(usize, Span)| c.1 == scope && !(here.0 <= c.0 && c.0 < here.1);
+        if self.changes(helpers, part.file, m.name).iter().any(known) {
+            return true;
+        }
+        let of_file = |f: usize| {
+            has_word(&self.files[f].source, m.name)
+                && self.changes(helpers, f, m.name).iter().any(|c| c.1 == FILE)
+        };
+        let dir = |f: usize| {
+            let path = self.files[f].rel_path.as_str();
+            path.rsplit_once('/').map_or("", |(d, _)| d)
+        };
+        let near = |f: usize| dir(f) == dir(part.file);
+        let source = &self.files[part.file].source;
+        let mut others = fakes::elsewhere(helpers, part.file, m, near, source).into_iter();
+        // Go: a variable can be filled in each file of its package.
+        scope == FILE
+            && (others.any(|(f, _)| f != part.file && of_file(f))
+                || self.beside(part.file).any(of_file))
+    }
+
+    /// Where the tests change what `name` stands for in a file, there or in a
+    /// function of theirs that it is given to.
+    fn changes(&self, helpers: &Helpers<'f>, file: usize, name: &str) -> Places {
+        let key = (file, name.to_string());
+        if let Some(known) = self.changes.borrow().get(&key) {
+            return known.clone();
+        }
+        let code = &self.code(file).code;
+        let mut out: Places = Rc::new(code.changes.of(name).to_vec());
+        let depth = self.depth.get();
+        self.depth.set(depth + 1);
+        // Functions can give it to each other under one name.
+        const MOST_ROUNDS: usize = 8;
+        for _ in 0..MOST_ROUNDS {
+            self.changes.borrow_mut().insert(key.clone(), out.clone());
+            let given = code.changes.given(name).iter();
+            let given = given.filter(|_| depth < MOST_FUNCTIONS);
+            let mut all = code.changes.of(name).to_vec();
+            all.extend(
+                given
+                    .filter(|g| self.is_filled_by(helpers, file, g))
+                    .map(|(call, _)| (call.0, code.changes.scope(name, call.0))),
+            );
+            if all.len() == out.len() {
+                break;
+            }
+            out = Rc::new(all);
+        }
+        self.depth.set(depth);
+        out
+    }
+
+    /// Whether a function of the tests changes the argument that it is given
+    /// by a call.
+    fn is_filled_by(&self, helpers: &Helpers<'f>, file: usize, (call, i): &(Span, usize)) -> bool {
+        let code = &self.code(file).code;
+        let written = || match code.value_of(name_of_call(code, *call)?, FILE, call.0)? {
+            Value::Function(span) => Some((file, span)),
+            _ => None,
+        };
+        let to = self.called(helpers, file, *call);
+        let to = to.filter(|p| p.is != Is::Tested).map(|p| (p.file, p.span));
+        let Some((to, span)) = to.or_else(written) else {
+            return false;
+        };
+        let code = &self.code(to).code;
+        code.given_in(span).get(*i).is_some_and(|(name, at)| {
+            let of = code.changes.scope(name, *at);
+            of != FILE && self.changes(helpers, to, name).iter().any(|c| c.1 == of)
+        })
     }
 
     /// What the call `c` does to the subtest. What it runs that is known is
@@ -863,6 +1019,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 ..p
             })
         };
+        if !tested && c.names_assertion {
+            return Does::Unknown;
+        }
         let text = self.files[part.file].source.get(c.at..c.end).unwrap_or("");
         if let Some(of) = &c.unnamed {
             let runs = Follow::of(code, row, params, std::slice::from_ref(of), false);
@@ -923,6 +1082,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if let Some(mut found) = self.called(helpers, part.file, call) {
             if go && self.is_receiver_only(helpers, part, call) {
                 found.gives = Gives::Receiver;
+            }
+            if found.is == Is::Tested && !tested {
+                self.holder(helpers, part, c, open);
             }
             // It has to be seen there what becomes of the handle.
             let kept = !given_handle || self.code(found.file).code.takes_handle(found.span);
@@ -985,7 +1147,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 || !names::may_be_for_tests(&self.files[part.file].rel_path);
             return if_known(!given_handle && !asserts && harmless);
         }
-        if names::can_throw(language, c) {
+        if names::can_throw(language, c, text) {
             return Does::Unknown;
         }
         // Kotlin has no word for it: `Fake(4)`.
@@ -996,11 +1158,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             // What its constructor and its fields do is read with all of it.
             let mut found = false;
             if of_tests {
-                let m = fakes::Mention {
-                    name: c.name,
-                    of: None,
-                    called: true,
-                };
+                let m = fakes::Mention::class(c.name);
                 self.declared(helpers, part, &m, &mut |file, span, _| {
                     found = true;
                     open.push(Part {
@@ -1027,6 +1185,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         // One of several functions of the project, all of them tested.
         if let Some(all) = helpers.product(c.name) {
+            self.holder(helpers, part, c, open);
             let part = |(file, span)| self.part(helpers, file, span);
             open.extend(given(all.into_iter().map(part).collect()));
             return Does::Nothing;
@@ -1036,6 +1195,25 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         let harmless = names::is_harmless(language, c) || go && bare && helpers.is_type(c.name);
         if_known(harmless && (all_known || !names::runs_what_it_gets(c.name)))
+    }
+
+    /// Adds what the object holds whose method `c` calls: `service.pay(4)` can
+    /// come to the gateway that the tests made the service with.
+    fn holder(&self, helpers: &Helpers<'f>, part: &Part, c: &Call<'_>, open: &mut Vec<Part>) {
+        if c.root.is_empty() || c.root == c.name {
+            return;
+        }
+        let of = fakes::Mention {
+            called: false,
+            ..fakes::Mention::class(c.root)
+        };
+        self.declared(helpers, part, &of, &mut |file, span, within| {
+            open.push(Part {
+                within,
+                weak: true,
+                ..self.part(helpers, file, span)
+            });
+        });
     }
 
     /// Go: whether nothing is done with what a call gives but that its methods
@@ -1109,6 +1287,14 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         };
         Some(Part { gives, ..found })
     }
+}
+
+/// The name of what is called at `at`: `stub(gateway)`.
+fn name_of_call<'s>(code: &Code<'s>, at: Span) -> Option<&'s str> {
+    let from = code.calls.partition_point(|c| c.at < at.0);
+    let mut here = code.calls[from..].iter().take_while(|c| c.at == at.0);
+    let call = here.find(|c| c.end == at.1 && c.root == c.name)?;
+    Some(call.name)
 }
 
 /// What a call does whose functions are looked into, if they are all `known`.

@@ -1155,9 +1155,9 @@ impl<'t, 's> Chains<'t, 's> {
             return Err(Value::Consumed);
         };
         match self.call(node).map_or("", |c| c.name) {
-            "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch" => {
-                Err(Value::Dropped)
-            }
+            // JUnit's `Executable` gives nothing back.
+            "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch"
+            | "dynamicTest" => Err(Value::Dropped),
             "run" | "let" | "with" | "runBlocking" | "withContext" | "coroutineScope" => Ok(node),
             _ => Err(Value::Consumed),
         }

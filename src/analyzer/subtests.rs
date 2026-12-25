@@ -252,6 +252,7 @@ pub(crate) fn read(
         left: Cell::new(super::subtest_judge::MOST_OF_ALL),
         packages: OnceCell::new(),
         changed: RefCell::default(),
+        changes: RefCell::default(),
     };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
     let mut out = Vec::new();

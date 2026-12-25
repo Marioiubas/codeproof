@@ -23,6 +23,7 @@ pub mod rust;
 pub(crate) mod scope;
 pub mod setup;
 mod subtest_bodies;
+mod subtest_changes;
 mod subtest_checks;
 mod subtest_fakes;
 mod subtest_judge;
