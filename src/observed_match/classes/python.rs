@@ -107,8 +107,8 @@ fn statements(source: &str) -> Vec<Line> {
         match c {
             '#' => len = rest.find('\n').unwrap_or(rest.len()),
             '"' | '\'' => {
-                let three = &rest[..rest.len().min(3)];
-                let long = three.len() == 3 && three.bytes().all(|b| b == c as u8);
+                let three = if c == '"' { "\"\"\"" } else { "'''" };
+                let long = rest.starts_with(three);
                 let from = if long { 3 } else { 1 };
                 let mut escaped = false;
                 let end = rest[from..].char_indices().find(|&(i, d)| {
