@@ -1,0 +1,853 @@
+{
+ "common": {
+  "go": {
+   "go.mod": "module example.com/pay\n\ngo 1.24\n",
+   "pay.go": "package pay\n\nimport \"errors\"\n\nfunc Charge(cents int) (int, error) {\n\tif cents <= 0 {\n\t\treturn 0, errors.New(\"amount must be positive\")\n\t}\n\treturn cents, nil\n}\n\nfunc Refund(paid, cents int) (int, error) {\n\tif cents > paid {\n\t\treturn 0, errors.New(\"refund exceeds payment\")\n\t}\n\treturn paid - cents, nil\n}\n",
+   "saved.txt": "=== RUN   TestPayments\n=== RUN   TestPayments/charge\n=== RUN   TestPayments/refund\n=== RUN   TestPayments/refund/too_much\n--- PASS: TestPayments (0.00s)\n    --- PASS: TestPayments/charge (0.00s)\n    --- PASS: TestPayments/refund (0.00s)\n        --- PASS: TestPayments/refund/too_much (0.00s)\n=== RUN   TestPaySuite\n=== RUN   TestPaySuite/TestPayments\n=== RUN   TestPaySuite/TestPayments/charge\n=== RUN   TestPaySuite/TestPayments/refund\n--- PASS: TestPaySuite (0.00s)\n    --- PASS: TestPaySuite/TestPayments (0.00s)\n        --- PASS: TestPaySuite/TestPayments/charge (0.00s)\n        --- PASS: TestPaySuite/TestPayments/refund (0.00s)\nPASS\nok  \texample.com/pay\t0.003s\n",
+   "codeproof.toml": "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n\n[[requirements]]\nid = \"PAY-02\"\ntitle = \"A refund never exceeds the payment\"\nfiles = [\"pay.go\"]\ntests = [\"PAY-02\"]\n"
+  },
+  "js": {
+   "package.json": "{ \"name\": \"pay\", \"type\": \"module\" }\n",
+   "pay.js": "export function charge(cents) {\n  return cents;\n}\nexport function refund(paid, cents) {\n  return { ok: cents <= paid, left: paid - cents };\n}\n",
+   "saved.txt": "TAP version 13\n# Subtest: payments\n    # Subtest: charge\n    ok 1 - charge\n      ---\n      duration_ms: 0.5\n      ...\n    # Subtest: refund\n    ok 2 - refund\n      ---\n      duration_ms: 0.1\n      ...\n    1..2\nok 1 - payments\n  ---\n  duration_ms: 1.8\n  ...\n1..1\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 60\n",
+   "codeproof.toml": "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\n\n[[requirements]]\nid = \"PAY-02\"\ntitle = \"A refund never exceeds the payment\"\nfiles = [\"pay.js\"]\ntests = [\"PAY-02\"]\n"
+  },
+  "java": {
+   "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n    public static int refund(int paid, int cents) { return paid - cents; }\n    public static int charge(int cents) { return cents; }\n}\n",
+   "saved.xml": "<?xml version=\"1.0\"?><testsuite name=\"shop.PayTest\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"><testcase name=\"payments()[1]\" classname=\"shop.PayTest\" time=\"0.01\"/><testcase name=\"payments()[2]\" classname=\"shop.PayTest\" time=\"0.01\"/></testsuite>\n",
+   "codeproof.toml": "[project]\nname = \"pay\"\ntest_command = \"sh -c 'mkdir -p target && cp saved.xml target/TEST-shop.PayTest.xml'\"\nresults = [\"target/TEST-shop.PayTest.xml\"]\n\n[[requirements]]\nid = \"PAY-02\"\ntitle = \"A refund never exceeds the payment\"\nfiles = [\"src/main/\"]\ntests = [\"PAY-02\"]\n"
+  },
+  "kotlin": {
+   "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n    fun charge(cents: Int) = cents\n}\n",
+   "saved.xml": "<?xml version=\"1.0\"?><testsuite name=\"shop.PayTest\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"><testcase name=\"payments()[1]\" classname=\"shop.PayTest\" time=\"0.01\"/><testcase name=\"payments()[2]\" classname=\"shop.PayTest\" time=\"0.01\"/></testsuite>\n",
+   "codeproof.toml": "[project]\nname = \"pay\"\ntest_command = \"sh -c 'mkdir -p target && cp saved.xml target/TEST-shop.PayTest.xml'\"\nresults = [\"target/TEST-shop.PayTest.xml\"]\n\n[[requirements]]\nid = \"PAY-02\"\ntitle = \"A refund never exceeds the payment\"\nfiles = [\"src/main/\"]\ntests = [\"PAY-02\"]\n"
+  }
+ },
+ "cases": {
+  "go: a function": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a function of another file": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n",
+    "refund_test.go": "package pay\n\nimport \"testing\"\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a function that calls one": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) { again(t) }\n\nfunc again(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a variable": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := func(t *testing.T) { Refund(500, 900) }\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\n\n"
+   }
+  },
+  "go: a variable declared with var": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\tvar refund = func(t *testing.T) { Refund(500, 900) }\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\n\n"
+   }
+  },
+  "go: a variable for a function": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := testRefund\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a variable of the package": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nvar testRefund = func(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a variable of the package in another file": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n",
+    "refund_test.go": "package pay\n\nimport \"testing\"\n\nvar testRefund = func(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a method of a value": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", payTests{}.refund)\n}\n\ntype payTests struct{}\n\nfunc (payTests) refund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a method of a pointer": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", (&payTests{}).refund)\n}\n\ntype payTests struct{}\n\nfunc (*payTests) refund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a method of a variable": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\tp := payTests{}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", p.refund)\n}\n\ntype payTests struct{}\n\nfunc (payTests) refund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a wrapper call": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", quiet(testRefund))\n}\n\nfunc quiet(f func(*testing.T)) func(*testing.T) { return f }\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a wrapper of a literal": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", quiet(func(t *testing.T) { Refund(500, 900) }))\n}\n\nfunc quiet(f func(*testing.T)) func(*testing.T) {\n\treturn func(t *testing.T) { f(t) }\n}\n"
+   }
+  },
+  "go: a function that makes one": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refunds(900))\n}\n\nfunc refunds(cents int) func(*testing.T) {\n\treturn func(t *testing.T) { Refund(500, 900) }\n}\n"
+   }
+  },
+  "go: a literal that calls a variable": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := func(t *testing.T) { Refund(500, 900) }\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { refund(t) })\n}\n\n\n"
+   }
+  },
+  "go: a literal that calls a function": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { testRefund(t) })\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a function with a subtest": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tt.Run(\"too much\", func(t *testing.T) { Refund(500, 900) })\n}\n"
+   }
+  },
+  "go: a row with a literal": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"charge\", func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{\"refund\", func(t *testing.T) { Refund(500, 900) }},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a row with field names": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{name: \"charge\", run: func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{name: \"refund\", run: testRefund},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a row with a literal called in a literal": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"charge\", func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{\"refund\", func(t *testing.T) { Refund(500, 900) }},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { tt.run(t) })\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a row with field names called in a literal": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{name: \"charge\", run: func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{name: \"refund\", run: testRefund},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { tt.run(t) })\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a row of a map": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := map[string]func(*testing.T){\n\t\t\"charge\": func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t},\n\t\t// @req(PAY-02)\n\t\t\"refund\": testRefund,\n\t}\n\tfor name, run := range tests {\n\t\tt.Run(name, run)\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a method of a suite": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", s.refund)\n}\n\nfunc (s *PaySuite) refund() {\n\tRefund(500, 900)\n}\n"
+   }
+  },
+  "go: a literal that calls a method of a suite": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", func() { s.refund() })\n}\n\nfunc (s *PaySuite) refund() {\n\tRefund(500, 900)\n}\n"
+   }
+  },
+  "go: a function that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a function of another file that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n",
+    "refund_test.go": "package pay\n\nimport \"testing\"\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a function that calls one that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) { again(t) }\n\nfunc again(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a variable that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\n\n"
+   }
+  },
+  "go: a variable declared with var that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\tvar refund = func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\n\n"
+   }
+  },
+  "go: a variable for a function that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := testRefund\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a variable of the package that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nvar testRefund = func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a variable of the package in another file that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n",
+    "refund_test.go": "package pay\n\nimport \"testing\"\n\nvar testRefund = func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a method of a value that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", payTests{}.refund)\n}\n\ntype payTests struct{}\n\nfunc (payTests) refund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a method of a pointer that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", (&payTests{}).refund)\n}\n\ntype payTests struct{}\n\nfunc (*payTests) refund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a method of a variable that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\tp := payTests{}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", p.refund)\n}\n\ntype payTests struct{}\n\nfunc (payTests) refund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a wrapper call that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", quiet(testRefund))\n}\n\nfunc quiet(f func(*testing.T)) func(*testing.T) { return f }\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a wrapper of a literal that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", quiet(func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}))\n}\n\nfunc quiet(f func(*testing.T)) func(*testing.T) {\n\treturn func(t *testing.T) { f(t) }\n}\n"
+   }
+  },
+  "go: a function that makes one that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refunds(900))\n}\n\nfunc refunds(cents int) func(*testing.T) {\n\treturn func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n}\n"
+   }
+  },
+  "go: a literal that calls a variable that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { refund(t) })\n}\n\n\n"
+   }
+  },
+  "go: a literal that calls a function that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", func(t *testing.T) { testRefund(t) })\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a function with a subtest that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tt.Run(\"too much\", func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n})\n}\n"
+   }
+  },
+  "go: a row with a literal that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"charge\", func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{\"refund\", func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a row with field names that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{name: \"charge\", run: func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{name: \"refund\", run: testRefund},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a row with a literal called in a literal that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"charge\", func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{\"refund\", func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { tt.run(t) })\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a row with field names called in a literal that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{name: \"charge\", run: func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t}},\n\t\t// @req(PAY-02)\n\t\t{name: \"refund\", run: testRefund},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { tt.run(t) })\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a row of a map that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\ttests := map[string]func(*testing.T){\n\t\t\"charge\": func(t *testing.T) {\n\t\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t\t}\n\t\t},\n\t\t// @req(PAY-02)\n\t\t\"refund\": testRefund,\n\t}\n\tfor name, run := range tests {\n\t\tt.Run(name, run)\n\t}\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a method of a suite that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", s.refund)\n}\n\nfunc (s *PaySuite) refund() {\n\t_, err := Refund(500, 900)\n\ts.Error(err)\n}\n"
+   }
+  },
+  "go: a literal that calls a method of a suite that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct {\n\tsuite.Suite\n}\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestPayments() {\n\ts.Run(\"charge\", func() {\n\t\tgot, err := Charge(500)\n\t\ts.Require().NoError(err)\n\t\ts.Equal(500, got)\n\t})\n\t// @req(PAY-02)\n\ts.Run(\"refund\", func() { s.refund() })\n}\n\nfunc (s *PaySuite) refund() {\n\t_, err := Refund(500, 900)\n\ts.Error(err)\n}\n"
+   }
+  },
+  "go: a function that only logs": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tt.Helper()\n\tleft, err := Refund(500, 900)\n\tt.Log(left, err)\n}\n"
+   }
+  },
+  "go: a function that asserts a constant": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tRefund(500, 900)\n\tassert.True(t, true, \"refunded\")\n}\n"
+   }
+  },
+  "go: a function that asserts with testify": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\t_, err := Refund(500, 900)\n\tassert.Error(t, err)\n}\n"
+   }
+  },
+  "go: a function that fails outright": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tassert.Fail(t, \"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a function that panics": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tpanic(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a wrapper that checks": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", failing(testRefund))\n}\n\nfunc failing(f func(*testing.T)) func(*testing.T) {\n\treturn func(t *testing.T) {\n\t\tf(t)\n\t\tif _, err := Refund(500, 900); err == nil {\n\t\t\tt.Error(\"more than was paid\")\n\t\t}\n\t}\n}\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "go: a function of another package": {
+   "lang": "go",
+   "want": "verified",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/conf\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", conf.Refund(Refund))\n}\n\n\n",
+    "conf/conf.go": "package conf\n\nimport \"testing\"\n\nfunc Refund(f func(int, int) (int, error)) func(*testing.T) {\n\treturn func(t *testing.T) {\n\t\tif _, err := f(500, 900); err == nil {\n\t\t\tt.Fatal(\"too much\")\n\t\t}\n\t}\n}\n"
+   }
+  },
+  "go: a function of another package that checks nothing": {
+   "lang": "go",
+   "want": "unchecked",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/conf\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", conf.Refund)\n}\n\n\n",
+    "conf/conf.go": "package conf\n\nimport \"testing\"\n\nfunc Refund(t *testing.T) { t.Log(\"refund\") }\n"
+   }
+  },
+  "go: a function of another module": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.org/conformance\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", conformance.Refund)\n}\n\n\n"
+   }
+  },
+  "go: a function that another module makes": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.org/conformance\"\n)\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", conformance.Refund(Refund))\n}\n\n\n"
+   }
+  },
+  "go: a function that is not in the project": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n"
+   }
+  },
+  "go: a variable that is given another": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\trefund := func(t *testing.T) { Refund(500, 900) }\n\tif !testing.Short() {\n\t\trefund = testRefund\n\t}\n\t// @req(PAY-02)\n\tt.Run(\"refund\", refund)\n}\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a variable of the package that another file sets": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\nvar testRefund = func(t *testing.T) { Refund(500, 900) }\n",
+    "setup_test.go": "package pay\n\nimport \"testing\"\n\nfunc init() {\n\ttestRefund = func(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n}\n"
+   }
+  },
+  "go: two definitions by build tag": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\t// @req(PAY-02)\n\tt.Run(\"refund\", testRefund)\n}\n\n\n",
+    "a_test.go": "//go:build linux\n\npackage pay\n\nimport \"testing\"\n\nfunc testRefund(t *testing.T) { Refund(500, 900) }\n",
+    "b_test.go": "//go:build !linux\n\npackage pay\n\nimport \"testing\"\n\nfunc testRefund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n"
+   }
+  },
+  "go: a method of an interface": {
+   "lang": "go",
+   "want": "unknown",
+   "files": {
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestPayments(t *testing.T) {\n\tt.Run(\"charge\", func(t *testing.T) {\n\t\tif got, err := Charge(500); err != nil || got != 500 {\n\t\t\tt.Fatalf(\"Charge(500) = %d, %v\", got, err)\n\t\t}\n\t})\n\tp := newPayer()\n\t// @req(PAY-02)\n\tt.Run(\"refund\", p.refund)\n}\n\ntype payer interface{ refund(*testing.T) }\n\nfunc newPayer() payer { return real{} }\n\ntype real struct{}\n\nfunc (real) refund(t *testing.T) {\n\tif _, err := Refund(500, 900); err == nil {\n\t\tt.Fatal(\"more than was paid\")\n\t}\n}\n\ntype other struct{}\n\nfunc (other) refund(t *testing.T) { Refund(500, 900) }\n"
+   }
+  },
+  "js: a function": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { refund(500, 900); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: an async function with options": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nasync function tooMuch() { refund(500, 900); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", { timeout: 500 }, tooMuch);\n});\n"
+   }
+  },
+  "js: a constant": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst tooMuch = () => { refund(500, 900); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a constant of the test": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  const tooMuch = async () => { refund(500, 900); };\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a member": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst checks = {\n  refund: () => { refund(500, 900); },\n};\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", checks.refund);\n});\n"
+   }
+  },
+  "js: a method of an object": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst checks = {\n  refund() { refund(500, 900); },\n};\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", checks.refund);\n});\n"
+   }
+  },
+  "js: a function that is given its this": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { refund(500, 900); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch.bind(null));\n});\n"
+   }
+  },
+  "js: a function of another file": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { tooMuch } from \"./helpers.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n",
+    "test/helpers.js": "import assert from \"node:assert/strict\";\nimport { refund } from \"../pay.js\";\nexport function tooMuch() { refund(500, 900); }\n"
+   }
+  },
+  "js: a wrapper call": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst quiet = (f) => f;\nfunction tooMuch() { refund(500, 900); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", quiet(tooMuch));\n});\n"
+   }
+  },
+  "js: an arrow that calls it": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { refund(500, 900); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => tooMuch());\n});\n"
+   }
+  },
+  "js: a row": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\ntest(\"payments\", async (t) => {\n  const cases = [\n    { name: \"charge\", run: () => { assert.equal(charge(500), 500); } },\n    // @req(PAY-02)\n    { name: \"refund\", run: () => { refund(500, 900); } },\n  ];\n  for (const c of cases) await t.test(c.name, c.run);\n});\n"
+   }
+  },
+  "js: a row that is taken apart": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\ntest(\"payments\", async (t) => {\n  const cases = [\n    [\"charge\", () => { assert.equal(charge(500), 500); }],\n    // @req(PAY-02)\n    [\"refund\", () => { refund(500, 900); }],\n  ];\n  for (const [name, run] of cases) await t.test(name, run);\n});\n"
+   }
+  },
+  "js: a function that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { assert.equal(refund(500, 900).ok, false); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: an async function with options that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nasync function tooMuch() { assert.equal(refund(500, 900).ok, false); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", { timeout: 500 }, tooMuch);\n});\n"
+   }
+  },
+  "js: a constant that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst tooMuch = () => { assert.equal(refund(500, 900).ok, false); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a constant of the test that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  const tooMuch = async () => { assert.equal(refund(500, 900).ok, false); };\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a member that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst checks = {\n  refund: () => { assert.equal(refund(500, 900).ok, false); },\n};\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", checks.refund);\n});\n"
+   }
+  },
+  "js: a method of an object that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst checks = {\n  refund() { assert.equal(refund(500, 900).ok, false); },\n};\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", checks.refund);\n});\n"
+   }
+  },
+  "js: a function that is given its this that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { assert.equal(refund(500, 900).ok, false); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch.bind(null));\n});\n"
+   }
+  },
+  "js: a function of another file that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { tooMuch } from \"./helpers.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n",
+    "test/helpers.js": "import assert from \"node:assert/strict\";\nimport { refund } from \"../pay.js\";\nexport function tooMuch() { assert.equal(refund(500, 900).ok, false); }\n"
+   }
+  },
+  "js: a wrapper call that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst quiet = (f) => f;\nfunction tooMuch() { assert.equal(refund(500, 900).ok, false); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", quiet(tooMuch));\n});\n"
+   }
+  },
+  "js: an arrow that calls it that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() { assert.equal(refund(500, 900).ok, false); }\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", () => tooMuch());\n});\n"
+   }
+  },
+  "js: a row that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\ntest(\"payments\", async (t) => {\n  const cases = [\n    { name: \"charge\", run: () => { assert.equal(charge(500), 500); } },\n    // @req(PAY-02)\n    { name: \"refund\", run: () => { assert.equal(refund(500, 900).ok, false); } },\n  ];\n  for (const c of cases) await t.test(c.name, c.run);\n});\n"
+   }
+  },
+  "js: a row that is taken apart that checks": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\ntest(\"payments\", async (t) => {\n  const cases = [\n    [\"charge\", () => { assert.equal(charge(500), 500); }],\n    // @req(PAY-02)\n    [\"refund\", () => { assert.equal(refund(500, 900).ok, false); }],\n  ];\n  for (const [name, run] of cases) await t.test(name, run);\n});\n"
+   }
+  },
+  "js: no function at all": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\");\n});\n"
+   }
+  },
+  "js: a function that throws": {
+   "lang": "js",
+   "want": "verified",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nfunction tooMuch() {\n  if (refund(500, 900).ok) throw new Error(\"more than was paid\");\n}\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a function of a package": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { conformance } from \"pay-conformance\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", conformance);\n});\n"
+   }
+  },
+  "js: a function that a package makes": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\nimport { conformance } from \"pay-conformance\";\n\n\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", conformance(refund));\n});\n"
+   }
+  },
+  "js: a variable that is given another": {
+   "lang": "js",
+   "want": "unknown",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nlet tooMuch = () => { refund(500, 900); };\nif (process.env.CI) tooMuch = () => { assert.equal(refund(500, 900).ok, false); };\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", tooMuch);\n});\n"
+   }
+  },
+  "js: a member that is computed": {
+   "lang": "js",
+   "want": "unchecked",
+   "files": {
+    "test/pay.test.js": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { charge, refund } from \"../pay.js\";\n\nconst checks = {\n  refund: () => { refund(500, 900); },\n};\ntest(\"payments\", async (t) => {\n  await t.test(\"charge\", () => { assert.equal(charge(500), 500); });\n  // @req(PAY-02)\n  await t.test(\"refund\", checks[process.env.KIND]);\n});\n"
+   }
+  },
+  "java: a method": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", this::refund));\n    }\n\n    void refund() { Pay.refund(5, 9); }\n}\n"
+   }
+  },
+  "java: a static method": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", PayTest::refund));\n    }\n\n    static void refund() { Pay.refund(5, 9); }\n}\n"
+   }
+  },
+  "java: a method of another class": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", Checks::refund));\n    }\n}\n",
+    "src/test/java/shop/Checks.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass Checks {\n    static void refund() { Pay.refund(5, 9); }\n}\n"
+   }
+  },
+  "java: a lambda that calls it": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", () -> refund()));\n    }\n\n    void refund() { Pay.refund(5, 9); }\n}\n"
+   }
+  },
+  "java: a variable": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        Executable refund = () -> { Pay.refund(5, 9); };\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", refund));\n    }\n}\n"
+   }
+  },
+  "java: an object": {
+   "lang": "java",
+   "want": "unchecked",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", new Executable() {\n                @Override\n                public void execute() { Pay.refund(5, 9); }\n            }));\n    }\n}\n"
+   }
+  },
+  "java: a method that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", this::refund));\n    }\n\n    void refund() { assertEquals(-4, Pay.refund(5, 9)); }\n}\n"
+   }
+  },
+  "java: a static method that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", PayTest::refund));\n    }\n\n    static void refund() { assertEquals(-4, Pay.refund(5, 9)); }\n}\n"
+   }
+  },
+  "java: a method of another class that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", Checks::refund));\n    }\n}\n",
+    "src/test/java/shop/Checks.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass Checks {\n    static void refund() { assertEquals(-4, Pay.refund(5, 9)); }\n}\n"
+   }
+  },
+  "java: a lambda that calls it that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", () -> refund()));\n    }\n\n    void refund() { assertEquals(-4, Pay.refund(5, 9)); }\n}\n"
+   }
+  },
+  "java: a variable that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        Executable refund = () -> { assertEquals(-4, Pay.refund(5, 9)); };\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", refund));\n    }\n}\n"
+   }
+  },
+  "java: an object that checks": {
+   "lang": "java",
+   "want": "verified",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", new Executable() {\n                @Override\n                public void execute() { assertEquals(-4, Pay.refund(5, 9)); }\n            }));\n    }\n}\n"
+   }
+  },
+  "java: a method of a library": {
+   "lang": "java",
+   "want": "unknown",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", Conformance::refund));\n    }\n}\n"
+   }
+  },
+  "java: a method of a class outside": {
+   "lang": "java",
+   "want": "unknown",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest extends PayContract {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", this::refund));\n    }\n}\n"
+   }
+  },
+  "java: two methods of the name": {
+   "lang": "java",
+   "want": "unknown",
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport static org.junit.jupiter.api.DynamicTest.dynamicTest;\n\nimport java.util.List;\nimport org.junit.jupiter.api.DynamicTest;\nimport org.junit.jupiter.api.TestFactory;\nimport org.junit.jupiter.api.function.Executable;\n\nclass PayTest {\n    @TestFactory\n    List<DynamicTest> payments() {\n        return List.of(\n            dynamicTest(\"charge\", () -> assertEquals(5, Pay.charge(5))),\n            // @req(PAY-02)\n            dynamicTest(\"refund\", this::refund));\n    }\n\n    void refund() { Pay.refund(5, 9); }\n\n    void refund(int cents) { assertEquals(-4, Pay.refund(5, cents)); }\n}\n"
+   }
+  },
+  "kotlin: a method": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", this::refund),\n    )\n\n    fun refund() { Pay.refund(5, 9) }\n}\n"
+   }
+  },
+  "kotlin: a function": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", ::refund),\n    )\n}\n\nfun refund() { Pay.refund(5, 9) }\n"
+   }
+  },
+  "kotlin: a block": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { Pay.refund(5, 9) },\n    )\n}\n"
+   }
+  },
+  "kotlin: a block that calls it": {
+   "lang": "kotlin",
+   "want": "unchecked",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { refund() },\n    )\n\n    fun refund() { Pay.refund(5, 9) }\n}\n"
+   }
+  },
+  "kotlin: a method that checks": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", this::refund),\n    )\n\n    fun refund() { assertEquals(-4, Pay.refund(5, 9)) }\n}\n"
+   }
+  },
+  "kotlin: a function that checks": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\", ::refund),\n    )\n}\n\nfun refund() { assertEquals(-4, Pay.refund(5, 9)) }\n"
+   }
+  },
+  "kotlin: a block that checks": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { assertEquals(-4, Pay.refund(5, 9)) },\n    )\n}\n"
+   }
+  },
+  "kotlin: a block that calls it that checks": {
+   "lang": "kotlin",
+   "want": "verified",
+   "files": {
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.DynamicTest.dynamicTest\nimport org.junit.jupiter.api.TestFactory\n\nclass PayTest {\n    @TestFactory\n    fun payments() = listOf(\n        dynamicTest(\"charge\") { assertEquals(5, Pay.charge(5)) },\n        // @req(PAY-02)\n        dynamicTest(\"refund\") { refund() },\n    )\n\n    fun refund() { assertEquals(-4, Pay.refund(5, 9)) }\n}\n"
+   }
+  }
+ }
+}
