@@ -375,6 +375,14 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     if let (Some(log), Some(out)) = (&a.log, &a.decision_out) {
         translog::refuse_as_output(log, out)?;
     }
+    // Those given as options were compared before the command was run.
+    let not_out = |what: &str, input: &Path| match &a.decision_out {
+        Some(out) => codeproof::output::refuse_input("--decision-out", out, what, input),
+        None => Ok(()),
+    };
+    for layer in &a.base_policies {
+        not_out("the attestation of a --base-policy", &default_att(layer))?;
+    }
     let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let (changed_paths, changed_submodules) = match (&a.diff, &a.changed_files) {
         (Some(base), _) => (
@@ -496,7 +504,10 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         *m = (*m).max(*v);
     }
     let keyring = match &a.keyring {
-        Some(p) => Some(keys::Keyring::load_from(p, &|what, f| trust.file(what, f))?),
+        Some(p) => Some(keys::Keyring::load_from(p, &|what, f| {
+            not_out(what, f)?;
+            trust.file(what, f)
+        })?),
         None => None,
     };
     if let Some(ring) = &keyring {
@@ -613,25 +624,52 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     if !layer_refs.is_empty() {
         decision.policy.layers = layer_refs;
     }
+    // From here on, a gate that does not write its decision, or not log it,
+    // leaves none: the older one is gone before anything can take long (a
+    // signer, the log), also if this gate is killed.
+    let removed = std::cell::Cell::new(false);
+    if let Some(p) = &a.decision_out {
+        let emptied = match &a.log {
+            Some(log) => translog::refuse_as_output(log, p)
+                .and_then(|()| codeproof::output::empty_older(p))
+                .context("the decision was not logged"),
+            None => codeproof::output::empty_older(p),
+        };
+        removed.set(emptied?);
+    }
+    let say_removed = |e: anyhow::Error| {
+        match &a.decision_out {
+        Some(p) if removed.get() => e.context(format!(
+            "an older decision at {} was removed, and none is written (an empty file there is no decision)",
+            p.display()
+        )),
+        _ => e,
+    }
+    };
     // The digest covers the warnings too.
-    decision.seal()?;
+    decision.seal().map_err(say_removed)?;
     if let Some(key) = &a.sign_key {
-        decision.sign(key)?;
+        decision.sign(key).map_err(say_removed)?;
     }
     let json = serde_json::to_string_pretty(&decision)?;
+    let written = format!("{json}\n");
+    // Where the decision is, once it is logged.
+    let mut logged = None;
     if let Some(log) = &a.log {
-        // Nobody finds a decision there that is not in the log: neither that
-        // of an earlier run nor, if this one is killed, its own. And a file
-        // that cannot be written is found before the decision is logged.
-        // (A pipe would end for its reader.)
-        let out = a
-            .decision_out
-            .as_deref()
-            .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
-        if let Some(p) = out {
-            write_file(p, "")?;
-        }
-        let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {
+        // Nobody finds a decision there that is not in the log, not even if
+        // this gate is killed. And a full disk is found before the decision
+        // is logged. A pipe is opened before the log is taken and written
+        // after it is given back: its reader may take long, and other gates
+        // wait for the log.
+        let prepare = |p: &Path| {
+            codeproof::output::prepare(p, written.clone().into_bytes())
+                .context("the decision was not logged")
+        };
+        let is_stream = |p: &&PathBuf| codeproof::output::is_stream(p);
+        let stream = a.decision_out.as_ref().filter(is_stream);
+        let file = a.decision_out.as_ref().filter(|_| stream.is_none());
+        let stream = stream.map(|p| prepare(p)).transpose()?;
+        let allowed = |entries: &[translog::Entry]| {
             // Another gate may have logged a newer layer, or a revocation,
             // since this one read the log.
             let known = seen.as_ref().map_or(0, |(n, _)| *n);
@@ -644,24 +682,52 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 );
             }
             policy_layers::refuse_older(&decision.policy.layers, &floors(log, &entries[known..])?)
-        });
-        if let (Err(_), Some(p)) = (&logged, out)
-            && fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
-        {
-            let _ = fs::remove_file(p);
-        }
-        let e = logged?;
-        let place = codeproof::term::sanitize(&log.display().to_string());
-        // It is in the log, whether or not anybody can be told.
-        let _ = writeln!(
-            std::io::stderr(),
-            "logged decision as entry {} of {place} ({})",
+        };
+        // Everything else about the place happens while the log is this
+        // gate's: of two gates with one --decision-out, the file has the
+        // decision that was logged last.
+        let place = |p: &Path| {
+            // What it leads to may be another file by now, or hold the
+            // decision of a gate that was faster.
+            let newer = translog::refuse_as_output(log, p)
+                .and_then(|()| codeproof::output::empty_older(p))
+                .context("the decision was not logged")?;
+            removed.set(removed.get() || newer);
+            prepare(p)
+        };
+        let ready = |entries: &[translog::Entry]| {
+            let allowed = allowed(entries);
+            let hold =
+                codeproof::interrupt::hold().context("interrupted: the decision was not logged")?;
+            // A refused gate leaves no decision, an older one neither.
+            let file = file.map(|p| place(p)).transpose();
+            allowed.and(file).map(|file| (file, hold))
+        };
+        let (e, put) = translog::append_then(
+            &translog::Disk::REAL,
+            log,
+            "decision",
+            json.as_bytes(),
+            ready,
+            |_, (file, _hold)| file.map_or(Ok(()), |file| file.put()),
+        )
+        .map_err(say_removed)?;
+        let entry = format!(
+            "entry {} of {} ({})",
             e.seq,
+            codeproof::term::sanitize(&log.display().to_string()),
             e.hash
         );
-    }
-    if let Some(p) = &a.decision_out {
-        write_file(p, format!("{json}\n"))?;
+        // It is in the log, whether or not anybody can be told.
+        eprintln!("logged decision as {entry}");
+        let put = put.and_then(|()| stream.map_or(Ok(()), |to| to.put()));
+        put.with_context(|| format!("the decision is logged as {entry}, but only there"))?;
+        logged = Some(entry);
+    } else if let Some(p) = &a.decision_out {
+        // Entirely or not at all, also behind a link.
+        codeproof::output::prepare(p, written.into_bytes())
+            .and_then(|file| file.put())
+            .map_err(say_removed)?;
     }
     match a.format {
         GateFormat::Terminal => {
@@ -673,6 +739,11 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             }
         }
         GateFormat::Json => println!("{}", crate::term::json_visible(&json)),
+    }
+    if let (Some(entry), Some(e)) = (&logged, codeproof::term::stdout_error()) {
+        anyhow::bail!(
+            "the decision is logged as {entry}, but cannot be written to standard output: {e}"
+        );
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))
 }
@@ -2753,6 +2824,13 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             let e = translog::append(&log, &kind, &bytes)?;
             // It is in the log, whether or not anybody can be told.
             let _ = writeln!(std::io::stdout(), "appended entry {} ({})", e.seq, e.hash);
+            if kind == "revocation" {
+                let record: serde_json::Value = serde_json::from_slice(&bytes)?;
+                note!("revoked: {}", translog::revoked_ids(&record).join(", "));
+                for (field, id) in keys::named_only(&record).iter().take(20) {
+                    note!("not revoked by this record: {id}, named in {field:?}");
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         AuditCommand::VerifyLog {
@@ -2851,6 +2929,19 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                         .map(|c| format!(", checkpoint {c} holds"))
                         .unwrap_or_default()
                 );
+                // Of a release that logged what `append` refuses now.
+                let entries = translog::read(&log)?;
+                let revoked = translog::revocations(&entries).into_keys();
+                let revoked = revoked.filter(|id| keys::is_key_id(id)).collect();
+                for e in entries.iter().filter(|e| e.kind == "revocation") {
+                    let record = serde_json::from_str(&e.record).unwrap_or_default();
+                    if let Some(field) = keys::unread(&record, &revoked) {
+                        note!(
+                            "entry {} has in {field:?} what may be a key, and no entry revokes it: append a revocation if it is one",
+                            e.seq
+                        );
+                    }
+                }
                 Ok(ExitCode::SUCCESS)
             } else {
                 say!("INVALID: {}", v.reason.unwrap_or_default());

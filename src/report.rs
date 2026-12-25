@@ -620,12 +620,30 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
         ));
     }
     if !report.contract_results.is_empty() {
-        let ran = report
-            .contract_results
-            .iter()
-            .filter(|c| c.outcome != crate::model::ContractOutcome::Skipped)
-            .count();
-        parts.push(format!("contracts {ran}/{}", report.contract_results.len()));
+        use crate::model::ContractOutcome::{Error, Failed, Passed, Skipped};
+        let count = |outcome| {
+            report
+                .contract_results
+                .iter()
+                .filter(|c| c.outcome == outcome)
+                .count()
+        };
+        let mut contracts = format!(
+            "contracts: {}/{} passed",
+            count(Passed),
+            report.contract_results.len()
+        );
+        for (outcome, what) in [
+            (Failed, "failed"),
+            (Error, "with an error"),
+            (Skipped, "not run"),
+        ] {
+            match count(outcome) {
+                0 => {}
+                n => contracts.push_str(&format!(", {n} {what}")),
+            }
+        }
+        parts.push(contracts);
     }
     parts.join(" · ")
 }

@@ -5,6 +5,7 @@
 //! and is removed afterwards, because that is all that releases up to
 //! 1.0.0-rc.7 look at: for them the lock is held while the file is there.
 
+use crate::output::same_file;
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -62,6 +63,8 @@ struct LockFile {
     file: File,
     /// Not so for one that another user left behind.
     writable: bool,
+    /// This writer has just made it.
+    made: bool,
 }
 
 impl Lock {
@@ -237,7 +240,11 @@ pub(super) fn is_file_of(log: &Path, out: &Path) -> std::io::Result<bool> {
             let empty = std::fs::symlink_metadata(end).is_ok_and(|m| m.len() == 0);
             if empty && is_at(end, &file) {
                 drop(file);
-                std::fs::remove_file(end)?;
+                match std::fs::remove_file(end) {
+                    // Another gate has removed it.
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
             }
             Ok(answer)
         }
@@ -261,25 +268,6 @@ fn parent(p: &Path) -> &Path {
 /// An error if the directory that `path` is in is not there.
 pub(super) fn directory(path: &Path) -> std::io::Result<()> {
     std::fs::metadata(parent(path)).map(|_| ())
-}
-
-/// Whether two paths lead to one file, or directory, that is there.
-fn same_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!(
-            (std::fs::metadata(a), std::fs::metadata(b)),
-            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-    }
 }
 
 fn not_allowed(e: &anyhow::Error) -> bool {
@@ -419,7 +407,11 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
         Err(e) => return Err(e),
     };
     match system_lock(&file) {
-        Ok(()) => Ok(Some(LockFile { file, writable })),
+        Ok(()) => Ok(Some(LockFile {
+            file,
+            writable,
+            made,
+        })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => {
             // No lock of the system can be had here, by nobody.
@@ -445,7 +437,9 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
         .and_then(|()| file.take(4096).read_to_end(&mut text));
     read.with_context(|| format!("cannot read {}", path.display()))?;
     let text = String::from_utf8_lossy(&text).into_owned();
-    if text == me.line {
+    // One that this writer made is its own even if the disk was too full for
+    // the name.
+    if text == me.line || lock.made && text.is_empty() {
         return Ok(Found::Free(lock));
     }
     if text.is_empty() {

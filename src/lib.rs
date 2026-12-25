@@ -31,6 +31,14 @@
 //!
 //! See `docs/ARCHITECTURE.md` for how the pieces fit together.
 
+/// Takes the place of the standard macro in the whole crate, whose panic
+/// ended a run with exit 2 when nobody read standard error any more.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::term::tell(format_args!($($arg)*))
+    };
+}
+
 pub mod accept;
 pub mod annotations;
 pub mod api;

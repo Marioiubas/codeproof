@@ -303,7 +303,11 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         if let Some(&old_status) = base_reqs.get(req.id.as_str()) {
             let old_rank = requirement_rank(old_status);
             let new_rank = requirement_rank(req.status);
-            if new_rank < old_rank {
+            // A requirement that is known to fail now is no better off than
+            // one of which nothing was known, and the other way round.
+            let fails_now =
+                req.status == RequirementStatus::Failed && old_status != RequirementStatus::Failed;
+            if new_rank < old_rank || fails_now {
                 regressed_requirements.push(format!(
                     "{} ({} -> {})",
                     req.id,

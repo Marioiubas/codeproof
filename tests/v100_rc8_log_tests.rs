@@ -595,7 +595,8 @@ mod unix {
         // SAFETY: both calls are async-signal-safe and touch nothing shared.
         unsafe {
             c.pre_exec(move || {
-                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                // The test itself may run where the signal is ignored.
+                libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
                 let r = libc::rlimit {
                     rlim_cur: limit as libc::rlim_t,
                     rlim_max: limit as libc::rlim_t,
