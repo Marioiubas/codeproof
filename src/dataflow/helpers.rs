@@ -1563,8 +1563,8 @@ fn go_carried(func: Node<'_>, source: &str, carriers: &BTreeSet<String>) -> Vec<
 /// How a Go type stands for the handle of a test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoHandle {
-    /// It has a method that only a test has a use for: `Helper`, `FailNow`,
-    /// `Fatal`, `Fail`, `Cleanup`.
+    /// It has a method that only a test has a use for: `Helper()`, `FailNow()`,
+    /// `Fatal(...any)`, `Fail()`.
     Sure,
     /// All that it has can be a logger's as well: `Errorf`. It is one where a
     /// call gives it the test's own.
@@ -1594,6 +1594,51 @@ fn go_small_handles<'s>(root: Node<'_>, source: &'s str) -> BTreeMap<&'s str, Op
     out
 }
 
+/// What the methods of `testing.TB` and `testing.T` take and give back:
+/// `Fail(error)` of a queue of jobs is not the `Fail()` of a test.
+fn of_testing(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Error" | "Fatal" | "Log" | "Skip" => "(...any)",
+        "Errorf" | "Fatalf" | "Logf" | "Skipf" => "(string,...any)",
+        "Fail" | "FailNow" | "Helper" | "SkipNow" | "Parallel" => "()",
+        "Failed" | "Skipped" => "()bool",
+        "Name" | "TempDir" | "ArtifactDir" => "()string",
+        "Setenv" | "Attr" => "(string,string)",
+        "Chdir" => "(string)",
+        "Context" => "()context.Context",
+        "Cleanup" => "(func())",
+        "Run" => "(string,func(*testing.T))bool",
+        "Deadline" => "()(time.Time,bool)",
+        "Output" => "()io.Writer",
+        _ => return None,
+    })
+}
+
+/// The types of a method of an interface, without the names of what it takes.
+fn go_signature(method: Node<'_>, source: &str) -> String {
+    let field = |f: &str| method.child_by_field_name(f);
+    let plain = |n: Node<'_>| {
+        let text = node_text(n, source).replace("interface{}", "any");
+        text.split_whitespace().collect::<String>()
+    };
+    let mut takes: Vec<String> = Vec::new();
+    if let Some(all) = field("parameters") {
+        let mut w = all.walk();
+        for p in all.named_children(&mut w) {
+            let Some(ty) = p.child_by_field_name("type") else {
+                continue;
+            };
+            let more = p.kind() == "variadic_parameter_declaration";
+            let ty = format!("{}{}", if more { "..." } else { "" }, plain(ty));
+            let mut w = p.walk();
+            let names = p.children_by_field_name("name", &mut w).count();
+            takes.extend(vec![ty; names.max(1)]);
+        }
+    }
+    let gives = field("result").map_or(String::new(), plain);
+    format!("({}){gives}", takes.join(","))
+}
+
 /// What an interface that is written out is, by its methods.
 fn go_interface(ty: Node<'_>, source: &str) -> Option<GoHandle> {
     if ty.kind() != "interface_type" {
@@ -1602,19 +1647,16 @@ fn go_interface(ty: Node<'_>, source: &str) -> Option<GoHandle> {
     let mut w = ty.walk();
     let (mut fails, mut sure) = (false, false);
     for m in ty.named_children(&mut w).filter(|m| m.kind() != "comment") {
-        let name = m.child_by_field_name("name").map(|n| node_text(n, source));
+        let name = m.child_by_field_name("name")?;
+        let name = node_text(name, source);
+        if go_signature(m, source) != of_testing(name)? {
+            return None;
+        }
         match name {
-            Some("Fatal" | "Fatalf" | "Fail" | "FailNow") => (fails, sure) = (true, true),
-            Some("Helper" | "Cleanup") => sure = true,
-            Some("Errorf") => fails = true,
-            // Of an error it is `Error() string`.
-            Some("Error") => fails |= !node_text(m, source).contains("()"),
-            Some(
-                "Log" | "Logf" | "Name" | "Failed" | "Skip" | "Skipf" | "SkipNow" | "Skipped"
-                | "TempDir" | "Setenv" | "Chdir" | "Context" | "Run" | "Parallel" | "Deadline"
-                | "Output" | "Attr" | "ArtifactDir",
-            ) => {}
-            _ => return None,
+            "Fatal" | "Fatalf" | "Fail" | "FailNow" => (fails, sure) = (true, true),
+            "Helper" => sure = true,
+            "Error" | "Errorf" => fails = true,
+            _ => {}
         }
     }
     fails.then_some(if sure {

@@ -418,6 +418,7 @@ fn count_test_assertions_and_tautologies(
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
     let given_back = errors_given_back(body, source, h);
     let literals = literal_results(body, source);
+    let smoke = arms_of_smoke(body, source, h);
     // Whether the node is in the body of a branch (a `match` arm, the block
     // of an `if` or its `else`, the `else` block of a `let ... else`): a
     // `panic!` there fails the test when its check does not hold, and is
@@ -432,6 +433,8 @@ fn count_test_assertions_and_tautologies(
         nested: bool,
         /// In an arm that is there for any error, which it hands on.
         hands_on: bool,
+        /// In an arm of a `match` that only asks whether it went well.
+        smoke: bool,
         /// The child of the parent that is such an arm.
         arm: Option<usize>,
         /// The children of the parent that are branch bodies.
@@ -441,6 +444,7 @@ fn count_test_assertions_and_tautologies(
         branched: false,
         nested: false,
         hands_on: false,
+        smoke: false,
         arm: None,
         bodies: [None, None],
     };
@@ -455,7 +459,9 @@ fn count_test_assertions_and_tautologies(
                 || ctx.branched
                 || ctx.bodies.contains(&Some(node.id())));
         let hands_on = ctx.hands_on || ctx.arm == Some(node.id());
-        let fails = is_failing_macro(node, source) || !hands_on && returns_err(node, source, h);
+        let of_smoke = ctx.smoke || smoke.contains(&node.id());
+        let says = !hands_on && !of_smoke;
+        let fails = is_failing_macro(node, source) || says && returns_err(node, source, h);
         let own = assertions_at(node, source, file, fn_name, h, out)
             + usize::from(here && fails)
             + usize::from(given_back.contains(&node.id()))
@@ -474,6 +480,7 @@ fn count_test_assertions_and_tautologies(
             nested,
             // What it asks further is a check.
             hands_on: hands_on && !matches!(node.kind(), "if_expression" | "match_expression"),
+            smoke: of_smoke,
             arm: arm_of_errors(node, source, h).map(|n| n.id()),
             bodies,
         })
@@ -520,7 +527,11 @@ fn literal_results<'s>(body: Node<'_>, source: &'s str) -> HashSet<&'s str> {
             && name.kind() == "identifier"
             && value.kind() == "call_expression"
             && let Some(f) = value.child_by_field_name("function")
-            && matches!(node_text(f, source).trim(), "Err" | "Ok")
+            && {
+                // `Err::<i64, i64>(3)`
+                let text = node_text(f, source).trim();
+                matches!(text.split("::<").next(), Some("Err" | "Ok"))
+            }
         {
             out.extend(source.get(name.byte_range()));
         }
@@ -550,6 +561,132 @@ fn is_any_error(pattern: Node<'_>, source: &str) -> bool {
         name.chars().all(|c| c.is_alphanumeric() || c == '_')
             && !name.starts_with(|c: char| c.is_uppercase())
     })
+}
+
+/// The arms by which a `match` gives back an error, where it only asks
+/// whether a call went well: `match refund(3) { Ok(_) => Ok(()), o => Err(…) }`
+/// is a long way to write `refund(3)?`, however many errors it tells apart. It
+/// checks something when an arm for `Ok` asks for more, when that arm is the
+/// one that fails, or when another one passes. Those are left out that a
+/// function of the tests checked and returned.
+fn arms_of_smoke(body: Node<'_>, source: &str, h: &FileHelpers) -> HashSet<usize> {
+    const LONGEST: usize = 5_000;
+    let mut out = HashSet::new();
+    crate::walk::preorder(body, |n, _| {
+        let arms = n.child_by_field_name("body");
+        let Some(arms) = arms.filter(|_| n.kind() == "match_expression") else {
+            return crate::walk::Visit::Descend;
+        };
+        let checked = n.child_by_field_name("value");
+        if n.byte_range().len() > LONGEST || checked.is_some_and(|v| checks_by_error(v, source, h))
+        {
+            return crate::walk::Visit::Descend;
+        }
+        let mut w = arms.walk();
+        let (mut went_well, mut asks) = (false, false);
+        let mut fail = Vec::new();
+        for a in arms.named_children(&mut w) {
+            let parts = a
+                .child_by_field_name("pattern")
+                .zip(a.child_by_field_name("value"));
+            let Some((pattern, value)) = parts else {
+                continue;
+            };
+            let text = node_text(value, source);
+            let words = ["Err(", "Err::", "bail!", "panic!", "?"];
+            let fails = words.iter().any(|w| text.contains(w)) && !text.contains("Ok(");
+            if is_only_ok(node_text(pattern, source)) {
+                went_well = true;
+                asks |= fails;
+            } else {
+                asks |= !fails;
+                fail.push(value.id());
+            }
+        }
+        if went_well && !asks {
+            out.extend(fail);
+        }
+        crate::walk::Visit::Descend
+    });
+    out
+}
+
+/// `Ok(_)`, `Ok(left)`, `(Ok(_), Ok(_))`: a pattern that asks for no more than
+/// that it went well.
+fn is_only_ok(pattern: &str) -> bool {
+    let mut words = pattern
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty() && !matches!(*w, "ref" | "mut" | "Result"));
+    let binds = |w: &str| !w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+    let plain = !pattern.contains(['"', '\'', '|', '{', '[']) && !pattern.contains("..");
+    plain && pattern.contains("Ok(") && words.all(|w| w == "Ok" || binds(w) && w != "if")
+}
+
+/// Whether an `if` in `body` only asks for what a test needs before it can
+/// start, and nothing of the code: a variable of the environment, a file.
+fn is_setup(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
+    const OF_STD: &[&str] = &["std", "env", "fs", "Path", "PathBuf", "Command", "path"];
+    let condition = n.child_by_field_name("condition");
+    let Some(condition) = condition.filter(|_| n.kind() == "if_expression") else {
+        return false;
+    };
+    let mut all = vec![condition];
+    let mut of_std = false;
+    let mut at = 0;
+    // What the names in it were given, a few steps back.
+    while let Some(&part) = all.get(at) {
+        at += 1;
+        if at > 8 {
+            return false;
+        }
+        let mut other = false;
+        let mut names = Vec::new();
+        crate::walk::preorder(part, |c, _| {
+            match c.kind() {
+                "call_expression" => {
+                    let f = c.child_by_field_name("function");
+                    let f = f.map_or("", |f| node_text(f, source));
+                    let root = f.split("::").next().unwrap_or(f);
+                    match f.contains("::") && OF_STD.contains(&root) {
+                        true => of_std = true,
+                        // `dir.exists()`
+                        false => other |= !f.contains('.'),
+                    }
+                }
+                "macro_invocation" => {
+                    let text = node_text(c, source);
+                    let known = text.starts_with("cfg!") || text.starts_with("env!");
+                    of_std |= known;
+                    other |= !known;
+                    return crate::walk::Visit::Skip;
+                }
+                "scoped_identifier" => return crate::walk::Visit::Skip,
+                "identifier" => names.push(node_text(c, source)),
+                _ => {}
+            }
+            crate::walk::Visit::Descend
+        });
+        if other {
+            return false;
+        }
+        for name in names {
+            let mut w = body.walk();
+            let given = body.named_children(&mut w).find_map(|s| {
+                let is = |p: Node<'_>| {
+                    let text = node_text(p, source).trim_start_matches("mut ");
+                    text == name || is_only_ok(text) && text.contains(name)
+                };
+                s.child_by_field_name("pattern")
+                    .filter(|p| s.kind() == "let_declaration" && is(*p))
+                    .and_then(|_| s.child_by_field_name("value"))
+            });
+            match given {
+                Some(value) => all.push(value),
+                None => return false,
+            }
+        }
+    }
+    of_std
 }
 
 /// The part of `n` that runs for any error of what it looks at: the block of
@@ -714,11 +851,14 @@ fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
     struct Ctx {
         branched: bool,
         hands_on: bool,
+        smoke: bool,
         arm: Option<usize>,
     }
+    let smoke = arms_of_smoke(body, source, h);
     let top = Ctx {
         branched: false,
         hands_on: false,
+        smoke: false,
         arm: None,
     };
     let mut found = false;
@@ -731,11 +871,13 @@ fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
             return None;
         }
         let hands_on = ctx.hands_on || ctx.arm == Some(n.id());
-        found |= ctx.branched && !hands_on && returns_err(n, source, h);
+        let of_smoke = ctx.smoke || smoke.contains(&n.id());
+        found |= ctx.branched && !hands_on && !of_smoke && returns_err(n, source, h);
         let branches = matches!(n.kind(), "if_expression" | "match_expression");
         Some(Ctx {
-            branched: ctx.branched || branches,
+            branched: ctx.branched || branches && !is_setup(n, body, source),
             hands_on: hands_on && !branches,
+            smoke: of_smoke,
             arm: arm_of_errors(n, source, h).map(|a| a.id()),
         })
     });
@@ -792,6 +934,7 @@ fn errors_in(
         let f = n.child_by_field_name("function");
         f.is_some_and(|f| closures.contains(node_text(f, source))) || checks_by_error(n, source, h)
     };
+    let smoke = arms_of_smoke(body, source, h);
     let mut open = vec![(body, false)];
     // What a `return` returns, wherever it stands, and what `?` and
     // `.unwrap()` fail by.
@@ -860,7 +1003,8 @@ fn errors_in(
             "if_expression" => {
                 let ways = ["consequence", "alternative"];
                 let ways = ways.iter().filter_map(|f| n.child_by_field_name(f));
-                open.extend(ways.filter(|v| !handed_on(v)).map(|c| (c, true)));
+                let decides = branched || !is_setup(n, body, source);
+                open.extend(ways.filter(|v| !handed_on(v)).map(|c| (c, decides)));
             }
             // `break Err(…)` is its value.
             "loop_expression" => {
@@ -882,7 +1026,8 @@ fn errors_in(
                     let values = arms.named_children(&mut w).filter_map(|a| {
                         let v = a.child_by_field_name("value")?;
                         let arm = arm_of_errors(a, source, h).filter(|_| !checked);
-                        (arm.is_none() || asks_further(v)).then_some(v)
+                        let asks = arm.is_none() || asks_further(v);
+                        (asks && !smoke.contains(&v.id())).then_some(v)
                     });
                     open.extend(values.map(|v| (v, true)));
                 }
@@ -916,7 +1061,14 @@ fn errors_in(
                     Some(("map_or" | "map_or_else", _)) => {
                         open.extend(closure(1).map(|b| (b, true)));
                     }
-                    Some(("and_then", _)) => open.extend(closure(0).map(|b| (b, true))),
+                    Some(("and_then" | "try_for_each", _)) => {
+                        open.extend(closure(0).map(|b| (b, true)));
+                    }
+                    Some(("try_fold", _)) => open.extend(closure(1).map(|b| (b, true))),
+                    // `left(6).map_err(|e| format!("case 1: {e}"))`
+                    Some(("map_err" | "map" | "inspect_err" | "context" | "with_context", on)) => {
+                        open.push((on, branched));
+                    }
                     _ => {}
                 }
             }
@@ -981,7 +1133,7 @@ fn demands_an_error(node: Node<'_>, source: &str, literals: &HashSet<&str>) -> b
     let text = node_text(on, source);
     let own = matches!(text, "Err" | "Ok")
         || literals.contains(text)
-        || ["std::", "core::", "Err::", "Result::"]
+        || ["std::", "core::", "Err::", "Ok::", "Result::"]
             .iter()
             .any(|p| text.starts_with(p));
     !on.kind().ends_with("_literal") && !own
