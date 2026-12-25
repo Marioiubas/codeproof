@@ -115,31 +115,91 @@ fn subtests(language: &str, at_least: usize) {
 // Of what it runs, a test is refused only when nothing can fail it for
 // certain: a helper with a small interface of its own, or one that panics, was
 // taken for nothing, and a wrapper round an empty function for a check. Where
-// a handle goes out of sight (`x := t`, another module) the credit stays, with
-// the note.
+// a handle goes out of sight (another module, a fake that the tested code may
+// call) the credit stays, with the note.
 //
 // Code under test that throws or panics is no check, as for a whole test: a
-// subtest that only calls it was verified with a note. In a helper of the tests
-// it is one, and with a name like a check there is a note.
+// subtest that only calls it was verified with a note. In a helper of the tests,
+// and with a name like a check, there is a note.
 // @req(CP-76)
 #[test]
 fn what_a_go_subtest_runs_is_followed_to_its_definition() {
-    subtests("go", 88);
+    subtests("go", 149);
 }
 
 // The same for `t.test("refund", refund)` of node:test.
 // @req(CP-76)
 #[test]
 fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
-    subtests("js", 38);
+    subtests("js", 80);
 }
 
 // The same for JUnit's dynamic tests: `this::refund`, a variable, a supplier.
 // @req(CP-76)
 #[test]
 fn what_a_dynamic_test_runs_is_followed_to_its_definition() {
-    subtests("java", 23);
-    subtests("kotlin", 17);
+    subtests("java", 43);
+    subtests("kotlin", 31);
+}
+
+// A subtest whose only check can never fail (`if false`, after a `return`, a
+// value and itself, a closure that nobody calls) was verified without a note:
+// for subtests the assertions were counted as they are written, and for whole
+// tests as they can run. There is one reading now. Each shape of a check is a
+// whole test, a body in the call, one that is handed over and a helper: where
+// the test is flagged, no subtest is verified without the note, and where it is
+// not, none is refused.
+// @req(CP-76)
+#[test]
+fn a_check_counts_in_a_subtest_as_it_does_in_a_test() {
+    let text = include_str!("../fixtures/static/rc9_shape_cases.json");
+    let all: Value = serde_json::from_str(text).unwrap();
+    let cases: Vec<_> = all.as_object().unwrap().iter().collect();
+    assert_eq!(cases.len(), 5);
+    each(cases, |_, case| {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), &case["files"]);
+        let o = codeproof(
+            repo.path(),
+            &["verify", ".", "--no-cache", "--format", "json"],
+        );
+        let report = json(&o);
+        let findings: Vec<_> = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| {
+                let kind = f["kind"].as_str().unwrap();
+                kind.contains("assertion") || kind == "skipped_test"
+            })
+            .map(|f| f["symbol"].as_str().unwrap_or("").to_lowercase())
+            .collect();
+        let of = |form: &str, n: usize| {
+            let id = format!("{form}-{n:02}");
+            let all = report["requirements"].as_array().unwrap();
+            all.iter().find(|r| r["id"] == id.as_str())
+        };
+        let shapes = strings(&case["shapes"]);
+        let (mut flagged, mut wrong) = (0, Vec::new());
+        for (i, shape) in shapes.iter().enumerate() {
+            let n = i + 1;
+            let names = ["", "_", " "].map(|s| format!("whole{s}{n:02}"));
+            let none = findings.iter().any(|m| names.iter().any(|t| m.contains(t)));
+            flagged += usize::from(none);
+            for form in ["INLINE", "GIVEN", "CALLED"] {
+                // `subTest` of Python is handed no function.
+                let Some(r) = of(form, n) else { continue };
+                let says = |of: &str, text: &str| strings(&r[of]).iter().any(|l| l.contains(text));
+                let noted = says("limitations", "it is not known whether");
+                let refused = says("reasons", "no check was found");
+                if none && r["status"] == "verified" && !noted || !none && refused {
+                    wrong.push(format!("{shape}, {form}, flagged: {none}: {r}"));
+                }
+            }
+        }
+        let some = flagged >= 10 && flagged < shapes.len();
+        (!some || !wrong.is_empty()).then(|| format!("{flagged} flagged; {}", wrong.join("\n")))
+    });
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -398,6 +458,25 @@ fn a_go_harness_is_known_by_what_it_is_given() {
     item("M7", 4);
 }
 
+// A `match` that only asks whether a call went well (`Ok(_) => Ok(()), other =>
+// Err(…)`), and an `if` on what a test needs before it starts, were taken for
+// checks of the result. A checking helper whose error is only worded anew, and a
+// closure that gives one for each element, were not.
+// @req(CP-76)
+#[test]
+fn a_test_that_only_asks_whether_it_went_well_checks_nothing() {
+    item("L1", 2);
+}
+
+// An interface of a product with the names of a test's methods, but not what
+// they take (`Fail(error)`), made its package test code, and what is given one a
+// check. One that a test fits is found as before.
+// @req(CP-76)
+#[test]
+fn an_interface_is_a_handle_by_what_its_methods_take() {
+    item("L3", 2);
+}
+
 // `Errorf` alone is what every logger has. A Go package with a function that
 // takes such an interface was held for test code, and a test that gives it a
 // logger that says nothing for one that checks. It is a check where the test's
@@ -565,6 +644,21 @@ fn what_is_followed_is_linear_in_the_size_of_a_repository() {
             n,
             &|i| format!("\t// @req(P-{i})\n\tt.Run(\"s{i}\", check{i})\n"),
             &|i| format!("func check{i}(t *testing.T) {{ check{}(t) }}\n\n", i + 1),
+        )
+    });
+    grows("an object of the tests for each subtest", |n| {
+        go(
+            n,
+            &|i| {
+                format!(
+                    "\t// @req(P-{i})\n\tt.Run(\"s{i}\", func(t *testing.T) {{ Settle(newFake{i}(t)) }})\n"
+                )
+            },
+            &|i| {
+                format!(
+                    "type fake{i} struct{{ t *testing.T }}\n\nfunc (f fake{i}) Put(n int) {{ if n != {i} {{ f.t.Fatal(n) }} }}\n\nfunc newFake{i}(t *testing.T) fake{i} {{ return fake{i}{{t}} }}\n\n"
+                )
+            },
         )
     });
     let rust = |rel_path: String, source: String| ScannedFile {

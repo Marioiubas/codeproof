@@ -533,5 +533,71 @@
    "tests": 4,
    "exit": 1
   }
+ },
+ "L1": {
+  "a match that only asks whether it went well": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "#[derive(Debug, PartialEq)]\npub enum Error {\n    Exceeds,\n}\n\npub fn refund(paid: i64, cents: i64) -> Result<i64, Error> {\n    if cents > paid {\n        return Err(Error::Exceeds);\n    }\n    Ok(paid - cents)\n}\n",
+    "tests/refund.rs": "use shop::{Error, refund};\n\n#[test]\nfn bad_01() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn bad_02() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_left) => Ok(()),\n        Err(Error::Exceeds) => Err(\"exceeds\".into()),\n    }\n}\n\n#[test]\nfn bad_03() -> Result<(), String> {\n    match (refund(10, 4), refund(10, 5)) {\n        (Ok(_), Ok(_)) => Ok(()),\n        (Err(e), _) | (_, Err(e)) => Err(format!(\"{e:?}\")),\n    }\n}\n\n#[test]\nfn bad_04() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        Err(e) => match e {\n            Error::Exceeds => Err(\"exceeds\".into()),\n        },\n    }\n}\n\n#[test]\nfn ok_05() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(6) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_06() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(left) if left == 6 => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_07() -> Result<(), String> {\n    match refund(1, 4) {\n        Err(Error::Exceeds) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_08() -> Result<(), String> {\n    match refund(1, 4) {\n        Ok(left) => Err(format!(\"left {left}\")),\n        Err(_) => Ok(()),\n    }\n}\n\n#[test]\nfn ok_09() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(left) => if left == 6 { Ok(()) } else { Err(format!(\"left {left}\")) },\n        Err(e) => Err(format!(\"{e:?}\")),\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/refund.rs:12",
+    "assertionless_test:tests/refund.rs:20",
+    "assertionless_test:tests/refund.rs:28",
+    "assertionless_test:tests/refund.rs:4"
+   ],
+   "tests": 9,
+   "exit": 1
+  },
+  "what a test needs before it can start": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "#[derive(Debug, PartialEq)]\npub enum Error {\n    Exceeds,\n}\n\npub fn refund(paid: i64, cents: i64) -> Result<i64, Error> {\n    if cents > paid {\n        return Err(Error::Exceeds);\n    }\n    Ok(paid - cents)\n}\n",
+    "tests/refund.rs": "use shop::{Error, refund};\n\nfn guard() -> Result<(), String> {\n    if std::env::var(\"HOME\").is_err() {\n        return Err(\"no home\".into());\n    }\n    Ok(())\n}\n\nfn built() -> Result<(), String> {\n    let dir = std::path::Path::new(\"target\");\n    if !dir.exists() { Err(\"build first\".into()) } else { Ok(()) }\n}\n\nfn left(want: i64) -> Result<(), String> {\n    let left = refund(10, 4).map_err(|e| format!(\"{e:?}\"))?;\n    if left != want {\n        return Err(format!(\"left {left}\"));\n    }\n    Ok(())\n}\n\n#[test]\nfn bad_01() -> Result<(), String> {\n    guard()?;\n    refund(10, 4).map_err(|e| format!(\"{e:?}\"))?;\n    Ok(())\n}\n\n#[test]\nfn bad_02() {\n    built().unwrap();\n    refund(10, 4).unwrap();\n}\n\n#[test]\nfn bad_03() {\n    let e = Err::<i64, i64>(3);\n    refund(10, 4).unwrap();\n    e.unwrap_err();\n}\n\n#[test]\nfn ok_04() -> Result<(), String> {\n    guard()?;\n    left(6)\n}\n\n#[test]\nfn ok_05() -> Result<(), String> {\n    left(6).map_err(|e| format!(\"case 1: {e}\"))\n}\n\n#[test]\nfn ok_06() -> Result<(), String> {\n    [4].iter().try_for_each(|n| if refund(10, *n) == Ok(6) { Ok(()) } else { Err(format!(\"{n}\")) })\n}\n\n#[test]\nfn bad_07() -> Result<(), String> {\n    [4].iter().try_for_each(|n| refund(10, *n).map(|_| ()).map_err(|e| format!(\"{e:?}\")))\n}\n\n#[test]\nfn ok_08() {\n    assert_eq!(refund(1, 4).unwrap_err(), Error::Exceeds);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/refund.rs:24",
+    "assertionless_test:tests/refund.rs:31",
+    "assertionless_test:tests/refund.rs:37",
+    "assertionless_test:tests/refund.rs:60",
+    "ignored_production_return:tests/refund.rs:25",
+    "ignored_production_return:tests/refund.rs:26",
+    "ignored_production_return:tests/refund.rs:40"
+   ],
+   "tests": 8,
+   "exit": 1
+  }
+ },
+ "L3": {
+  "words that a product has as well": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "worker/worker.go": "package worker\n\nimport \"errors\"\n\ntype Job interface {\n\tFail(error)\n\tName() string\n}\n\ntype Scope interface {\n\tCleanup(func())\n\tError(...any)\n\tHelper() string\n}\n\ntype Pool struct{ job Job }\n\nfunc New(job Job) *Pool { return &Pool{job: job} }\n\nfunc (p *Pool) Run(n int) error {\n\tif n > 3 {\n\t\tp.job.Fail(errors.New(\"many\"))\n\t\treturn errors.New(\"many\")\n\t}\n\treturn nil\n}\n\nfunc Open(s Scope, n int) int {\n\tif n > 3 {\n\t\ts.Error(\"many\")\n\t}\n\treturn n\n}\n",
+    "worker/worker_test.go": "package worker_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/worker\"\n)\n\ntype job struct{}\n\nfunc (job) Fail(error)     {}\nfunc (job) Name() string   { return \"job\" }\nfunc (job) Cleanup(func()) {}\nfunc (job) Error(...any)   {}\nfunc (job) Helper() string { return \"\" }\n\nfunc TestBad_01(t *testing.T) { worker.New(job{}).Run(4) }\n\nfunc TestBad_02(t *testing.T) { worker.Open(job{}, 4) }\n\nfunc TestOk_03(t *testing.T) {\n\tif worker.New(job{}).Run(4) == nil {\n\t\tt.Fatal(\"no error\")\n\t}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:worker/worker_test.go:17",
+    "assertionless_test:worker/worker_test.go:19",
+    "ignored_production_return:worker/worker_test.go:17",
+    "ignored_production_return:worker/worker_test.go:19"
+   ],
+   "tests": 3,
+   "exit": 1
+  },
+  "the methods of a test": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "check/check.go": "package check\n\ntype T interface {\n\tHelper()\n\tFatalf(format string, args ...interface{})\n}\n\ntype Kit struct{ t T }\n\nfunc New(t T) *Kit { return &Kit{t: t} }\n\nfunc (k *Kit) Left(want, got int) {\n\tk.t.Helper()\n\tif want != got {\n\t\tk.t.Fatalf(\"want %d, got %d\", want, got)\n\t}\n}\n",
+    "pay.go": "package pay\n\nfunc Refund(paid, cents int) int { return paid - cents }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/check\"\n)\n\nfunc TestOk_01(t *testing.T) { check.New(t).Left(6, Refund(10, 4)) }\n\nfunc TestBad_02(t *testing.T) { Refund(10, 4) }\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:11",
+    "ignored_production_return:pay_test.go:11"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
  }
 }
