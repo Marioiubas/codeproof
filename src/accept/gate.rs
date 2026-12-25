@@ -239,6 +239,22 @@ impl ProtectedChanges {
         let mut out: Vec<String> = self.note().into_iter().collect();
         let mut apart: Vec<&str> = self.paths.iter().map(String::as_str).collect();
         apart.retain(|p| self.apart.contains_key(*p));
+        // What a filter makes of a file is never what is committed, and in a
+        // fresh clone git does not know yet that nobody edited it.
+        let names: Vec<&[u8]> = apart.iter().map(|p| p.as_bytes()).collect();
+        let git = crate::git::hardened_git(root);
+        let attributes = crate::git::checkout_attributes(git, &[], &names).unwrap_or_default();
+        let mut attributes = attributes.iter();
+        let (filtered, apart): (Vec<&str>, Vec<&str>) = apart.into_iter().partition(|_| {
+            let filter = attributes.next().map(|v| v[5].as_str());
+            filter.is_some_and(|f| !["unspecified", "unset", "lfs"].contains(&f))
+        });
+        if !filtered.is_empty() {
+            out.push(format!(
+                "{} is written by a filter, which is not run here, and git does not know whether it was edited since: the approval covers just this state. If all is committed, run `sleep 1; git update-index --refresh` and approve again, and run the same before the gate",
+                few(&filtered)
+            ));
+        }
         if !apart.is_empty() {
             out.push(format!(
                 "the commit or the index has another content of {} than the work tree: the approval covers just this state and holds for no other, so commit first and approve what is committed",
@@ -1604,19 +1620,16 @@ fn differences(top: &Path, index: &OpenIndex, between: &[&str]) -> Result<Vec<Di
 /// more than what a checkout makes of a file. Of a file that git was told not
 /// to look at, it cannot know that a checkout turned its line ends.
 fn really_different(top: &Path, index: &OpenIndex, mut found: Vec<Differs>) -> Vec<Differs> {
-    let turned = |d: &Differs| {
-        let blob = crate::git::hardened_git(top)
-            .args(["cat-file", "blob", &d.objects[0]])
-            .output();
-        blob.is_ok_and(|o| {
-            let now = std::fs::read(top.join(&d.path));
-            o.status.success() && now.is_ok_and(|now| super::trust::same(&now, &o.stdout))
-        })
-    };
-    found.retain(|d| {
+    let marked = found.iter().filter(|d| {
         let edited = d.status == "M" && d.modes[0] == d.modes[1] && d.modes[0].starts_with("100");
-        !(edited && index.marked(&d.path) && turned(d))
+        edited && index.marked(&d.path)
     });
+    let marked: Vec<(&str, &str)> = marked
+        .map(|d| (d.path.as_str(), d.objects[0].as_str()))
+        .collect();
+    // Not known to be the same is changed.
+    let turned = only_line_ends(top, &marked).unwrap_or_default();
+    found.retain(|d| !turned.contains(&d.path));
     let maybe: std::collections::HashMap<String, Option<String>> = found
         .iter()
         .filter(|d| {
@@ -1629,6 +1642,52 @@ fn really_different(top: &Path, index: &OpenIndex, mut found: Vec<Differs>) -> V
         found.retain(|d| !same.contains(&d.path));
     }
     found
+}
+
+/// Those of `files`, each a path and an object, that differ from the object
+/// in their line ends at most. One git process answers for all, and one
+/// answer at a time is held.
+fn only_line_ends(top: &Path, files: &[(&str, &str)]) -> Result<std::collections::HashSet<String>> {
+    use std::io::{BufRead, Read};
+    let mut same = std::collections::HashSet::new();
+    if files.is_empty() {
+        return Ok(same);
+    }
+    let list: String = files.iter().flat_map(|(_, id)| [*id, "\n"]).collect();
+    let mut git = crate::git::hardened_git(top)
+        .args(["cat-file", "--batch"])
+        .stdin(crate::git::input(list.as_bytes())?)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut answers = std::io::BufReader::new(git.stdout.take().context("no output")?);
+    let mut read = || -> Result<()> {
+        for (path, _) in files {
+            // `<id> blob <size>` LF `<content>` LF, or `<id> missing` LF
+            let mut head = String::new();
+            answers.read_line(&mut head)?;
+            let Some((_, size)) = head.trim_end().split_once(" blob ") else {
+                anyhow::ensure!(head.ends_with(" missing\n"), "git cat-file wrote {head:?}");
+                continue;
+            };
+            let size: usize = size.parse()?;
+            let mut content = Vec::new();
+            answers
+                .by_ref()
+                .take(size as u64 + 1)
+                .read_to_end(&mut content)?;
+            anyhow::ensure!(content.pop() == Some(b'\n') && content.len() == size);
+            let now = std::fs::read(top.join(path));
+            if now.is_ok_and(|now| super::trust::same(&now, &content)) {
+                same.insert(path.to_string());
+            }
+        }
+        Ok(())
+    };
+    let done = read();
+    drop(answers);
+    git.wait()?;
+    done.map(|()| same)
 }
 
 fn git_text(top: &Path, index: &OpenIndex, args: &[&str]) -> Result<String> {
@@ -1659,8 +1718,13 @@ fn committed_or_staged(top: &Path, index: &OpenIndex, base: &str) -> Result<[Vec
     Ok([committed, differences(top, index, &["--cached", base])?])
 }
 
-/// For the files whose content in the commit or in the index is neither that
-/// of the commit `base` nor that of the work tree: what it is.
+/// For the files whose state in the commit or in the index is neither that of
+/// the commit `base` nor that of the work tree: what it is.
+///
+/// To be deleted is a state like any other. Git compares no file with the
+/// work tree that the commit (or the index) does not have, so a file that a
+/// commit deletes, and that a step before the gate wrote again, passed with
+/// the approval of its content.
 fn beside_work_tree(
     root: &Path,
     base: &str,
@@ -1678,12 +1742,22 @@ fn beside_work_tree(
         }
         let here = really_different(&top, &index, differences(&top, &index, state)?);
         let here: std::collections::HashSet<&str> = here.iter().map(|d| d.path.as_str()).collect();
-        for d in changed.iter().filter(|d| here.contains(d.path.as_str())) {
+        let apart = |d: &&Differs| {
+            here.contains(d.path.as_str()) || (d.status == "D" && is_there(&top.join(&d.path)))
+        };
+        for d in changed.iter().filter(apart) {
             let content = format!("{what}:{} {}", d.modes[1], d.objects[1]);
             out.entry(d.path.clone()).or_default().push(content);
         }
     }
     Ok(out)
+}
+
+/// Whether the work tree has a file, a link or a repository here. Another
+/// directory took the place of a file, and git names the files in it.
+fn is_there(path: &Path) -> bool {
+    let repository = || std::fs::symlink_metadata(path.join(".git")).is_ok();
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir() || repository())
 }
 
 /// Repository-relative paths changed since `base_ref`: those that differ from

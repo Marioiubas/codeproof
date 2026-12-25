@@ -159,9 +159,18 @@ fn directory(path: &[u8]) -> &[u8] {
     &path[..end.unwrap_or(0)]
 }
 
-/// A directory, to be compared with others.
+/// A directory, to be compared with others. Bytes that are no text are named:
+/// as one and the same character, they made `a\xfe` another spelling of
+/// `a\xff`.
 fn folded(dir: &[u8]) -> Folded {
-    Folded::new(&as_seen(&text(dir), true))
+    let mut name = String::with_capacity(dir.len());
+    for chunk in dir.utf8_chunks() {
+        name.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            name.push_str(&format!("{}{byte:02x}", char::REPLACEMENT_CHARACTER));
+        }
+    }
+    Folded::new(&as_seen(&name, true))
 }
 
 /// `dir` and the directories above it, from the top (`""`) down.

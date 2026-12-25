@@ -660,6 +660,10 @@ fn unedited(
         .args(["ls-files", "-s", "-z", "--full-name"])
         .output()?;
     let staged = String::from_utf8_lossy(&staged.stdout).into_owned();
+    let trusted = git(top)
+        .args(["config", "--bool", "core.fileMode"])
+        .output()?;
+    let trusted = trusted.stdout.trim_ascii() != b"false";
     let mut files = Vec::new();
     for entry in staged.split('\0') {
         // `<mode> <object> <stage>` TAB `<path>`
@@ -673,7 +677,7 @@ fn unedited(
         if of.contains_key(path)
             && known.is_some_and(|was| was.as_ref().is_none_or(|was| was == id))
             && std::fs::symlink_metadata(top.join(path))
-                .is_ok_and(|m| m.is_file() && has_mode(&m, mode))
+                .is_ok_and(|m| m.is_file() && has_mode(&m, mode, trusted))
         {
             files.push(path);
         }
@@ -724,18 +728,17 @@ fn unedited(
     Ok(same)
 }
 
-/// Whether a file can be executed if and only if git records that.
-fn has_mode(file: &std::fs::Metadata, mode: &str) -> bool {
+/// Whether a file can be executed if and only if git records that. Without
+/// `trusted` (`core.fileMode`) git does not look at the file's own bit, as on
+/// a file system that has none.
+fn has_mode(file: &std::fs::Metadata, mode: &str, trusted: bool) -> bool {
     #[cfg(unix)]
-    {
+    if trusted {
         use std::os::unix::fs::PermissionsExt;
-        (file.permissions().mode() & 0o100 != 0) == (mode == "100755")
+        return (file.permissions().mode() & 0o100 != 0) == (mode == "100755");
     }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        mode.starts_with("100")
-    }
+    let _ = (file, trusted);
+    mode.starts_with("100")
 }
 
 fn same_file(a: &Path, b: &Path) -> Result<bool> {

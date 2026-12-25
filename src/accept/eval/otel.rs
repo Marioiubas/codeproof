@@ -692,9 +692,12 @@ fn is_of_another(name: &str, attrs: &Map<String, Value>, event: bool) -> bool {
     ];
     const CALLED: [&str; 5] = ["http.", "url.", "rpc.", "messaging.", "code.function"];
     let of = |k: &str, prefixes: &[&str]| prefixes.iter().any(|p| k.starts_with(p));
+    // A database is asked by a function of any name: `load_tools`.
+    let database = attrs.keys().any(|k| k.starts_with("db."));
     let calls_tool = |(k, v): (&String, &Value)| {
         let v = text_of(v);
-        (of(k, &CALLED) && names_tool(&v))
+        let caller = database && k.starts_with("code.function");
+        (of(k, &CALLED) && !caller && names_tool(&v))
             || k.starts_with("rpc.jsonrpc.")
             || (k.starts_with("rpc.system") && v.eq_ignore_ascii_case("jsonrpc"))
     };

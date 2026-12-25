@@ -377,7 +377,11 @@ impl CodeProofConfig {
         });
         for (key, v) in whole.into_iter().chain(own) {
             if let Some(Err(why)) = v.map(|v| crate::accept::limits::Limit::Percent.check(v)) {
-                anyhow::bail!("{}: {}: {why}", path.display(), crate::term::sanitize(&key));
+                anyhow::bail!(
+                    "{}: {}: {why}; for no threshold, leave the key out",
+                    path.display(),
+                    crate::term::sanitize(&key)
+                );
             }
         }
         // Text from the repository is shown in reports and terminals: it
