@@ -802,12 +802,10 @@ fn a_decision_is_written_wherever_it_could_be() {
 #[test]
 fn gates_that_share_a_decision_file_leave_the_last_decision() {
     let g = Gate::new(CheckVerdict::Pass);
-    let mut outs = vec![g.dir.path().join("d.json")];
+    // The second is a link where there are links.
+    let outs = ["d.json", "link.json"].map(|name| g.dir.path().join(name));
     #[cfg(unix)]
-    {
-        outs.push(g.dir.path().join("link.json"));
-        std::os::unix::fs::symlink("target.json", &outs[1]).unwrap();
-    }
+    std::os::unix::fs::symlink("target.json", &outs[1]).unwrap();
     for (n, out) in outs.iter().enumerate() {
         let gates: Vec<_> = (0..6)
             .map(|_| {
@@ -1082,9 +1080,15 @@ mod unix {
             let o = child.wait_with_output().unwrap();
             let now = valid(&log);
             assert_eq!(std::fs::read(&log).unwrap().last(), Some(&b'\n'));
-            // Too late for the signal, or ended by the first one.
+            // Ended by the first signal, or at once by a second one that came
+            // when the entry was whole (the system delivers them in any
+            // order), or over before any.
             match o.status.signal() {
-                None => assert_eq!(o.status.code(), Some(0)),
+                None => {
+                    let code = o.status.code().unwrap();
+                    let later = signals.len() > 1 && signals.contains(&(code - 128));
+                    assert!(code == 0 || later, "{code} after {signals:?}");
+                }
                 Some(s) => assert!(signals.contains(&s), "{s}"),
             }
             assert_eq!(now, entries + 1, "{}", stderr(&o));
@@ -1129,6 +1133,33 @@ mod unix {
             names(g.dir.path()),
             ["audit.jsonl.lock", "p.toml", "r.json", "repo"]
         );
+    }
+
+    // Where nothing can be exchanged the file itself is written, also when it
+    // may not be read.
+    // @req(CP-76)
+    #[test]
+    fn a_decision_file_in_a_directory_that_is_not_writable_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let g = Gate::new(CheckVerdict::Pass);
+        let dir = g.dir.path().join("fixed");
+        let out = dir.join("d.json");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&out, "an older decision ".repeat(900)).unwrap();
+        let mode = |p: &Path, m| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        for file_mode in [0o644, 0o200] {
+            mode(&out, file_mode);
+            mode(&dir, 0o555);
+            let o = g.command(Some(&out)).output().unwrap();
+            mode(&dir, 0o755);
+            mode(&out, 0o644);
+            assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+            let written = std::fs::read_to_string(&out).unwrap();
+            assert_eq!(written, g.last_record() + "\n");
+            assert_eq!(names(&dir), ["d.json"]);
+        }
     }
 
     // A named pipe gets the decision once and whole, a pipe on standard

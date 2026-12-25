@@ -34,7 +34,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Something to undo if CodeProof is interrupted.
@@ -58,9 +58,8 @@ pub enum Cleanup {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static REGISTRY: Mutex<Vec<(u64, Cleanup)>> = Mutex::new(Vec::new());
 static SIGNALLED: AtomicI32 = AtomicI32::new(0);
-/// How many [`Hold`]s there are, and whether the watcher still waits for them.
+/// How many [`Hold`]s there are.
 static HELD: AtomicUsize = AtomicUsize::new(0);
-static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 /// How long an interrupt waits for a [`Hold`]: a disk may never answer.
 pub const HOLD_AT_MOST: Duration = Duration::from_secs(5);
 
@@ -208,11 +207,13 @@ pub fn run_cleanups() {
 
 #[cfg(unix)]
 mod imp {
-    use super::{GIVEN_UP, HELD, HOLD_AT_MOST, SIGNALLED};
+    use super::{HELD, HOLD_AT_MOST, SIGNALLED};
     use std::sync::Once;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     static WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+    /// Whether the watcher has stopped waiting for what is held.
+    static GIVEN_UP: AtomicBool = AtomicBool::new(false);
     static INSTALL: Once = Once::new();
 
     extern "C" fn on_signal(sig: libc::c_int) {
