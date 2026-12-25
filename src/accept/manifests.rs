@@ -1844,8 +1844,7 @@ pub fn check_with_live(
     name: Option<&str>,
     opts: &ManifestOptions,
 ) -> Result<AcceptanceReport> {
-    let mut report = check(path, name, opts)?;
-    let (m, _) = load(path)?;
+    let (m, mut report) = load_and_check(path, name, opts)?;
     let Manifest::Kubernetes(planned) = m else {
         bail!(
             "--live compares Kubernetes objects; a Terraform plan carries its own drift (`resource_drift`)"
@@ -1869,6 +1868,14 @@ pub fn check_with_live(
 
 /// Checks one manifest file and returns an acceptance report about it.
 pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<AcceptanceReport> {
+    Ok(load_and_check(path, name, opts)?.1)
+}
+
+fn load_and_check(
+    path: &Path,
+    name: Option<&str>,
+    opts: &ManifestOptions,
+) -> Result<(Manifest, AcceptanceReport)> {
     for s in &opts.skip {
         if !K8S_RULES.contains(&s.as_str()) {
             bail!("unknown rule {s:?}; rules are {}", K8S_RULES.join(", "));
@@ -1913,5 +1920,5 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
     });
     report.limitations = limitations;
     report.refresh_verdict();
-    Ok(report)
+    Ok((m, report))
 }

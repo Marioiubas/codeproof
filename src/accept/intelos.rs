@@ -17,15 +17,16 @@
 //! so Intelligence OS marks the record stale when any of them changes.
 
 use crate::accept::evidence::{
-    AcceptanceReport, Check, CheckVerdict, SourceRef, Subject, SubjectKind,
+    AcceptanceReport, Check, CheckVerdict, DigestOf, SourceRef, Subject, SubjectKind,
+    canonical_digest, sha256_hex,
 };
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 /// The `detail.spec` value for the v1alpha1 evaluation kinds.
 pub const DETAIL_SPEC: &str = "intelligence.os/evidence/v1alpha1";
@@ -319,15 +320,14 @@ fn subject_detail(s: &Subject) -> Value {
 struct Binds {
     value: Map<String, Value>,
     limitations: Vec<String>,
-    /// The evidence is not shown to be about the commit the repository is
-    /// at, so a pass is not one for what it holds now.
-    elsewhere: bool,
+    /// Why a pass is not one for what is there now, if so.
+    not_now: Option<&'static str>,
 }
 
 impl Binds {
     fn status(&self, status: &'static str) -> &'static str {
         match status {
-            "pass" | "info" if self.elsewhere => "inconclusive",
+            "pass" | "info" if self.not_now.is_some() => "inconclusive",
             s => s,
         }
     }
@@ -401,18 +401,158 @@ fn absolute(path: &Path) -> Option<PathBuf> {
     crate::paths::canonicalize(path).ok()
 }
 
+/// One name for a file under all its spellings, also when it is gone.
+fn name_of(path: &str) -> String {
+    let path = Path::new(path);
+    let gone = || {
+        let mut whole = PathBuf::new();
+        for part in std::path::absolute(path).ok()?.components() {
+            match part {
+                Component::ParentDir => {
+                    whole.pop();
+                }
+                part => whole.push(part),
+            }
+        }
+        // The folder may be there, under another name.
+        let folder = whole.parent().and_then(absolute);
+        Some(
+            folder
+                .zip(whole.file_name())
+                .map_or_else(|| whole.clone(), |(d, f)| d.join(f)),
+        )
+    };
+    let name = absolute(path).or_else(gone);
+    name.unwrap_or_else(|| path.into())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The judged files by name, the paths of those that were judged with
+/// different contents, and of the reports that were written over a file that
+/// they were made from (`import … r.json --output r.json`): what those files
+/// held is gone, and the report is what was judged.
+fn by_file<'a>(
+    judged: &[JudgedFile<'a>],
+) -> (
+    BTreeMap<String, Vec<JudgedFile<'a>>>,
+    BTreeSet<&'a str>,
+    BTreeSet<&'a str>,
+) {
+    let names: Vec<String> = judged.iter().map(|f| name_of(f.path)).collect();
+    let mut gone = vec![false; judged.len()];
+    let (mut conflicts, mut replaced) = (BTreeSet::new(), BTreeSet::new());
+    let differ = |a: &JudgedFile, b: &JudgedFile| a.of == b.of && a.digest != b.digest;
+    for (i, f) in judged.iter().enumerate().filter(|(_, f)| f.made) {
+        let inputs: Vec<usize> = (0..i)
+            .filter(|&k| f.part.is_some() && judged[k].part == f.part)
+            .filter(|&k| !gone[k] && names[k] == names[i])
+            .filter(|&k| judged[k].of != f.of || judged[k].digest != f.digest)
+            .collect();
+        for &k in &inputs {
+            gone[k] = true;
+            replaced.insert(f.path);
+            if inputs.iter().any(|&o| differ(&judged[k], &judged[o])) {
+                conflicts.insert(f.path);
+            }
+        }
+    }
+    let mut of_file: BTreeMap<String, Vec<JudgedFile>> = BTreeMap::new();
+    for ((name, f), _) in names
+        .into_iter()
+        .zip(judged)
+        .zip(&gone)
+        .filter(|(_, g)| !**g)
+    {
+        let of = of_file.entry(name).or_default();
+        if of.iter().any(|o| differ(o, f)) {
+            conflicts.insert(of[0].path);
+        }
+        of.push(*f);
+    }
+    (of_file, conflicts, replaced)
+}
+
+/// A file the verdict used, as it was judged.
+#[derive(Clone, Copy)]
+struct JudgedFile<'a> {
+    path: &'a str,
+    digest: &'a str,
+    of: DigestOf,
+    /// The report that it belongs to, by number: every report there was made
+    /// from the files listed before it. `None` if that is not known.
+    part: Option<usize>,
+    made: bool,
+}
+
+impl<'a> JudgedFile<'a> {
+    fn bytes(path: &'a str, digest: &'a str) -> Self {
+        Self {
+            path,
+            digest,
+            of: DigestOf::Bytes,
+            part: None,
+            made: false,
+        }
+    }
+
+    fn source(s: &'a SourceRef, part: Option<usize>) -> Self {
+        Self {
+            path: &s.path,
+            digest: &s.digest,
+            of: s.digest_of(),
+            part,
+            made: s.digest_of() == DigestOf::Report,
+        }
+    }
+
+    /// Whether `bytes` hold what was judged.
+    fn is(&self, bytes: &[u8]) -> bool {
+        match self.of {
+            DigestOf::Bytes => bare_sha256(self.digest) == Some(sha256_hex(bytes)),
+            DigestOf::Report => serde_json::from_slice::<Value>(bytes)
+                .ok()
+                .and_then(|v| canonical_digest(&v).ok())
+                .is_some_and(|d| d == self.digest),
+            DigestOf::Decision => crate::schemas::read_signed::<Decision>("decision", bytes)
+                .is_ok_and(|d| {
+                    d.decision_digest == self.digest
+                        && d.compute_digest().is_ok_and(|c| c == self.digest)
+                }),
+        }
+    }
+}
+
+/// The files behind a report, and its own: that one by the bytes it was read
+/// from, last, in place of its entry in `sources`.
+fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
+    let itself = report.read_from.as_ref();
+    let own = itself.and_then(|r| {
+        let mut sources = report.sources.iter();
+        sources.rposition(|s| s.digest_of() == DigestOf::Report && s.path == r.path)
+    });
+    let sources = report.sources.iter().enumerate();
+    sources
+        .filter(|(i, _)| Some(*i) != own)
+        .map(|(_, s)| JudgedFile::source(s, Some(0)))
+        .chain(itself.map(|r| JudgedFile {
+            part: Some(0),
+            made: true,
+            ..JudgedFile::bytes(&r.path, &r.digest)
+        }))
+        .collect()
+}
+
 /// Builds `binds`: the commit the evidence is about and every file the
 /// verdict used. A report that is exported at another commit than the one it
 /// was made for is about that one still: bound to `HEAD`, a stale report was
 /// fresh again (1.0.0-rc.6 audit).
 ///
-/// `recorded` are (path, digest-at-evaluation) pairs; extra files are hashed
-/// now.
-fn build_binds(
-    opts: &ExportOptions,
-    recorded: &[(String, String)],
-    about: &About,
-) -> Result<Binds> {
+/// Intelligence OS compares `binds.files` with the SHA-256 of each file's
+/// bytes. A `judged` file without such a digest is left out, with a
+/// limitation, unless `--bind` names it and it still holds what was judged.
+/// Other files named by `--bind` are hashed now.
+fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Result<Binds> {
     let mut value = Map::new();
     let mut limitations = Vec::new();
     let mut elsewhere = false;
@@ -478,32 +618,79 @@ fn build_binds(
         );
     }
 
-    let mut files = Map::new();
-    for (path, digest) in recorded {
-        match (absolute(Path::new(path)), bare_sha256(digest)) {
-            (Some(abs), Some(d)) => {
-                files.insert(abs.to_string_lossy().into_owned(), json!(d));
-            }
-            _ => limitations.push(format!(
-                "{path} is not bound: not found from here or not a SHA-256 digest"
-            )),
-        }
-    }
+    let mut altered = false;
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let (of_file, mut conflicts, replaced) = by_file(judged);
+    let mut to_bind = BTreeSet::new();
     for path in &opts.bind_files {
         let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
-        let d = crate::accept::evidence::sha256_file(&abs)?;
-        files.insert(
-            abs.to_string_lossy().into_owned(),
-            json!(bare_sha256(&d).unwrap_or(d)),
-        );
+        to_bind.insert(abs.to_string_lossy().into_owned());
     }
+    for (name, of) in &of_file {
+        let path = of[0].path;
+        let named = to_bind.remove(name);
+        let known = of.iter().find(|f| f.of == DigestOf::Bytes);
+        // The bytes are only needed to compare a digest of their content.
+        let content = match of.iter().any(|f| f.of != DigestOf::Bytes) {
+            true if known.is_some() || named => std::fs::read(name).ok(),
+            _ => None,
+        };
+        let same = |b: &Vec<u8>| of.iter().all(|f| f.is(b));
+        let digest = known.and_then(|f| bare_sha256(f.digest));
+        if known.is_some() && of.iter().any(|f| f.of != DigestOf::Bytes) {
+            // Digests of two kinds: only the file itself can tell whether
+            // they are of the same content.
+            if !content.as_ref().is_some_and(same) {
+                conflicts.insert(path);
+            }
+        }
+        if absolute(Path::new(name)).is_none() || of.iter().any(|f| bare_sha256(f.digest).is_none())
+        {
+            limitations.push(format!(
+                "{path} is not bound: not found from here or not a SHA-256 digest"
+            ));
+        } else if let Some(digest) = digest {
+            // What was judged stays bound, whatever the file holds by now.
+            files.insert(name.clone(), digest);
+        } else if conflicts.contains(path) {
+            // Said below.
+        } else if !named {
+            limitations.push(format!(
+                "{path} is not bound: only a digest of its content was recorded, not one of the file's bytes, so Intelligence OS cannot mark this record stale when the file changes (--bind {path} checks and binds it)"
+            ));
+        } else if let Some(bytes) = content.filter(same) {
+            files.insert(name.clone(), sha256_hex(&bytes));
+        } else {
+            altered = true;
+            limitations.push(format!(
+                "{path} is not bound: it no longer holds what was judged, and a pass is exported as inconclusive (make the evidence again)"
+            ));
+        }
+    }
+    for name in to_bind {
+        let bytes = std::fs::read(&name).with_context(|| format!("Failed to read {name}"))?;
+        files.insert(name, sha256_hex(&bytes));
+    }
+    altered |= !conflicts.is_empty();
+    limitations.extend(conflicts.iter().map(|path| {
+        format!(
+            "{path} was judged with different contents: a pass is exported as inconclusive (make the evidence again)"
+        )
+    }));
+    limitations.extend(replaced.iter().map(|path| {
+        format!("{path} was written over a file that it was made from: what that held is not bound")
+    }));
     if !files.is_empty() {
-        value.insert("files".into(), Value::Object(files));
+        value.insert("files".into(), json!(files));
     }
     Ok(Binds {
         value,
         limitations,
-        elsewhere,
+        not_now: match (elsewhere, altered) {
+            (true, _) => Some("not shown for the commit the repository is at"),
+            (_, true) => Some("not shown for what its files hold"),
+            _ => None,
+        },
     })
 }
 
@@ -661,12 +848,7 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
     let min_score = m("threshold_min_score");
     let min_samples = m("threshold_min_samples") as u64;
 
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
     // The scored check is not the whole evaluation: a failing or
     // inconclusive latency, cost or safety check, or a report whose own
     // verdict is worse, makes the envelope no better (v1.0.0-rc.1).
@@ -825,12 +1007,7 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
         Some(s) => s.clone(),
         None => subject_string(&report.subject, None)?,
     };
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
     let status = binds.status(verdict_status(report.verdict));
     let m = |c: &Check, k: &str| c.measurements.get(k).copied().unwrap_or(0.0);
     let trials = contracts
@@ -930,12 +1107,7 @@ fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envel
         Some(s) => s.clone(),
         None => subject_string(&report.subject, opts.task.as_deref())?,
     };
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
 
     let mut counts = Map::new();
     for v in ["pass", "fail", "inconclusive", "info"] {
@@ -1106,20 +1278,31 @@ fn decision_base(
         },
     };
 
-    let mut recorded: Vec<(String, String)> =
-        vec![(decision.policy.path.clone(), decision.policy.digest.clone())];
-    recorded.extend(
-        decision
-            .sources
-            .iter()
-            .map(|s| (s.path.clone(), s.digest.clone())),
-    );
+    let policy = &decision.policy;
+    // Each report's sources end with the report itself, as `evidence` names it.
+    let mut judged = Vec::new();
+    let mut rest = &decision.sources[..];
+    for (part, e) in decision.evidence.iter().enumerate() {
+        let itself = |s: &SourceRef| {
+            s.digest_of() == DigestOf::Report && s.path == e.path && s.digest == e.digest
+        };
+        let Some(end) = rest.iter().position(itself) else {
+            break;
+        };
+        let (own, others) = rest.split_at(end + 1);
+        judged.extend(own.iter().map(|s| JudgedFile::source(s, Some(part))));
+        rest = others;
+    }
+    judged.extend(rest.iter().map(|s| JudgedFile::source(s, None)));
+    judged.push(JudgedFile::bytes(&policy.path, &policy.digest));
+    let layers = policy.layers.iter();
+    judged.extend(layers.map(|l| JudgedFile::bytes(&l.path, &l.digest)));
     let about = About {
         subjects: &decision.subjects,
         sources: &decision.sources,
         uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
     };
-    let binds = build_binds(opts, &recorded, &about)?;
+    let binds = build_binds(opts, &judged, &about)?;
 
     let protection = &decision.protection;
     let integrity_skipped: Vec<&str> = [
@@ -1141,10 +1324,11 @@ fn decision_base(
         decision.policy.name,
         decision.policy.version
     );
-    if status != binds.status(status) {
+    if let Some(why) = binds.not_now
+        && status != binds.status(status)
+    {
         status = binds.status(status);
-        title
-            .push_str(" (exported as inconclusive: not shown for the commit the repository is at)");
+        title.push_str(&format!(" (exported as inconclusive: {why})"));
     } else if status == "pass" && !integrity_skipped.is_empty() {
         status = "inconclusive";
         title.push_str(&format!(

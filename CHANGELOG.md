@@ -44,6 +44,16 @@ These can change a verdict or an exit code.
 - **A contract with an expectation of another kind** (`expected_status` in a `cli` or `sqlite` contract), or a `sqlite` contract without any, fails its requirement (exit 1 with `--run-contracts`).
 
 ### Fixed
+**Export to Intelligence OS** ([codeproof#66](https://github.com/Marioiubas/codeproof/pull/66))
+- **A report exported with `export intelos --from` could never pass the Intelligence OS gate.** `detail.binds.files` held the digest of the report's canonical JSON, and Intelligence OS compares the SHA-256 of the file's bytes, so the record was stale as soon as it was made. The export now writes the SHA-256 of the bytes that were read and judged. This was so for every kind of report (`verification`, `model_evaluation`, `agent_contract`). The canonical digest still names a report in `sources`, in a decision and in the transparency log. Export again what was exported with an earlier release.
+- **Reports that a saved report or decision was made from are no longer in `binds.files`.** Only their canonical digest is recorded (for the decisions in a remediation report, their own), so the same mix-up made these records stale. A limitation names each. Intelligence OS therefore does not mark a `release_policy` record stale when such a report is edited. `--bind <report>` compares the file with what was judged and binds it; if it holds something else, a pass is exported as `inconclusive`.
+- **A decision over reports that judged one file with different contents** is exported as `inconclusive`, and a limitation names the file. The last digest won, which would now have passed for a file that one report never saw.
+- **Base policies (`gate --base-policy`) are in `binds.files`.** An edited one did not make the record stale.
+- **`--bind` no longer replaces the digest of a file that was judged** with that of what the file holds at the export: the verdict was not about that. Such a record is stale now, as it should be.
+- **`eval judge` names its label files in the report,** so that an export can bind them. Their paths were empty.
+- **The manifests of `eval dataset --manifest` and `infra manifests --live` are read once.** They were read again for their digest or for the comparison, and could have changed in between.
+
+**Other**
 - **A write that reaches a file-size limit** no longer ends CodeProof halfway through a log entry: the entry is taken back and the command exits 2. Interrupts wait for the write. rc.8 was said to do this and did not with the default signal action.
 - **One witness key in two spellings** counted as two witnesses.
 - **A linked directory below `.codeproof/aside`** could lead writes out of the checkout.
@@ -59,7 +69,7 @@ These can change a verdict or an exit code.
 - **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
 - All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
 
-Test suite growth: 731 to 1566 tests (+114.2%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
+Test suite growth: 731 to 1573 tests (+115.2%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 

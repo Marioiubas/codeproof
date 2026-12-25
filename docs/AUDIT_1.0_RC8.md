@@ -31,7 +31,7 @@ the project, not an external review. The external review has not started.
   `@req(CP-76)`, or listed as a limitation. The tests are in
   `tests/v100_rc9_{log,accept,exec,match,static,tags}_tests.rs`.
 - **Review.** Each set of fixes was attacked by an agent that had not written
-  it, in two to five rounds.
+  it, in two to seven rounds.
 
 **Two departures from the rules.** One auditor (S) cloned about 40 public
 repositories from GitHub to have real code to try; the instructions had only
@@ -123,14 +123,16 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | Static analysis | 3 | none | none |
 | Test results | 4 | 3 | 1 |
 | Tags and subtests | 5 | 2 | 1 |
-| The joined branch | 4 | 2 | 1 (O4 in a subtest) |
+| The joined branch | 7 | 4 | 1 (O4 in a subtest, in several forms) |
 
-The seven that came with a fix never left the branches: a crash on a Python file
+The nine that came with a fix never left the branches: a crash on a Python file
 with non-ASCII text; two ways for a test that never ran to pass when the command
 names its directories by a pattern or through a script; Rust tests that only
 succeed taken for checks; a subtest whose only check cannot fail; and, with
 pytest-xdist, a subtest credited with the pass of another test's, and one that
-failed as expected credited when the command runs pytest twice. The last
+failed as expected credited in three cases: the command runs pytest twice; the
+line of another test is cut off by what that test prints; or the second run
+hides subtests and a helper runs them. The last
 corrections of the acceptance layer, the execution surfaces and the log came
 after their second round and were only looked at in the review of the joined
 branch.
@@ -146,8 +148,13 @@ missed some and refused others, and that reading pytest-xdist had brought in the
 sixth of the highs above. The fix now goes by what pytest names and counts, and
 gives a note where that does not tell. The fourth round found that it took
 several runs of pytest for one, which was the seventh, and refused projects
-without subtests. Each run is now judged by itself. The reviewer's cases were
-run again on it.
+without subtests. Each run is now judged by itself. The fifth and the sixth found
+more output in which pytest does not show such a subtest: lines that a print
+cuts off, and a run that hides subtests after one that shows them. rc.8 credits
+these too. A test that such output leaves open is now inconclusive if it must
+have been in the run, and has a note if it may have been. The seventh asked for
+two corrections of that rule. They were made as proposed, and the reviewer's
+cases were run again; there was no eighth round.
 
 **In rc.8 too, and missed by the audit:**
 
@@ -277,6 +284,8 @@ that it should give something back. [RULES.md](RULES.md) has the rest.
 - a merged report that has exactly the form and the counts of one run;
 - a pytest subtest that calls `pytest.xfail()`, without `-v`, `-q` or JUnit XML:
   pytest then prints that the test passed.
+- A subtest that failed as expected is not seen with `pytest -n 2 --dist=each -v
+  -o verbosity_subtests=0`, which prints each test more than once.
 
 Inconclusive, though the test ran:
 
