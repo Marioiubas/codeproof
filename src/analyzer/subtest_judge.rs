@@ -14,7 +14,8 @@
 //! run, the answer is unknown. So is it for a check that is only in an object
 //! that the tests hand to the tested code ([`super::subtest_fakes`]), in a
 //! function that nobody is seen to call, or on something not seen to be the
-//! test's handle.
+//! test's handle; and for an object of which it is not certain that it holds no
+//! check ([`super::subtest_held`], [`super::subtest_certain`]).
 //!
 //! What is test code is what it is for whole tests
 //! ([`crate::index::is_judged_as_test_code`]). All else is what is tested: that
@@ -26,9 +27,9 @@ use super::ScannedFile;
 use super::inert::Span;
 use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, Follow, Runs};
-use super::subtest_changes::FILE;
 use super::subtest_checks::{Call, Code, Helpers, Says, Value};
 use super::subtest_fakes as fakes;
+use super::subtest_held::{Start, Use};
 use super::subtest_names as names;
 use super::subtests::{Checks, FileCode, Unread, can_skip, has_word, read_code};
 use crate::dataflow::helpers::says_it_checks;
@@ -52,18 +53,16 @@ pub(super) struct Lookup<'c> {
 }
 
 /// A part of a file, what is around it, and what it does with a handle.
-type Place = (usize, Span, Span, Gives);
+type Place = (usize, Span, Span, Gives, Option<Span>);
 
 /// What a part may hand to someone.
 #[derive(Default)]
 pub(super) struct Handed {
     parts: Vec<Part>,
-    /// Where it names something that the tests change ([`super::subtest_changes`]).
-    changed: Vec<usize>,
+    /// Where it names something of which it is not known what it holds
+    /// ([`super::subtest_held`]).
+    unknown: Vec<usize>,
 }
-
-/// Where something is changed, and the scope that its name has there.
-type Places = Rc<Vec<(usize, Span)>>;
 
 pub(super) struct Judge<'c, 'f> {
     pub files: &'f [ScannedFile],
@@ -89,8 +88,8 @@ pub(super) struct Judge<'c, 'f> {
     /// than their own gives something to.
     pub packages: OnceCell<HashMap<&'f str, Vec<usize>>>,
     pub changed: RefCell<HashMap<(usize, String), bool>>,
-    /// Where the tests change what a name of a file stands for.
-    pub changes: RefCell<HashMap<(usize, String), Places>>,
+    /// What the names of the tests hold ([`super::subtest_certain`]).
+    pub links: super::subtest_certain::Found<'f>,
 }
 
 /// Code that a subtest runs.
@@ -224,7 +223,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
     }
 
-    fn code(&self, file: usize) -> &'c FileCode<'f> {
+    pub fn code(&self, file: usize) -> &'c FileCode<'f> {
         self.codes[file].get_or_init(|| read_code(&self.files[file]))
     }
 
@@ -259,8 +258,14 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let runs_given = |c: &&Call<'_>| {
                 c.direct && names::is_of_a_function(c.name) && self.is_given(code, part, c)
             };
-            if let Some(c) = here.clone().find(asserts) {
-                calls.push((at, c.end));
+            // `gw.charge(4)`, where a function of the tests has that name.
+            let by_name = |c: &&Call<'_>| {
+                let of = || self.called(helpers, file, (at, c.end));
+                // `refund(9, 5) shouldBe 4` begins with a call that is none.
+                self.is_by_name(helpers, file, c) && of().is_none_or(|p| p.is != Is::Tested)
+            };
+            if let Some(c) = here.clone().find(asserts).or(here.clone().find(by_name)) {
+                calls.push((at, c));
             } else if here.any(|c| runs_given(&c) || self.fails_another(part, c))
                 || self.is_lost(helpers, part, at)
             {
@@ -269,18 +274,58 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 return Some(Ok(at));
             }
         }
-        for at in calls {
-            match self.called(helpers, file, at) {
-                Some(of) if !self.asserts(helpers, &of) => {
-                    doubtful.get_or_insert(at.0);
-                }
-                _ if self.is_lost(helpers, part, at.0) => {
-                    doubtful.get_or_insert(at.0);
-                }
-                _ => return Some(Ok(at.0)),
+        for (at, c) in calls {
+            let is = match self.called(helpers, file, (at, c.end)) {
+                Some(of) => self.asserts(helpers, &of),
+                // Which one it is, is not known.
+                None => !self.is_by_name(helpers, file, c) || self.is_check(helpers, c.name),
+            };
+            if is && !self.is_lost(helpers, part, at) {
+                return Some(Ok(at));
             }
+            doubtful.get_or_insert(at);
         }
         doubtful.map(Err)
+    }
+
+    /// Whether a call can only count for its name, which a function of the
+    /// tests has, and not because it is an assertion of a library or of a
+    /// test's handle.
+    fn is_by_name(&self, helpers: &Helpers<'f>, file: usize, c: &Call<'_>) -> bool {
+        let language = self.files[file].language;
+        let of_handle = || {
+            self.code(file).code.is_handle(c.root)
+                && match language {
+                    Language::Go => names::fails_go_test(c) || names::is_go_assertion(c.name),
+                    _ => names::is_script_assertion(c.name),
+                }
+        };
+        helpers.functions_of_tests(c.name).next().is_some()
+            && names::of_a_library(language, c) == Some(false)
+            && !of_handle()
+    }
+
+    /// Whether every function of the project that has a name is one of the tests
+    /// that asserts, so that it is a check whichever of them is called:
+    /// `f.has("a", 1)`, where `f` is what a helper gave. What is tested has
+    /// nothing of that name, nor has the library of the language.
+    fn is_check(&self, helpers: &Helpers<'f>, name: &'f str) -> bool {
+        if let Some(known) = self.links.checks.borrow().get(name) {
+            return *known;
+        }
+        let go = helpers.language == Language::Go;
+        let theirs = |f: usize| {
+            let held = self.held(f);
+            let of = held.functions.iter().filter(|g| g.name == Some(name));
+            let of: Vec<Span> = of.map(|g| g.value.span).collect();
+            let asserts = |s: &Span| self.asserts(helpers, &self.part(helpers, f, *s));
+            !of.is_empty() && of.iter().all(asserts)
+        };
+        let is = (go || !names::BUILT_IN_METHODS.contains(&name))
+            && !helpers.is_of_tested(name)
+            && helpers.functions_of_tests(name).all(theirs);
+        self.links.checks.borrow_mut().insert(name, is);
+        is
     }
 
     /// Go: whether an assertion is made on something that is not seen to be the
@@ -451,7 +496,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         out
     }
 
-    fn lookup(&self) -> &Lookup<'c> {
+    pub fn lookup(&self) -> &Lookup<'c> {
         self.found.get_or_init(self.lookup)
     }
 
@@ -688,7 +733,13 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             // (`helpers.py`); the reading of theirs knows each that counts.
             // The reading does not count Java's, which only runs with `-ea`.
             let java = self.files[part.file].language == Language::Java;
-            let asserts = within(&code.asserts).filter(|_| part.is == Is::Tested || java);
+            // Nor what is in a function that nobody waits for; but one that is
+            // put into something there runs when that is used:
+            // `later.then((g) => { g.charge = check; })`.
+            let around = read.and_then(|r| r.dead_at(part.span.0));
+            let is_dead = part.weak && around.is_some_and(|s| part.span.1 <= s.1);
+            let raw = part.is == Is::Tested || java || is_dead;
+            let asserts = within(&code.asserts).filter(|_| raw);
             let throws = within(&code.throws).filter(|_| part.is != Is::Tested || part.said);
             if let Some(at) = asserts.or(throws) {
                 note(at);
@@ -697,8 +748,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 note(at);
             }
             if part.is != Is::Tested {
-                let handed = self.handed(helpers, &part);
-                if let Some(at) = within(&handed.changed) {
+                let row = row.filter(|_| of_row == Some(part.file));
+                let handed = self.handed(helpers, &part, row);
+                if let Some(at) = within(&handed.unknown) {
                     note(at);
                 }
                 open.extend(handed.parts.iter().filter(|p| !done.contains(p)));
@@ -725,6 +777,12 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 self.left.set(of_all - 1);
                 let row = row.filter(|_| of_row == Some(part.file));
                 let language = self.files[part.file].language;
+                if is_dead
+                    && (names::is_assertion(c.name)
+                        || names::of_a_library(language, c) == Some(true))
+                {
+                    note(c.at);
+                }
                 runs_tested |= part.is == Is::Tested || !names::is_harmless(language, c);
                 match self.does(helpers, &part, code, c, row, &mut open) {
                     Does::Unknown => note(c.at),
@@ -744,17 +802,21 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     /// that is tested can come to it; but not in what was read of `done`.
     fn reached(&self, helpers: &Helpers<'f>, file: usize, done: &HashSet<Part>) -> Option<Unread> {
         let mut all = self.code(file).code.changes.reached().iter();
-        let (_, at) = all.find(|(name, at)| {
+        let direct = all.find(|(name, at)| {
             let read = |p: &Part| p.file == file && p.span.0 <= *at && *at < p.span.1;
             // `const mail = require("../src/mail")` is none of theirs.
             let mut theirs = helpers.declared_in_tests(name).iter();
             theirs.all(|(f, _)| *f == file) && !done.iter().any(read)
-        })?;
-        Some(Unread::Within(called(&self.files[file].source, *at)))
+        });
+        let at = match direct {
+            Some((_, at)) => *at,
+            None => self.fills_tested(helpers, file)?,
+        };
+        Some(Unread::Within(called(&self.files[file].source, at)))
     }
 
-    /// Gives `add` where the tests declare what `m` names in a part: a class
-    /// with its methods, or what a variable holds.
+    /// Gives `add` where the tests declare the class that `m` names in a part,
+    /// with its methods.
     fn declared(
         &self,
         helpers: &Helpers<'f>,
@@ -770,24 +832,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let here = &self.code(file).code.made;
         if m.of.is_none_or(|o| matches!(o, "this" | "self")) {
             here.types(m.name).iter().for_each(|s| add(file, *s, *s));
-            if !m.called {
-                let all = here.variables(m.name, part.within);
-                all.for_each(|s| add(file, s, part.within));
-            }
         }
         let source = &self.files[file].source;
         let near = |f: usize| dir(f) == dir(file);
-        for (other, is_type) in fakes::elsewhere(helpers, file, m, near, source) {
+        let all = fakes::elsewhere(helpers, file, m, near, source).into_iter();
+        for (other, _) in all.filter(|(_, is_type)| *is_type) {
             // Go: the methods of a type can be in each file of its package.
             let all = std::iter::once(other).chain(self.beside(other));
             for f in all.filter(|f| *f == other || has_word(&self.files[*f].source, m.name)) {
                 let made = &self.code(f).code.made;
-                if is_type {
-                    made.types(m.name).iter().for_each(|s| add(f, *s, *s));
-                } else if !m.called && f == other {
-                    let all = made.variables(m.name, (0, 0));
-                    all.for_each(|s| add(f, s, s));
-                }
+                made.types(m.name).iter().for_each(|s| add(f, *s, *s));
             }
         }
     }
@@ -795,8 +849,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     /// What the tests have that a part of them may hand to someone, where it is
     /// not only called: the classes of it, and what its variables hold. A
     /// check in them is none for certain.
-    fn handed(&self, helpers: &Helpers<'f>, part: &Part) -> Rc<Handed> {
-        let key = (part.file, part.span, part.within, part.gives);
+    fn handed(&self, helpers: &Helpers<'f>, part: &Part, row: Option<Span>) -> Rc<Handed> {
+        let key = (part.file, part.span, part.within, part.gives, row);
         if let Some(known) = self.handed.borrow().get(&key) {
             return known.clone();
         }
@@ -832,11 +886,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         let own = fakes::own(helpers.language, whole);
         let text = text.as_ref();
-        let (mut changed, mut inner) = (Vec::new(), HashSet::new());
+        let mut inner = HashSet::new();
         for m in fakes::mentions(helpers.language, text, &own) {
-            if self.is_filled(helpers, part, &m) {
-                changed.push(part.span.0 + m.at);
-            }
             let inner = m.used == fakes::Used::Inner && inner.insert((m.name, m.of));
             if m.used != fakes::Used::Whole && !inner {
                 continue;
@@ -864,109 +915,141 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 add(*file, *span, *span);
             }
         }
-        let parts = out;
-        let out = Rc::new(Handed { parts, changed });
+        let unknown = self.held_by(helpers, part, row, &mut add);
+        let out = Rc::new(Handed {
+            parts: out,
+            unknown,
+        });
         self.handed.borrow_mut().insert(key, out.clone());
         out
     }
 
-    /// Whether the tests change what `m` names in a part, by what the part has
-    /// not in itself: that is read with it.
-    fn is_filled(&self, helpers: &Helpers<'f>, part: &Part, m: &fakes::Mention<'_>) -> bool {
-        let of_field = m.of.is_some_and(|o| matches!(o, "this" | "self"));
-        if m.used == fakes::Used::Set || m.of.is_some() && !of_field {
-            return false;
-        }
-        let here = part.span;
-        // `kit.left(6)`: a method that is followed.
-        let at = here.0 + m.at;
-        let follows = || {
-            let calls = &self.code(part.file).code.calls;
-            let from = calls.partition_point(|c| c.at < at);
-            let mut calls = calls[from..].iter().take_while(|c| c.at == at);
-            calls.any(|c| {
-                let to = self.called(helpers, part.file, (c.at, c.end));
-                to.is_some_and(|p| p.is != Is::Tested)
-            })
-        };
-        if m.used != fakes::Used::Whole && follows() {
-            return false;
-        }
-        let scope = match of_field {
-            true => FILE,
-            false => self.code(part.file).code.changes.scope(m.name, at),
-        };
-        let known = |c: &(usize, Span)| c.1 == scope && !(here.0 <= c.0 && c.0 < here.1);
-        if self.changes(helpers, part.file, m.name).iter().any(known) {
-            return true;
-        }
-        let of_file = |f: usize| {
-            has_word(&self.files[f].source, m.name)
-                && self.changes(helpers, f, m.name).iter().any(|c| c.1 == FILE)
-        };
-        let dir = |f: usize| {
-            let path = self.files[f].rel_path.as_str();
-            path.rsplit_once('/').map_or("", |(d, _)| d)
-        };
-        let near = |f: usize| dir(f) == dir(part.file);
-        let source = &self.files[part.file].source;
-        let mut others = fakes::elsewhere(helpers, part.file, m, near, source).into_iter();
-        // Go: a variable can be filled in each file of its package.
-        scope == FILE
-            && (others.any(|(f, _)| f != part.file && of_file(f))
-                || self.beside(part.file).any(of_file))
-    }
-
-    /// Where the tests change what `name` stands for in a file, there or in a
-    /// function of theirs that it is given to.
-    fn changes(&self, helpers: &Helpers<'f>, file: usize, name: &str) -> Places {
-        let key = (file, name.to_string());
-        if let Some(known) = self.changes.borrow().get(&key) {
-            return known.clone();
-        }
-        let code = &self.code(file).code;
-        let mut out: Places = Rc::new(code.changes.of(name).to_vec());
-        let depth = self.depth.get();
-        self.depth.set(depth + 1);
-        // Functions can give it to each other under one name.
-        const MOST_ROUNDS: usize = 8;
-        for _ in 0..MOST_ROUNDS {
-            self.changes.borrow_mut().insert(key.clone(), out.clone());
-            let given = code.changes.given(name).iter();
-            let given = given.filter(|_| depth < MOST_FUNCTIONS);
-            let mut all = code.changes.of(name).to_vec();
-            all.extend(
-                given
-                    .filter(|g| self.is_filled_by(helpers, file, g))
-                    .map(|(call, _)| (call.0, code.changes.scope(name, call.0))),
-            );
-            if all.len() == out.len() {
-                break;
+    /// Gives `add` what the names in a part may hold, and says where that is not
+    /// known.
+    fn held_by(
+        &self,
+        helpers: &Helpers<'f>,
+        part: &Part,
+        row: Option<Span>,
+        add: &mut dyn FnMut(usize, Span, Span),
+    ) -> Vec<usize> {
+        let file = part.file;
+        let held = self.held(file);
+        let suites = &self.code(file).code.suites;
+        let (mut unknown, mut known) = (Vec::new(), HashSet::new());
+        for u in held.uses(part.span) {
+            let start = held.start(u, part.span);
+            // `s.T()`: what a suite has from its library says nothing of it.
+            let of_library = |name: &str| !helpers.declares_function(name);
+            let of_suite = suites.contains(u.name) && u.member.is_some_and(of_library);
+            if u.is_called() && (of_suite || self.runs_only(helpers, part, row, u)) {
+                continue;
             }
-            out = Rc::new(all);
+            // Also in `group.kit.left(6)`.
+            let class = self.class_of_method(helpers, file, u.at);
+            if matches!(start, Start::Nothing) || !known.insert((start, class)) {
+                continue;
+            }
+            let all = self.contents(helpers, file, start);
+            if !all.known {
+                unknown.push(u.at);
+            }
+            // `kit.left(6)` runs no other method of the kit.
+            let others = all
+                .values
+                .iter()
+                .filter(|(f, v)| Some((*f, v.owner)) != class);
+            others.for_each(|(f, v)| add(*f, v.span, v.within));
         }
-        self.depth.set(depth);
-        out
+        unknown
     }
 
-    /// Whether a function of the tests changes the argument that it is given
-    /// by a call.
-    fn is_filled_by(&self, helpers: &Helpers<'f>, file: usize, (call, i): &(Span, usize)) -> bool {
-        let code = &self.code(file).code;
-        let written = || match code.value_of(name_of_call(code, *call)?, FILE, call.0)? {
-            Value::Function(span) => Some((file, span)),
-            _ => None,
-        };
-        let to = self.called(helpers, file, *call);
-        let to = to.filter(|p| p.is != Is::Tested).map(|p| (p.file, p.span));
-        let Some((to, span)) = to.or_else(written) else {
+    /// Whether what is called by a name is a function of the row of a table that
+    /// the subtest is, to which nothing else is given, or a method in Go, and
+    /// does nothing with the object that it is called on: `tt.run(t)`.
+    fn runs_only(
+        &self,
+        helpers: &Helpers<'f>,
+        part: &Part,
+        row: Option<Span>,
+        u: &Use<'_>,
+    ) -> bool {
+        // Go: nobody can give a type another method.
+        let go = self.files[part.file].language == Language::Go;
+        let is_row = row.is_some() && !self.held(part.file).is_filled(u);
+        if !go && !is_row {
+            return false;
+        }
+        let code = &self.code(part.file).code;
+        let from = code.calls.partition_point(|c| c.at < u.at);
+        let mut here = code.calls[from..].iter().take_while(|c| c.at == u.at);
+        let Some(c) = here.find(|c| c.direct && !c.made && Some(c.name) == u.member) else {
             return false;
         };
-        let code = &self.code(to).code;
-        code.given_in(span).get(*i).is_some_and(|(name, at)| {
-            let of = code.changes.scope(name, *at);
-            of != FILE && self.changes(helpers, to, name).iter().any(|c| c.1 == of)
-        })
+        let call = (c.at, c.end);
+        let found = match is_row {
+            true => {
+                let params = part.given.then_some(part.span.0);
+                let runs = Follow::name(code, row, params, c.root, Some(c.name), c.at);
+                let Some(mut runs) = runs else { return false };
+                let found = self.resolve(helpers, part, call, &mut runs);
+                if runs.open {
+                    return false;
+                }
+                found
+            }
+            false => self.called(helpers, part.file, call).into_iter().collect(),
+        };
+        let has_itself = |p: &Part| {
+            let source = &self.files[p.file].source;
+            let text = source.get(p.span.0..p.span.1).unwrap_or("");
+            // Go names it as it likes, and Java and Kotlin need no name for it.
+            let method = match self.files[p.file].language {
+                Language::Go => text.strip_prefix("func (").is_some_and(|t| {
+                    let (own, rest) = t.split_once(' ').unwrap_or((t, ""));
+                    has_word(rest, own)
+                }),
+                Language::Java | Language::Kotlin => {
+                    let of = self.held(p.file).function_at(p.span.0);
+                    of.is_none_or(|f| f.name.is_some())
+                }
+                _ => false,
+            };
+            method || has_word(text, "this") || has_word(text, "self")
+        };
+        let is_sure = |p: &Part| {
+            let source = &self.files[p.file].source;
+            is_row || source[p.span.0..].starts_with("func (")
+        };
+        !found.is_empty() && found.iter().all(|p| is_sure(p) && !has_itself(p))
+    }
+
+    /// Whether a function is itself what a call is given, by its name: `check`,
+    /// or `row.check` of `{ check: () => … }`; and not only in what that is.
+    fn is_named_in(&self, file: usize, call: Span, but: usize, p: &Part) -> bool {
+        let of = self.held(p.file);
+        let name = of.function_at(p.span.0).and_then(|f| f.name);
+        let source = &self.files[p.file].source;
+        let uses = self.held(file).uses(call).iter();
+        let mut uses = uses.filter(|u| u.at != but);
+        uses.any(|u| u.is_of(source, p.span.0) || name == Some(u.member.unwrap_or(u.name)))
+    }
+
+    /// The class of the tests whose method is called at `at`, when that is
+    /// followed.
+    fn class_of_method(
+        &self,
+        helpers: &Helpers<'f>,
+        file: usize,
+        at: usize,
+    ) -> Option<(usize, u32)> {
+        let calls = &self.code(file).code.calls;
+        let from = calls.partition_point(|c| c.at < at);
+        let here = calls[from..].iter().take_while(|c| c.at == at);
+        let mut to = here.filter_map(|c| self.called(helpers, file, (c.at, c.end)));
+        let to = to.find(|p| p.is != Is::Tested)?;
+        let of = self.held(to.file).function_at(to.span.0)?;
+        Some((to.file, of.value.owner))
     }
 
     /// What the call `c` does to the subtest. What it runs that is known is
@@ -997,10 +1080,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let lost = match here {
                 true => self.is_lost(helpers, part, p.span.0),
                 // `settle(gateway, 4)`: a method of what a variable holds.
-                false => c.given.iter().any(|name| {
-                    let mut held = code.made.variables(name, part.within);
-                    held.any(|s| p.file == part.file && s.0 < p.span.0 && p.span.1 <= s.1)
-                }),
+                false => !self.is_named_in(part.file, call, c.at, &p),
             };
             let weak = p.weak || part.weak || lost;
             Part { weak, ..p }
@@ -1082,9 +1162,6 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if let Some(mut found) = self.called(helpers, part.file, call) {
             if go && self.is_receiver_only(helpers, part, call) {
                 found.gives = Gives::Receiver;
-            }
-            if found.is == Is::Tested && !tested {
-                self.holder(helpers, part, c, open);
             }
             // It has to be seen there what becomes of the handle.
             let kept = !given_handle || self.code(found.file).code.takes_handle(found.span);
@@ -1185,7 +1262,6 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         // One of several functions of the project, all of them tested.
         if let Some(all) = helpers.product(c.name) {
-            self.holder(helpers, part, c, open);
             let part = |(file, span)| self.part(helpers, file, span);
             open.extend(given(all.into_iter().map(part).collect()));
             return Does::Nothing;
@@ -1195,25 +1271,6 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         }
         let harmless = names::is_harmless(language, c) || go && bare && helpers.is_type(c.name);
         if_known(harmless && (all_known || !names::runs_what_it_gets(c.name)))
-    }
-
-    /// Adds what the object holds whose method `c` calls: `service.pay(4)` can
-    /// come to the gateway that the tests made the service with.
-    fn holder(&self, helpers: &Helpers<'f>, part: &Part, c: &Call<'_>, open: &mut Vec<Part>) {
-        if c.root.is_empty() || c.root == c.name {
-            return;
-        }
-        let of = fakes::Mention {
-            called: false,
-            ..fakes::Mention::class(c.root)
-        };
-        self.declared(helpers, part, &of, &mut |file, span, within| {
-            open.push(Part {
-                within,
-                weak: true,
-                ..self.part(helpers, file, span)
-            });
-        });
     }
 
     /// Go: whether nothing is done with what a call gives but that its methods
@@ -1287,14 +1344,6 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         };
         Some(Part { gives, ..found })
     }
-}
-
-/// The name of what is called at `at`: `stub(gateway)`.
-fn name_of_call<'s>(code: &Code<'s>, at: Span) -> Option<&'s str> {
-    let from = code.calls.partition_point(|c| c.at < at.0);
-    let mut here = code.calls[from..].iter().take_while(|c| c.at == at.0);
-    let call = here.find(|c| c.end == at.1 && c.root == c.name)?;
-    Some(call.name)
 }
 
 /// What a call does whose functions are looked into, if they are all `known`.

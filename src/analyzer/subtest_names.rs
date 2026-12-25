@@ -245,9 +245,28 @@ pub(super) fn is_script_assertion(name: &str) -> bool {
 
 /// The names of assertions that a library has: `assertEquals`,
 /// `total.shouldBe(6)`, `verify(store)`.
-fn is_assertion(name: &str) -> bool {
+pub(super) fn is_assertion(name: &str) -> bool {
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:assert|expect|should)(?:[A-Z_]|$)|^verify").expect("a valid pattern")
+    });
+    NAMES.is_match(name)
+}
+
+/// Those of the libraries by their full names. One of the tests can be called
+/// like an assertion and fill in what it is given: `expectCharge(gateway, 4)`.
+pub(super) fn is_known_assertion(name: &str) -> bool {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:assert|expect|should|fail|verify|assertThat|assertThrows(?:Exactly)?",
+            r"|assertDoesNotThrow|assertFails(?:With)?|assertRaises(?:Regex)?|assertWarns(?:Regex)?",
+            r"|assertLogs|assertAll|assertTimeout(?:Preemptively)?|assertContentEquals",
+            r"|assert(?:Not|IsNot|Is)?(?:AlmostEqual|Equals?|Same|Null|None|In|InstanceOf|IsInstance)",
+            r"|assertIs|assertIsNot|assertNotNull|assertTrue|assertFalse|assertGreater(?:Equal)?",
+            r"|assertLess(?:Equal)?|assertRegex|assertNotRegex|assertCountEqual|assertContains",
+            r"|assert(?:Array|Iterable|Dict|List|Tuple|Set|Sequence|MultiLine|LinesMatch)(?:Not)?(?:Equals?|Match)?",
+            r"|should(?:Not)?(?:Be|Equal|Contain|Throw|Match|HaveSize|BeNull|BeTrue|BeFalse|BeEmpty))$",
+        ))
+        .expect("a valid pattern")
     });
     NAMES.is_match(name)
 }

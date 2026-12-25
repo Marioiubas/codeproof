@@ -9,6 +9,7 @@ use super::inert::{Span, callee, is_closure, named, short, span};
 use super::subtest_bodies::{Expr, Values, read as read_expr};
 use super::subtest_changes::Changes;
 use super::subtest_fakes::Made;
+use super::subtest_held::Held;
 use super::subtest_names::{
     BUILT_IN, BUILT_IN_METHODS, BUILT_IN_OBJECTS, NO_CHECKS, OF_HANDLES, is_std, names_an_assertion,
 };
@@ -71,6 +72,8 @@ pub(super) struct Code<'s> {
     pub(super) made: Made<'s>,
     /// What is put into it apart from where it is made.
     pub(super) changes: Changes<'s>,
+    /// What each name of the file holds.
+    pub(super) held: Held<'s>,
     /// The same by their names, before it is known what those stand for.
     named_back: Vec<(&'s str, usize)>,
     /// The parameters of every function, in order.
@@ -593,7 +596,7 @@ impl<'s> Code<'s> {
         match n.kind() {
             "call_expression" | "call" => n.child_by_field_name("arguments").is_some_and(|a| {
                 let mut w = a.walk();
-                a.named_children(&mut w).take(8).any(handle)
+                a.named_children(&mut w).any(handle)
             }),
             "selector_expression" | "member_expression" | "attribute" => {
                 n.named_child(0).is_some_and(handle)
@@ -652,7 +655,7 @@ impl<'s> Code<'s> {
                 | "parameter"
                     if depth < 4 =>
                 {
-                    let all = named(n).into_iter().take(64);
+                    let all = named(n).into_iter();
                     open.extend(all.map(|c| (c, depth + 1)));
                 }
                 _ => {}
@@ -720,7 +723,7 @@ impl<'s> Code<'s> {
         let mut names_assertion = false;
         if let Some(args) = args {
             let mut w = args.walk();
-            for a in args.named_children(&mut w).take(64) {
+            for a in args.named_children(&mut w) {
                 let a = if a.kind() == "keyword_argument" || a.kind() == "value_argument" {
                     named(a).pop().unwrap_or(a)
                 } else {
@@ -1044,6 +1047,8 @@ pub(super) struct Helpers<'f> {
     bodies: RefCell<HashMap<(usize, usize, bool), Rc<Body<'f>>>>,
     /// What Go's files import.
     packages: RefCell<HashMap<usize, Packages<'f>>>,
+    /// What stands before a bracket in what is tested.
+    tested: OnceCell<HashSet<&'f str>>,
 }
 
 type Packages<'f> = Rc<HashMap<&'f str, bool>>;
@@ -1091,6 +1096,7 @@ impl<'f> Helpers<'f> {
             asked: RefCell::default(),
             bodies: RefCell::default(),
             packages: RefCell::default(),
+            tested: OnceCell::new(),
         }
     }
 
@@ -1170,6 +1176,30 @@ impl<'f> Helpers<'f> {
     pub fn declared_in_tests(&self, name: &str) -> &[(usize, bool)] {
         let all = &self.heads().in_tests;
         all.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether anything of the project is a function of this name.
+    pub fn declares_function(&self, name: &str) -> bool {
+        self.heads().functions.contains_key(name)
+    }
+
+    /// Whether what is tested declares or calls a function of this name.
+    pub fn is_of_tested(&self, name: &str) -> bool {
+        static CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"(\w+)\s*(?:<[^<>()]*>)?\s*\("));
+        let of = |i: &usize| self.files[*i].source.as_str();
+        let all = self.tested.get_or_init(|| {
+            let files = (0..self.files.len()).filter(|i| !self.is_test_code(*i));
+            let calls = files.flat_map(|i| CALL.captures_iter(of(&i)));
+            calls.filter_map(|c| Some(c.get(1)?.as_str())).collect()
+        });
+        all.contains(name)
+    }
+
+    /// The files of the tests that have a function of this name.
+    pub fn functions_of_tests(&self, name: &str) -> impl Iterator<Item = usize> + '_ {
+        let all = self.heads().functions.get(name).into_iter().flatten();
+        all.map(|(file, _)| *file)
+            .filter(|file| self.is_test_code(*file))
     }
 
     /// Kotlin: the operators that the tests define, by their signs.
@@ -1390,6 +1420,15 @@ impl<'f> Helpers<'f> {
                 r"(?m)\b(?:class|object|record|enum|interface)\s+(\w+)|^type\s+(?P<go>\w+)|^(?:export\s+)?(?:(?:private|internal|const|lateinit)\s+)?(?:const|let|var|val)\s+(\w+)|^(?P<py>\w+)\s*=[^=]",
             )
         });
+        // Go: `var (`, and `var a, b = …`.
+        static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r"(?m)^(?:(var|const)|type)[ \t]*\(((?s:.*?))^\)|^(var|const)[ \t]+(\w+[ \t]*,.*)$",
+            )
+        });
+        static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+            regex(r"(?m)^[ \t]*(\w+(?:[ \t]*,[ \t]*\w+)*)(?:[ \t]*=|[ \t]+[^\s:=]|[ \t]*$)")
+        });
         static CLASS: LazyLock<Regex> = LazyLock::new(|| regex(r"\bclass\s+(\w+)"));
         static TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^type\s+(\w+)"));
         static GO: LazyLock<Regex> =
@@ -1447,6 +1486,19 @@ impl<'f> Helpers<'f> {
                     let is_type = is_type.is_some();
                     let all = out.in_tests.entry(&f.source[of.range()]).or_default();
                     all.push((i, is_type));
+                }
+            }
+            if self.language == Language::Go && self.is_test_code(i) {
+                for c in BLOCK.captures_iter(&f.source) {
+                    let is_type = c.get(1).or(c.get(3)).is_none();
+                    let inside = c.get(2).or(c.get(4)).map_or("", |m| m.as_str());
+                    let lines = NAMES.captures_iter(inside).filter_map(|c| c.get(1));
+                    for name in lines.flat_map(|m| m.as_str().split(',')) {
+                        let all = out.in_tests.entry(name.trim()).or_default();
+                        if all.last() != Some(&(i, is_type)) {
+                            all.push((i, is_type));
+                        }
+                    }
                 }
             }
             if self.language == Language::Go {
