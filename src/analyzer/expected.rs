@@ -101,6 +101,8 @@ struct Session {
     by_line: BTreeSet<Id>,
     /// Lines of the latter that something the test prints has cut off.
     stray: bool,
+    /// All lines with the word, read or not, but for those of the summary.
+    passed_words: usize,
     /// It prints points without a file and a sum without `===`: `-q`. A run by
     /// pytest-xdist has the former only.
     points: bool,
@@ -115,7 +117,7 @@ struct Session {
 impl Session {
     /// The sum has every subtest that failed.
     fn counts_subtests(&self) -> bool {
-        self.sum && (self.subtests || self.passed > self.passed_lines)
+        self.sum && (self.subtests || self.passed > self.passed_lines.max(self.passed_words))
     }
 
     fn counts_by_points(&self) -> bool {
@@ -155,6 +157,7 @@ pattern!(XPASS, r"^XPASS (.+?\.py)::(.+)$");
 // The line of `-v`, `tests/test_a.py::test_b XPASS (why)`,
 // is read with the results. This is its end where a test printed something.
 pattern!(STRAY, r"^(XPASS|XFAIL)(?: \(.*\))?(?: +\[ *\d+%\])?$");
+pattern!(PASSED_WORD, r"\bXPASS\b");
 pattern!(SESSION, r"^=+ test session starts =+$");
 
 impl Run {
@@ -233,6 +236,9 @@ impl Run {
                     run.listed
                         .insert((file, id.last().cloned().unwrap_or_default()));
                     run.lines += 1;
+                }
+                if PASSED_WORD.is_match(line) && !XPASS.is_match(line) {
+                    session.passed_words += 1;
                 }
                 let named = |name: &str| name.split_once("::").map(|(file, n)| id(file, n));
                 if let Some((name, passed)) = crate::observed::pytest_expected(line) {
@@ -362,6 +368,8 @@ pub(crate) struct Expected {
     marks: BTreeMap<(String, usize, String), Mark>,
     /// Those of pytest's.
     of_pytest: usize,
+    /// Those and `unittest.expectedFailure`: pytest counts both.
+    of_python: usize,
     /// The tests of [`Run::xpassed`] and [`Run::subfailed`], and whether each
     /// is named by its file and class. And those that each run has a line for.
     xpassed: BTreeMap<At, bool>,
@@ -401,6 +409,7 @@ impl Expected {
                 for t in tests {
                     if let Some(m) = found.remove(&(t.line, t.name.clone())) {
                         out.of_pytest += usize::from(m.by == By::Pytest);
+                        out.of_python += usize::from(t.file.ends_with(".py"));
                         out.marks.insert(at(t), m);
                     }
                 }
@@ -500,7 +509,7 @@ impl Expected {
                 0 => None,
                 _ if !self.run.named.is_empty() => None,
                 _ if self.marks.is_empty() => Some(Failure::Unclear),
-                n if n > self.of_pytest => Some(Failure::Perhaps),
+                n if n > self.of_python => Some(Failure::Perhaps),
                 _ => None,
             },
         };
@@ -516,6 +525,9 @@ impl Expected {
         let at = at(t);
         let when = mark.map(|m| m.when);
         let speaks = self.with_subtests.contains(&at);
+        // It passed in this run, or another did, and the run does not tell of
+        // subtests.
+        let unnamed = |s: &&Session| s.passed > 0 && (s.by_line.is_empty() || s.stray);
         if let Some(own) = self.xpassed.get(&at) {
             // Not one row of several, or a test that only has the name.
             let certain = when != Some(When::Row) && (*own || mark.is_some());
@@ -524,14 +536,14 @@ impl Expected {
                 return sure(Failure::Failed);
             }
             let runs = self.run.sessions.iter().zip(&self.by_line);
-            let its: Vec<&Session> = runs
-                .filter(|(_, lines)| lines.contains_key(&at))
-                .map(|(s, _)| s)
-                .collect();
+            let (its, others): (Vec<_>, Vec<_>) = runs.partition(|(_, l)| l.contains_key(&at));
+            let its: Vec<&Session> = its.into_iter().map(|(s, _)| s).collect();
+            let mut others = others.iter().map(|(s, _)| *s).filter(unnamed);
+            let hidden = others.any(|s| !s.counts_by_points());
             // One that failed and has no line is a subtest, of this test or of
             // another.
             let unseen = its.iter().any(|s| s.failed > s.failed_lines);
-            if !its.is_empty() && !unseen && its.iter().all(|s| s.counts_subtests()) {
+            if !its.is_empty() && !unseen && !hidden && its.iter().all(|s| s.counts_subtests()) {
                 return None;
             }
             let of_others = || self.xpassed.keys().any(|t| self.with_subtests.contains(t));
@@ -546,9 +558,7 @@ impl Expected {
         }
         // `1 xpassed`, and not which.
         let runs = self.run.sessions.iter();
-        let unnamed: Vec<&Session> = runs
-            .filter(|s| s.passed > 0 && (s.by_line.is_empty() || s.stray))
-            .collect();
+        let unnamed: Vec<&Session> = runs.filter(unnamed).collect();
         let open = unnamed.iter().filter(|s| !s.counts_by_points());
         let most = open.clone().map(|s| s.passed).max();
         if speaks && when == Some(When::Always) && most.is_some() {
@@ -563,7 +573,7 @@ impl Expected {
         // By a hook, if more were to fail than have a mark.
         let suspect = |s: &&Session| {
             (s.failed > 0 || !s.counts_by_points())
-                && (when.is_some() || s.failed + s.passed > self.of_pytest)
+                && (when.is_some() || s.failed + s.passed > self.of_python)
         };
         unnamed.iter().any(suspect).then_some(Failure::Perhaps)
     }

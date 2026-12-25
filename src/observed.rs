@@ -753,9 +753,10 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     for (word, outcome) in WORDS {
         // The word ends the line, or its reason in parentheses does.
         let at = line.strip_suffix(word).map(str::len).or_else(|| {
-            line.ends_with(')')
-                .then(|| line.find(&format!(" {word} (")))?
-                .map(|i| i + 1)
+            let i = line.find(&format!(" {word} ("))? + 1;
+            // `-vv` breaks a long reason over lines.
+            let opened = |c: char| line[i..].matches(c).count();
+            (line.ends_with(')') || opened('(') > opened(')')).then_some(i)
         });
         if let Some(i) = at.filter(|&i| line[..i].ends_with(' '))
             && last.is_none_or(|(j, ..)| i > j)

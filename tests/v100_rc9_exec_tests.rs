@@ -2807,6 +2807,9 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
     let class = format!(
         "{head}class TestAdd(unittest.TestCase):\n    # @req(R-1)\n    @pytest.mark.xfail\n    def test_add(self):\n        for n in [1, 2]:\n            with self.subTest(n=n):\n                self.assertEqual(add(n, 0), n)\n"
     );
+    let strict = format!(
+        "{head}{TAGGED}\nclass TestAdd(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_bad(self):\n        self.assertEqual(add(1, 2), 4)\n"
+    );
     let other = "test_o.py::test_o SUBPASSED[q] [ 50%]\ntest_o.py::test_o PASSED [100%]\n";
     let unclear = "a subtest in them can have failed as expected";
     let workers = "X      [100%]\n==== 1 xpassed in 0.30s ====\n";
@@ -2859,6 +2862,52 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
         (
             &plain,
             format!("{known}test_calc.py::test_add XPASS (x) [100%]\n==== 1 xfailed, 1 xpassed in 0.03s ====\n"),
+            "verified",
+            "",
+        ),
+        // A line that something printed has cut off, is no subtest.
+        (
+            &own,
+            "test_calc.py::test_add XPASS (x)\ntest_k.py::test_known hello\nXPASS (k)\n==== 2 xpassed in 0.03s ====\n".into(),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &own,
+            "my tests/test_k.py::test_known XPASS (k)\ntest_calc.py::test_add XPASS (x)\n==== 2 xpassed in 0.03s ====\n".into(),
+            "inconclusive",
+            unclear,
+        ),
+        // `pytest -v && DB=1 pytest`: named in the first run only.
+        (
+            &own,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}{workers}"),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &own,
+            format!("{workers}test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}"),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &own,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}"),
+            "verified",
+            "",
+        ),
+        // `-vv` breaks a long reason.
+        (
+            &own,
+            "test_calc.py::test_add SUBPASSED[two] [ 50%]\ntest_calc.py::test_add XPASS (the gateway (the second) rounds\nhalf a cent up) [100%]\n==== 1 xpassed, 1 subtests passed in 0.03s ====\n".into(),
+            "verified",
+            "",
+        ),
+        // One that is to fail in unittest's way is no work of a hook.
+        (
+            &strict,
+            "test_calc.py x.      [100%]\n==== 1 passed, 1 xfailed in 0.03s ====\n".into(),
             "verified",
             "",
         ),

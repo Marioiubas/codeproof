@@ -420,11 +420,10 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 }
 
 /// `logger`, `AuditLog`, `this.log`, `LoggerFactory.getLogger(X::class.java)`,
-/// `HTTPLogger`, and not `dialog`, `catalog` or `CATALOG`.
+/// `DBLogger`, and not `blogger`, `dialog`, `catalog` or `CATALOG`.
 fn is_logger(on: &str) -> bool {
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
-        let whole =
-            r"(?:^|[^bB])(?i:logg(?:er|ing))|(?i:slf4j|logback|log4j)|^(?:[lL]|(?i:k?logs?\d*))$";
+        let whole = r"(?:^|[^bB])logg(?:er|ing)|Logg(?:er|ing)|(?:^|[^B])LOGG(?:ER|ING)|(?i:slf4j|logback|log4j)|^(?:[lL]|(?i:k?logs?\d*))$";
         let words = r"(?i:timber|(?:app|sys|my|audit)logs?)(?:[^a-z]|$)";
         let part =
             r"Logs?(?:[^a-z]|$)|(?:^|[^A-Za-z])logs?(?:[^a-z]|$)|(?:^|[^A-Z])LOGS?(?:[^A-Z]|$)";
