@@ -11,7 +11,7 @@
 //! method is called, `kit.left(6)`, hands nothing over: that call is followed.
 
 use super::inert::{Span, named, span};
-use super::subtest_changes::{Changes, FILE};
+use super::subtest_changes::{Changes, FILE, Nested};
 use super::subtest_checks::Helpers;
 use crate::language::Language;
 use std::collections::HashMap;
@@ -20,8 +20,9 @@ use tree_sitter::Node;
 /// The declarations of a file that can stand for something with methods.
 #[derive(Default)]
 pub(super) struct Made<'s> {
-    /// The bodies of classes and objects, in the order in which they begin.
-    classes: Vec<Span>,
+    /// The bodies of classes and objects: as they are met, and then in order.
+    met: Vec<Span>,
+    classes: Nested,
     /// The classes, objects and enums, and in Go the methods of each type.
     types: HashMap<&'s str, Vec<Span>>,
     /// The variables, and whether each is one of the file or of a class.
@@ -113,7 +114,7 @@ impl<'s> Made<'s> {
                 | "class_definition"
         ) && n.is_named()
         {
-            self.classes.push(span(n));
+            self.met.push(span(n));
         }
         match n.kind() {
             "method_declaration" if language == Language::Go => {
@@ -236,6 +237,7 @@ impl<'s> Made<'s> {
     /// To be called when every node was noted: what a hook gives to a variable
     /// of the file (`gateway = { … }`) is one of the file.
     pub fn finish(&mut self, changes: &Changes<'_>) {
+        self.classes = Nested::new(std::mem::take(&mut self.met));
         for (name, all) in &mut self.variables {
             for (value, outer) in all.iter_mut().filter(|v| !v.1) {
                 *outer = changes.scope(name, value.0) == FILE;
@@ -259,10 +261,7 @@ impl<'s> Made<'s> {
 
     /// The innermost class around `of`.
     pub fn around(&self, of: Span) -> Option<Span> {
-        const MOST_BEFORE: usize = 200;
-        let before = self.classes.partition_point(|c| c.0 < of.0);
-        let near = self.classes[..before].iter().rev().take(MOST_BEFORE);
-        near.copied().find(|c| of.1 <= c.1)
+        self.classes.innermost(of.0.checked_sub(1)?, of.1)
     }
 
     /// What the classes and structs inside `of` are made of.
@@ -321,8 +320,6 @@ pub(super) struct Mention<'s> {
     /// It is called: `Fake(4)`, `new Fake()`.
     pub called: bool,
     pub used: Used,
-    /// Where it stands in the text.
-    pub at: usize,
 }
 
 impl<'s> Mention<'s> {
@@ -333,7 +330,6 @@ impl<'s> Mention<'s> {
             of: None,
             called: true,
             used: Used::Whole,
-            at: 0,
         }
     }
 }
@@ -387,7 +383,6 @@ pub(super) fn mentions<'s>(language: Language, text: &'s str, own: &Own<'_>) -> 
             of: of.map(|(from, to)| &text[from..to]),
             called: next(bytes, end) == b'(',
             used: Used::Whole,
-            at,
         };
         last = Some((at, end));
         let start = at;

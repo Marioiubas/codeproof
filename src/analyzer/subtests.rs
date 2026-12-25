@@ -10,6 +10,7 @@ use super::inert::{Span, callee, named};
 use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, read as read_expr};
 use super::subtest_checks::{self as checks, Code, Helpers};
+use super::subtest_held::Held;
 use super::subtest_judge::{Judge, Known, Lookup, Of};
 use super::tags::Tags;
 use super::{Again, ScannedFile, node_text};
@@ -252,7 +253,7 @@ pub(crate) fn read(
         left: Cell::new(super::subtest_judge::MOST_OF_ALL),
         packages: OnceCell::new(),
         changed: RefCell::default(),
-        changes: RefCell::default(),
+        links: Default::default(),
     };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
     let mut out = Vec::new();
@@ -569,6 +570,7 @@ fn scan<'t, 's>(
     });
     code.finish();
     code.note_aliases(language, root, source);
+    code.held = Held::read(language, root, source, &code);
     (subtests, nodes, code)
 }
 

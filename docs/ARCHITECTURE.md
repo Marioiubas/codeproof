@@ -69,8 +69,13 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    followed, so that no credit is given on it without the note. What is a
    check is read once for whole tests, bodies and helpers alike
    (`analyzer::reading`); a check in an object that the tests hand to the
-   tested code (`analyzer::subtest_fakes`), or that they put into one later
-   (`analyzer::subtest_changes`), leaves it unknown. A
+   tested code (`analyzer::subtest_fakes`) leaves it unknown. So does every
+   object of theirs of which it is not certain that it holds none:
+   `analyzer::subtest_held` joins the names of a file that can stand for the
+   same object and marks each use that it does not understand, and
+   `analyzer::subtest_certain` follows that through helpers, classes and
+   imports. What the tests change in the tested code is read by
+   `analyzer::subtest_changes`. A
    requirement is refused on proof only: the runner names the subtest, or one
    around it, as skipped or names its siblings and not it,
    or all that its body calls is known and none of it can fail the test. What is not identified, a

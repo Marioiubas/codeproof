@@ -31,7 +31,7 @@ pub(super) fn is_hollow(
             .named_child(0)
             .is_some_and(|c| c.kind() == "method_invocation" && says_nothing(c, source, helpers)),
         (Family::Kotlin, "call_expression") if statement => {
-            says_nothing(n, source, helpers) || drops_result(n, source)
+            says_nothing(n, source, helpers) || drops_result(n, source, helpers)
         }
         _ => false,
     }
@@ -336,27 +336,34 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 
 /// `runCatching { assertEquals(…) }.getOrNull()` as a statement: what the
 /// block threw is asked for and dropped. `repeat(0) { … }` never runs it.
-fn drops_result(call: Node<'_>, source: &str) -> bool {
+///
+/// What a function given to `onFailure`, `getOrElse` or `onSuccess` throws
+/// comes through. But that of `onSuccess` only runs when the block went well: an
+/// assertion in the block that fails is lost with it, whatever it would check.
+fn drops_result(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
     if callee(call).is_some_and(|c| is(c, source, "repeat(0)")) {
         return true;
     }
     let mut n = call;
-    let mut asked = false;
+    let (mut asked, mut checks) = (false, false);
     while let Some(f) = callee(n) {
         if f.kind() != "navigation_expression" {
-            return asked && is(f, source, "runCatching");
+            let caught = is(f, source, "runCatching");
+            return asked && caught && (!checks || can_fail(n, source, helpers));
         }
         let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
+        let given = || {
+            let mut of = named(n).into_iter().filter(|c| c.id() != f.id());
+            of.next_back().is_some_and(|h| can_fail(h, source, helpers))
+        };
         let drops = match method {
             "getOrNull" | "exceptionOrNull" | "getOrDefault" => true,
-            // `.onFailure { println(it) }`, but not `{ throw it }`; what the
-            // function given to `onSuccess` throws comes through as well.
-            "onSuccess" | "onFailure" | "getOrElse" => {
-                let handler = named(n).last().map_or("", |l| node_text(*l, source));
-                !["throw", "fail", "assert", "error(", "should", "exit"]
-                    .iter()
-                    .any(|w| handler.contains(w))
+            "onSuccess" => {
+                checks |= given();
+                true
             }
+            // `.onFailure { println(it) }`, but not `{ throw it }`.
+            "onFailure" | "getOrElse" => !given(),
             _ => false,
         };
         let Some(receiver) = f.named_child(0).filter(|_| drops) else {
@@ -364,6 +371,38 @@ fn drops_result(call: Node<'_>, source: &str) -> bool {
         };
         asked = true;
         n = receiver;
+    }
+    false
+}
+
+/// Kotlin: whether something in `n` throws or asserts, by what it calls and not
+/// by the text: `println("no failures")` does not.
+fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
+    let fails = |name: &str| {
+        let begins = ["assert", "should", "expect", "verify", "check", "require"];
+        let word = |p: &&str| {
+            let rest = name.strip_prefix(*p);
+            rest.is_some_and(|r| !r.starts_with(|c: char| c.is_lowercase()))
+        };
+        matches!(
+            name,
+            "fail" | "error" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
+        ) || begins.iter().any(word)
+            || helpers.asserting.contains(name)
+    };
+    let mut open = vec![n];
+    while let Some(n) = open.pop() {
+        let name = match n.kind() {
+            "throw_expression" => return true,
+            // `onSuccess(::assertPaid)`
+            "callable_reference" => node_text(n, source).rsplit(':').next(),
+            "infix_expression" => n.named_child(1).map(|c| node_text(c, source)),
+            _ => callee(n).and_then(|f| tail(f, source).rsplit('.').next()),
+        };
+        if name.is_some_and(|name| fails(name.trim())) {
+            return true;
+        }
+        open.extend(named(n));
     }
     false
 }

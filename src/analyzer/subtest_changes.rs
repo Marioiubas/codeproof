@@ -1,18 +1,13 @@
-//! What the tests put into an object apart from where they make it.
+//! Which names a file of tests declares and where each is known, and what the
+//! file changes that is none of its own.
 //!
-//! `gateway.charge = (n) => assert.equal(n, 4)` makes a check of an object
-//! that has none where it is declared, and so do `Fake.prototype.charge = …`,
-//! `Object.assign(fake, …)`, `mock.method(real, "charge", …)`, a hook that
-//! fills a field, or a function that is given the object. When such a thing is
-//! run, and whether it still is when a subtest begins, is not followed.
-//!
-//! The rule: where a name is changed like that anywhere in its file, and what
-//! goes in is a function or not known, it is not known whether what is handed
-//! over by that name checks. What goes in is known to do nothing when it is
-//! plain data: `config.limit = 4`. A name belongs to the innermost function
-//! that declares it, so that the `g` of one test is not that of another.
-//! What is no name of the tests (`price.notify = …`, `globalThis.fetch = …`)
-//! can be reached by whatever is tested.
+//! A name belongs to the innermost function or block that declares it, so that
+//! the `g` of one test is not that of another. What is no name of the tests
+//! (`price.notify = check`, `globalThis.fetch = …`) can be reached by whatever
+//! is tested, so where a file changes such a thing it is not known whether a
+//! subtest that runs tested code checks something. What goes in is known to do
+//! nothing when it is plain data: `config.limit = 4`. What is changed under a
+//! name of the tests is read in `subtest_held`.
 
 use super::inert::{Span, callee, is_closure, named, span};
 use crate::language::Language;
@@ -21,29 +16,61 @@ use tree_sitter::Node;
 
 /// The scope of what is declared outside of every function.
 pub(super) const FILE: Span = (0, usize::MAX);
-/// Declarations of one name that are looked at for its scope.
-const NAMESAKES: usize = 200;
+
+/// Spans of which one can be inside another, in order.
+#[derive(Default)]
+pub(super) struct Nested {
+    all: Vec<Span>,
+    /// The place of the one around each.
+    around: Vec<Option<usize>>,
+}
+
+impl Nested {
+    pub fn new(mut all: Vec<Span>) -> Self {
+        all.sort_unstable_by_key(|s| (s.0, std::cmp::Reverse(s.1)));
+        all.dedup();
+        let mut around = Vec::with_capacity(all.len());
+        let mut open: Vec<usize> = Vec::new();
+        for (i, s) in all.iter().enumerate() {
+            while open.last().is_some_and(|o| all[*o].1 <= s.0) {
+                open.pop();
+            }
+            around.push(open.last().copied());
+            open.push(i);
+        }
+        Nested { all, around }
+    }
+
+    /// The innermost one that begins at `from` or before it and ends at `to`
+    /// or later.
+    pub fn innermost(&self, from: usize, to: usize) -> Option<Span> {
+        let mut at = self.all.partition_point(|s| s.0 <= from).checked_sub(1);
+        while let Some(i) = at {
+            if to <= self.all[i].1 {
+                return Some(self.all[i]);
+            }
+            at = self.around[i];
+        }
+        None
+    }
+}
 
 /// The changes that the source of a file makes.
 #[derive(Default)]
 pub(super) struct Changes<'s> {
     /// The functions and blocks around the node that is read.
     open: Vec<Span>,
-    /// Those that declare a name, in order.
-    scopes: HashMap<&'s str, Vec<Span>>,
+    /// Those that declare a name: as they are met, and then in order.
+    met: HashMap<&'s str, Vec<Span>>,
+    scopes: HashMap<&'s str, Nested>,
     /// The names that are declared anywhere, and those of parameters by the
     /// functions that have them.
     declared: HashSet<&'s str>,
+    methods: HashSet<&'s str>,
     parameters: HashSet<(usize, &'s str)>,
     /// Python: `global gateway`.
     outer: HashSet<(usize, &'s str)>,
-    /// Where each name is changed, and the scope it belongs to.
-    of: HashMap<&'s str, Vec<(usize, Span)>>,
-    /// Where that is a field of an object: `this.gateway.charge = …`.
-    fields: HashSet<usize>,
-    /// Where each is given to a function, and as which argument.
-    given: HashMap<&'s str, Vec<(Span, usize)>>,
-    /// Where something is changed that has no name of the tests.
+    /// Where a name is changed; in the end those that the file declares not.
     reached: Vec<(&'s str, usize)>,
 }
 
@@ -136,6 +163,38 @@ fn root<'s>(mut n: Node<'_>, source: &'s str) -> Option<Root<'s>> {
     None
 }
 
+/// The parts of a pattern or of a parameter that declare names: not what it is
+/// when it is left out, nor its type.
+fn declares(n: Node<'_>) -> Vec<Node<'_>> {
+    let field = |f: &str| n.child_by_field_name(f).map(|c| c.id());
+    let not = match n.kind() {
+        "member_expression"
+        | "attribute"
+        | "subscript"
+        | "selector_expression"
+        | "subscript_expression"
+        | "navigation_expression" => return Vec::new(),
+        // `{ gateway: { charge } }`
+        "pair_pattern" => return n.child_by_field_name("value").into_iter().collect(),
+        _ => [field("right"), field("value"), field("type")],
+    };
+    let is_type = |c: &Node<'_>| {
+        c.kind().contains("type")
+            && !matches!(c.kind(), "typed_parameter" | "typed_default_parameter")
+    };
+    // Kotlin has what a parameter is when it is left out beside it.
+    let only = (n.kind() == "function_value_parameters").then_some("parameter");
+    let mut all = named(n);
+    all.retain(|c| {
+        let kind = c.kind();
+        !not.contains(&Some(c.id()))
+            && !is_type(c)
+            && !is_function(*c)
+            && only.is_none_or(|k| kind.starts_with(k))
+    });
+    all
+}
+
 impl<'s> Changes<'s> {
     /// Notes what `n` declares and changes; called for every node in document
     /// order.
@@ -148,6 +207,8 @@ impl<'s> Changes<'s> {
         if is_function(n) {
             if let Some(name) = field("name").filter(|c| is_name(*c)) {
                 self.declare(name, source);
+            } else if let Some(name) = field("name") {
+                self.methods.insert(text(name, source));
             }
             self.open.push(span(n));
             for f in ["parameters", "parameter", "receiver"] {
@@ -275,7 +336,8 @@ impl<'s> Changes<'s> {
                 continue;
             }
             // What the environment has is text.
-            if can_check(value, source, &|_| false) && !text(*name, source).contains("env") {
+            let place = text(*name, source);
+            if can_check(value, source, &|_| false) && !is_environment(place) {
                 self.change(*name, at, source);
             }
         }
@@ -291,13 +353,12 @@ impl<'s> Changes<'s> {
     fn changed(&mut self, of: Root<'s>, at: usize) {
         if of.own {
             self.declared.insert(of.name);
-            self.fields.insert(at);
+        } else {
+            self.reached.push((of.name, at));
         }
-        // The scope is known when all of the file was read.
-        self.of.entry(of.name).or_default().push((at, FILE));
     }
 
-    /// Notes what a call changes, and to whom it gives a name.
+    /// Notes what a call changes.
     fn call(&mut self, n: Node<'_>, f: Node<'_>, source: &'s str) {
         let object = n.child_by_field_name("object");
         let name = match n.child_by_field_name("name").filter(|_| object.is_some()) {
@@ -313,12 +374,6 @@ impl<'s> Changes<'s> {
         });
         let args: Vec<_> = args.map(named).unwrap_or_default();
         let at = n.start_byte();
-        for (i, a) in args.iter().enumerate().take(16) {
-            if let Some(of) = root(*a, source) {
-                let of = self.given.entry(of.name).or_default();
-                of.push((span(n), i));
-            }
-        }
         let of = object.or_else(|| {
             let member = matches!(
                 f.kind(),
@@ -387,27 +442,19 @@ impl<'s> Changes<'s> {
     }
 
     fn declare(&mut self, n: Node<'_>, source: &'s str) {
-        let mut open = vec![(n, 0)];
-        while let Some((n, depth)) = open.pop() {
+        let mut open = vec![n];
+        while let Some(n) = open.pop() {
             if is_name(n) {
                 let name = text(n, source);
                 self.declared.insert(name);
                 if let Some(of) = self.open.last() {
-                    let all = self.scopes.entry(name).or_default();
+                    let all = self.met.entry(name).or_default();
                     if all.last() != Some(of) {
                         all.push(*of);
                     }
                 }
-            } else if depth < 5
-                && !matches!(
-                    n.kind(),
-                    "member_expression" | "attribute" | "subscript" | "selector_expression"
-                )
-            {
-                let own =
-                    |c: &Node<'_>| !c.kind().contains("type") || c.kind() == "typed_parameter";
-                let all = named(n).into_iter().take(64).filter(own);
-                open.extend(all.map(|c| (c, depth + 1)));
+            } else {
+                open.extend(declares(n));
             }
         }
     }
@@ -417,12 +464,12 @@ impl<'s> Changes<'s> {
         let Some(of) = self.open.last().map(|s| s.0) else {
             return;
         };
-        let mut open = vec![(n, 0)];
-        while let Some((n, depth)) = open.pop() {
+        let mut open = vec![n];
+        while let Some(n) = open.pop() {
             if is_name(n) {
                 self.parameters.insert((of, text(n, source)));
-            } else if depth < 5 {
-                open.extend(named(n).into_iter().take(64).map(|c| (c, depth + 1)));
+            } else {
+                open.extend(declares(n));
             }
         }
         self.declare(n, source);
@@ -430,19 +477,8 @@ impl<'s> Changes<'s> {
 
     /// To be called when every node was noted.
     pub fn finish(&mut self) {
-        for all in self.scopes.values_mut() {
-            all.sort_unstable();
-        }
-        let mut of = std::mem::take(&mut self.of);
-        for (name, all) in &mut of {
-            if !self.declared.contains(name) {
-                self.reached.extend(all.iter().map(|(at, _)| (*name, *at)));
-            }
-            for (at, scope) in all.iter_mut().filter(|c| !self.fields.contains(&c.0)) {
-                *scope = self.scope(name, *at);
-            }
-        }
-        self.of = of;
+        let met = std::mem::take(&mut self.met).into_iter();
+        self.scopes = met.map(|(name, all)| (name, Nested::new(all))).collect();
         let declared = &self.declared;
         // Kotlin declares its `it` nowhere.
         let is_known = |name: &str| name == "it" || declared.contains(name);
@@ -452,28 +488,27 @@ impl<'s> Changes<'s> {
 
     /// The function or block that `name` belongs to where it stands at `at`.
     pub fn scope(&self, name: &str, at: usize) -> Span {
-        let Some(all) = self.scopes.get(name) else {
-            return FILE;
-        };
-        let before = all.partition_point(|s| s.0 <= at);
-        let mut near = all[..before].iter().rev().take(NAMESAKES);
-        near.find(|s| at < s.1).copied().unwrap_or(FILE)
+        let all = self.scopes.get(name);
+        all.and_then(|all| all.innermost(at, at + 1))
+            .unwrap_or(FILE)
     }
 
-    /// Where `name` is changed, and the scope that it has there.
-    pub fn of(&self, name: &str) -> &[(usize, Span)] {
-        self.of.get(name).map_or(&[], Vec::as_slice)
-    }
-
-    /// Where `name` is given to a function, and as which argument.
-    pub fn given(&self, name: &str) -> &[(Span, usize)] {
-        self.given.get(name).map_or(&[], Vec::as_slice)
+    /// Whether the file declares `name` anywhere.
+    pub fn is_declared(&self, name: &str) -> bool {
+        self.declared.contains(name) || self.methods.contains(name)
     }
 
     /// What is changed that the file does not declare.
     pub fn reached(&self) -> &[(&'s str, usize)] {
         &self.reached
     }
+}
+
+/// Whether something is, or is of, what a process has as its environment.
+pub(super) fn is_environment(place: &str) -> bool {
+    let all = ["process.env", "os.environ", "import.meta.env"];
+    let rest = all.iter().find_map(|e| place.strip_prefix(e));
+    rest.is_some_and(|r| r.is_empty() || r.starts_with(['.', '[']))
 }
 
 /// Whether a value can have a function of the tests in it: it has one, or it

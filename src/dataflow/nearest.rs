@@ -3006,6 +3006,13 @@ pub(crate) struct Definitions<'a> {
     calls: Known<u32, Rc<CallsAt<'a>>>,
 }
 
+/// An import of a file, and the files that it can mean.
+pub(crate) struct Imported<'a> {
+    pub kind: &'a ImportKind,
+    pub spec: &'a str,
+    pub files: Vec<&'a str>,
+}
+
 /// A function: the path of its file, and where it is written there.
 pub(crate) type Written<'a> = (&'a str, (u32, u32));
 
@@ -3037,6 +3044,24 @@ impl<'a> Definitions<'a> {
     pub(crate) fn named(&self, path: &str, span: (u32, u32), name: &'a str) -> Option<Written<'a>> {
         let (file, call) = self.call(path, span)?;
         self.one(file, call.scope, name, ANY)
+    }
+
+    /// What a file imports as `local`, and `*` what it has all the names of.
+    pub(crate) fn imports(&self, path: &str, local: &str) -> Vec<Imported<'a>> {
+        let e = &self.engine;
+        let Some(file) = e.by_path.get(path) else {
+            return Vec::new();
+        };
+        let all = e.imports[*file as usize].get(local);
+        let all = all.into_iter().flatten().take(NAMESAKES);
+        all.map(|i| Imported {
+            kind: &i.kind,
+            spec: &i.spec,
+            files: (e.imported_files(*file, i).into_iter())
+                .map(|f| e.files[f as usize].path)
+                .collect(),
+        })
+        .collect()
     }
 
     fn one(&self, file: u32, scope: u32, name: &'a str, args: u8) -> Option<Written<'a>> {
