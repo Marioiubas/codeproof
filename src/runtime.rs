@@ -500,6 +500,7 @@ fn collect_node_per_test_v8_coverage(
 
     let mut all_v8_docs: Vec<String> = Vec::new();
     let mut edges: Vec<ExecutionEdge> = Vec::new();
+    let mut not_run: Vec<String> = Vec::new();
     // In isolated mode the scripts' URLs are under the container's workdir.
     let isolated = policy.mode == crate::model::ExecutionMode::Isolated;
     let roots = isolated_coverage_roots(policy, None);
@@ -544,6 +545,12 @@ fn collect_node_per_test_v8_coverage(
                 exec.exit_code,
                 err_tail
             );
+        }
+
+        // What was loaded without a test that ran says nothing of the test.
+        if exec.zero_tests_detected {
+            not_run.push(format!("{} ({}:{})", tc.name, tc.file, tc.line));
+            continue;
         }
 
         let mut test_docs = Vec::new();
@@ -598,7 +605,11 @@ fn collect_node_per_test_v8_coverage(
         all_v8_docs.extend(test_docs);
     }
 
-    if all_v8_docs.is_empty() {
+    let nothing_measured = format!(
+        "`node --test --test-name-pattern` ran no test for these, so nothing was measured for them (a name that is put together when the test runs is not found): {}. `[project].coverage_command` can measure them",
+        not_run.join(", ")
+    );
+    if all_v8_docs.is_empty() && not_run.is_empty() {
         anyhow::bail!(
             "No V8 coverage artifacts were emitted by `node --test` across discovered JS/TS tests"
         );
@@ -612,6 +623,9 @@ fn collect_node_per_test_v8_coverage(
     summary.report_path = "auto:node_v8_per_test".to_string();
     summary.attribution = CoverageAttribution::PerTest;
     summary.limitations.clear();
+    if !not_run.is_empty() {
+        summary.limitations.push(nothing_measured);
+    }
 
     Ok(LoadedRuntimeCoverage {
         summary,

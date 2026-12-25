@@ -129,6 +129,11 @@ struct Pytest {
     /// Skips that are listed, and those that the last line counts.
     listed: usize,
     counted: usize,
+    /// How many tests are named, whether by lines that name each one, and
+    /// how many ran by the last line.
+    named: usize,
+    lists_all: bool,
+    ran: usize,
 }
 
 impl Found {
@@ -253,13 +258,18 @@ impl Found {
                 if self.pytest.open.take().is_some_and(|id| id == name) {
                     self.pytest.with_subtests.push(name.clone());
                 }
+                // Without `-v`, `-ra` names what did not just pass.
+                const NAMED: [&str; 4] = ["XFAIL ", "XPASS ", "SKIPPED ", "FAILED "];
+                self.pytest.lists_all |= !NAMED.iter().any(|w| line.starts_with(w));
+                self.pytest.named += 1;
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
                 self.pytest.open = Some(format!("{prefix}{id}"));
             } else if let Some(n) = pytest_skipped_modules(line) {
                 self.pytest.listed += n;
-            } else if let Some(n) = pytest_skips(line) {
-                self.pytest.counted += n;
+            } else if let Some((skips, others)) = pytest_sum(line) {
+                self.pytest.counted += skips;
+                self.pytest.ran += others;
             } else if tap {
                 nesting.line(line, self);
             }
@@ -271,6 +281,7 @@ impl Found {
     }
 
     fn pytest_subtest(&mut self, prefix: &str, sub: &Subtest<'_>) {
+        self.pytest.lists_all = true;
         if sub.outcome == Outcome::Ignored {
             self.pytest.listed += sub.times;
         }
@@ -306,7 +317,11 @@ impl Found {
                 self.ignored.push(format!("{id}[subtest?]"));
             }
         }
-        if self.formats.is_empty() {
+        let p = &self.pytest;
+        let names_some = !p.lists_all && (p.ran == 0 || p.named < p.ran);
+        // A list of some tests says nothing of the others: it is none.
+        let only_some = names_some && self.failed.is_empty() && self.formats.len() == 1;
+        if self.formats.is_empty() || only_some && self.formats.contains("pytest") {
             return None;
         }
         for list in [&mut self.passed, &mut self.failed, &mut self.ignored] {
@@ -714,17 +729,25 @@ fn bare_pytest_id(line: &str) -> Option<&str> {
         .then_some(line)
 }
 
-/// How many skips the last line counts: `=== 3 passed, 5 skipped in 0.01s ===`.
-fn pytest_skips(line: &str) -> Option<usize> {
+/// How many skips the last line counts, and how many tests that were not
+/// skipped: `=== 3 passed, 5 skipped in 0.01s ===`.
+fn pytest_sum(line: &str) -> Option<(usize, usize)> {
     let line = line.trim_matches(['=', ' ']);
     let (counts, time) = line.rsplit_once(" in ")?;
     if !time.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    counts.split(", ").find_map(|part| {
+    let (mut skips, mut others) = (0, 0);
+    for part in counts.split(", ") {
         let (n, word) = part.split_once(' ')?;
-        (word == "skipped").then(|| n.parse().ok())?
-    })
+        let n: usize = n.parse().ok()?;
+        match word {
+            "skipped" => skips += n,
+            "passed" | "failed" | "xfailed" | "xpassed" | "error" | "errors" => others += n,
+            _ => {}
+        }
+    }
+    (skips + others > 0).then_some((skips, others))
 }
 
 /// How many files pytest skipped whole when it read them, which it counts

@@ -83,6 +83,16 @@ pub fn run_requirement_contracts(
     let cli_adapter = cli::CliContractAdapter;
     let sqlite_adapter = sqlite::SqliteContractAdapter;
 
+    let misread = |spec: &ContractSpec, why: String| ContractResult {
+        name: spec.name.clone(),
+        requirement_id: spec.requirement_id.clone(),
+        target: resolve_target_label(spec, cfg),
+        outcome: ContractOutcome::Error,
+        status_code: None,
+        duration_ms: 0,
+        message: why,
+    };
+
     specs
         .iter()
         .map(|spec| match spec.kind.to_ascii_lowercase().as_str() {
@@ -111,6 +121,9 @@ pub fn run_requirement_contracts(
                     ),
                 }
             }
+            kind @ ("http" | "cli" | "sqlite") if unread_expectation(kind, spec).is_some() => {
+                misread(spec, unread_expectation(kind, spec).unwrap_or_default())
+            }
             "http" => http_adapter.evaluate(spec, &effective_cfg),
             "cli" => cli_adapter.evaluate(spec, &effective_cfg),
             "sqlite" => sqlite_adapter.evaluate(spec, &effective_cfg),
@@ -125,6 +138,49 @@ pub fn run_requirement_contracts(
             },
         })
         .collect()
+}
+
+/// Says so if the contract has an expectation that a contract of its kind does
+/// not look at: it would pass whatever was found, and read as if it had been
+/// checked (1.0.0-rc.8 audit).
+fn unread_expectation(kind: &str, spec: &ContractSpec) -> Option<String> {
+    let given = [
+        ("expected_status", "http", spec.expected_status != 0),
+        (
+            "expect_body_contains",
+            "http",
+            spec.expect_body_contains.is_some(),
+        ),
+        (
+            "expected_exit_code",
+            "cli",
+            spec.expected_exit_code.is_some(),
+        ),
+        (
+            "expect_stdout_contains",
+            "cli",
+            spec.expect_stdout_contains.is_some(),
+        ),
+        (
+            "expect_stderr_contains",
+            "cli",
+            spec.expect_stderr_contains.is_some(),
+        ),
+        (
+            "expect_row_count",
+            "sqlite",
+            spec.expect_row_count.is_some(),
+        ),
+    ];
+    let (name, of, _) = given.iter().find(|(_, of, is)| *is && *of != kind)?;
+    let own = match kind {
+        "http" => "`expected_status`, `expect_body_contains`",
+        "cli" => "`expected_exit_code`, `expect_stdout_contains`, `expect_stderr_contains`",
+        _ => "`expect_row_count`",
+    };
+    Some(format!(
+        "`{name}` is for contracts of kind `{of}`, and a `{kind}` contract does not check it: use {own} or `expect_json_fields`"
+    ))
 }
 
 pub(crate) fn check_json_fields(

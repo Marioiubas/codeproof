@@ -40,7 +40,7 @@ impl JsDeclaration<'_> {
 
 /// The dotted parts of `a.b.c`, or `None` for anything but identifiers and
 /// plain property accesses.
-fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> {
+pub(super) fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> {
     // Down the chain of objects to its root, collecting the properties
     // last-first; no recursion, however long the chain.
     let mut props = Vec::new();
@@ -453,6 +453,12 @@ impl JsFile {
             empty_tables: super::idle::empty_tables(root, source),
             local,
         }
+    }
+
+    /// Whether `name` is `test` or the like, under its own name or another.
+    pub(super) fn is_test_root(&self, name: &str) -> bool {
+        let root = self.aliases.get(name).map_or(name, String::as_str);
+        matches!(root, "test" | "it") && !self.shadows(name)
     }
 
     /// True when the file binds the root `name` at the top level.

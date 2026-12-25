@@ -9,6 +9,7 @@
 2. **Native Node.js Per-Test `NODE_V8_COVERAGE` Collection**: When `[project].coverage_command` is omitted on a Node.js JS/TS project, CodeProof runs each active test individually with `node --test --test-name-pattern=^<test>$ <file>` and an isolated temporary `NODE_V8_COVERAGE` directory:
    - Emits genuine `CoverageAttribution::PerTest` (`runtime_per_test`) edges per `(requirement, test, target_file)` in `ExecutionGraph`.
    - Unions all raw V8 JSON spans through `parse_v8_coverage_json` for exact aggregate line and branch coverage (`source_format = "node_v8_per_test"`).
+   - A test whose name is put together when it runs (`` `adds ${x}` ``) is not found by this: the report names it, and if no test ran at all, there is no coverage, so a requirement with `runtime_required` is not verified (1.0.0-rc.9). If others ran, what they cover counts, for that requirement too. `coverage_command` can measure such tests.
    - Enables two-stage fast-fail mutation testing without custom reporters or hand-authored per-test JSON files.
 
 ## Supported Pre-Generated Coverage Formats (`--coverage <PATH>`)

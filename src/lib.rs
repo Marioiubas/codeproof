@@ -116,6 +116,7 @@ pub mod results_import;
 mod results_xml;
 #[doc(hidden)]
 mod revision;
+pub(crate) mod run_config;
 pub mod runner;
 #[doc(hidden)]
 pub mod runtime;
