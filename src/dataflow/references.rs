@@ -48,13 +48,13 @@ fn runs_now(family: Family, method: &str) -> bool {
         ),
         Family::Java => matches!(
             method,
-            "forEach" | "forEachOrdered" | "ifPresent" | "ifPresentOrElse"
+            "forEach" | "forEachOrdered" | "forEachRemaining" | "ifPresent" | "ifPresentOrElse"
         ),
         Family::Kotlin => matches!(
             method,
             "forEach" | "forEachIndexed" | "also" | "let" | "apply" | "run"
         ),
-        Family::CSharp => method == "ForEach",
+        Family::CSharp => matches!(method, "ForAll" | "ForEach"),
         _ => false,
     }
 }
@@ -98,7 +98,7 @@ fn callee<'t>(call: Node<'t>, source: &str) -> Option<(String, bool)> {
 }
 
 /// The arguments of a call that have a place, by it.
-fn arguments<'t>(call: Node<'t>) -> Vec<Node<'t>> {
+pub(super) fn arguments<'t>(call: Node<'t>) -> Vec<Node<'t>> {
     let mut w = call.walk();
     let list = call.child_by_field_name("arguments").or_else(|| {
         call.named_children(&mut w)
@@ -119,7 +119,7 @@ fn arguments<'t>(call: Node<'t>) -> Vec<Node<'t>> {
 }
 
 /// The function `n` names without calling it, as a call would name it.
-fn named(n: Node<'_>, source: &str) -> Option<String> {
+pub(super) fn named(n: Node<'_>, source: &str) -> Option<String> {
     let text = node_text(n, source).trim();
     if text.len() > 120 {
         return None;

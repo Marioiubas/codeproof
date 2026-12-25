@@ -306,6 +306,9 @@ fn declared(ty: String, value: String) -> String {
 
 /// Whether a value is an object that is made there: `new Page(x)`, `Page(x)`.
 fn makes(value: &str) -> bool {
+    if value.starts_with(FIXTURE) {
+        return true;
+    }
     let made = value.strip_prefix("new").unwrap_or(value);
     made.starts_with(char::is_uppercase) && matches!(links(value)[..], [(_, true)])
 }
@@ -393,6 +396,9 @@ struct At {
 /// stands for (`fs ...func()`).
 type GoParam = (Option<u32>, std::ops::Range<u8>);
 
+/// A function that is given by its name: where, and the name.
+type ByName = ((u32, u32), String);
+
 struct Reader<'s> {
     d: Defs,
     source: &'s str,
@@ -429,6 +435,9 @@ struct Reader<'s> {
     /// scopes of those that came.
     inline: HashSet<usize>,
     at_once: HashSet<u32>,
+    /// The functions given to calls whose result the test waits for, by those
+    /// calls: see [`super::waited`].
+    waited: HashMap<usize, Vec<ByName>>,
 }
 
 /// What a decorator, an annotation or an attribute is called: `gen.coroutine`
@@ -635,6 +644,14 @@ impl Defs {
             uses: BTreeMap::new(),
             inline: HashSet::new(),
             at_once: HashSet::new(),
+            waited: super::waited::waited(root, source, family)
+                .into_iter()
+                .map(|(call, given)| {
+                    let span = |g: Node<'_>| (g.start_byte() as u32, g.end_byte() as u32);
+                    let given = given.into_iter().map(|(g, name)| (span(g), name));
+                    (call, given.collect())
+                })
+                .collect(),
             suite: (family == Family::Go)
                 .then(|| crate::analyzer::decl::go_testify_suite_alias(root, source))
                 .flatten()
@@ -1304,13 +1321,21 @@ impl<'s> Reader<'s> {
             let p = params.named_child(i as usize)?;
             Some(p.child_by_field_name("pattern").unwrap_or(p))
         };
+        // A fixture may be made of others, and one of the same name of the one
+        // it takes the place of.
+        let mut own = None;
+        if let Some((test, name)) = &made {
+            let base = self.d.fixtures.get(test).map(|f| f.base.clone());
+            own = base.map(|base| (name.clone(), base));
+        }
+        let of = test.or_else(|| made.as_ref().map(|(test, _)| test.clone()));
         if let Some((test, name)) = made
             && let Some(give) = pattern(1).filter(|p| p.kind() == "identifier")
         {
             let give = self.text(give).to_string();
             self.uses.insert(scope, (test, name, give));
         }
-        if let Some(test) = test
+        if let Some(test) = of
             && let Some(all) = pattern(0).filter(|p| p.kind() == "object_pattern")
         {
             let mut w = all.walk();
@@ -1320,10 +1345,31 @@ impl<'s> Reader<'s> {
                     "pair_pattern" => (self.field(p, "key"), self.field(p, "value")),
                     _ => continue,
                 };
+                let test = match &own {
+                    Some((mine, base)) if mine == name => base,
+                    _ => &test,
+                };
+                let value = format!("{FIXTURE}{test}:{name}");
                 let vars = &mut self.d.scopes[scope as usize].vars;
-                vars.insert(local.to_string(), format!("{FIXTURE}{test}:{name}"));
+                vars.insert(local.to_string(), value);
             }
         }
+    }
+
+    /// What `name` is at `scope`, if it is what a fixture gives.
+    fn a_fixture(&self, scope: u32, name: &str) -> Option<String> {
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            let s = &self.d.scopes[at as usize];
+            if let Some(value) = s.vars.get(name) {
+                return value.starts_with(FIXTURE).then(|| value.clone());
+            }
+            if at == 0 {
+                break;
+            }
+            at = s.parent;
+        }
+        None
     }
 
     /// Notes the value that `use(new CartPage(page))` gives a test.
@@ -1358,11 +1404,21 @@ impl<'s> Reader<'s> {
     fn references(&mut self, n: Node<'_>, callee: &str, scope: u32) {
         self.runs(references::called(callee), scope);
         (self.inline).extend(references::inline(n, self.source, self.family));
+        let waited = self.waited.remove(&n.id()).unwrap_or_default();
+        let spans: Vec<(u32, u32)> = waited.iter().map(|(span, _)| *span).collect();
+        for (span, name) in waited {
+            self.runs(&name, scope);
+            self.calls_for(&name, scope);
+            self.d.values.push((span, scope, (name, LAMBDA.into(), 0)));
+        }
         for r in references::given(n, self.source, self.family) {
+            let span = (r.node.start_byte() as u32, r.node.end_byte() as u32);
+            if spans.contains(&span) {
+                continue;
+            }
             if r.to == LAMBDA {
                 self.runs(&r.name, scope);
             }
-            let span = (r.node.start_byte() as u32, r.node.end_byte() as u32);
             self.d.values.push((span, scope, (r.name, r.to, r.nth)));
         }
     }
@@ -1388,6 +1444,24 @@ impl<'s> Reader<'s> {
                 return;
             }
             at = s.parent;
+        }
+    }
+
+    /// The function around `scope` has `name` called.
+    fn calls_for(&mut self, name: &str, scope: u32) {
+        let mut at = scope;
+        for _ in 0..DEEPEST {
+            if let Some(d) = self.body_of.get(&at) {
+                if let Some(j) = &mut self.d.defs[*d as usize].judged {
+                    j.gives.insert((name.to_string(), LAMBDA.into(), 0));
+                }
+                return;
+            }
+            let kind = &self.d.scopes[at as usize].kind;
+            if at == 0 || *kind == Kind::Lambda && !self.at_once.contains(&at) {
+                return;
+            }
+            at = self.d.scopes[at as usize].parent;
         }
     }
 
@@ -1834,6 +1908,21 @@ impl<'s> Reader<'s> {
     }
 
     /// `return LoginPage(page)`, in a function that does not say its type.
+    /// `return expect(row).toHaveCount(3)`: it is over when that is awaited.
+    /// Playwright's other assertions (`toBe`) are over at once.
+    fn waits_first(&mut self, scope: u32, value: Node<'_>) {
+        let last = (value.kind() == "call_expression")
+            .then(|| value.child_by_field_name("function"))
+            .flatten()
+            .map_or("", |f| self.field(f, "property"));
+        if crate::analyzer::idle::WEB_FIRST.contains(&last)
+            && self.text(value).starts_with("expect")
+            && let Some(d) = self.body_of.get(&scope)
+        {
+            self.d.defs[*d as usize].lazy = true;
+        }
+    }
+
     fn returned(&mut self, scope: u32, value: Node<'_>) {
         let value = short(self.text(value));
         let Some(d) = self.body_of.get(&scope) else {
@@ -1914,6 +2003,7 @@ impl<'s> Reader<'s> {
                 }
                 if let Some(b) = body.filter(|b| b.kind() != "statement_block") {
                     self.returned(inner, b);
+                    self.waits_first(inner, b);
                 }
                 self.javascript_parameters(n, inner);
                 down.scope = inner;
@@ -1923,6 +2013,7 @@ impl<'s> Reader<'s> {
             "return_statement" => {
                 if let Some(v) = n.named_child(0) {
                     self.returned(at.scope, v);
+                    self.waits_first(at.scope, v);
                     if self.constructors.contains(&at.scope)
                         && let Some(t) = self.around(at.scope)
                     {
@@ -2028,7 +2119,8 @@ impl<'s> Reader<'s> {
                         let value = declared(ty, short(self.text(v)));
                         self.variable(at.scope, name, value);
                     }
-                    None if ty.is_empty() => self.variable(at.scope, name, ty),
+                    // Without a type as well: `let cart;` in front of a
+                    // `beforeEach` that makes one.
                     None => self.variable(at.scope, name, format!("{LATER}{ty}")),
                 }
             }
@@ -2125,7 +2217,13 @@ impl<'s> Reader<'s> {
                         down.unsure = true;
                         down.into = Some(holds);
                     } else if self.declared_at(at.scope, &left) {
-                        self.assign(at.scope, &left, short(self.text(r)));
+                        // `let cart; test.beforeEach(({ cart: c }) => { cart = c; })`
+                        let value = match r.kind() {
+                            "identifier" => self.a_fixture(at.scope, self.text(r)),
+                            _ => None,
+                        };
+                        let value = value.unwrap_or_else(|| short(self.text(r)));
+                        self.assign(at.scope, &left, value);
                     } else {
                         self.variable(at.scope, &left, short(self.text(r)));
                     }

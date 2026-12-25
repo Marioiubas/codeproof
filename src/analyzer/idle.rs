@@ -32,7 +32,7 @@ const WAITS: &[&str] = &[
 ];
 
 /// Playwright's assertions that wait, and so return a promise.
-const WEB_FIRST: &[&str] = &[
+pub(crate) const WEB_FIRST: &[&str] = &[
     "toBeAttached",
     "toBeChecked",
     "toBeDisabled",

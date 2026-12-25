@@ -579,6 +579,37 @@ impl<'a> Engine<'a> {
         found
     }
 
+    /// The types a file has under `name` for others: its own, or, in
+    /// JavaScript, those it hands on (`export * from "./cart"`).
+    fn types_through(&self, file: u32, name: &str, hops: usize, out: &mut Vec<Place>) {
+        let own = self.files[file as usize].defs.scopes[0].types.get(name);
+        if let Some(own) = own {
+            out.extend(own.iter().map(|t| (file, *t)));
+            return;
+        }
+        if hops == 0 || self.family(file) != Family::JavaScript {
+            return;
+        }
+        let imports = |name: &str| self.imports[file as usize].get(name).into_iter().flatten();
+        let mut named = false;
+        for imp in imports(name) {
+            if let ImportKind::Name(what) = &imp.kind {
+                named = true;
+                for f in self.imported_files(file, imp) {
+                    self.types_through(f, what, hops - 1, out);
+                }
+            }
+        }
+        if named || name == "default" {
+            return;
+        }
+        for imp in imports("*").take(MANY) {
+            for f in self.imported_files(file, imp) {
+                self.types_through(f, name, hops - 1, out);
+            }
+        }
+    }
+
     /// The type, and whether no other can be meant.
     fn look_for_type(&self, at: Place, written: &'a str) -> Option<(Place, bool)> {
         let name = last_segment(written);
@@ -620,8 +651,7 @@ impl<'a> Engine<'a> {
             };
             let mut found = Vec::new();
             for f in self.imported_files(at.0, imp) {
-                let top = &self.files[f as usize].defs.scopes[0];
-                found.extend(top.types.get(what).into_iter().flatten().map(|t| (f, *t)));
+                self.types_through(f, what, 3, &mut found);
             }
             if let [only] = found[..] {
                 return Some((only, clear && !elsewhere));
@@ -833,6 +863,15 @@ impl<'a> Engine<'a> {
                 .take(NAMESAKES)
                 .collect();
         }
+        // `from "./index"`, `from "."`: a path says which file it is.
+        if family == Family::JavaScript && imp.spec.starts_with('.') {
+            let from = self.files[file as usize].path;
+            let all = super::ts::resolve_ts_specifier_candidates(from, &imp.spec);
+            let known = all.iter().find(|c| deps.contains(*c));
+            if let Some(f) = known.and_then(|c| self.by_path.get(c.as_str())) {
+                return vec![*f];
+            }
+        }
         let spec: Vec<&str> = imp
             .spec
             .split(['.', '/', ':'])
@@ -932,8 +971,13 @@ impl<'a> Engine<'a> {
                         }
                     }
                 }
-                // `from .checks import *`, there.
-                if self.family(file) == Family::Python {
+                // `from .checks import *`, `export * from "./checks"`, there.
+                let hands_on = match self.family(file) {
+                    Family::Python => true,
+                    Family::JavaScript => name != "default",
+                    _ => false,
+                };
+                if hands_on {
                     let stars = self.imports[*f as usize].get("*");
                     for next in stars.into_iter().flatten().rev().take(MANY) {
                         let mut found = self.starred(*f, next, name, hops - 1);
@@ -963,7 +1007,7 @@ impl<'a> Engine<'a> {
             match &self.files[*f as usize].defs.listed {
                 Some(all) if all.contains(name) => {}
                 Some(all) if all.contains(UNREAD) => known = false,
-                None if !name.starts_with('_') => {}
+                None if !name.starts_with('_') || self.family(file) == Family::JavaScript => {}
                 _ => return Named::default(),
             }
         }
@@ -1627,30 +1671,60 @@ impl<'a> Engine<'a> {
     /// What Playwright gives a callback of `test` in `file` under `name`: what
     /// the fixture of that name hands on, where `test`, or one it extends, is
     /// made with it.
-    fn playwright_fixture(&self, file: u32, test: &str, name: &str, steps: usize) -> Option<Typed> {
+    fn playwright_fixture(
+        &self,
+        file: u32,
+        test: &'a str,
+        name: &str,
+        steps: usize,
+    ) -> Option<Typed> {
         let (mut file, mut test) = (file, test);
         for _ in 0..8 {
-            if let Some(of) = self.files[file as usize].defs.fixtures.get(test) {
-                if let Some((scope, value)) = of.given.get(name) {
-                    let from = From {
-                        at: (file, *scope),
-                        me: None,
-                    };
-                    return self.type_of(from, value, steps);
-                }
-                test = &of.base;
-                continue;
+            (file, test) = self.fixtures_through(file, test, 4)?;
+            let of = self.files[file as usize].defs.fixtures.get(test)?;
+            if let Some((scope, value)) = of.given.get(name) {
+                let from = From {
+                    at: (file, *scope),
+                    me: None,
+                };
+                return self.type_of(from, value, steps);
             }
-            let imp = self.imports[file as usize].get(test)?.last()?;
-            let ImportKind::Name(what) = &imp.kind else {
+            test = &of.base;
+        }
+        None
+    }
+
+    /// Where the `test` that `file` has, imports or hands on (`export * from
+    /// "./fixtures"`) is made with fixtures, and its name there.
+    fn fixtures_through(&self, file: u32, test: &'a str, hops: usize) -> Option<(u32, &'a str)> {
+        let here = &self.files[file as usize].defs;
+        if here.fixtures.contains_key(test) {
+            return Some((file, test));
+        }
+        let imports = |name: &str| self.imports[file as usize].get(name).into_iter().flatten();
+        if let Some(imp) = imports(test).last() {
+            let (ImportKind::Name(what), true) = (&imp.kind, hops > 0) else {
                 return None;
             };
             let [of] = self.imported_files(file, imp)[..] else {
                 return None;
             };
-            (file, test) = (of, what);
+            return self.fixtures_through(of, what, hops - 1);
         }
-        None
+        if hops == 0 {
+            return None;
+        }
+        let mut found = None;
+        for imp in imports("*").take(MANY) {
+            for of in self.imported_files(file, imp) {
+                let through = self.fixtures_through(of, test, hops - 1);
+                if through.is_some() && found.is_some() && through != found {
+                    return None;
+                }
+                found = through.or(found);
+            }
+        }
+        found
     }
 
     /// The functions `callee` names, called from `from`.

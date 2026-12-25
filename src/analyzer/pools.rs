@@ -4,7 +4,9 @@
 //! `pool.apply_async(check)` is kept in the result and raised only where that
 //! is read. So the question is whether anything reads the result: a statement
 //! does not, nor does a variable or a list that is never mentioned again.
-//! `multiprocessing`'s own `pool.map(check, rows)` waits and raises.
+//! `multiprocessing`'s own `pool.map(check, rows)` waits and raises. A pool is
+//! what the test makes as one (`ThreadPoolExecutor()`, `Pool()`): another
+//! object's `submit` may run what it is given at once.
 //!
 //! Anything else done with a result reads it. To hand futures to `wait`, whose
 //! answer is dropped, does not.
@@ -37,6 +39,8 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
     {
         return Default::default();
     }
+    let mut pools: HashSet<&str> = HashSet::new();
+    // Those whose `map` waits for nothing.
     let mut executors: HashSet<&str> = HashSet::new();
     let mut calls: Vec<(Node<'t>, To<'t>)> = Vec::new();
     // How often a name is read.
@@ -46,7 +50,13 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
             .then(|| short(n, source))
             .flatten()
     };
-    let made = |n: Node<'t>| callee(n).is_some_and(|f| tail(f, source).ends_with("Executor"));
+    // One of the standard library's, not anything with a `submit`: a form has
+    // one, too.
+    let made = |n: Node<'t>| {
+        let name = callee(n).map_or("", |f| tail(f, source).rsplit('.').next().unwrap_or(""));
+        name.ends_with("Executor") || matches!(name, "Pool" | "ThreadPool")
+    };
+    let lazy = |n: Node<'t>| callee(n).is_some_and(|f| node_text(f, source).ends_with("Executor"));
     preorder_with(body, (To::Nowhere, None), |n, (to, part)| {
         let to: To<'t> = *to;
         // The parts of a node that its own value does not go through.
@@ -69,7 +79,10 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
                 match (left.and_then(name), right) {
                     (Some(v), Some(r)) => {
                         if made(r) {
-                            executors.insert(v);
+                            pools.insert(v);
+                            if lazy(r) {
+                                executors.insert(v);
+                            }
                         }
                         (To::Nowhere, Some((r.id(), To::Kept(v))))
                     }
@@ -83,7 +96,10 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
                         .and_then(|t| t.named_child(0)),
                 ) && made(value)
                 {
-                    executors.extend(name(target));
+                    pools.extend(name(target));
+                    if lazy(value) {
+                        executors.extend(name(target));
+                    }
                 }
                 read
             }
@@ -137,17 +153,18 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
         };
         let part = |field| f.child_by_field_name(field);
         let method = part("attribute").map_or("", |m| node_text(m, source));
-        let keeps = match method {
-            "submit" | "apply_async" | "map_async" | "starmap_async" | "imap"
-            | "imap_unordered" => true,
-            "map" => part("object").is_some_and(|o| {
-                made(o)
-                    || short(o, source).is_some_and(|o| {
-                        executors.contains(o) || o.to_ascii_lowercase().contains("executor")
-                    })
-            }),
-            _ => false,
-        };
+        let of = |o: Node<'t>| made(o) || short(o, source).is_some_and(|o| pools.contains(o));
+        let keeps = part("object").is_some_and(of)
+            && match method {
+                "submit" | "apply_async" | "map_async" | "starmap_async" | "imap"
+                | "imap_unordered" => true,
+                "map" => part("object").is_some_and(|o| {
+                    let name = if made(o) { callee(o) } else { Some(o) };
+                    let name = name.map_or("", |n| node_text(n, source));
+                    name.ends_with("Executor") || executors.contains(name)
+                }),
+                _ => false,
+            };
         let args = call.child_by_field_name("arguments").map(named);
         let Some(mut given) = args.and_then(|a| a.first().copied()).filter(|_| keeps) else {
             continue;

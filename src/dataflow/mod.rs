@@ -35,6 +35,7 @@ mod rust;
 pub(crate) mod shared;
 mod stand_in;
 mod ts;
+mod waited;
 
 pub use csharp::*;
 pub use go::*;
