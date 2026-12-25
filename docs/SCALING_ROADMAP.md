@@ -1050,7 +1050,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Status: shipped.** Deviations:
 - **rc.8 did not meet criterion 1.** Nine highs were confirmed. Eight are older than rc.7, where earlier audits missed them; one came with the fixes in rc.7.
 - **The number of highs is 7, 11, 19, 17, 17, 11, 9.** Another audit should be expected to find more.
-- **The reviews of the fixes** went on for two to five rounds. They found four more highs that rc.8 has as well, and five that a fix had brought in; none of the five was released.
+- **The reviews of the fixes** went on for two to five rounds. They found five more highs that rc.8 has as well, and five that a fix had brought in; none of the five was released.
 - **The first fixes refused valid work in four areas,** because "no check was recognised" was taken for "there is no check". The rule is now the other way round: refused only when it is certain, credited without a remark only when a check was found, and everything between keeps its credit with a limitation.
 - **Not audited this time:** HTTP contracts and the host checks of `remote`.
 - **Behaviour that is stricter than in rc.8** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file, `* text=auto` as a change of protected files, and `--decision-out` left empty by a gate that fails.

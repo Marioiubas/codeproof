@@ -1308,11 +1308,18 @@ fn evaluate_single_requirement(
         let at = |t: &TestCase| format!("{} ({}:{})", t.name, t.file, t.line);
         let (mut as_expected, mut perhaps_not, mut unclear_which) =
             (Vec::new(), Vec::new(), Vec::new());
+        let mut in_subtest = Vec::new();
+        // JUnit XML calls such a test skipped if one of its subtests failed.
+        // Beside the names that pytest prints, it can be about other tests.
+        let by_junit =
+            observed.is_some_and(|(obs, _)| obs.formats.iter().all(|f| f == "junit-xml"));
         for t in &active_tests {
             match beside.expected.of(t, observed.is_some()) {
                 Some(Failure::Failed) => as_expected.push(at(t)),
                 Some(Failure::Unclear) => unclear_which.push(at(t)),
                 Some(Failure::Perhaps) => perhaps_not.push(at(t)),
+                Some(Failure::InSubtest) if by_junit => {}
+                Some(Failure::InSubtest) => in_subtest.push(at(t)),
                 None => {}
             }
         }
@@ -1339,6 +1346,12 @@ fn evaluate_single_requirement(
                 as_expected.join(", ")
             ));
             force_not_tested = true;
+        } else if !in_subtest.is_empty() {
+            reasons.push(format!(
+                "Mapped test(s) that are expected to fail passed, but a subtest in them can have failed as expected, and pytest does not always say so: {}. Let pytest write JUnit XML for `[project] results`, without -v, -ra or -rA, or map a test without the mark",
+                in_subtest.join(", ")
+            ));
+            force_inconclusive = true;
         } else if !unclear_which.is_empty() {
             reasons.push(format!(
                 "Tests failed as they were expected to, and the runner's output does not tell whether these mapped test(s) are among them: {}. Use one that names each test (pytest -v, JUnit XML in `[project] results`, or the spec reporter of Node)",

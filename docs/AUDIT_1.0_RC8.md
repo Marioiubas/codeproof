@@ -123,6 +123,7 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | Static analysis | 3 | none | none |
 | Test results | 4 | 3 | 1 |
 | Tags and subtests | 5 | 2 | 1 |
+| The joined branch | 1 | none | 1 (O4 in a subtest) |
 
 The five that came with a fix never left the branches: a crash on a Python file
 with non-ASCII text; two ways for a test that never ran to pass when the command
@@ -130,7 +131,15 @@ names its directories by a pattern or through a script; Rust tests that only
 succeed taken for checks; and a subtest whose only check cannot fail. The last
 corrections of the acceptance layer, the execution surfaces and the log came
 after their second round and were only looked at in the review of the joined
-branch (pending).
+branch.
+
+Two independent reviewers read the joined branch. One had the acceptance layer,
+the execution surfaces and the log, and found nothing above low. The other had
+the static analysis, the tags, the results and the places merged by hand. It
+found the high in the table, and one medium that a fix had brought in: a Kotlin
+failure that only goes to `logger.error { }` counted as a check. Both are fixed.
+These two fixes, and one each after the last round on tags and on test results,
+are the main session's own.
 
 **In rc.8 too, and missed by the audit:**
 
@@ -138,6 +147,8 @@ branch (pending).
   that another class has from a mixin (high).
 - Two more ways for a test that failed as expected to verify (siblings of O4):
   a bare `OK` in the output, and Playwright's `test.info().fail()`.
+- A subtest that failed as expected (pytest's `xfail`) left its test verified,
+  also with `-v` (high; sibling of O4).
 - Wrappers round an empty subtest body in Java and Kotlin (sibling of T1).
 - A protected file changed in the commit and put back in the work tree before
   the gate ran (medium). A deletion hidden the same way under an approval (medium).
@@ -227,7 +238,10 @@ unless a finding above closes them. New or more exactly known:
 - a helper that asserts, where a parameter, a patch or a later assignment gives
   its name to something that does not;
 - Kotlin's `runCatching { … }` whose result is kept and never read, or used in
-  `map`.
+  `map`;
+- a check that a subtest gives to a thread pool without reading its result, and
+  one that a row of a Go table runs in a goroutine;
+- an empty `check` in a Python test file that a star import also brings in.
 
 Still refused, though valid:
 
@@ -252,7 +266,9 @@ that it should give something back. [RULES.md](RULES.md) has the rest.
   when a script or `make` starts the run;
 - with node's `spec` reporter, whose output names no file, the exit code alone:
   such a test is `traced`, not `tested`;
-- a merged report that has exactly the form and the counts of one run.
+- a merged report that has exactly the form and the counts of one run;
+- a pytest subtest that calls `pytest.xfail()`, with `-ra` or `-rA` and without
+  `-v`: pytest then prints that the test passed.
 
 Inconclusive, though the test ran:
 
@@ -261,9 +277,12 @@ Inconclusive, though the test ran:
   has such a twin; several packages in one `pytest` command, each with a
   configuration of its own. Name the package's path in a results file, or run
   the root from a command that says so;
+- a pytest test that is marked `xfail`, has subtests and passes, if it is known
+  from pytest's output and not from JUnit XML alone;
 - titles that are put together by `concat`, `join`, `replace`, an enumeration or
   a table from a package; Rust modules that a macro or a feature declares;
 - an xunit1 report without files where a class of the same name exists twice.
 
 Said to be "never observed running", though it ran: a constant title with
-subtests while tests of the same title are skipped elsewhere.
+subtests while tests of the same title are skipped elsewhere; and, with
+`pytest -q -ra`, every test beside a skipped subtest. Use `-v`.

@@ -13,6 +13,9 @@
 //! - pytest lets it pass. Results that name it tell (`XFAIL`, `XPASS`), and
 //!   else the sum of the run, as far as it goes.
 //!
+//! A test of pytest with subtests can pass (`XPASS`) while a subtest of its
+//! fails as expected, and not every form of its output says so.
+//!
 //! A row of a table that is expected to fail leaves the others. What a mark
 //! depends on (`if`, a condition) is not known here.
 
@@ -77,6 +80,8 @@ pub(crate) struct Run {
     /// The files and names that `pytest -rx` lists, and how many lines.
     listed: BTreeSet<(String, String)>,
     lines: usize,
+    /// Those that pytest says have passed although they were to fail.
+    xpassed: BTreeSet<(String, String)>,
 }
 
 macro_rules! pattern {
@@ -103,6 +108,9 @@ pattern!(
 
 // `XFAIL tests/test_a.py::TestA::test_b[1] - why`
 pattern!(XFAIL, r"^XFAIL (\S+\.py)::(.+)$");
+// `XPASS tests/test_a.py::test_b - why`, `tests/test_a.py::test_b XPASS (why)`
+pattern!(XPASS, r"^XPASS (\S+\.py)::(.+)$");
+pattern!(XPASS_AFTER, r"^(?:\[\w+\] )?(\S+\.py)::(.+?) XPASS\b");
 
 impl Run {
     pub(crate) fn read(stdout: &str, stderr: &str) -> Self {
@@ -144,13 +152,18 @@ impl Run {
                         run.named.insert(name.as_str().to_string());
                     }
                 }
-                if let Some(c) = XFAIL.captures(line) {
+                let named = |c: &regex::Captures<'_>| {
                     let id = c[2].split('[').next().unwrap_or("");
                     let id = id.split(" - ").next().unwrap_or(id);
                     let name = id.rsplit("::").next().unwrap_or(id);
-                    run.listed.insert((c[1].to_string(), name.to_string()));
+                    (c[1].to_string(), name.to_string())
+                };
+                if let Some(c) = XFAIL.captures(line) {
+                    run.listed.insert(named(&c));
                     run.lines += 1;
                 }
+                let xpass = XPASS.captures(line).or_else(|| XPASS_AFTER.captures(line));
+                run.xpassed.extend(xpass.as_ref().map(named));
                 if let Some(c) = UNITTEST_NAME.captures(line) {
                     last = Some(c[1].to_string());
                 }
@@ -165,11 +178,15 @@ impl Run {
         run
     }
 
-    /// Whether pytest lists `t`, or one of its rows. The path is that from
-    /// its own root, and the class is not compared.
+    /// Whether pytest lists `t`, or one of its rows.
     fn lists(&self, t: &TestCase) -> bool {
+        Self::has(&self.listed, t)
+    }
+
+    /// The path is that from pytest's own root, and the class is not compared.
+    fn has(listed: &BTreeSet<(String, String)>, t: &TestCase) -> bool {
         let below = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|r| r.ends_with('/'));
-        let mut listed = self.listed.iter();
+        let mut listed = listed.iter();
         listed.any(|(file, name)| {
             *name == t.name && (*file == t.file || below(file, &t.file) || below(&t.file, file))
         })
@@ -199,6 +216,8 @@ pub(crate) enum Failure {
     Unclear,
     /// It may have, among others.
     Perhaps,
+    /// It passed, and a subtest of its may have failed.
+    InSubtest,
 }
 
 /// The marks of the tests of a project.
@@ -207,6 +226,8 @@ pub(crate) struct Expected {
     marks: BTreeMap<(String, usize, String), Mark>,
     /// Those of pytest's.
     of_pytest: usize,
+    /// The files that speak of subtests.
+    with_subtests: BTreeSet<String>,
     run: Run,
 }
 
@@ -227,6 +248,12 @@ impl Expected {
                 let Some(tests) = by_file.get(file.rel_path.as_str()) else {
                     continue;
                 };
+                if ["subtest", "subTest"]
+                    .iter()
+                    .any(|w| file.source.contains(w))
+                {
+                    out.with_subtests.insert(file.rel_path.clone());
+                }
                 let mut found = marks_in(file, tests);
                 for t in tests {
                     if let Some(m) = found.remove(&(t.line, t.name.clone())) {
@@ -272,8 +299,16 @@ impl Expected {
             }
             _ => {}
         }
-        let python = t.file.ends_with(".py");
-        if named || !python {
+        if !t.file.ends_with(".py") {
+            return None;
+        }
+        // Without names, `1 xpassed` can be this one.
+        let xpassed = Run::has(&self.run.xpassed, t)
+            || !named && self.run.passed > 0 && mark.is_some_and(|m| m.when != Row);
+        if xpassed && self.with_subtests.contains(&t.file) {
+            return Some(Failure::InSubtest);
+        }
+        if named {
             return None;
         }
         if self.run.named.contains(&t.name) {

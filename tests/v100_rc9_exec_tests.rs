@@ -2549,3 +2549,70 @@ fn a_contract_that_checks_nothing_does_not_pass() {
         }
     }
 }
+
+// The review of the joined release: a subtest failed as expected, and pytest
+// calls its test `XPASS`. Only JUnit XML always tells.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_subtest_that_failed_as_expected_is_no_evidence() {
+    let head = "import pytest, unittest\nfrom calc import add\n\n";
+    let mark = "@pytest.mark.xfail(reason=\"x\")\n";
+    let body = "# @req(R-1)\ndef test_add(subtests):\n    with subtests.test(\"two\"):\n        assert add(1, 2) == 4\n";
+    let marked = format!("{head}{mark}{body}");
+    let class = "class T(unittest.TestCase):\n    # @req(R-1)\n    @pytest.mark.xfail\n    def test_add(self):\n        with self.subTest(\"two\"):\n            self.assertEqual(add(1, 2), 4)\n";
+    let plain = format!("{head}{mark}{TAGGED}");
+    let named = "test_calc.py::test_add SUBXFAIL[two] (x)   [100%]\ntest_calc.py::test_add XPASS (x)   [100%]\n==== 1 xfailed, 1 xpassed in 0.03s ====\n";
+    // `self.subTest`: without the word.
+    let of_class = "test_calc.py::T::test_add \ntest_calc.py::T::test_add XPASS   [100%]\n==== 1 xfailed, 1 xpassed in 0.03s ====\n";
+    let summary = "X      [100%]\n==== short test summary info ====\nXPASS test_calc.py::test_add - x\n==== 1 xpassed in 0.03s ====\n";
+    let points = "yX      [100%]\n1 xfailed, 1 xpassed in 0.02s\n";
+    let needle = "a subtest in them can have failed as expected";
+    let file = "test_calc.py";
+    let cases: Vec<Expected<'_>> = [
+        (marked.clone(), named, "inconclusive", needle),
+        (format!("{head}{class}"), of_class, "inconclusive", needle),
+        (marked.clone(), summary, "inconclusive", needle),
+        (
+            marked.clone(),
+            "1 xpassed in 0.03s\n",
+            "inconclusive",
+            needle,
+        ),
+        (marked.clone(), points, "inconclusive", needle),
+        // No subtests, and a test with subtests that is not to fail.
+        (plain, summary, "verified", ""),
+        (
+            format!("{head}{body}"),
+            "test_calc.py::test_add PASSED [100%]\n1 passed in 0.01s\n",
+            "verified",
+            "",
+        ),
+    ]
+    .into_iter()
+    .map(|(test, output, status, needle)| {
+        (file, test, "pytest", output.to_string(), status, needle)
+    })
+    .collect();
+    check_expected(&cases);
+
+    for (inside, status) in [
+        (
+            "<skipped type=\"pytest.xfail\" message=\"x\"/>",
+            "not_tested",
+        ),
+        ("", "verified"),
+    ] {
+        let xml = format!(
+            "<testsuites><testsuite name=\"pytest\" tests=\"1\"><testcase classname=\"test_calc\" name=\"test_add\" time=\"0.01\">{inside}</testcase></testsuite></testsuites>\n"
+        );
+        let d = project(file, &marked, "pytest", points);
+        d.write("saved.xml", &xml);
+        d.write("bin/pytest", "#!/bin/sh\ncat output\ncp saved.xml o.xml\n");
+        let toml = std::fs::read_to_string(d.path("codeproof.toml")).unwrap();
+        let toml = toml.replace("\n\n[[", "\nresults = [\"o.xml\"]\n\n[[");
+        d.write("codeproof.toml", &toml);
+        let (got, why) = d.requirement();
+        assert_eq!(got, status, "{why}");
+    }
+}

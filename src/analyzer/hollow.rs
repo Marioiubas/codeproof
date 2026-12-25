@@ -378,16 +378,23 @@ fn drops_result(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 /// Kotlin: whether something in `n` throws or asserts, by what it calls and not
 /// by the text: `println("no failures")` does not.
 fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
-    let fails = |name: &str| {
+    let fails = |called: &str| {
+        let (on, name) = called.rsplit_once('.').unwrap_or(("", called));
         let begins = ["assert", "should", "expect", "verify", "check", "require"];
         let word = |p: &&str| {
             let rest = name.strip_prefix(*p);
             rest.is_some_and(|r| !r.starts_with(|c: char| c.is_lowercase()))
         };
-        matches!(
-            name,
-            "fail" | "error" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
-        ) || begins.iter().any(word)
+        let known = match name {
+            // `logger.error { it.message }` only writes.
+            "error" => !on.to_ascii_lowercase().contains("log"),
+            _ => matches!(
+                name,
+                "fail" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
+            ),
+        };
+        known
+            || begins.iter().any(word)
             // Helpers that throw say so: `failWith(it)`, `rethrow(it)`.
             || ["fail", "throw", "rethrow"].iter().any(word)
             || helpers.asserting.contains(name)
@@ -400,7 +407,7 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
             "callable_reference" => node_text(n, source).rsplit(':').next(),
             "infix_expression" => n.named_child(1).map(|c| node_text(c, source)),
             "binary_expression" => typed_call(node_text(n, source)),
-            _ => callee(n).and_then(|f| tail(f, source).rsplit('.').next()),
+            _ => callee(n).map(|f| tail(f, source)),
         };
         if name.is_some_and(|name| fails(name.trim())) {
             return true;
@@ -410,15 +417,23 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
     false
 }
 
-/// `Assertions.fail<Unit>(it)`: with one argument the grammar reads two
-/// comparisons. Written without spaces it is a call; gives its name.
+/// `Assertions.fail<Unit>(it)`, `fail<Unit> { "x" }`: with one argument the
+/// grammar reads two comparisons. Written without spaces it is a call; gives
+/// what it calls, without what stands before (`it.message ?: fail<Unit>("x")`).
 fn typed_call(text: &str) -> Option<&str> {
-    let (name, rest) = text.split_once('<')?;
-    let (types, _) = rest.split_once(">(")?;
+    let (before, rest) = text.split_once('<')?;
+    let (types, given) = rest.split_once('>')?;
     let plain = |c: char| c.is_alphanumeric() || "_.".contains(c);
-    let kind = |c: char| plain(c) || "<>?*, ".contains(c);
-    (name.chars().all(plain) && !types.is_empty() && types.chars().all(kind))
-        .then(|| name.rsplit('.').next().unwrap_or(name))
+    let start = before.trim_end_matches(plain).len();
+    let called = &before[start..];
+    let kind = |c: char| plain(c) || "<?*, ".contains(c);
+    let given = given.trim_start_matches(['>', '?']);
+    (!before.contains('"')
+        && !called.is_empty()
+        && !types.is_empty()
+        && types.chars().all(kind)
+        && (given.starts_with('(') || given.trim_start().starts_with('{')))
+    .then_some(called)
 }
 
 /// `self.assertTrue(price(), 100)`, `assert.ok(price(), 100)`: the second

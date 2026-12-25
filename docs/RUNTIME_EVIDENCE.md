@@ -71,11 +71,13 @@ In all other cases, also when there is more to follow than CodeProof looks at (2
 
 One kind of valid subtest is refused all the same, in JavaScript, TypeScript and Python: one that checks nothing itself and only fails because the language throws on what the tested code gave, without a call, as where `null` is taken apart (`const { left } = refund(9, 5)`), iterated, spread or asked for a member (`refund(9, 5).left`), or, in Python, has no such key. The same body is refused where it is written in the call, and a whole test like it is flagged by CP003. Assert what was given.
 
-Three things are not seen here:
+Five things are not seen here:
 
 - An import that CodeProof does not find only counts in the file of the subtest. A check that *another* file puts into a shared object through an alias (`import { gw } from '#kit'`) is missed, and so is one that another file puts into a global or into the tested code. The subtest can then be refused: import the object by its path there, or assert in the subtest.
 - A helper that asserts counts under its name, also where a parameter, a patch or a later assignment gives that name to something that does not (`settle = () => {}`, `mock.patch.object(Strict, "settle")`). The tag is then verified without a note, though nothing was checked. Do not replace a helper that asserts.
 - In Kotlin, `runCatching { … }` whose result is kept and never read, or `runCatching { … }.map { assertEquals(6, it) }`, counts as a check, also in a whole test. End it with `getOrThrow()`.
+- A check that a subtest gives to a thread pool whose result nobody reads (`pool.submit(check)`), or that a row of a Go table runs in a goroutine, counts. Read the result, or wait for the goroutine and check in the test.
+- pytest calls a test that is marked `xfail` passed (`XPASS`) when a subtest in it failed as expected. Such a mapped test is inconclusive, unless pytest's JUnit XML is the only thing that names it. A subtest that calls `pytest.xfail()` itself is seen with `-v` only: with `-ra` or `-rA`, pytest prints that the test passed.
 
 A test whose subtests were all skipped, those in its subtests too, counts only if its own body asserts something outside them. An assertion in the body of a subtest that has subtests of its own is not enough: that it is there does not show that it ran. Put an assertion in the test itself, or let one of the innermost subtests run. Where the output names no tests and the exit code is the evidence, as with node's `spec` reporter, such an assertion keeps the test at `traced`.
 
