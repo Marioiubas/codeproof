@@ -110,6 +110,16 @@ fn only_what_is_certain_to_be_the_tests_own_is_reported() {
     cases("only_what_is_certain_to_be_the_tests_own", 2);
 }
 
+// `m.side_effect = real`, `helper(m)`, `till.reset()`, `del till.total` and
+// `self.till = Till()` left the stand-in in place, for they name its variable
+// or the object that holds it, not the member that was replaced: a test of the
+// code was reported. With a value of the test's own it still is.
+// @req(CP-76)
+#[test]
+fn what_is_done_to_a_stand_in_counts_by_any_of_its_names() {
+    cases("what_is_done_to_a_stand_in_by_any_name", 2);
+}
+
 // A chain of more than 200 bytes was read as no receiver at all:
 // `StepVerifier.create(…)….verify(…)` was refused as Mockito's bare `verify`.
 // @req(CP-76)
@@ -256,8 +266,10 @@ fn a_star_import_hands_on_what_python_does() {
 
 // A function that is only a docstring gives back `None`, also where its
 // annotation, its docstring or who calls it says that it should not, and
-// `val fee get() = TODO()` throws; neither was reported. One that nothing says
-// that of is a hook that does nothing, and so is a command group of click.
+// `val fee get() = TODO()` throws; neither was reported. A sentence that says
+// what it returns is enough, and a use counts where `None` would fail. One that
+// nothing says that of is a hook that does nothing; one that leaves the work to
+// a subclass or a driver, and a command group of click, are none either.
 // @req(CP-76)
 #[test]
 fn a_body_that_only_says_what_it_does_is_a_placeholder() {
@@ -491,6 +503,56 @@ fn stand_ins_pools_and_references_are_linear() {
             "\n\n@patch(\"shop.q.run\")\ndef test_t(m):\n    q.start(){links}\n    assert m.called"
         );
         repo.write("tests/test_q.py", &text);
+    });
+    scales("python, names of one stand-in", 300, |repo, n| {
+        let mut text = String::from(
+            "import pytest\nfrom unittest.mock import Mock, patch\nfrom shop import auth\nfrom shop.auth import Till\n\n\ndef change(m):\n    m.side_effect = auth.real\n",
+        );
+        let mut one = String::from("\n\ndef test_all():\n    till = Till()\n");
+        for i in 1..n {
+            let _ = writeln!(
+                text,
+                "\n\n@pytest.fixture\ndef f{i}(f{}):\n    with patch.object(auth, \"g{i}\", return_value={i}) as m:\n        yield m\n\n\nclass Test{i}:\n    def setup_method(self):\n        self.t{i} = Till()\n        self.t{i}.total = Mock(return_value={i})\n\n    def test_{i}(self, f{i}):\n        change(f{i})\n        self.t{i}.reset()\n        assert auth.g{i}() == {i}\n        assert self.t{i}.total() == {i}",
+                i - 1
+            );
+            let _ = writeln!(
+                one,
+                "    m{i} = Mock(return_value={i})\n    till.f{i} = m{i}\n    with patch.object(auth, \"h{i}\", m{i}) as w{i}:\n        change(w{i})\n        assert auth.h{i}() == {i}\n    assert till.f{i}() == {i}"
+            );
+        }
+        repo.write("tests/test_auth.py", &(text + &one));
+    });
+    scales("js, names of one stand-in", 300, |repo, n| {
+        let mut text = String::from(
+            "import * as auth from '../src/auth.js';\nimport { Till } from '../src/auth.js';\nconst change = (m) => { m.mockImplementation(auth.real); };\n",
+        );
+        let mut one = String::from("test('all', () => {\n  const till = new Till();\n");
+        for i in 1..n {
+            let _ = writeln!(
+                text,
+                "describe('d{i}', () => {{\n  let t; let s;\n  beforeEach(() => {{ t = new Till({i}); t.total = jest.fn(() => {i}); s = jest.spyOn(auth, 'g{i}').mockReturnValue({i}); }});\n  it('t{i}', () => {{ change(s); t.reset(); expect(auth.g{i}()).toBe({i}); expect(t.total()).toBe({i}); }});\n}});"
+            );
+            let _ = writeln!(
+                one,
+                "  const m{i} = jest.fn(() => {i});\n  till.f{i} = m{i};\n  change(m{i});\n  delete till.f{i};\n  expect(till.f{i}()).toBe({i});"
+            );
+        }
+        repo.write("test/auth.test.js", &(text + &one + "});\n"));
+    });
+    scales("python, results that are used", 500, |repo, n| {
+        let mut code = String::new();
+        let mut uses = String::from("from . import a\n\n\ndef all_of():\n");
+        for i in 1..n {
+            let _ = writeln!(code, "def f{i}(x):\n    \"\"\"Look at the row.\"\"\"\n");
+            let _ = writeln!(uses, "    v{i} = a.f{i}({i})\n    print(v{i}, v{i}.id)");
+        }
+        repo.write("shop/a.py", &code);
+        repo.write("shop/b.py", &uses);
+        let mut tests = String::from("from shop import b\n");
+        for i in 0..n {
+            let _ = writeln!(tests, "\n\ndef test_{i}():\n    assert b.g({i}) == {i}");
+        }
+        repo.write("tests/test_b.py", &tests);
     });
     scales("python, fakes that are handed over", 300, |repo, n| {
         let mut text = String::from(
