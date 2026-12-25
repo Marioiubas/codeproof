@@ -69,8 +69,150 @@ pub(super) fn leaves_it_to_others(doc: &str) -> bool {
                     )
                 })
         });
-        class || left
+        class || left || others_do(&words) || is_extension_point(&words)
     })
+}
+
+/// `Each driver implements this`, `drivers must provide it`; not `the value
+/// that the driver provides`.
+fn others_do(words: &[String]) -> bool {
+    let at = |i: usize| words.get(i).map_or("", String::as_str);
+    let is_this = |i: usize| {
+        matches!(
+            at(i),
+            "" | "it" | "its" | "one" | "that" | "their" | "them" | "these" | "this"
+        )
+    };
+    (0..words.len()).any(|i| {
+        let other = matches!(
+            at(i).trim_end_matches('s'),
+            "adapter"
+                | "backend"
+                | "dialect"
+                | "driver"
+                | "engine"
+                | "implementation"
+                | "implementer"
+                | "implementor"
+                | "platform"
+                | "plugin"
+                | "provider"
+                | "subclasse"
+        ) || (at(i) == "classes"
+            && i > 0
+            && matches!(
+                at(i - 1),
+                "child" | "concrete" | "derived" | "extending" | "inheriting"
+            ));
+        let must = match (at(i + 1), at(i + 2)) {
+            ("can" | "may" | "must" | "shall" | "should", _) => 1,
+            ("has" | "have" | "need" | "needs", "to") => 2,
+            _ => 0,
+        };
+        other
+            && match at(i + 1 + must) {
+                "implement" | "override" => must > 0 || is_this(i + 2),
+                "implements" | "overrides" => is_this(i + 2),
+                "define" | "provide" | "supply" => is_this(i + 2 + must),
+                "defines" | "provides" | "supplies" => !at(i + 2).is_empty() && is_this(i + 2),
+                _ => false,
+            }
+    })
+}
+
+/// `Extension point: return the urls to add`; not `load the extension points`.
+fn is_extension_point(words: &[String]) -> bool {
+    let from = usize::from(matches!(
+        words.first().map(String::as_str),
+        Some("a" | "an" | "the")
+    ));
+    let mut begins = words[from..].iter().map(String::as_str);
+    begins.next() == Some("extension") && begins.next() == Some("point")
+}
+
+/// How much of the docstring of a class is read, for each of its methods.
+const OF_A_CLASS: usize = 4000;
+
+/// Whether the docstring of a class says that others extend it: `Base class of
+/// all plugins`, `Subclass this to …`, `Interface for …`. Not that it extends
+/// one itself: `A subclass of Store`, `Extends the base class`.
+pub(super) fn is_of_a_base(doc: &str) -> bool {
+    let end = doc
+        .char_indices()
+        .nth(OF_A_CLASS)
+        .map_or(doc.len(), |c| c.0);
+    let text = doc[..end]
+        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        .to_lowercase();
+    // A sentence goes on over a line, and ends before an empty one.
+    let text = text.replace("\r\n", "\n");
+    text.split("\n\n")
+        .flat_map(|part| part.split(['.', ';', ':']))
+        .any(|sentence| {
+            let words = words(sentence);
+            let at = |i: usize| words.get(i).map_or("", String::as_str);
+            let first = (0..words.len())
+                .find(|i| {
+                    !matches!(
+                        at(*i),
+                        "a" | "abstract"
+                            | "an"
+                            | "class"
+                            | "common"
+                            | "generic"
+                            | "is"
+                            | "it"
+                            | "shared"
+                            | "simple"
+                            | "the"
+                            | "this"
+                    )
+                })
+                .unwrap_or(0);
+            // `Plugin base class`, not `Extends the base class`
+            let is_name = |w: &String| {
+                !w.ends_with('s')
+                    && !matches!(
+                        w.as_str(),
+                        "a" | "an" | "from" | "in" | "of" | "on" | "our" | "the" | "to" | "with"
+                    )
+            };
+            let base = (first..words.len().min(first + 3))
+                .find(|i| at(*i) == "base")
+                .is_some_and(|i| {
+                    words[first..i].iter().all(is_name)
+                        && match at(i + 1) {
+                            "class" | "classes" => {
+                                matches!(
+                                    at(i + 2),
+                                    "" | "all" | "for" | "of" | "that" | "to" | "which"
+                                )
+                            }
+                            "for" | "of" => true,
+                            _ => false,
+                        }
+                });
+            let interface = at(first) == "interface"
+                && (at(first + 1) == "for" || words.iter().any(|w| w.starts_with("implement")));
+            let no = words
+                .iter()
+                .any(|w| matches!(w.as_str(), "cannot" | "don't" | "never" | "no" | "not"));
+            let extended = !no
+                && (0..words.len()).any(|i| match at(i) {
+                    // `Subclass this`, `subclass it`
+                    "extend" | "inherit" | "override" | "subclass" => {
+                        i == first && matches!(at(i + 1), "from" | "it" | "me" | "this" | "to")
+                            || matches!(at(i.wrapping_sub(1)), "and" | "must" | "please" | "should")
+                                && matches!(at(i + 1), "it" | "this")
+                    }
+                    "extended" | "inherited" | "overridden" | "subclassed" => {
+                        matches!(at(i.wrapping_sub(1)), "be" | "being")
+                    }
+                    "subclassing" => at(i.wrapping_sub(1)) == "for",
+                    _ => false,
+                });
+            base || interface || extended || others_do(&words)
+        })
 }
 
 /// What begins a phrase that names a value.
@@ -303,6 +445,11 @@ pub(super) fn has_returns_section(doc: &str) -> bool {
 /// may as well be what the function is about (`Delete the todo.`) says it only
 /// where it stands as a mark.
 pub(super) fn says_unfinished(doc: &str) -> bool {
+    says_work_is_left(doc) || is_called_a_stub(doc)
+}
+
+/// Whether it says that there is work to do: `TODO`, `not implemented yet`.
+pub(super) fn says_work_is_left(doc: &str) -> bool {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     if doc
         .split(|c: char| !is_word(c))
@@ -314,7 +461,25 @@ pub(super) fn says_unfinished(doc: &str) -> bool {
     if leaves_it_to_others(doc) {
         return false;
     }
-    // `Stub.`, `Placeholder for the refund`, not `Stub hook.`
+    [
+        "not implemented",
+        "not yet implemented",
+        "to be implemented",
+        "not written yet",
+        "not yet written",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        || crate::analyzer::says_implement_me(&lower)
+}
+
+/// `Stub.`, `Placeholder for the refund`, not `Stub hook.`
+fn is_called_a_stub(doc: &str) -> bool {
+    if leaves_it_to_others(doc) {
+        return false;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let lower = doc.to_lowercase();
     let start = lower.trim_start_matches(|c: char| !is_word(c));
     let first = start.split(|c: char| !is_word(c)).next().unwrap_or("");
     let then = start[first.len()..].trim_start_matches(' ');
@@ -324,17 +489,7 @@ pub(super) fn says_unfinished(doc: &str) -> bool {
             next,
             "for" | "function" | "implementation" | "method" | "only" | "that" | "until"
         );
-    (matches!(first, "stub" | "placeholder" | "unimplemented") && is_mark)
-        || [
-            "not implemented",
-            "not yet implemented",
-            "to be implemented",
-            "not written yet",
-            "not yet written",
-        ]
-        .iter()
-        .any(|p| lower.contains(p))
-        || crate::analyzer::says_implement_me(&lower)
+    matches!(first, "stub" | "placeholder" | "unimplemented") && is_mark
 }
 
 #[cfg(test)]
@@ -385,6 +540,54 @@ mod tests {
             ("\"\"\"Format the placeholder of a field.\"\"\"", false),
         ] {
             assert_eq!(says_unfinished(doc), says, "{doc}");
+        }
+    }
+    // @req(CP-76)
+    #[test]
+    fn who_is_to_write_it_is_told_from_who_is_named() {
+        for (doc, others) in [
+            ("\"\"\"Each driver implements this.\"\"\"", true),
+            ("\"\"\"Drivers must implement it.\"\"\"", true),
+            (
+                "\"\"\"The quote char. Backends have to provide their own.\"\"\"",
+                true,
+            ),
+            ("\"\"\"Extension point: return the urls to add.\"\"\"", true),
+            (
+                "\"\"\"Return the value that the driver provides.\"\"\"",
+                false,
+            ),
+            (
+                "\"\"\"Load the extension points and return them.\"\"\"",
+                false,
+            ),
+            (
+                "\"\"\"Return the plugin that implements the hook.\"\"\"",
+                false,
+            ),
+        ] {
+            assert_eq!(leaves_it_to_others(doc), others, "{doc}");
+        }
+        for (doc, base) in [
+            ("\"\"\"Base class of all plugins.\"\"\"", true),
+            ("\"\"\"An abstract base class for stores.\"\"\"", true),
+            ("\"\"\"Plugin base class.\"\"\"", true),
+            ("\"\"\"Subclass this to define a policy.\"\"\"", true),
+            (
+                "\"\"\"A policy.\n\n    It is meant to be\n    subclassed.\n    \"\"\"",
+                true,
+            ),
+            ("\"\"\"Interface for payment services.\"\"\"", true),
+            ("\"\"\"Rows. Drivers must implement all of it.\"\"\"", true),
+            ("\"\"\"A subclass of Store that keeps rows.\"\"\"", false),
+            ("\"\"\"Extends the base class for stores.\"\"\"", false),
+            ("\"\"\"Overrides the default cart.\"\"\"", false),
+            ("\"\"\"A cart. It must not be subclassed.\"\"\"", false),
+            ("\"\"\"The user interface for carts.\"\"\"", false),
+            ("\"\"\"Rows of the data base for a cart.\"\"\"", false),
+            ("\"\"\"Implements the driver of the bank.\"\"\"", false),
+        ] {
+            assert_eq!(is_of_a_base(doc), base, "{doc}");
         }
     }
 }

@@ -12,7 +12,8 @@
 //! - its docstring says that it is not written ([`says_unfinished`]).
 //!
 //! Where the docstring leaves the work to a subclass or a driver
-//! ([`leaves_it_to_others`]), none of that counts. What else it says in prose
+//! ([`leaves_it_to_others`]), none of that counts, and in a class that is there
+//! to be extended ([`is_a_base`]) the prose does not. What else it says in prose
 //! (`"""Charge the card."""`) is no sign.
 
 mod says;
@@ -20,7 +21,8 @@ mod says;
 use super::node_text;
 use crate::walk::{Links, Visit, preorder};
 use says::{
-    has_returns_section, is_hook_name, leaves_it_to_others, says_it_returns, says_unfinished,
+    has_returns_section, is_hook_name, is_of_a_base, leaves_it_to_others, says_it_returns,
+    says_unfinished, says_work_is_left,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
@@ -53,7 +55,18 @@ pub(super) fn should_do_more<'t>(
     source: &str,
 ) -> bool {
     let doc = body.named_child(0).map_or("", |d| node_text(d, source));
-    if says_unfinished(doc) {
+    let class = || {
+        fam.nearest(crate::walk::fact::PY_CLASS, function, |a| {
+            a.kind() == "class_definition"
+        })
+    };
+    // `Stub.` is all there is to say in a null object.
+    let is_null = || {
+        class()
+            .and_then(|c| c.child_by_field_name("name"))
+            .is_some_and(|n| does_nothing(node_text(n, source)))
+    };
+    if says_unfinished(doc) && (says_work_is_left(doc) || !is_null()) {
         return true;
     }
     if leaves_it_to_others(doc) || is_specification(function, fam, source) {
@@ -64,15 +77,9 @@ pub(super) fn should_do_more<'t>(
         .map(|t| is_a_value(node_text(t, source)));
     let prose = || {
         let name = function.child_by_field_name("name");
-        let of_base = fam
-            .nearest(crate::walk::fact::PY_CLASS, function, |a| {
-                a.kind() == "class_definition"
-            })
-            .and_then(|c| c.child_by_field_name("name"))
-            .is_some_and(|c| is_of_a_base(node_text(c, source)));
-        !of_base
-            && !name.is_some_and(|n| is_hook_name(node_text(n, source)))
+        !name.is_some_and(|n| is_hook_name(node_text(n, source)))
             && says_it_returns(doc)
+            && !class().is_some_and(|c| is_a_base(c, source))
     };
     promised.unwrap_or(false)
         || has_returns_section(doc)
@@ -88,9 +95,46 @@ pub(super) fn should_do_more<'t>(
         })
 }
 
-/// Whether a class is there to be extended, or to do nothing.
-fn is_of_a_base(name: &str) -> bool {
+/// Whether a class is one that does nothing, by its name: `NullHandler`, not
+/// `Nullable`.
+fn does_nothing(name: &str) -> bool {
     let name = name.trim_start_matches('_');
+    ["Dummy", "NoOp", "Noop", "Null"].iter().any(|p| {
+        name.strip_prefix(p)
+            .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
+    })
+}
+
+/// Whether a class is there to be extended, or to do nothing: by its name, or
+/// by what its docstring says of it.
+fn is_a_base(class: Node<'_>, source: &str) -> bool {
+    let name = class.child_by_field_name("name");
+    if name.is_some_and(|n| is_named_a_base(node_text(n, source))) {
+        return true;
+    }
+    let first = class.child_by_field_name("body").and_then(|b| {
+        let mut w = b.walk();
+        b.named_children(&mut w).find(|s| s.kind() != "comment")
+    });
+    first
+        .filter(|s| s.kind() == "expression_statement")
+        .and_then(|s| s.named_child(0))
+        .filter(|s| s.kind() == "string")
+        .is_some_and(|s| is_of_a_base(node_text(s, source)))
+}
+
+/// `BaseView`, `IShape` (not `IOManager`), `DefaultHooks`.
+fn is_named_a_base(name: &str) -> bool {
+    let name = name.trim_start_matches('_');
+    let mut letters = name.chars();
+    let interface = letters.next() == Some('I')
+        && letters.next().is_some_and(char::is_uppercase)
+        && letters.next().is_some_and(char::is_lowercase)
+        && !name.starts_with("IPv");
+    let hooks = name.starts_with("Default") && name.ends_with("Hooks");
+    if interface || hooks {
+        return true;
+    }
     ["Abstract", "Base", "Dummy", "NoOp", "Noop", "Null"]
         .iter()
         .any(|p| name.starts_with(p))
