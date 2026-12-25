@@ -222,20 +222,38 @@ impl Check {
 pub struct SourceRef {
     pub kind: String,
     pub path: String,
-    // Identifies the source as evidence. For most kinds the SHA-256 of the
-    // file's bytes; `file_digest` says for which. (A doc comment would change
-    // the published schemas.)
+    // Identifies the source as evidence; `digest_of` says by what. (A doc
+    // comment would change the published schemas.)
     pub digest: String,
 }
 
+/// What the digest of a source is of. Only one of the file's bytes can be
+/// compared with the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestOf {
+    /// The bytes of the file.
+    Bytes,
+    /// A report's canonical JSON, so that the same report re-indented is the
+    /// same evidence (v0.23).
+    Report,
+    /// A decision's content: its `decision_digest`.
+    Decision,
+}
+
 impl SourceRef {
-    /// `digest`, if it is one of the file's bytes. A report is known by the
-    /// digest of its canonical JSON (v0.23) and a decision by its
-    /// `decision_digest`: neither can be compared with the file.
-    pub fn file_digest(&self) -> Option<&str> {
-        let of_content = ["report", "original-decision", "fresh-decision"];
-        (!of_content.contains(&self.kind.as_str())).then_some(self.digest.as_str())
+    pub fn digest_of(&self) -> DigestOf {
+        match self.kind.as_str() {
+            "report" => DigestOf::Report,
+            "original-decision" | "fresh-decision" => DigestOf::Decision,
+            _ => DigestOf::Bytes,
+        }
     }
+}
+
+/// Digest of a report's canonical JSON (sorted keys, no whitespace).
+pub(crate) fn canonical_digest(report: &serde_json::Value) -> Result<String> {
+    let text = serde_json::to_string(report)?;
+    Ok(format!("sha256:{}", sha256_hex(text.as_bytes())))
 }
 
 /// The file a report was read from.
@@ -886,10 +904,7 @@ pub fn report_from_str(
     // Digest of the canonical JSON (sorted keys, no whitespace), so the
     // same report re-indented or re-ordered is recognisably the same
     // evidence (v0.23).
-    let digest = format!(
-        "sha256:{}",
-        sha256_hex(serde_json::to_string(&value)?.as_bytes())
-    );
+    let digest = canonical_digest(&value)?;
     let mut integrity = EvidenceIntegrity {
         path: path.display().to_string(),
         digest: digest.clone(),

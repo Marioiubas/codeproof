@@ -17,14 +17,15 @@
 //! so Intelligence OS marks the record stale when any of them changes.
 
 use crate::accept::evidence::{
-    AcceptanceReport, Check, CheckVerdict, SourceRef, Subject, SubjectKind,
+    AcceptanceReport, Check, CheckVerdict, DigestOf, SourceRef, Subject, SubjectKind,
+    canonical_digest, sha256_hex,
 };
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The `detail.spec` value for the v1alpha1 evaluation kinds.
@@ -319,15 +320,14 @@ fn subject_detail(s: &Subject) -> Value {
 struct Binds {
     value: Map<String, Value>,
     limitations: Vec<String>,
-    /// The evidence is not shown to be about the commit the repository is
-    /// at, so a pass is not one for what it holds now.
-    elsewhere: bool,
+    /// Why a pass is not one for what is there now, if so.
+    not_now: Option<&'static str>,
 }
 
 impl Binds {
     fn status(&self, status: &'static str) -> &'static str {
         match status {
-            "pass" | "info" if self.elsewhere => "inconclusive",
+            "pass" | "info" if self.not_now.is_some() => "inconclusive",
             s => s,
         }
     }
@@ -401,18 +401,59 @@ fn absolute(path: &Path) -> Option<PathBuf> {
     crate::paths::canonicalize(path).ok()
 }
 
-/// A file the verdict used, with the SHA-256 of its bytes as they were judged
-/// if that is known.
-type JudgedFile<'a> = (&'a str, Option<&'a str>);
-
-fn files_of(sources: &[SourceRef]) -> impl Iterator<Item = JudgedFile<'_>> {
-    sources.iter().map(|s| (s.path.as_str(), s.file_digest()))
+/// A file the verdict used, as it was judged.
+#[derive(Clone, Copy)]
+struct JudgedFile<'a> {
+    path: &'a str,
+    digest: &'a str,
+    of: DigestOf,
 }
 
+impl<'a> JudgedFile<'a> {
+    fn bytes(path: &'a str, digest: &'a str) -> Self {
+        let of = DigestOf::Bytes;
+        Self { path, digest, of }
+    }
+
+    fn source(s: &'a SourceRef) -> Self {
+        Self {
+            path: &s.path,
+            digest: &s.digest,
+            of: s.digest_of(),
+        }
+    }
+
+    /// Whether `bytes` hold what was judged.
+    fn is(&self, bytes: &[u8]) -> bool {
+        match self.of {
+            DigestOf::Bytes => bare_sha256(self.digest) == Some(sha256_hex(bytes)),
+            DigestOf::Report => serde_json::from_slice::<Value>(bytes)
+                .ok()
+                .and_then(|v| canonical_digest(&v).ok())
+                .is_some_and(|d| d == self.digest),
+            DigestOf::Decision => crate::schemas::read_signed::<Decision>("decision", bytes)
+                .is_ok_and(|d| {
+                    d.decision_digest == self.digest
+                        && d.compute_digest().is_ok_and(|c| c == self.digest)
+                }),
+        }
+    }
+}
+
+/// The files behind a report, and its own: that one by the bytes it was read
+/// from, in place of its entry in `sources`.
 fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
     let itself = report.read_from.as_ref();
-    let itself = itself.map(|r| (r.path.as_str(), Some(r.digest.as_str())));
-    files_of(&report.sources).chain(itself).collect()
+    let own = itself.and_then(|r| {
+        let mut sources = report.sources.iter();
+        sources.rposition(|s| s.digest_of() == DigestOf::Report && s.path == r.path)
+    });
+    let sources = report.sources.iter().enumerate();
+    sources
+        .filter(|(i, _)| Some(*i) != own)
+        .map(|(_, s)| JudgedFile::source(s))
+        .chain(itself.map(|r| JudgedFile::bytes(&r.path, &r.digest)))
+        .collect()
 }
 
 /// Builds `binds`: the commit the evidence is about and every file the
@@ -422,7 +463,8 @@ fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
 ///
 /// Intelligence OS compares `binds.files` with the SHA-256 of each file's
 /// bytes. A `judged` file without such a digest is left out, with a
-/// limitation; extra files (`--bind`) are hashed now.
+/// limitation, unless `--bind` names it and it still holds what was judged.
+/// Other files named by `--bind` are hashed now.
 fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Result<Binds> {
     let mut value = Map::new();
     let mut limitations = Vec::new();
@@ -489,43 +531,71 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
         );
     }
 
-    let mut files = Map::new();
-    let mut without_digest = Vec::new();
-    for (path, digest) in judged {
-        let abs = absolute(Path::new(path)).map(|p| p.to_string_lossy().into_owned());
-        match (abs, digest.map(bare_sha256)) {
-            (Some(abs), Some(Some(d))) => {
-                files.insert(abs, json!(d));
-            }
-            (abs, None) => without_digest.push((abs, *path)),
-            _ => limitations.push(format!(
-                "{path} is not bound: not found from here or not a SHA-256 digest"
-            )),
+    let mut altered = false;
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut by_content = Vec::new();
+    for f in judged {
+        let abs = absolute(Path::new(f.path)).map(|p| p.to_string_lossy().into_owned());
+        let digest = bare_sha256(f.digest);
+        let (Some(abs), Some(digest)) = (abs, digest) else {
+            limitations.push(format!(
+                "{} is not bound: not found from here or not a SHA-256 digest",
+                f.path
+            ));
+            continue;
+        };
+        if f.of != DigestOf::Bytes {
+            by_content.push((abs, f));
+        } else if *files.entry(abs).or_insert_with(|| digest.clone()) != digest {
+            // The file can hold one of the two at most.
+            altered = true;
+            limitations.push(format!(
+                "{} was judged with different contents: a pass is exported as inconclusive (make the evidence again)",
+                f.path
+            ));
         }
     }
     for path in &opts.bind_files {
         let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
         let name = abs.to_string_lossy().into_owned();
         // What was judged stays bound, whatever the file holds by now.
-        if !files.contains_key(&name) {
-            let d = crate::accept::evidence::sha256_file(&abs)?;
-            files.insert(name, json!(bare_sha256(&d).unwrap_or(d)));
+        if files.contains_key(&name) {
+            continue;
+        }
+        let bytes =
+            std::fs::read(&abs).with_context(|| format!("Failed to read {}", abs.display()))?;
+        let same = by_content
+            .iter()
+            .filter(|(a, _)| *a == name)
+            .all(|(_, f)| f.is(&bytes));
+        if same {
+            by_content.retain(|(a, _)| *a != name);
+            files.insert(name, sha256_hex(&bytes));
+        } else {
+            altered = true;
+            limitations.push(format!(
+                "{} no longer holds what was judged: a pass is exported as inconclusive (make the evidence again)",
+                path.display()
+            ));
         }
     }
-    without_digest.retain(|(abs, _)| !abs.as_ref().is_some_and(|a| files.contains_key(a)));
-    let unbound: BTreeSet<&str> = without_digest.iter().map(|(_, path)| *path).collect();
+    let unbound: BTreeSet<&str> = by_content.iter().map(|(_, f)| f.path).collect();
     limitations.extend(unbound.iter().map(|path| {
         format!(
-            "{path} is not bound: only the digest of its content was recorded, not that of the file's bytes, so Intelligence OS cannot mark this record stale when the file changes (--bind binds what it holds now)"
+            "{path} is not bound: only a digest of its content was recorded, not one of the file's bytes, so Intelligence OS cannot mark this record stale when the file changes (--bind {path} checks and binds it)"
         )
     }));
     if !files.is_empty() {
-        value.insert("files".into(), Value::Object(files));
+        value.insert("files".into(), json!(files));
     }
     Ok(Binds {
         value,
         limitations,
-        elsewhere,
+        not_now: match (elsewhere, altered) {
+            (true, _) => Some("not shown for the commit the repository is at"),
+            (_, true) => Some("not shown for what its files hold"),
+            _ => None,
+        },
     })
 }
 
@@ -1114,8 +1184,10 @@ fn decision_base(
     };
 
     let policy = &decision.policy;
-    let mut judged = vec![(policy.path.as_str(), Some(policy.digest.as_str()))];
-    judged.extend(files_of(&decision.sources));
+    let mut judged = vec![JudgedFile::bytes(&policy.path, &policy.digest)];
+    let layers = policy.layers.iter();
+    judged.extend(layers.map(|l| JudgedFile::bytes(&l.path, &l.digest)));
+    judged.extend(decision.sources.iter().map(JudgedFile::source));
     let about = About {
         subjects: &decision.subjects,
         sources: &decision.sources,
@@ -1143,10 +1215,11 @@ fn decision_base(
         decision.policy.name,
         decision.policy.version
     );
-    if status != binds.status(status) {
+    if let Some(why) = binds.not_now
+        && status != binds.status(status)
+    {
         status = binds.status(status);
-        title
-            .push_str(" (exported as inconclusive: not shown for the commit the repository is at)");
+        title.push_str(&format!(" (exported as inconclusive: {why})"));
     } else if status == "pass" && !integrity_skipped.is_empty() {
         status = "inconclusive";
         title.push_str(&format!(

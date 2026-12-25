@@ -592,7 +592,17 @@ fn every_file_of_an_evaluation_is_bound_by_its_bytes() {
     .unwrap();
     let model = "eval model --model m --task qa --dataset items.jsonl --predictions answers.jsonl --min-score 0.5 --min-samples 30 --output model.json";
     let agent = "eval agent --contracts contracts.toml --traces traces.jsonl --output agent.json";
+    let labels = "{\"id\": \"1\", \"label\": \"pass\"}\n";
+    std::fs::write(d.join("judge.jsonl"), labels).unwrap();
+    std::fs::write(d.join("human.jsonl"), labels).unwrap();
+    let judge = "eval judge --name j --subject task --judge judge.jsonl --human human.jsonl --output judged.json";
     for (command, report, kind, files) in [
+        (
+            judge,
+            "judged.json",
+            "verification",
+            ["human.jsonl", "judge.jsonl", "judged.json"],
+        ),
         (
             model,
             "model.json",
@@ -609,10 +619,22 @@ fn every_file_of_an_evaluation_is_bound_by_its_bytes() {
         let args: Vec<&str> = command.split(' ').collect();
         let (_, out) = codeproof_in(d, &args);
         assert!(d.join(report).is_file(), "{out}");
-        let env = export_in(d, &["--from", report]);
+        let env = export_in(d, &["--from", report, "--subject", "s"]);
         assert_eq!(env.kind, kind);
         assert_eq!(bound_files(&env), files);
     }
+
+    // The digest of a data set's manifest is of what was parsed.
+    use codeproof::accept::eval::dataset;
+    let manifest = d.join("items.toml");
+    std::fs::write(&manifest, "name = \"items\"\n").unwrap();
+    let judged = format!("sha256:{}", sha256_of(&manifest));
+    let m = dataset::load_manifest(&manifest).unwrap();
+    std::fs::write(&manifest, "name = \"other\"\n").unwrap();
+    let items = d.join("items.jsonl");
+    let r = dataset::check_dataset(&items, Some((&manifest, &m)), &Default::default()).unwrap();
+    let source = r.sources.iter().find(|s| s.kind == "dataset_manifest");
+    assert_eq!(source.unwrap().digest, judged);
 }
 
 // A saved report or decision names the reports it was made from by their
@@ -659,10 +681,26 @@ fn a_digest_that_is_not_of_the_bytes_is_never_bound() {
     assert_eq!(env.status, "pass");
     assert_eq!(bound_files(&env), ["release.toml"]);
     assert_eq!(not_bound(&env, "first.json").len(), 1, "{:?}", env.detail);
-    // Naming the file binds what it holds now, and then nothing is missing.
+    // Named with `--bind`, it is compared with what was judged and bound.
     let env = export_in(d, &[&subject[..], &["--bind", "first.json"]].concat());
     assert_eq!(bound_files(&env), ["first.json", "release.toml"]);
     assert!(not_bound(&env, "first.json").is_empty());
+    assert_eq!(env.status, "pass");
+    // The same evidence indented in another way is bound as it is now; an
+    // edited report is not what was judged.
+    let first = std::fs::read_to_string(d.join("first.json")).unwrap();
+    std::fs::write(d.join("first.json"), first.clone() + "\n").unwrap();
+    let env = export_in(d, &[&subject[..], &["--bind", "first.json"]].concat());
+    assert_eq!(bound_files(&env), ["first.json", "release.toml"]);
+    assert_eq!(env.status, "pass");
+    let edited = first.replace("\"svc\"", "\"other\"");
+    assert_ne!(edited, first);
+    std::fs::write(d.join("first.json"), edited).unwrap();
+    let env = export_in(d, &[&subject[..], &["--bind", "first.json"]].concat());
+    assert_eq!(bound_files(&env), ["release.toml"]);
+    assert_eq!(env.status, "inconclusive");
+    let said = env.detail["limitations"].to_string();
+    assert!(said.contains("no longer holds what was judged"), "{said}");
 
     // A remediation report names its decisions by their own digests.
     let mut r = serde_json::to_value(software_report(CheckVerdict::Pass)).unwrap();
@@ -678,7 +716,87 @@ fn a_digest_that_is_not_of_the_bytes_is_never_bound() {
     std::fs::write(d.join("remediation.json"), r.to_string()).unwrap();
     let env = export_in(d, &["--from", "remediation.json"]);
     assert_eq!(bound_files(&env), ["remediation.json"]);
-    assert!(!not_bound(&env, "decision.json").is_empty());
+    assert_eq!(not_bound(&env, "decision.json").len(), 1);
+    let bind = ["--from", "remediation.json", "--bind", "decision.json"];
+    let env = export_in(d, &bind);
+    assert_eq!(bound_files(&env), ["decision.json", "remediation.json"]);
+    assert_eq!(env.status, "pass");
+    let decision = std::fs::read_to_string(d.join("decision.json")).unwrap();
+    let edited = decision.replace("svc-release", "another");
+    std::fs::write(d.join("decision.json"), edited).unwrap();
+    let env = export_in(d, &bind);
+    assert_eq!(bound_files(&env), ["remediation.json"]);
+    assert_eq!(env.status, "inconclusive");
+}
+
+// Two reports judged one path while it held different things: the last digest
+// won, and the record passed for a file that one of them never saw. Base
+// policies were not bound at all.
+// @req(CP-36)
+#[test]
+fn a_decision_is_bound_to_all_that_it_was_judged_on() {
+    let (dir, policy_path, digest) = gate_repo();
+    let d = dir.path();
+    let policy = Policy::load(&policy_path).unwrap();
+    let data = d.join("data.jsonl");
+    let report = |content: &str| {
+        std::fs::write(&data, content).unwrap();
+        let mut r = software_report(CheckVerdict::Pass);
+        r.sources.push(codeproof::accept::evidence::SourceRef {
+            kind: "dataset".into(),
+            path: data.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", sha256_of(&data)),
+        });
+        r
+    };
+    let (old, new) = (report("old"), report("new"));
+    let base = d.join("org.toml");
+    std::fs::write(&base, "org").unwrap();
+    let opts = GateOptions {
+        expected_policy_digest: Some(digest),
+        changed_paths: Some(vec![]),
+        ..Default::default()
+    };
+    let export = |reports: &[AcceptanceReport]| {
+        let mut decision = decide(&policy, reports, &opts).unwrap();
+        assert_eq!(decision.outcome, Outcome::Accept);
+        let layer = codeproof::accept::policy_layers::LayerRef {
+            name: "org".into(),
+            path: base.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", codeproof::accept::evidence::sha256_hex(b"org")),
+            key_id: "k".into(),
+            serial: None,
+        };
+        decision.policy.layers.push(layer);
+        decision.seal().unwrap();
+        let o = ExportOptions {
+            subject: Some("release:svc@1".into()),
+            ..Default::default()
+        };
+        intelos::from_decision(&decision, None, &o).unwrap()
+    };
+    let env = export(&[new.clone(), new.clone()]);
+    assert_eq!(env.status, "pass");
+    assert_eq!(
+        bound_files(&env),
+        ["data.jsonl", "org.toml", "release.toml"]
+    );
+    for reports in [[old.clone(), new.clone()], [new.clone(), old]] {
+        let env = export(&reports);
+        assert_eq!(env.status, "inconclusive", "{}", env.title);
+        let said = env.detail["limitations"].to_string();
+        assert!(said.contains("judged with different contents"), "{said}");
+    }
+    // What was judged stays bound when the files have changed since.
+    std::fs::write(&data, "edited").unwrap();
+    std::fs::write(&base, "weaker").unwrap();
+    let env = export(&[new]);
+    let files = env.detail["binds"]["files"].as_object().unwrap();
+    for (file, judged) in [(&data, &b"new"[..]), (&base, b"org")] {
+        let file = codeproof::paths::canonicalize(file).unwrap();
+        let judged = codeproof::accept::evidence::sha256_hex(judged);
+        assert_eq!(files[file.to_str().unwrap()], judged.as_str());
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1730,7 +1730,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             };
             let (judge, jd) = judge::load_labels(&a.judge)?;
             let (human, hd) = judge::load_labels(&a.human)?;
-            let out = judge::calibrate(
+            let mut out = judge::calibrate(
                 &a.subject,
                 &judge::JudgeConfig {
                     name: a.name,
@@ -1748,6 +1748,14 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 &human,
                 &hd,
             )?;
+            for s in &mut out.report.sources {
+                let file = match s.kind.as_str() {
+                    "judge-labels" => &a.judge,
+                    "human-labels" => &a.human,
+                    _ => continue,
+                };
+                s.path = file.to_string_lossy().into_owned();
+            }
             if let Some(q) = &a.queue {
                 let mut text = String::new();
                 for item in &out.queue {
