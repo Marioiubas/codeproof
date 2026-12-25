@@ -457,6 +457,231 @@ fn signed_approval_unblocks_a_protected_change_end_to_end() {
 }
 
 // ---------------------------------------------------------------------------
+// `binds.files` of an export
+// ---------------------------------------------------------------------------
+
+fn sha256_of(path: &Path) -> String {
+    codeproof::accept::evidence::sha256_hex(&std::fs::read(path).unwrap())
+}
+
+/// The digest that identifies a report as evidence: of its canonical JSON.
+fn canonical_of(path: &Path) -> String {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    codeproof::accept::evidence::sha256_hex(v.to_string().as_bytes())
+}
+
+/// Runs CodeProof in `dir`; the exit code is the test's to judge.
+fn codeproof_in(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code(), text(&out.stdout) + &text(&out.stderr))
+}
+
+fn export_in(dir: &Path, args: &[&str]) -> Envelope {
+    let all = [&["export", "intelos", "--output", "env.json"], args].concat();
+    let (code, out) = codeproof_in(dir, &all);
+    assert_eq!(code, Some(0), "{args:?}: {out}");
+    serde_json::from_slice(&std::fs::read(dir.join("env.json")).unwrap()).unwrap()
+}
+
+/// The names of the files in `binds.files`, after checking each digest as
+/// Intelligence OS does: against the SHA-256 of the file's bytes.
+fn bound_files(env: &Envelope) -> Vec<String> {
+    let Some(files) = env.detail["binds"]["files"].as_object() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for (path, digest) in files {
+        let path = Path::new(path);
+        assert_eq!(digest.as_str().unwrap(), sha256_of(path), "{path:?}");
+        names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+    }
+    names.sort();
+    names
+}
+
+fn not_bound<'a>(env: &'a Envelope, name: &str) -> Vec<&'a str> {
+    let all = env.detail["limitations"].as_array().unwrap().iter();
+    all.filter_map(|l| l.as_str())
+        .filter(|l| l.contains(name) && l.contains("not bound"))
+        .collect()
+}
+
+// The export wrote the digest of the report's canonical JSON where
+// Intelligence OS compares the file's bytes: the record was stale at once.
+// @req(CP-36)
+#[test]
+fn an_exported_report_is_bound_by_the_bytes_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/compat/0.39.0/verification-report.json");
+    std::fs::copy(fixture, d.join("verification.json")).unwrap();
+    let report = software_report(CheckVerdict::Pass);
+    std::fs::write(d.join("acceptance.json"), report.to_json().unwrap()).unwrap();
+    for name in ["verification.json", "acceptance.json"] {
+        let file = d.join(name);
+        // Indented, so the two digests differ.
+        assert_ne!(sha256_of(&file), canonical_of(&file), "{name}");
+        let env = export_in(d, &["--from", name]);
+        assert_eq!(bound_files(&env), [name]);
+        assert!(not_bound(&env, name).is_empty(), "{:?}", env.detail);
+
+        // Any edit shows, also one that leaves the evidence the same.
+        let bound = env.detail["binds"]["files"].as_object().unwrap();
+        let bound = bound.values().next().unwrap().as_str().unwrap();
+        let canonical = canonical_of(&file);
+        let edited = std::fs::read_to_string(&file).unwrap() + "\n";
+        std::fs::write(&file, edited).unwrap();
+        assert_ne!(bound, sha256_of(&file), "{name}");
+        assert_eq!(canonical, canonical_of(&file), "{name}");
+
+        // As evidence, a report is still known by its canonical digest.
+        let r = codeproof::accept::evidence::load_any_report(&file).unwrap();
+        let source = r.sources.last().unwrap();
+        assert_eq!(source.digest, format!("sha256:{canonical}"), "{name}");
+    }
+}
+
+// @req(CP-36)
+#[test]
+fn an_export_binds_the_bytes_that_were_judged_not_those_there_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("r.json");
+    let report = software_report(CheckVerdict::Pass);
+    std::fs::write(&file, report.to_json().unwrap()).unwrap();
+    let judged = sha256_of(&file);
+    let report = codeproof::accept::evidence::load_any_report(&file).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    // `--bind` of the same file does not put today's bytes in their place.
+    for bind_files in [vec![], vec![file.clone()]] {
+        let opts = ExportOptions {
+            bind_files,
+            ..Default::default()
+        };
+        let env = intelos::from_acceptance_report(&report, &opts).unwrap();
+        let files = env.detail["binds"]["files"].as_object().unwrap();
+        let digests: Vec<_> = files.values().filter_map(|v| v.as_str()).collect();
+        assert_eq!(digests, [judged.as_str()]);
+    }
+}
+
+// A model evaluation and an agent's contracts have envelopes of their own.
+// @req(CP-37)
+#[test]
+fn every_file_of_an_evaluation_is_bound_by_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (mut items, mut answers) = (String::new(), String::new());
+    for i in 0..60 {
+        items += &format!("{{\"id\": \"{i}\", \"input\": \"q{i}\", \"expected\": \"a\"}}\n");
+        answers += &format!("{{\"id\": \"{i}\", \"output\": \"a\"}}\n");
+    }
+    std::fs::write(d.join("items.jsonl"), items).unwrap();
+    std::fs::write(d.join("answers.jsonl"), answers).unwrap();
+    let contracts = "[agent]\nname = \"a\"\nmin_trials = 1\n\n[[contracts]]\nid = \"no-delete\"\nkind = \"forbidden_tool_call\"\ntools = [\"delete\"]\n";
+    std::fs::write(d.join("contracts.toml"), contracts).unwrap();
+    std::fs::write(
+        d.join("traces.jsonl"),
+        "{\"id\": \"1\", \"tool_calls\": []}\n",
+    )
+    .unwrap();
+    let model = "eval model --model m --task qa --dataset items.jsonl --predictions answers.jsonl --min-score 0.5 --min-samples 30 --output model.json";
+    let agent = "eval agent --contracts contracts.toml --traces traces.jsonl --output agent.json";
+    for (command, report, kind, files) in [
+        (
+            model,
+            "model.json",
+            "model_evaluation",
+            ["answers.jsonl", "items.jsonl", "model.json"],
+        ),
+        (
+            agent,
+            "agent.json",
+            "agent_contract",
+            ["agent.json", "contracts.toml", "traces.jsonl"],
+        ),
+    ] {
+        let args: Vec<&str> = command.split(' ').collect();
+        let (_, out) = codeproof_in(d, &args);
+        assert!(d.join(report).is_file(), "{out}");
+        let env = export_in(d, &["--from", report]);
+        assert_eq!(env.kind, kind);
+        assert_eq!(bound_files(&env), files);
+    }
+}
+
+// A saved report or decision names the reports it was made from by their
+// canonical digests, and those bytes are not at hand any more.
+// @req(CP-36)
+#[test]
+fn a_digest_that_is_not_of_the_bytes_is_never_bound() {
+    let (dir, _, digest) = gate_repo();
+    let d = dir.path();
+    let report = software_report(CheckVerdict::Pass).to_json().unwrap();
+    std::fs::write(d.join("first.json"), report).unwrap();
+    let (code, out) = codeproof_in(
+        d,
+        &[
+            "evidence",
+            "--from",
+            "first.json",
+            "--output",
+            "second.json",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let env = export_in(d, &["--from", "second.json"]);
+    assert_eq!(bound_files(&env), ["second.json"]);
+    assert_eq!(not_bound(&env, "first.json").len(), 1, "{:?}", env.detail);
+
+    let gate = [
+        "gate",
+        "--policy",
+        "release.toml",
+        "--report",
+        "first.json",
+        "--diff",
+        "HEAD",
+        "--policy-digest",
+        &digest,
+        "--decision-out",
+        "decision.json",
+    ];
+    let (code, out) = codeproof_in(d, &gate);
+    assert_eq!(code, Some(0), "{out}");
+    let subject = ["--decision", "decision.json", "--subject", "release:svc@1"];
+    let env = export_in(d, &subject);
+    assert_eq!(env.status, "pass");
+    assert_eq!(bound_files(&env), ["release.toml"]);
+    assert_eq!(not_bound(&env, "first.json").len(), 1, "{:?}", env.detail);
+    // Naming the file binds what it holds now, and then nothing is missing.
+    let env = export_in(d, &[&subject[..], &["--bind", "first.json"]].concat());
+    assert_eq!(bound_files(&env), ["first.json", "release.toml"]);
+    assert!(not_bound(&env, "first.json").is_empty());
+
+    // A remediation report names its decisions by their own digests.
+    let mut r = serde_json::to_value(software_report(CheckVerdict::Pass)).unwrap();
+    let own = serde_json::from_slice::<serde_json::Value>(
+        &std::fs::read(d.join("decision.json")).unwrap(),
+    )
+    .unwrap()["decision_digest"]
+        .clone();
+    r["sources"] = serde_json::json!([
+        {"kind": "original-decision", "path": "decision.json", "digest": own},
+        {"kind": "fresh-decision", "path": "decision.json", "digest": own},
+    ]);
+    std::fs::write(d.join("remediation.json"), r.to_string()).unwrap();
+    let env = export_in(d, &["--from", "remediation.json"]);
+    assert_eq!(bound_files(&env), ["remediation.json"]);
+    assert!(!not_bound(&env, "decision.json").is_empty());
+}
+
+// ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
 

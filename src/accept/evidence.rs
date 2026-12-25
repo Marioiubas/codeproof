@@ -222,6 +222,27 @@ impl Check {
 pub struct SourceRef {
     pub kind: String,
     pub path: String,
+    // Identifies the source as evidence. For most kinds the SHA-256 of the
+    // file's bytes; `file_digest` says for which. (A doc comment would change
+    // the published schemas.)
+    pub digest: String,
+}
+
+impl SourceRef {
+    /// `digest`, if it is one of the file's bytes. A report is known by the
+    /// digest of its canonical JSON (v0.23) and a decision by its
+    /// `decision_digest`: neither can be compared with the file.
+    pub fn file_digest(&self) -> Option<&str> {
+        let of_content = ["report", "original-decision", "fresh-decision"];
+        (!of_content.contains(&self.kind.as_str())).then_some(self.digest.as_str())
+    }
+}
+
+/// The file a report was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadFrom {
+    pub path: String,
+    /// SHA-256 of the bytes that were read.
     pub digest: String,
 }
 
@@ -249,6 +270,10 @@ pub struct AcceptanceReport {
     /// (`codeproof seal`). Reports without one are unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<ReportSeal>,
+    /// The file this report was read from, by its bytes: `sources` names it
+    /// by its canonical digest. Known to the reader only, never written.
+    #[serde(skip)]
+    pub read_from: Option<ReadFrom>,
 }
 
 /// What a verification report records of the tree it scanned.
@@ -362,6 +387,7 @@ impl AcceptanceReport {
             limitations: Vec::new(),
             scanned: None,
             seal: None,
+            read_from: None,
         }
     }
 
@@ -1001,6 +1027,11 @@ pub fn report_from_str(
         kind: "report".into(),
         path: path.display().to_string(),
         digest,
+    });
+    // Of the text that was parsed, not of the file as it is by now.
+    report.read_from = Some(ReadFrom {
+        path: path.display().to_string(),
+        digest: format!("sha256:{}", sha256_hex(raw.as_bytes())),
     });
     Ok((report, integrity))
 }

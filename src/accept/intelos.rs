@@ -401,18 +401,29 @@ fn absolute(path: &Path) -> Option<PathBuf> {
     crate::paths::canonicalize(path).ok()
 }
 
+/// A file the verdict used, with the SHA-256 of its bytes as they were judged
+/// if that is known.
+type JudgedFile<'a> = (&'a str, Option<&'a str>);
+
+fn files_of(sources: &[SourceRef]) -> impl Iterator<Item = JudgedFile<'_>> {
+    sources.iter().map(|s| (s.path.as_str(), s.file_digest()))
+}
+
+fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
+    let itself = report.read_from.as_ref();
+    let itself = itself.map(|r| (r.path.as_str(), Some(r.digest.as_str())));
+    files_of(&report.sources).chain(itself).collect()
+}
+
 /// Builds `binds`: the commit the evidence is about and every file the
 /// verdict used. A report that is exported at another commit than the one it
 /// was made for is about that one still: bound to `HEAD`, a stale report was
 /// fresh again (1.0.0-rc.6 audit).
 ///
-/// `recorded` are (path, digest-at-evaluation) pairs; extra files are hashed
-/// now.
-fn build_binds(
-    opts: &ExportOptions,
-    recorded: &[(String, String)],
-    about: &About,
-) -> Result<Binds> {
+/// Intelligence OS compares `binds.files` with the SHA-256 of each file's
+/// bytes. A `judged` file without such a digest is left out, with a
+/// limitation; extra files (`--bind`) are hashed now.
+fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Result<Binds> {
     let mut value = Map::new();
     let mut limitations = Vec::new();
     let mut elsewhere = false;
@@ -479,11 +490,14 @@ fn build_binds(
     }
 
     let mut files = Map::new();
-    for (path, digest) in recorded {
-        match (absolute(Path::new(path)), bare_sha256(digest)) {
-            (Some(abs), Some(d)) => {
-                files.insert(abs.to_string_lossy().into_owned(), json!(d));
+    let mut without_digest = Vec::new();
+    for (path, digest) in judged {
+        let abs = absolute(Path::new(path)).map(|p| p.to_string_lossy().into_owned());
+        match (abs, digest.map(bare_sha256)) {
+            (Some(abs), Some(Some(d))) => {
+                files.insert(abs, json!(d));
             }
+            (abs, None) => without_digest.push((abs, *path)),
             _ => limitations.push(format!(
                 "{path} is not bound: not found from here or not a SHA-256 digest"
             )),
@@ -491,12 +505,20 @@ fn build_binds(
     }
     for path in &opts.bind_files {
         let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
-        let d = crate::accept::evidence::sha256_file(&abs)?;
-        files.insert(
-            abs.to_string_lossy().into_owned(),
-            json!(bare_sha256(&d).unwrap_or(d)),
-        );
+        let name = abs.to_string_lossy().into_owned();
+        // What was judged stays bound, whatever the file holds by now.
+        if !files.contains_key(&name) {
+            let d = crate::accept::evidence::sha256_file(&abs)?;
+            files.insert(name, json!(bare_sha256(&d).unwrap_or(d)));
+        }
     }
+    without_digest.retain(|(abs, _)| !abs.as_ref().is_some_and(|a| files.contains_key(a)));
+    let unbound: BTreeSet<&str> = without_digest.iter().map(|(_, path)| *path).collect();
+    limitations.extend(unbound.iter().map(|path| {
+        format!(
+            "{path} is not bound: only the digest of its content was recorded, not that of the file's bytes, so Intelligence OS cannot mark this record stale when the file changes (--bind binds what it holds now)"
+        )
+    }));
     if !files.is_empty() {
         value.insert("files".into(), Value::Object(files));
     }
@@ -661,12 +683,7 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
     let min_score = m("threshold_min_score");
     let min_samples = m("threshold_min_samples") as u64;
 
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
     // The scored check is not the whole evaluation: a failing or
     // inconclusive latency, cost or safety check, or a report whose own
     // verdict is worse, makes the envelope no better (v1.0.0-rc.1).
@@ -825,12 +842,7 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
         Some(s) => s.clone(),
         None => subject_string(&report.subject, None)?,
     };
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
     let status = binds.status(verdict_status(report.verdict));
     let m = |c: &Check, k: &str| c.measurements.get(k).copied().unwrap_or(0.0);
     let trials = contracts
@@ -930,12 +942,7 @@ fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envel
         Some(s) => s.clone(),
         None => subject_string(&report.subject, opts.task.as_deref())?,
     };
-    let recorded: Vec<(String, String)> = report
-        .sources
-        .iter()
-        .map(|s| (s.path.clone(), s.digest.clone()))
-        .collect();
-    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let binds = build_binds(opts, &files_of_report(report), &About::report(report))?;
 
     let mut counts = Map::new();
     for v in ["pass", "fail", "inconclusive", "info"] {
@@ -1106,20 +1113,15 @@ fn decision_base(
         },
     };
 
-    let mut recorded: Vec<(String, String)> =
-        vec![(decision.policy.path.clone(), decision.policy.digest.clone())];
-    recorded.extend(
-        decision
-            .sources
-            .iter()
-            .map(|s| (s.path.clone(), s.digest.clone())),
-    );
+    let policy = &decision.policy;
+    let mut judged = vec![(policy.path.as_str(), Some(policy.digest.as_str()))];
+    judged.extend(files_of(&decision.sources));
     let about = About {
         subjects: &decision.subjects,
         sources: &decision.sources,
         uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
     };
-    let binds = build_binds(opts, &recorded, &about)?;
+    let binds = build_binds(opts, &judged, &about)?;
 
     let protection = &decision.protection;
     let integrity_skipped: Vec<&str> = [
