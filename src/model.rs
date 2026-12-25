@@ -739,6 +739,11 @@ pub struct ResultHints {
     /// of tests outside its `rootdir` as if they were in it. Not so when it
     /// says that this is the root of the project.
     pub moved_ids: bool,
+    /// The paths that one run of a runner reports, for each output that is
+    /// certain to be of one run: it takes all of them from one directory.
+    pub sessions: Vec<std::collections::BTreeSet<String>>,
+    /// The paths that other results name.
+    pub other_paths: std::collections::BTreeSet<String>,
 }
 
 /// One test result with where the runner says the test is.

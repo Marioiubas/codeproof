@@ -30,6 +30,7 @@ mod node_spec;
 mod paths;
 mod places;
 mod rows;
+mod sessions;
 mod skips;
 mod subtests;
 mod titles;
@@ -1660,6 +1661,8 @@ struct Tree<'a> {
     exact_suites: bool,
     /// TAP that does not say which of its results are those of suites.
     untyped: bool,
+    /// A JUnit report is among the results.
+    in_report: bool,
     nests: bool,
     /// Every result names the same class, as jest-junit does when it is told
     /// to write a fixed one.
@@ -1678,7 +1681,7 @@ impl<'a> Tree<'a> {
     fn new(
         project: Project<'a>,
         command: Option<&str>,
-        obs: &ObservedTests,
+        obs: &'a ObservedTests,
         seen: &[Seen<'_>],
         tests: &'a [TestCase],
         langs: &[Option<Language>],
@@ -1688,13 +1691,7 @@ impl<'a> Tree<'a> {
             .iter()
             .map(|r| (r.file, r.within))
             .chain(seen.iter().map(|r| ("", r.suites)));
-        let sources = files::Files::new(
-            root,
-            command,
-            obs.hints.moved_ids,
-            project.own.clone(),
-            named,
-        );
+        let sources = files::Files::new(root, command, &obs.hints, project.own.clone(), named);
         let go = langs.contains(&Some(Language::Go));
         let rust =
             langs.contains(&Some(Language::Rust)) && can_print(&obs.formats, Some(Language::Rust));
@@ -1754,6 +1751,7 @@ impl<'a> Tree<'a> {
             crates,
             exact_suites: obs.formats == ["tap"],
             untyped: obs.formats == ["tap"] && !obs.hints.without_suites,
+            in_report: obs.formats.iter().any(|f| f == "junit-xml"),
             nests: seen
                 .iter()
                 .any(|r| r.within.iter().chain(r.suites).any(|w| !is_js_file(w))),
@@ -1957,7 +1955,6 @@ impl<'a> Tree<'a> {
     fn made_by(&self, r: &JsResult<'_>) -> Option<Fit> {
         let titles = self.root.and(self.titles())?;
         let files = self.files_of(r);
-        let is_there = |m: &titles::Made| files.as_ref().is_none_or(|f| titles.is_run_in(m, f));
         // One that the report has under its whole name did not make a result
         // that has another.
         let is_known = |i: usize| {
@@ -1968,12 +1965,15 @@ impl<'a> Tree<'a> {
         let mut makers = BTreeMap::new();
         for reading in readings {
             let free = reading.free;
-            let of = titles.makers(&[reading], &is_there);
-            makers.extend(of.into_iter().filter(|(i, _)| !free || !is_known(*i)));
+            let is_there = |i: usize, m: &titles::Made| {
+                files.as_ref().is_none_or(|f| titles.is_run_in(m, f)) && !(free && is_known(i))
+            };
+            makers.extend(titles.makers(&[reading], &is_there));
         }
         // A reporter that gives only the innermost suite.
         for &i in inner.iter().flat_map(|s| titles.in_suite(s, &r.name)) {
-            if is_there(&titles.made[i]) && !is_known(i) {
+            let is_there = |f| titles.is_run_in(&titles.made[i], f);
+            if files.as_ref().is_none_or(is_there) && !is_known(i) {
                 makers.entry(i).or_default();
             }
         }
@@ -2061,8 +2061,17 @@ impl<'a> Tree<'a> {
                 "a function in {file}{data} can make a test of the same title for the file that its result names. Give the test a title of its own"
             );
         }
+        let instead = match self.in_report {
+            // Node before 24, or a reporter that has to be told.
+            true => {
+                "or have the report name the file of each test, as node's `junit` reporter does from Node 24 on"
+            }
+            false => {
+                "or use an output that names the file of each test, as node's `junit` reporter does from Node 24 on"
+            }
+        };
         format!(
-            "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, or use an output that names the file of each test, as node's `junit` reporter does from Node 24 on"
+            "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, {instead}"
         )
     }
 
