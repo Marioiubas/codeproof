@@ -361,6 +361,29 @@ impl CodeProofConfig {
                 path.display()
             );
         }
+        let whole = [(
+            "thresholds.min_mutation_score".to_string(),
+            parsed.thresholds.min_mutation_score,
+        )];
+        let own = parsed.requirements.iter().flat_map(|r| {
+            let e = &r.evidence;
+            [
+                ("min_line_coverage", e.min_line_coverage),
+                ("min_branch_coverage", e.min_branch_coverage),
+                ("min_mutation_score", e.min_mutation_score),
+                ("min_conclusive_rate", e.min_conclusive_rate),
+            ]
+            .map(|(key, v)| (format!("requirement {}: evidence.{key}", r.id), v))
+        });
+        for (key, v) in whole.into_iter().chain(own) {
+            if let Some(Err(why)) = v.map(|v| crate::accept::limits::Limit::Percent.check(v)) {
+                anyhow::bail!(
+                    "{}: {}: {why}; for no threshold, leave the key out",
+                    path.display(),
+                    crate::term::sanitize(&key)
+                );
+            }
+        }
         // Text from the repository is shown in reports and terminals: it
         // must not carry control characters (escape sequences, newlines).
         parsed.project.name = crate::term::sanitize(&parsed.project.name);

@@ -31,7 +31,7 @@ Secure defaults (re-audited in 0.39):
 - **Listening.** The server listens on loopback unless `--allow-remote` is given. A non-loopback listener also needs a token (or tenants) and `--root`.
 - **`--allow-exec`.** It lets requests run the repository's test, mutation and contract commands. It needs a token (or tenants) on every listener, loopback included, because any local user can reach a loopback port.
 - **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail. `params` must be an object (1.0.0-rc.4).
-- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`. Both lists take paths from the top of the repository, as git prints them (1.0.0-rc.7). Empty and `.` segments are dropped (`golden//x`, `./golden/x`), and a directory stands for everything below it; write one that is no longer there with a `/` at the end. An absolute path, one with `..`, one that names the repository itself (`.`) and a line in another format are refused.
+- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`. Both lists take paths from the top of the repository, as git prints them (1.0.0-rc.7). Empty and `.` segments are dropped (`golden//x`, `./golden/x`), and a directory stands for everything below it; write one that is no longer there with a `/` at the end. An absolute path, one with `..`, one that names the repository itself (`.`) and a line in another format are refused. `changed_paths_base` is the commit that the list was made against (1.0.0-rc.9). Pass it with `repo_root`: without it, a changed `.gitattributes` counts as a change of every protected file below it. So it does when a listed `.gitattributes` is at that commit as it is now, because the list was then made against another one ([EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md#how-a-protected-file-is-checked-out)).
 - **Keys.** `codeproof keygen` creates private keys owner-only and never overwrites one. A signing key file that other users can write is refused.
 
 ### Capacity
@@ -157,14 +157,14 @@ codeproof gate --base-policy org.toml --base-policy team.toml \
 - **`[policy]` settings.** They combine strictest-wins:
   - `block` beats `escalate`;
   - a `require_*` flag or `strict` set on any layer applies;
-  - the stronger multiplicity procedure applies;
+  - the stronger multiplicity procedure applies. A statistical check that passes on its own verdict (a rule without a `metric`, `require_all_checks_pass`) then also needs a rule with a `metric` and a bound, in the layer that asks for the correction or one above it, or it is unresolved;
   - the lower family alpha applies;
   - the narrower subject list applies.
 
   A layer that leaves a setting out never resets it.
 - **`[protect]` paths.** They are the union of every layer's paths. Version 1 approvals are accepted only if every layer accepts them.
 
-`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy. Gate with `--base-policy` rather than with that output: when a base layer sets both `multiplicity` and `require_all_checks_pass`, a single file cannot tell its rules from those of a lower layer, whose bounds would then count as the correction. The command warns about it (1.0.0-rc.7).
+`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy. Gate with `--base-policy` rather than with that output: when a base layer sets `multiplicity`, and with it `require_all_checks_pass` or a rule without a `metric`, a single file cannot tell its rules from those of a lower layer, whose bounds would then count as the correction. The command warns about it (1.0.0-rc.7).
 
 ## Transparency log
 
@@ -216,7 +216,7 @@ A revocation list holds one key id (hex) per line, with `#` comments.
 
 | Command | Effect of `--revoked` |
 |---|---|
-| `gate` | refuses (exit 2) when the evidence key, approver key, a layer key or its own signing key is listed |
+| `gate` | refuses (exit 2) when the evidence key, approver key, a layer key, its own signing key or the key of the log's checkpoint (`--log-key`, since 1.0.0-rc.9) is listed |
 | `check-decision` | reports a decision signed by a listed key as not valid |
 | `audit verify-log` | fails a checkpoint or witness signed by a listed key, and any logged record (decision, approval, policy) signed by or relying on one |
 
@@ -260,7 +260,7 @@ roles = ["decision", "evidence"]
 id = "3095abbcefcde69c"   # optional; refused if it does not match the key
 ```
 
-Roles: `evidence`, `approval`, `decision`, `log`, `witness`, `layer:<name>` and `layer:*`. `gate --keyring` refuses a configured key that lacks the role for its use or is outside its window now. `check-decision --keyring` requires the decision to be signed, verifies the signature against the keyring's copy of the key, and checks each key the decision relies on at the decision's `decided_at`. `audit verify-log --keyring` requires the checkpoint key to hold `log` and counts only witnesses that hold `witness`. That time is stated by the signer, so the window limits honest use of a key; revocation in the log is what stops a compromised one.
+Roles: `evidence`, `approval`, `decision`, `log`, `witness`, `layer:<name>` and `layer:*`. `gate --keyring` refuses a configured key that lacks the role for its use or is outside its window now. That includes `--log-key`, which needs the role `log` (1.0.0-rc.9): **before upgrading**, add that key to the keyring if it is not in it, or the gate exits 2. `check-decision --keyring` requires the decision to be signed, verifies the signature against the keyring's copy of the key, and checks each key the decision relies on at the decision's `decided_at`. `audit verify-log --keyring` requires the checkpoint key to hold `log` and counts only witnesses that hold `witness`. That time is stated by the signer, so the window limits honest use of a key; revocation in the log is what stops a compromised one.
 
 ### Revocation in the log
 
@@ -285,7 +285,7 @@ A layer states its release number as `serial = N` under `[policy]`. The decision
 
 ### Anchoring the log
 
-The log is what revocation and rollback are checked against, so a deleted or truncated log would forget both. `gate --log audit.jsonl --log-checkpoint cp.json --log-key log.pub.pem` refuses a log that no longer holds the signed checkpoint. Keep the latest checkpoint where the gate's runner can read it but not change it.
+The log is what revocation and rollback are checked against, so a deleted or truncated log would forget both. `gate --log audit.jsonl --log-checkpoint cp.json --log-key log.pub.pem` refuses a log that no longer holds the signed checkpoint. A revocation of `log.pub.pem` belongs in the `--revoked` list: one in the log itself is worth as much as the key that vouches for the log. Keep the latest checkpoint where the gate's runner can read it but not change it.
 
 ### Witnesses
 

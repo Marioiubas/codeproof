@@ -9,9 +9,9 @@
 //! Kubernetes: every workload (Pod, Deployment, StatefulSet, DaemonSet,
 //! ReplicaSet, ReplicationController, Job, CronJob) gets one check per rule,
 //! `k8s.<Kind>.<namespace>.<name>.<rule>`, which fails when any container or
-//! init container breaks the rule. The rules follow the Kubernetes Pod
-//! Security Standards "restricted" profile where it has an opinion, plus
-//! resource limits and image pinning.
+//! init container breaks the rule. The rules are those of `K8S_RULES`: some
+//! are in the Kubernetes Pod Security Standards ("restricted") as well, but
+//! that profile asks for more, and the report's limitations say what.
 //!
 //! Terraform: `terraform.changes` counts creates, updates, deletes and
 //! replacements as an `info` check that policy rules can bound (`metric =
@@ -1885,7 +1885,7 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
             if is_live_dump(v) { LIVE } else { "kubernetes" },
             vec![
                 "Checks the manifest as written; admission controllers, mutating webhooks and namespace defaults can change what runs".to_string(),
-                "Covers the listed rules only; seccomp, AppArmor, volume types and network policies are not checked".to_string(),
+                "Covers the listed rules only; volume types (hostPath), hostPort, seccomp, AppArmor, SELinux, procMount, sysctls and network policies are not checked, so this is not the \"restricted\" Pod Security Standard".to_string(),
             ],
         ),
         Manifest::TerraformPlan(v) => (

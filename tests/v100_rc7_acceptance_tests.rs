@@ -3039,7 +3039,9 @@ fn a_resolved_policy_that_says_less_than_its_layers_is_named() {
             "multiplicity = \"holm\"\nrequire_all_checks_pass = true\n",
             true,
         ),
-        ("multiplicity = \"holm\"\n", false),
+        // Its rule without a metric asks for a correction as well
+        // (1.0.0-rc.9).
+        ("multiplicity = \"holm\"\n", true),
         ("require_all_checks_pass = true\n", false),
         ("", false),
     ] {

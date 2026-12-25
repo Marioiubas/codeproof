@@ -16,7 +16,7 @@
 `gate` | `0` accept · `1` block · `3` escalate
 `golden` | `0` locked, or every file matches · `1` a file changed or is missing
 `impact` | `0` selection shown
-`import` | `0` pass · `1` fail · `3` inconclusive or info (the imported report's verdict)
+`import` | `0` pass, an AegisQ inventory whose checks all only count (`info`), or converted traces (`otel`) · `1` fail · `3` inconclusive (the imported report's verdict)
 `index` | `0` index shown
 `infra` | `0` pass · `1` fail · `3` inconclusive or info
 `init` | `0` `codeproof.toml` written

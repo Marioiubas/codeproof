@@ -196,6 +196,14 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
         (b.require_all_checks_pass && b.multiplicity != Multiplicity::None)
             .then(|| base.rules.iter().map(|r| r.id.clone()).collect())
     });
+    m.policy.correcting_for = b.correcting_for.clone();
+    if b.multiplicity != Multiplicity::None {
+        let of_base = || base.rules.iter().map(|r| r.id.clone()).collect();
+        for r in base.rules.iter().filter(|r| r.metric.is_none()) {
+            let known = m.policy.correcting_for.entry(r.id.clone());
+            known.or_insert_with(of_base);
+        }
+    }
     if o.subjects.is_empty() {
         m.policy.subjects = b.subjects.clone();
     }
