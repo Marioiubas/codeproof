@@ -14,6 +14,7 @@
 //! (1.0.0-rc.2 audit).
 
 use anyhow::{Context, Result};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -432,14 +433,250 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
     if !is_own_work_tree(dir) || root.canonicalize().ok() == dir.canonicalize().ok() {
         return true;
     }
-    let status = hardened_git_in_submodule(dir)
-        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
-        .output();
-    if !status.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) {
+    let git = hardened_git_in_submodule;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    if !fields(git(dir), &args).is_ok_and(|s| edited_paths(dir, git, &s).is_empty()) {
         return true;
     }
     dirty_submodules_at(dir, hardened_git_in_submodule(dir), depth + 1)
         .map_or(true, |d| !d.is_empty())
+}
+
+/// The attributes that decide which bytes a checkout writes for a file. The
+/// others (`diff`, `merge`, `export-ignore`, …) are about something else.
+pub(crate) const CHECKOUT_ATTRIBUTES: [&str; 6] = [
+    "text",
+    "eol",
+    "crlf",
+    "working-tree-encoding",
+    "ident",
+    "filter",
+];
+
+/// Input for a git command, from a file: written to a pipe, a long one would
+/// wait for git, and git for its output to be read.
+pub(crate) fn input(bytes: &[u8]) -> Result<std::process::Stdio> {
+    use std::io::{Seek, Write};
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    file.rewind()?;
+    Ok(file.into())
+}
+
+/// The values of [`CHECKOUT_ATTRIBUTES`] for each of `paths`, in order. `git`
+/// says where the attributes are read from; `args` are options of
+/// `check-attr`.
+pub(crate) fn checkout_attributes(
+    mut git: Command,
+    args: &[&str],
+    paths: &[&str],
+) -> Result<Vec<[String; 6]>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut list = Vec::new();
+    for p in paths {
+        list.extend_from_slice(p.as_bytes());
+        list.push(0);
+    }
+    let out = git
+        .args(["check-attr", "-z", "--stdin"])
+        .args(args)
+        .args(CHECKOUT_ATTRIBUTES)
+        .stdin(input(&list)?)
+        .output()
+        .context("git could not be run")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git check-attr failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    // `<path>` NUL `<attribute>` NUL `<value>` NUL
+    let text = String::from_utf8_lossy(&out.stdout);
+    let values: Vec<&str> = text.split('\0').skip(2).step_by(3).collect();
+    if values.len() != paths.len() * CHECKOUT_ATTRIBUTES.len() {
+        anyhow::bail!("git check-attr did not answer for every path");
+    }
+    Ok(values
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|v| v.map(str::to_string))
+        .collect())
+}
+
+/// Those of `edited`, files that git calls changed in the work tree at `top`,
+/// that are after all just as a checkout writes them. `git` makes a command
+/// that runs there. Each path comes with the object id it had in the commit it is compared with, if the index may have
+/// another one.
+///
+/// Git compares the content of a file when it cannot tell by its time: always
+/// in a fresh clone, where both were written in the same second. It then runs
+/// the filter that made the file, which [`hardened_git`] has switched off, so
+/// that the text of a Git LFS file is compared with the pointer to it, and
+/// every such file was a change (1.0.0-rc.8 audit). A file with CRLF line
+/// ends that is committed as it is and has the attribute `text` differs from
+/// itself in the same way.
+///
+/// So the files are written once more, by the same git, and compared. An LFS
+/// file is known by the size and the SHA-256 in its pointer. What another
+/// filter made cannot be judged without running it, and stays a change.
+pub(crate) fn as_checked_out(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    edited: &HashMap<String, Option<String>>,
+) -> HashSet<String> {
+    // Not known to be the same is changed.
+    unedited(top, git, edited).unwrap_or_default()
+}
+
+fn unedited(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    edited: &HashMap<String, Option<String>>,
+) -> Result<HashSet<String>> {
+    // Nearly every edited file is just that: only where attributes are at
+    // work can git and the file differ over nothing.
+    let mut paths: Vec<&str> = edited
+        .keys()
+        .map(String::as_str)
+        .filter(|p| !p.contains(char::REPLACEMENT_CHARACTER))
+        .collect();
+    paths.sort_unstable();
+    let attributes = checkout_attributes(git(top), &[], &paths)?;
+    let converted = |v: &[String; 6]| {
+        let absent = ["unspecified", "unset"];
+        v[0] == "set" || v[1..].iter().any(|v| !absent.contains(&v.as_str()))
+    };
+    let of: HashMap<&str, &[String; 6]> = paths
+        .iter()
+        .copied()
+        .zip(&attributes)
+        .filter(|(_, v)| converted(v))
+        .collect();
+    let mut same = HashSet::new();
+    if of.is_empty() {
+        return Ok(same);
+    }
+    let staged = git(top)
+        .args(["ls-files", "-s", "-z", "--full-name"])
+        .output()?;
+    let staged = String::from_utf8_lossy(&staged.stdout).into_owned();
+    let mut files = Vec::new();
+    for entry in staged.split('\0') {
+        // `<mode> <object> <stage>` TAB `<path>`
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let [mode, id, "0"] = meta.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let known = edited.get(path);
+        if of.contains_key(path)
+            && known.is_some_and(|was| was.as_ref().is_none_or(|was| was == id))
+            && std::fs::symlink_metadata(top.join(path))
+                .is_ok_and(|m| m.is_file() && has_mode(&m, mode))
+        {
+            files.push(path);
+        }
+    }
+    if files.is_empty() {
+        return Ok(same);
+    }
+    let dir = tempfile::tempdir()?;
+    let mut prefix = OsString::from("--prefix=");
+    prefix.push(dir.path());
+    prefix.push("/");
+    let list: Vec<u8> = files
+        .iter()
+        .flat_map(|p| [p, "\0"].concat().into_bytes())
+        .collect();
+    let written = git(top)
+        .args(["checkout-index", "-z", "--stdin"])
+        .arg(prefix)
+        .stdin(input(&list)?)
+        .output()?;
+    if !written.status.success() {
+        anyhow::bail!("git checkout-index failed");
+    }
+    for path in files {
+        let (now, clean) = (top.join(path), dir.path().join(path));
+        let lfs = of[path][5] == "lfs";
+        if same_file(&now, &clean)? || (lfs && is_lfs_content(&now, &clean)?) {
+            same.insert(path.to_string());
+        }
+    }
+    Ok(same)
+}
+
+/// Whether a file can be executed if and only if git records that.
+fn has_mode(file: &std::fs::Metadata, mode: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (file.permissions().mode() & 0o100 != 0) == (mode == "100755")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        mode.starts_with("100")
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    Ok(std::fs::metadata(a)?.len() == std::fs::metadata(b)?.len()
+        && std::fs::read(a)? == std::fs::read(b)?)
+}
+
+/// Whether `file` is the content that the Git LFS pointer in `pointer` names.
+fn is_lfs_content(file: &Path, pointer: &Path) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    // As git-lfs writes one; longer ones it does not read either.
+    if std::fs::metadata(pointer)?.len() > 1024 {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(pointer)?;
+    let [version, oid, size] = text.lines().collect::<Vec<_>>()[..] else {
+        return Ok(false);
+    };
+    let (Some(oid), Some(size)) = (oid.strip_prefix("oid sha256:"), size.strip_prefix("size "))
+    else {
+        return Ok(false);
+    };
+    if version != "version https://git-lfs.github.com/spec/v1"
+        || size.parse::<u64>().ok() != Some(std::fs::metadata(file)?.len())
+    {
+        return Ok(false);
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+    Ok(hex::encode(hash.finalize()) == oid)
+}
+
+/// The paths in the output of `git status --porcelain=v1 -z` that differ from
+/// `HEAD`, without those that are [`as_checked_out`].
+fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut maybe = HashMap::new();
+    let mut entries = status.iter();
+    while let Some(e) = entries.next() {
+        let Some((status, path)) = e.split_at_checked(3) else {
+            continue;
+        };
+        if status.contains(['R', 'C']) {
+            entries.next(); // the rename's source
+        }
+        if status == " M " {
+            maybe.insert(path.to_string(), None);
+        }
+        out.push(path.to_string());
+    }
+    if !maybe.is_empty() {
+        let same = as_checked_out(top, git, &maybe);
+        out.retain(|p| !same.contains(p));
+    }
+    out
 }
 
 /// The files of the work tree at `top` that git tracks and that differ from
@@ -508,16 +745,8 @@ fn edits_at(
         "--untracked-files=no",
         IGNORE_SUBMODULE_TREES,
     ];
-    let mut entries = fields(git(dir), &args)?.into_iter();
-    while let Some(e) = entries.next() {
-        let Some((status, path)) = e.split_at_checked(3) else {
-            continue;
-        };
-        if status.contains(['R', 'C']) {
-            entries.next(); // the rename's source
-        }
-        out.push(format!("{prefix}{path}"));
-    }
+    let edited = edited_paths(dir, git, &fields(git(dir), &args)?);
+    out.extend(edited.iter().map(|path| format!("{prefix}{path}")));
     for rel in submodules_in(dir, git)? {
         let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
         if depth >= MAX_SUBMODULE_DEPTH || !is_own_work_tree(&sub) {
@@ -568,19 +797,14 @@ fn untracked_at(
 /// Whether the work tree containing `root` has uncommitted changes,
 /// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {
-    let output = hardened_git(root)
-        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    if !output.stdout.is_empty() {
+    let (top, _) = top_and_prefix(root)?;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    let status = fields(hardened_git(&top), &args).ok()?;
+    if !edited_paths(&top, hardened_git, &status).is_empty() {
         return Some(true);
     }
     // `git status` answered for the whole work tree; the submodules must be
     // those of the whole work tree too, not only the ones below `root`.
-    let (top, _) = top_and_prefix(root)?;
     dirty_submodules(&top).ok().map(|d| !d.is_empty())
 }
 

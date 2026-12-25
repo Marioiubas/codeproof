@@ -585,6 +585,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             policy_repo_path: gate::policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             changed_paths_base,
+            checkout_base: None,
             changed_paths_head,
             changed_paths_parents,
             approval,
@@ -691,20 +692,23 @@ pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
         anyhow::bail!("--layer-key and --layer-key-for apply to --base-policy layers");
     }
     protect_layer_files(&mut policy.policy, &root, &a.base_policies)?;
-    let hits = gate::protected_hits(
+    let base = codeproof::git::resolve_commit(&a.repo, &a.diff)?;
+    let found = gate::ProtectedChanges::find(
         &policy.policy.protect.paths,
         gate::policy_repo_path(&root, &a.policy)?.as_deref(),
         Some(&root),
         &changed,
         &gate::changed_submodules_since(&a.repo, &a.diff)?,
+        Some(&base),
     )?;
+    let hits = &found.paths;
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");
     }
     if a.valid_for == 0 {
         anyhow::bail!("--valid-for must be at least 1 hour");
     }
-    let cd = gate::content_changes_digest(&root, &hits)?;
+    let cd = found.digest(&root)?;
     let expires_at = jiff::Timestamp::now()
         .checked_add(jiff::SignedDuration::from_hours(i64::from(a.valid_for)))
         .context("--valid-for is out of range")?;
@@ -728,6 +732,10 @@ pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
         hits.len(),
         hits.join(", ")
     );
+    // What the approver would not find in the diff of those files.
+    if let Some(note) = found.note() {
+        note!("note: {note}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

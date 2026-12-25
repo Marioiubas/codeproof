@@ -84,6 +84,12 @@ impl Folded {
             || ((self.separate || other.separate) && how(&self.alike, &other.alike))
     }
 
+    /// Names that are the [`same`](Self::same) have the same key; a few
+    /// others do as well.
+    pub fn key(&self) -> &str {
+        &self.alike
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         self.compare(other, |a, b| a == b)
     }

@@ -6,6 +6,7 @@
 //! evaluation is never presented as proof of correctness.
 
 pub mod attest;
+pub mod checkout;
 pub mod eval;
 pub mod evidence;
 pub mod fleet;
