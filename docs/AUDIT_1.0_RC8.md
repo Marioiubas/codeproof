@@ -123,7 +123,7 @@ HTTP contracts and the host checks of `remote` were not audited this time.
 | Static analysis | 3 | none | none |
 | Test results | 4 | 3 | 1 |
 | Tags and subtests | 5 | 2 | 1 |
-| The joined branch | 1 | none | 1 (O4 in a subtest) |
+| The joined branch | 2 | none | 1 (O4 in a subtest) |
 
 The five that came with a fix never left the branches: a crash on a Python file
 with non-ASCII text; two ways for a test that never ran to pass when the command
@@ -137,9 +137,9 @@ Two independent reviewers read the joined branch. One had the acceptance layer,
 the execution surfaces and the log, and found nothing above low. The other had
 the static analysis, the tags, the results and the places merged by hand. It
 found the high in the table, and one medium that a fix had brought in: a Kotlin
-failure that only goes to `logger.error { }` counted as a check. Both are fixed.
-These two fixes, and one each after the last round on tags and on test results,
-are the main session's own.
+failure that only goes to `logger.error { }` counted as a check. Its second round
+found that the fix of the high missed subtests in a helper of another file and
+the output of pytest-xdist; the fix now follows both.
 
 **In rc.8 too, and missed by the audit:**
 
@@ -267,8 +267,8 @@ that it should give something back. [RULES.md](RULES.md) has the rest.
 - with node's `spec` reporter, whose output names no file, the exit code alone:
   such a test is `traced`, not `tested`;
 - a merged report that has exactly the form and the counts of one run;
-- a pytest subtest that calls `pytest.xfail()`, with `-ra` or `-rA` and without
-  `-v`: pytest then prints that the test passed.
+- a pytest subtest that calls `pytest.xfail()`, without `-v`, `-q` or JUnit XML:
+  pytest then prints that the test passed.
 
 Inconclusive, though the test ran:
 
@@ -277,8 +277,8 @@ Inconclusive, though the test ran:
   has such a twin; several packages in one `pytest` command, each with a
   configuration of its own. Name the package's path in a results file, or run
   the root from a command that says so;
-- a pytest test that is marked `xfail`, has subtests and passes, if it is known
-  from pytest's output and not from JUnit XML alone;
+- a pytest test that is marked `xfail`, can run subtests and passes, if it is
+  known from pytest's output and not from JUnit XML alone;
 - titles that are put together by `concat`, `join`, `replace`, an enumeration or
   a table from a package; Rust modules that a macro or a feature declares;
 - an xunit1 report without files where a class of the same name exists twice.

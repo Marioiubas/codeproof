@@ -2570,7 +2570,7 @@ fn a_subtest_that_failed_as_expected_is_no_evidence() {
     let needle = "a subtest in them can have failed as expected";
     let file = "test_calc.py";
     let cases: Vec<Expected<'_>> = [
-        (marked.clone(), named, "inconclusive", needle),
+        (marked.clone(), named, "not_tested", EXPECTED),
         (format!("{head}{class}"), of_class, "inconclusive", needle),
         (marked.clone(), summary, "inconclusive", needle),
         (
@@ -2614,5 +2614,132 @@ fn a_subtest_that_failed_as_expected_is_no_evidence() {
         d.write("codeproof.toml", &toml);
         let (got, why) = d.requirement();
         assert_eq!(got, status, "{why}");
+    }
+}
+
+// The second review: the subtests stand in another file, or a worker of
+// pytest-xdist writes the lines. And a test that cannot reach a subtest is
+// judged as before, though its file or its namesake has some.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_subtest_that_failed_as_expected_is_found_through_helpers() {
+    let head = "import pytest, unittest\nfrom calc import add\n";
+    let mark = "@pytest.mark.xfail(reason=\"x\")\n";
+    let helper = "import unittest\n\nclass Base(unittest.TestCase):\n    def each(self, rows):\n        self.rows(rows)\n\n    def rows(self, rows):\n        for n in rows:\n            with self.subTest(n=n):\n                self.assertEqual(n, 1)\n";
+    let fixture = "import pytest\n\n@pytest.fixture(name=\"part\")\ndef _part(subtests):\n    a = b = subtests\n    return b.test\n";
+    let base = format!(
+        "{head}from base import Base\n\nclass TestPay(Base):\n    # @req(R-1)\n    {mark}    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n        self.each([1, 2])\n"
+    );
+    let part = format!(
+        "{head}\n# @req(R-1)\n{mark}def test_add(part):\n    assert add(1, 2) == 3\n    with part(\"two\"):\n        assert add(1, 2) == 4\n"
+    );
+    let own = format!(
+        "{head}\n# @req(R-1)\n{mark}def test_add(subtests):\n    assert add(1, 2) == 3\n    with subtests.test(\"two\"):\n        assert add(1, 2) == 4\n"
+    );
+    let rows = format!(
+        "{head}\n# @req(R-1)\n@pytest.mark.parametrize(\"n\", [1, pytest.param(2, marks=pytest.mark.xfail)])\ndef test_add(subtests, n):\n    with subtests.test(\"two\"):\n        assert add(n, 2) == 3\n"
+    );
+    let other = "\ndef test_sub(subtests):\n    with subtests.test(\"a\"):\n        assert add(1, 1) == 2\n";
+    let alone = format!("{head}\n{mark}{TAGGED}{other}");
+    let twin = format!(
+        "{head}\nclass TestA:\n    {mark}    def test_add(self):\n        assert add(1, 2) == 3\n\nclass TestB:\n    # @req(R-1)\n    def test_add(self, subtests):\n        with subtests.test(\"a\"):\n            assert add(1, 2) == 3\n"
+    );
+    let end = "==== 1 xfailed, 1 xpassed in 0.03s ====\n";
+    let unclear = "a subtest in them can have failed as expected";
+    let maybe = "may have failed as expected";
+    let cases = [
+        (
+            &base,
+            format!("test_calc.py::TestPay::test_add XPASS (x) [100%]\n{end}"),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &part,
+            format!("test_calc.py::test_add XPASS (x) [100%]\n{end}"),
+            "inconclusive",
+            unclear,
+        ),
+        (&part, "1 xpassed in 0.03s\n".into(), "inconclusive", unclear),
+        // pytest-xdist, with `console_output_style = classic` too.
+        (
+            &own,
+            format!("[gw0] [100%] XPASS test_calc.py::test_add \n{end}"),
+            "inconclusive",
+            unclear,
+        ),
+        (
+            &own,
+            format!("[gw1] XPASS test_calc.py::test_add \n{end}"),
+            "inconclusive",
+            unclear,
+        ),
+        // One row of several.
+        (
+            &rows,
+            "test_calc.py::test_add[1] PASSED [ 50%]\ntest_calc.py::test_add[2] XPASS [100%]\n1 passed, 1 xfailed, 1 xpassed in 0.03s\n".into(),
+            "verified",
+            maybe,
+        ),
+        (&rows, "1 passed, 1 xpassed in 0.03s\n".into(), "verified", maybe),
+        (
+            &alone,
+            format!("test_calc.py::test_add XPASS (x) [ 50%]\ntest_calc.py::test_sub PASSED [100%]\n{end}"),
+            "verified",
+            "",
+        ),
+        (
+            &twin,
+            "test_calc.py::TestA::test_add XPASS (x) [ 50%]\ntest_calc.py::TestB::test_add PASSED [100%]\n1 passed, 1 xpassed in 0.03s\n".into(),
+            "verified",
+            "",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, output, status, needle) in cases {
+        let d = project("test_calc.py", test, "pytest", &output);
+        d.write("base.py", helper);
+        d.write("conftest.py", fixture);
+        let (got, why) = d.requirement();
+        // What is certain of a test has no such note.
+        let noted = why.contains(unclear) || why.contains(maybe);
+        if got != status || !why.contains(needle) || needle.is_empty() && noted {
+            wrong.push(format!(
+                "{got}, not {status} ({needle:?}): {why}\n{test}\n{output}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n=====\n"));
+}
+
+// `pytest.xfail()` in a subtest: the test passes, and that subtest is none.
+// @req(CP-76)
+#[cfg(unix)]
+#[test]
+fn a_subtest_that_calls_xfail_is_not_credited() {
+    let test = "import pytest\nfrom calc import add\n\ndef test_add(subtests):\n    # @req(R-2)\n    with subtests.test(\"one\"):\n        assert add(1, 2) == 3\n    # @req(R-1)\n    with subtests.test(\"two\"):\n        if add(1, 2) != 4:\n            pytest.xfail(\"x\")\n        assert add(1, 2) == 4\n";
+    let end = "test_calc.py::test_add PASSED [100%]\n==== 1 passed, 1 xfailed, 1 subtests passed in 0.03s ====\n";
+    for output in [
+        format!(
+            "test_calc.py::test_add SUBPASSED[one] [100%]\ntest_calc.py::test_add SUBXFAIL[two] (x) [100%]\n{end}"
+        ),
+        format!(
+            "[gw0] [100%] SUBPASSED[one] test_calc.py::test_add \n[gw0] [100%] SUBXFAIL[two] test_calc.py::test_add \n{end}"
+        ),
+    ] {
+        let d = project("test_calc.py", test, "pytest", &output);
+        let toml = std::fs::read_to_string(d.path("codeproof.toml")).unwrap();
+        d.write(
+            "codeproof.toml",
+            &format!("{toml}\n[[requirements]]\nid = \"R-2\"\ntitle = \"adds one\"\n"),
+        );
+        let report = d.verify(&[]);
+        let status = |i: usize| report["requirements"][i]["status"].clone();
+        assert_eq!(
+            (status(0), status(1)),
+            ("not_tested".into(), "verified".into()),
+            "{output}"
+        );
     }
 }

@@ -9,7 +9,7 @@ These can change a verdict or an exit code.
 
 **Test results**
 - **A result counts for a test only when nothing else in the project can have made it.** JavaScript and Python results that name no file, or a path that fits several, are inconclusive; the reason names the test in the way. Use output with file names: JUnit, `pytest -v`, node's TAP.
-- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart. A mapped pytest test that is marked `xfail`, has subtests and passes (`XPASS`) is inconclusive, because a subtest in it can have failed; only JUnit output without `-v` tells. **Upgrade note:** so `pytest -q` with an `xfail` that has a condition or comes from `conftest.py` can now exit 3. With `pytest -q -ra` a test that was skipped or deselected without being named can be verified, as with `-q` alone; the report has a note on it.
+- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart. A mapped pytest test that is marked `xfail`, can run subtests and passes (`XPASS`) is no evidence where the output names the subtest that failed, and else inconclusive, because one can have failed; JUnit output without `-v` always tells. For one marked row of a table there is a note. **Upgrade note:** so `pytest -q` with an `xfail` that has a condition or comes from `conftest.py` can now exit 3. With `pytest -q -ra` a test that was skipped or deselected without being named can be verified, as with `-q` alone; the report has a note on it.
 - **The path in a result is that of the directory in which the run started.** When a script or `make` starts it and a package has a file at the same path, all paths of the run decide; when they do not, the result is inconclusive. **Upgrade note:** a root test with a twin in a package can lose its credit this way; [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md) says how to tell them apart.
 - **A Rust file that no `mod` declares is not compiled,** and gets no result.
 - **A named skip is made up for only by a pass of the same test.** With `unittest -v`, a skipped test took the pass of a mixin's test of that name.
@@ -59,7 +59,7 @@ These can change a verdict or an exit code.
 - **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
 - All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
 
-Test suite growth: 731 to 1562 tests (+113.7%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
+Test suite growth: 731 to 1564 tests (+114.0%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 

@@ -367,7 +367,7 @@ impl Found {
 
     fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
         self.pytest.lists_all = true;
-        if sub.outcome == Outcome::Ignored {
+        if sub.outcome == Outcome::Ignored && !sub.as_expected {
             self.pytest.listed += sub.times;
         }
         let nowhere = Place::default();
@@ -717,13 +717,7 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
         return None;
     }
     let mut line = line.trim();
-    // pytest-xdist: `[gw0] [ 50%] PASSED tests/test_x.py::test_b`.
-    if line.starts_with("[gw") {
-        line = line.split_once(']')?.1.trim_start();
-        if line.starts_with('[') {
-            line = line.split_once(']')?.1.trim_start();
-        }
-    }
+    line = without_worker(line);
     let line = match line.rsplit_once('[') {
         Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
         _ => line,
@@ -760,9 +754,24 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
     (id.contains("::") && !file.contains(' ')).then_some((id, outcome))
 }
 
+/// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED
+/// tests/test_x.py::test_b`.
+fn without_worker(line: &str) -> &str {
+    let after = |l: &'_ str| l.find(']').map(|i| i + 1);
+    let Some(i) = line.strip_prefix("[gw").and(after(line)) else {
+        return line;
+    };
+    let rest = line[i..].trim_start();
+    match after(rest).filter(|_| rest.starts_with('[')) {
+        Some(i) => rest[i..].trim_start(),
+        None => rest,
+    }
+}
+
 /// A subtest of a pytest test.
 struct Subtest<'a> {
     outcome: Outcome,
+    as_expected: bool,
     title: String,
     id: Option<&'a str>,
     /// Where it was skipped, in the summary.
@@ -789,12 +798,14 @@ fn closes(text: &str, close: char) -> Option<usize> {
 /// without the id, `SUBPASSED(b=1)`, and in the summary
 /// `SUBSKIPPED[mongo] [2] tests/test_x.py:9: no db`.
 fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
-    const WORDS: [(&str, Outcome); 3] = [
+    const WORDS: [(&str, Outcome); 4] = [
         ("SUBPASSED", Outcome::Passed),
         ("SUBSKIPPED", Outcome::Ignored),
+        // It failed as expected, which is not counted as a skip.
+        ("SUBXFAIL", Outcome::Ignored),
         ("SUBFAILED", Outcome::Failed),
     ];
-    let line = line.trim();
+    let line = without_worker(line.trim());
     let (at, word, outcome) = WORDS.iter().find_map(|&(w, o)| {
         let i = line.find(w)?;
         (i == 0 || line[..i].ends_with(' ')).then_some((i, w, o))
@@ -831,6 +842,7 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
     };
     Some(Subtest {
         outcome,
+        as_expected: word == "SUBXFAIL",
         title: title.replace([']', '['], " ").trim().to_string(),
         id,
         at: at.filter(|_| id.is_none()),

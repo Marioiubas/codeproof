@@ -387,7 +387,7 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         };
         let known = match name {
             // `logger.error { it.message }` only writes.
-            "error" => !on.to_ascii_lowercase().contains("log"),
+            "error" => !is_logger(on),
             _ => matches!(
                 name,
                 "fail" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
@@ -417,18 +417,45 @@ fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
     false
 }
 
+/// `logger`, `AuditLog`, `this.log`, `LoggerFactory.getLogger(X::class.java)`,
+/// and not `dialog` or `catalog`.
+fn is_logger(on: &str) -> bool {
+    let mut word = String::new();
+    let mut lower = false;
+    let is = |w: &str| {
+        let w = w.to_ascii_lowercase();
+        ["log", "logger", "logging", "klog", "klogger", "l", "timber"].contains(&w.as_str())
+    };
+    for c in on.chars().chain(['.']) {
+        let begins = c.is_uppercase() && lower;
+        lower = c.is_lowercase();
+        if begins || !c.is_alphanumeric() {
+            if is(&word) {
+                return true;
+            }
+            word.clear();
+        }
+        if c.is_alphanumeric() {
+            word.push(c);
+        }
+    }
+    false
+}
+
 /// `Assertions.fail<Unit>(it)`, `fail<Unit> { "x" }`: with one argument the
-/// grammar reads two comparisons. Written without spaces it is a call; gives
-/// what it calls, without what stands before (`it.message ?: fail<Unit>("x")`).
+/// grammar reads two comparisons. Gives what it calls, without what stands
+/// before (`it.message ?: fail<Unit>("x")`).
 fn typed_call(text: &str) -> Option<&str> {
     let (before, rest) = text.split_once('<')?;
     let (types, given) = rest.split_once('>')?;
+    let before = before.trim_end();
     let plain = |c: char| c.is_alphanumeric() || "_.".contains(c);
     let start = before.trim_end_matches(plain).len();
     let called = &before[start..];
     let kind = |c: char| plain(c) || "<?*, ".contains(c);
     let given = given.trim_start_matches(['>', '?']);
-    (!before.contains('"')
+    // Not within a string.
+    (before.matches('"').count().is_multiple_of(2)
         && !called.is_empty()
         && !types.is_empty()
         && types.chars().all(kind)

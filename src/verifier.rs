@@ -1336,7 +1336,7 @@ fn evaluate_single_requirement(
         }
         if !perhaps_not.is_empty() {
             limitations.push(format!(
-                "These mapped test(s) may have failed as expected (by a mark under a condition, or by a hook), and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it.",
+                "These mapped test(s) may have failed as expected (by a mark under a condition, or by a hook), and the run does not tell whether they did: {}. Use a verbose reporter (pytest -v) to see it, or JUnit XML for a test with subtests.",
                 perhaps_not.join(", ")
             ));
         }
