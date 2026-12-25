@@ -117,25 +117,29 @@ fn subtests(language: &str, at_least: usize) {
 // taken for nothing, and a wrapper round an empty function for a check. Where
 // a handle goes out of sight (`x := t`, another module) the credit stays, with
 // the note.
+//
+// Code under test that throws or panics is no check, as for a whole test: a
+// subtest that only calls it was verified with a note. In a helper of the tests
+// it is one, and with a name like a check there is a note.
 // @req(CP-76)
 #[test]
 fn what_a_go_subtest_runs_is_followed_to_its_definition() {
-    subtests("go", 65);
+    subtests("go", 88);
 }
 
 // The same for `t.test("refund", refund)` of node:test.
 // @req(CP-76)
 #[test]
 fn what_a_javascript_subtest_runs_is_followed_to_its_definition() {
-    subtests("js", 34);
+    subtests("js", 38);
 }
 
 // The same for JUnit's dynamic tests: `this::refund`, a variable, a supplier.
 // @req(CP-76)
 #[test]
 fn what_a_dynamic_test_runs_is_followed_to_its_definition() {
-    subtests("java", 19);
-    subtests("kotlin", 14);
+    subtests("java", 23);
+    subtests("kotlin", 17);
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -392,6 +396,92 @@ fn a_helper_that_gives_an_error_is_a_check_where_it_is_used() {
 fn a_go_harness_is_known_by_what_it_is_given() {
     item("M5", 2);
     item("M7", 4);
+}
+
+// `Errorf` alone is what every logger has. A Go package with a function that
+// takes such an interface was held for test code, and a test that gives it a
+// logger that says nothing for one that checks. It is a check where the test's
+// own handle is given (the cases of M5), and the package is judged as any other:
+// it has the findings that it has with `Printf`.
+// @req(CP-76)
+#[test]
+fn a_package_that_takes_a_logger_is_judged_as_any_other() {
+    let product = |method: &str| {
+        format!(
+            r#"package pay
+
+import "errors"
+
+type Logger interface{{ {method}(string, ...any) }}
+
+func Left(l Logger, due, paid int) (int, error) {{
+	if paid > due {{
+		l.{method}("paid %d of %d", paid, due)
+		return 0, errors.New("paid too much")
+	}}
+	return due - paid, nil
+}}
+
+func Refund(l Logger, cents int) error {{
+	panic("not implemented")
+}}
+"#
+        )
+    };
+    let tests = |method: &str| {
+        format!(
+            r#"package pay
+
+import "testing"
+
+type quiet struct{{}}
+
+func (quiet) {method}(string, ...any) {{}}
+
+func TestSmoke(t *testing.T) {{ Left(quiet{{}}, 5, 3) }}
+
+func TestApart(t *testing.T) {{
+	Left(quiet{{}}, 5, 3)
+	want := 2
+	if want != 2 {{
+		t.Fatal(want)
+	}}
+}}
+
+func TestLeft(t *testing.T) {{
+	left, err := Left(quiet{{}}, 5, 3)
+	if err != nil || left != 2 {{
+		t.Fatal(left, err)
+	}}
+}}
+"#
+        )
+    };
+    let found = |method: &str| -> Vec<String> {
+        let repo = tempfile::tempdir().unwrap();
+        let files = serde_json::json!({
+            "go.mod": "module example.com/pay\n\ngo 1.24\n",
+            "pay.go": product(method),
+            "pay_test.go": tests(method),
+        });
+        write(repo.path(), &files);
+        let args = ["scan", ".", "--no-cache", "--format", "json"];
+        let report = json(&codeproof(repo.path(), &args));
+        let all = report["findings"].as_array().unwrap().iter();
+        all.map(|f| format!("{} {}:{}", f["kind"], f["file"], f["line"]))
+            .collect()
+    };
+    let (logger, other) = (found("Errorf"), found("Printf"));
+    assert_eq!(logger, other);
+    for (kind, at) in [
+        ("placeholder_impl", "pay.go\":16"),
+        ("assertionless_test", "pay_test.go\":9"),
+        ("disconnected_assertion", "pay_test.go"),
+    ] {
+        let has = |f: &&String| f.contains(kind) && f.contains(at);
+        assert!(logger.iter().any(|f| has(&f)), "{kind}: {logger:?}");
+    }
+    assert!(!logger.iter().any(|f| f.contains(":19")), "{logger:?}");
 }
 
 // T9: a Rust helper that is called by its path (`support::refunds::verify`)

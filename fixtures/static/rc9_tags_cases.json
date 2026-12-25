@@ -454,6 +454,28 @@
    ],
    "tests": 2,
    "exit": 1
+  },
+  "an interface that has no more than a logger's method": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "tk/tk.go": "package tk\n\nimport \"testing\"\n\ntype Env struct {\n\tt    *testing.T\n\tLeft int\n}\n\nfunc New(t *testing.T) *Env { return &Env{t: t, Left: 10} }\n\nfunc (e *Env) Take(n int) *Env { e.Left -= n; return e }\n\nfunc (e *Env) Holds(want int) {\n\tif e.Left != want {\n\t\te.t.Fatalf(\"%d left, want %d\", e.Left, want)\n\t}\n}\n\nfunc (e *Env) Idle(want int) { e.Left = want }\n",
+    "need/need.go": "package need\n\ntype T interface {\n\tHelper()\n\tErrorf(format string, args ...any)\n}\n\ntype Printer interface{ Logf(format string, args ...any) }\n\nfunc Same(t T, got, want int) {\n\tt.Helper()\n\tif got != want {\n\t\tt.Errorf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc Show(p Printer, got, want int) { p.Logf(\"%d %d\", got, want) }\n",
+    "kit/kit.go": "package kit\n\ntype Reporter interface{ Errorf(string, ...any) }\n\nfunc Same(r Reporter, want, got int) {\n\tif want != got {\n\t\tr.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc Both(r Reporter, want, got int) { Same(r, want, got) }\n",
+    "log.go": "package pay\n\ntype Logger interface{ Errorf(string, ...any) }\n\nfunc beside(l Logger, want, got int) {\n\tif want != got {\n\t\tl.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n",
+    "log_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n\n\t\"example.com/pay/kit\"\n)\n\ntype T interface{ Errorf(string, ...any) }\n\ntype quiet struct{}\n\nfunc (quiet) Errorf(string, ...any) {}\n\ntype wrap struct{ *testing.T }\n\nfunc same(t T, want, got int) {\n\tif want != got {\n\t\tt.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc inline(l interface{ Errorf(string, ...any) }, want, got int) {\n\tif want != got {\n\t\tl.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc library(l T, want, got int) { assert.Equal(l, want, got) }\n\ntype cents int\n\nfunc own(t *testing.T, want, got cents) {\n\tassert := assert.New(t)\n\tassert.Equal(want, got)\n}\n\ntype PaySuite struct{ suite.Suite }\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestOk_suite() { same(s.T(), 3, Add(1, 2)) }\n\nfunc (s *PaySuite) TestBad_suite() { same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestOk_same(t *testing.T) { same(t, 3, Add(1, 2)) }\n\nfunc TestOk_inline(t *testing.T) { inline(t, 3, Add(1, 2)) }\n\nfunc TestOk_library(t *testing.T) { library(t, 3, Add(1, 2)) }\n\nfunc TestOk_own_assert(t *testing.T) { own(t, 3, cents(Add(1, 2))) }\n\nfunc TestOk_beside(t *testing.T) { beside(t, 3, Add(1, 2)) }\n\nfunc TestOk_package(t *testing.T) { kit.Same(t, 3, Add(1, 2)) }\n\nfunc TestOk_given_on(t *testing.T) { kit.Both(t, 3, Add(1, 2)) }\n\nfunc TestOk_wrapped(t *testing.T) {\n\tw := &wrap{t}\n\tkit.Same(w, 3, Add(1, 2))\n}\n\nfunc TestOk_subtest(t *testing.T) {\n\tt.Run(\"sum\", func(t *testing.T) { kit.Same(t, 3, Add(1, 2)) })\n}\n\nfunc TestBad_same(t *testing.T) { same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_inline(t *testing.T) { inline(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_library(t *testing.T) { library(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_beside(t *testing.T) { beside(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_package(t *testing.T) { kit.Same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_given_on(t *testing.T) { kit.Both(quiet{}, 3, Add(1, 2)) }\n"
+   },
+   "findings": [
+    "assertionless_test:log_test.go:47",
+    "assertionless_test:log_test.go:72",
+    "assertionless_test:log_test.go:74",
+    "assertionless_test:log_test.go:76",
+    "assertionless_test:log_test.go:78",
+    "assertionless_test:log_test.go:80",
+    "assertionless_test:log_test.go:82"
+   ],
+   "tests": 18,
+   "exit": 1
   }
  },
  "M7": {

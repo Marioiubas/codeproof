@@ -316,8 +316,8 @@ ok  	ex.com/pay	(cached)
 === go: control: a kit that only logs
 no @K-1
 ran @K-2
-noted @K-3
-noted @K-4
+no @K-3
+no @K-4
 no @K-5
 @@@ file go.mod
 module ex.com/pay
@@ -459,10 +459,10 @@ test_a.py::TestPay::test_all PASSED                                      [100%]
 
 ===================== 1 passed, 4 subtests passed in 0.00s =====================
 === python: control: helpers that only print
-noted @H-1
-noted @H-2
-noted @H-3
-noted @H-4
+no @H-1
+no @H-2
+no @H-3
+no @H-4
 @@@ file checks.py
 import unittest
 from store import twice
