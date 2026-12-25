@@ -610,12 +610,77 @@ fn a_report_written_over_its_input_is_bound() {
         let (code, out) = codeproof_in(d, &gate.split(' ').collect::<Vec<_>>());
         assert_eq!(code, Some(0), "{out}");
         let decision = ["--decision", "d.json", "--subject", "release:s@1"];
+        let env = export_in(d, &[&decision[..], &["--bind", file]].concat());
+        assert_eq!(env.status, "pass");
+        assert_eq!(bound_files(&env), ["any.toml", file]);
         let env = export_in(d, &decision);
         assert_eq!(env.status, "pass");
         assert_eq!(bound_files(&env), ["any.toml"]);
         let left_out = not_bound(&env, &format!("{file} is"));
         assert_eq!(left_out.len(), 1, "{left_out:?}");
     }
+}
+
+// A report takes the place of its own input only, and not of what another
+// report judged under the same name, in either order and with the file gone.
+// @req(CP-36)
+#[test]
+fn a_file_that_two_reports_judged_differently_is_a_conflict() {
+    let (dir, _, _) = gate_repo();
+    let d = dir.path();
+    let policy = "[policy]\nname = \"any\"\n[[rules]]\nid = \"any\"\nchecks = \"*\"\n";
+    std::fs::write(d.join("any.toml"), policy).unwrap();
+    git(d, &["add", "."]);
+    git(d, &["commit", "-q", "-m", "policy"]);
+    let pin = format!("sha256:{}", sha256_of(&d.join("any.toml")));
+    let run = |command: &str| {
+        let (code, out) = codeproof_in(d, &command.split(' ').collect::<Vec<_>>());
+        assert_eq!(code, Some(0), "{command}: {out}");
+    };
+    let results = |file: &str, n: u32| {
+        let text = format!(r#"[{{"filename": "x.yaml", "namespace": "n{n}", "successes": 3}}]"#);
+        std::fs::write(d.join(file), text).unwrap();
+    };
+    let status = |first: &str, second: &str, bind: &[&str]| {
+        run(&format!(
+            "gate --policy any.toml --report {first} --report {second} --diff HEAD --policy-digest {pin} --decision-out d.json"
+        ));
+        let decision = ["--decision", "d.json", "--subject", "release:s@1"];
+        let there = export_in(d, &[&decision[..], bind].concat());
+        std::fs::rename(d.join("c.json"), d.join("kept")).unwrap();
+        let gone = export_in(d, &decision);
+        std::fs::rename(d.join("kept"), d.join("c.json")).unwrap();
+        (there.status, gone.status)
+    };
+    let conflict = ("inconclusive".to_string(), "inconclusive".to_string());
+    // Another report, and one made in place, over what a.json was made from.
+    for input in ["other.json", "c.json"] {
+        results("c.json", 1);
+        run("import opa c.json --output a.json");
+        results(input, 2);
+        run(&format!("import opa {input} --output c.json"));
+        assert_eq!(status("a.json", "c.json", &[]), conflict, "{input}");
+        assert_eq!(status("c.json", "a.json", &[]), conflict, "{input}");
+        let bind = ["--bind", "c.json"];
+        assert_eq!(status("a.json", "c.json", &bind), conflict, "{input}");
+    }
+    // One file under two spellings.
+    results("c.json", 1);
+    run("import opa c.json --output a.json");
+    results("c.json", 2);
+    run("import opa ./tests/../c.json --output b.json");
+    assert_eq!(status("a.json", "b.json", &[]), conflict);
+    // Two versions of a report that others were made from.
+    run("import opa c.json --output c.json");
+    run("evidence --from c.json --output a.json");
+    results("c.json", 3);
+    run("import opa c.json --output c.json");
+    run("evidence --from c.json --output b.json");
+    assert_eq!(status("a.json", "b.json", &[]), conflict);
+    // The same version is none.
+    run("evidence --from c.json --output a.json");
+    let pass = ("pass".to_string(), "pass".to_string());
+    assert_eq!(status("a.json", "b.json", &["--bind", "c.json"]), pass);
 }
 
 // A model evaluation and an agent's contracts have envelopes of their own.

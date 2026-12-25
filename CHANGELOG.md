@@ -5,13 +5,13 @@
 ### Fixed
 - **A report exported with `export intelos --from` could never pass the Intelligence OS gate.** `detail.binds.files` held the digest of the report's canonical JSON, and Intelligence OS compares the SHA-256 of the file's bytes, so the record was stale as soon as it was made. The export now writes the SHA-256 of the bytes that were read and judged. This was so for every kind of report (`verification`, `model_evaluation`, `agent_contract`). The canonical digest still names a report in `sources`, in a decision and in the transparency log. Export again what was exported with an earlier release.
 - **Reports that a saved report or decision was made from are no longer in `binds.files`.** Only their canonical digest is recorded (for the decisions in a remediation report, their own), so the same mix-up made these records stale. A limitation names each. Intelligence OS therefore does not mark a `release_policy` record stale when such a report is edited. `--bind <report>` compares the file with what was judged and binds it; if it holds something else, a pass is exported as `inconclusive`.
-- **A decision over reports that judged one file with different contents** is exported as `inconclusive`, and a limitation names the file. The last digest won, which would now have passed for a file that one report never saw. This holds for files recorded by their bytes; reports known only by their canonical digest are not bound, as above.
+- **A decision over reports that judged one file with different contents** is exported as `inconclusive`, and a limitation names the file. The last digest won, which would now have passed for a file that one report never saw.
 - **Base policies (`gate --base-policy`) are in `binds.files`.** An edited one did not make the record stale.
 - **`--bind` no longer replaces the digest of a file that was judged** with that of what the file holds at the export: the verdict was not about that. Such a record is stale now, as it should be.
 - **`eval judge` names its label files in the report,** so that an export can bind them. Their paths were empty.
 - **The manifests of `eval dataset --manifest` and `infra manifests --live` are read once.** They were read again for their digest or for the comparison, and could have changed in between.
 
-Test suite growth: 731 to 1384 tests (+89.3%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
+Test suite growth: 731 to 1385 tests (+89.5%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 
