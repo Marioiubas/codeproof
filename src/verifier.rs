@@ -1339,6 +1339,12 @@ fn evaluate_single_requirement(
         }
     }
 
+    for t in &active_tests {
+        if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
+            limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
+        }
+    }
+
     // Check configured behavioral contracts linked to this requirement
     if req_contracts
         .iter()

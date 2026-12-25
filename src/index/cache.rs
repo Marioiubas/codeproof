@@ -152,6 +152,8 @@ pub fn load(cache: &crate::analysis_cache::AnalysisCache, key: &str) -> Option<S
             .into_iter()
             .map(|(f, v)| (f, v.into_iter().collect()))
             .collect(),
+        // Only what works the verdicts out needs it.
+        rust: Default::default(),
     })
 }
 

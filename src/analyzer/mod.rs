@@ -21,7 +21,9 @@ pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
 pub mod setup;
+mod subtest_bodies;
 mod subtest_checks;
+mod subtest_judge;
 pub(crate) mod subtests;
 mod tags;
 
@@ -625,9 +627,9 @@ pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     const STACK: usize = ANALYSIS_STACK;
     // The analysis thread inherits the caller's deadline and trace.
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     std::thread::scope(|s| {
-    let earlier = crate::earlier::current();
         match std::thread::Builder::new()
             .stack_size(STACK)
             .spawn_scoped(s, move || {
@@ -1516,9 +1518,9 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
     let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
     slots.resize_with(items.len(), || None);
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     let work = || {
-    let earlier = crate::earlier::current();
         crate::telemetry::with_context(span.clone(), || {
             crate::deadline::scope(deadline, || {
                 crate::earlier::scope(earlier.clone(), || {
@@ -1602,11 +1604,11 @@ pub struct CausedElsewhere {
     /// Changed submodules that are not checked out. They have files on
     /// neither side, so nothing here is known to come from them.
     pub absent: Vec<String>,
-}
-
     /// Why the base could not be judged by its own configuration: `findings`
     /// holds all that were given.
     pub not_judged: Option<String>,
+}
+
 /// The findings of `analyses` in files the change since `base` leaves alone
 /// that were not there before it: what the change does to code elsewhere,
 /// such as a test whose shared helper no longer asserts anything, or one that
@@ -1615,9 +1617,9 @@ pub struct CausedElsewhere {
 /// sources and configuration alike, those of a changed submodule included.
 pub fn findings_caused_elsewhere(
     root: &Path,
+    config_path: Option<&Path>,
     config: &CodeProofConfig,
     files: &[ScannedFile],
-    config_path: Option<&Path>,
     findings: &[Finding],
     base: &str,
 ) -> Result<CausedElsewhere> {
@@ -1763,9 +1765,9 @@ pub fn findings_caused_elsewhere(
             .collect(),
         unreadable: submodules.unreadable,
         absent: submodules.absent,
+        not_judged: None,
     })
 }
-        not_judged: None,
 
 /// Whether a file refers to the directory `path`: its last name is part of a
 /// path or of an import (`require('./shared/helpers')`, `from shared import`).
@@ -1922,7 +1924,10 @@ pub(crate) fn subtest_tags(
                 });
                 read.then(|| (file.rel_path.clone(), places))
             });
-            places.into_iter().flatten().collect()
+            subtests::Read {
+                places: places.into_iter().flatten().collect(),
+                packages,
+            }
         })
     })
 }
@@ -2629,6 +2634,60 @@ fn has_other_jvm(files: &[ScannedFile]) -> bool {
         })
 }
 
+fn as_nearest<'a>(
+    calls: &'a [Calls<'a>],
+    index: &'a crate::index::SymbolIndex,
+    support: &std::collections::BTreeSet<String>,
+) -> Vec<crate::dataflow::nearest::File<'a>> {
+    let file = |c: &'a Calls<'a>| crate::dataflow::nearest::File {
+        path: c.path,
+        defs: &c.defs,
+        imports: c.imports.as_deref().unwrap_or_default(),
+        package: c.package.as_deref().unwrap_or(""),
+        deps: index.imports_of(c.path),
+        group: c.scope.clone(),
+        support: support.contains(c.path),
+        modules: &index.rust,
+    };
+    calls.iter().map(file).collect()
+}
+
+/// The files of `languages` as [`crate::dataflow::nearest::Definitions`] needs
+/// them. The index keeps no more of what each defines than its verdicts.
+fn read_definitions<'a>(
+    files: &'a [ScannedFile],
+    languages: &[Language],
+    jobs: usize,
+) -> Vec<Calls<'a>> {
+    use crate::dataflow::helpers;
+    let of: Vec<&ScannedFile> = (files.iter())
+        .filter(|f| languages.contains(&f.language))
+        .collect();
+    let read = par_map(&of, jobs, |f| {
+        let tree = parse_guarded(f.language, &f.source).ok()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = tree.root_node();
+            let mut h = helpers::file_helpers(f.language, root, &f.source);
+            let symbols = crate::index::file_symbols(f.language, root, &f.source);
+            let dir = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+            let shared = helpers::package_scope(f.language, &f.rel_path);
+            Calls {
+                path: &f.rel_path,
+                scope: match shared {
+                    Some((scope, _)) if !scope.is_empty() => scope,
+                    _ => format!("!{dir}"),
+                },
+                defs: std::mem::take(&mut h.defs),
+                own: Default::default(),
+                package: symbols.package,
+                imports: Some(symbols.imports),
+            }
+        }))
+        .ok()
+    });
+    read.into_iter().flatten().collect()
+}
+
 /// What each call of each file does, by the function it names.
 fn judge_calls(
     calls: &[Calls<'_>],
@@ -2637,18 +2696,7 @@ fn judge_calls(
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
-    let files: Vec<crate::dataflow::nearest::File<'_>> = calls
-        .iter()
-        .map(|c| crate::dataflow::nearest::File {
-            path: c.path,
-            defs: &c.defs,
-            imports: c.imports.as_deref().unwrap_or_default(),
-            package: c.package.as_deref().unwrap_or(""),
-            deps: index.imports_of(c.path),
-            group: c.scope.clone(),
-            support: support.contains(c.path),
-        })
-        .collect();
+    let files = as_nearest(calls, index, support);
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
         c.own.credits(

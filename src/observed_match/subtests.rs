@@ -437,6 +437,17 @@ pub(super) fn unchecked(f: &Focus) -> Option<String> {
         })
 }
 
+/// What was not read of the subtests of a tag, if that is all there is to say.
+pub(super) fn unread(f: &Focus) -> Option<String> {
+    let unknown = f.of.iter().any(|s| s.checks.is_none());
+    (unknown && f.of.iter().all(|s| s.checks != Some(true))).then(|| {
+        format!(
+            "what {} runs was not found, so it is not known whether it checks anything. Write its body in the subtest, or name one function of this project there",
+            called(f)
+        )
+    })
+}
+
 fn says(
     f: &Focus,
     children: &Children,

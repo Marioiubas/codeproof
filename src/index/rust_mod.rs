@@ -365,6 +365,16 @@ pub(super) struct RustTree {
     inline: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// Which files the `mod` declarations of each Rust file name.
+#[derive(Debug, Default)]
+pub(crate) struct RustFiles {
+    /// By file and by the name of the module; `None` where it is not known
+    /// which file that is.
+    pub children: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The libraries of the repository, by the name of the crate.
+    pub crates: BTreeMap<String, Option<String>>,
+}
+
 /// What a Rust `use` or `mod` binds.
 pub(super) type Bound = (String, ImportKind, Vec<String>);
 
@@ -589,6 +599,39 @@ impl RustTree {
             }
         }
         t
+    }
+
+    /// The tree by files.
+    pub(super) fn files(&self, inputs: &[IndexInput<'_>]) -> RustFiles {
+        let of: BTreeMap<&str, &str> = self
+            .ids
+            .iter()
+            .map(|(file, id)| (id.as_str(), file.as_str()))
+            .collect();
+        let mut out = RustFiles::default();
+        for (name, root) in &self.crates {
+            let root = root.as_deref().and_then(|r| of.get(r));
+            out.crates
+                .insert(name.clone(), root.map(|r| (*r).to_string()));
+        }
+        for input in inputs {
+            let Some(id) = self.ids.get(input.rel_path) else {
+                continue;
+            };
+            for m in &input.symbols.rust_mods {
+                let child = match self.child(id, &m.name) {
+                    Some(Ok(c)) => of.get(c.as_str()).map(|f| (*f).to_string()),
+                    _ => None,
+                };
+                let all = out.children.entry(input.rel_path.to_string()).or_default();
+                all.entry(m.name.clone())
+                    // Written twice, under conditions: which one is meant is
+                    // not known.
+                    .and_modify(|c| *c = None)
+                    .or_insert(child);
+            }
+        }
+        out
     }
 
     /// The module of a Rust file, if a crate root reaches it.

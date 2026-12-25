@@ -165,6 +165,9 @@ pub(crate) struct Def {
     pub gives: String,
     /// Go: which of its parameters it calls, or has a subtest call.
     pub runs: BTreeSet<u8>,
+    /// Where the whole of it is written; `(0, 0)` for one without a body and
+    /// for an alias.
+    pub span: (u32, u32),
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -1208,6 +1211,7 @@ impl<'s> Reader<'s> {
             decorators: at.decorators.as_deref().unwrap_or_default().to_vec(),
             unsure: at.unsure || under,
             opaque,
+            span: body.map_or((0, 0), |_| (n.start_byte() as u32, n.end_byte() as u32)),
             ..Def::default()
         };
         if let Some(name) = name.map(str::to_string) {
@@ -2628,7 +2632,15 @@ impl<'s> Reader<'s> {
                     ..at.clone()
                 };
                 let inner = self.function(n, n.child_by_field_name("body"), owner, &within);
-                let returns = shown(&bare(self.field(n, "result")));
+                // Of several results, the first: `(*Env, error)`.
+                let mut result = n.child_by_field_name("result");
+                if let Some(first) = result
+                    .filter(|r| r.kind() == "parameter_list")
+                    .and_then(|r| r.named_child(0))
+                {
+                    result = first.child_by_field_name("type").or(Some(first));
+                }
+                let returns = shown(&bare(result.map_or("", |r| self.text(r))));
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                 }
@@ -2695,9 +2707,15 @@ impl<'s> Reader<'s> {
                         .collect::<Vec<_>>()
                 };
                 let (names, values) = (list(l), list(r));
+                // `env, err := testutil.Open(t)`
+                let several = values.len() == 1
+                    && r.named_child(0)
+                        .is_some_and(|v| v.kind() == "call_expression");
                 for (i, (plain, name)) in names.iter().enumerate() {
                     if *plain {
-                        let value = values.get(i).filter(|_| values.len() == names.len());
+                        let value = values
+                            .get(i)
+                            .filter(|_| several || values.len() == names.len());
                         let value = value.map_or("", |(_, v)| v.trim_start_matches(['&', '*']));
                         if n.kind() == "assignment_statement" {
                             self.assign(at.scope, name, short(value));

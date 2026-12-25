@@ -31,7 +31,7 @@
 
 pub mod cache;
 pub mod reach;
-mod rust_mod;
+pub(crate) mod rust_mod;
 mod tsconfig;
 
 pub use rust_mod::RustModDecl;
@@ -1135,6 +1135,8 @@ pub struct SymbolIndex {
     /// file → what each of its calls that names a function of the
     /// repository does ([`crate::dataflow::nearest`]).
     pub(crate) verdicts: BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    /// The Rust files in each other, for the paths that a call writes.
+    pub(crate) rust: rust_mod::RustFiles,
 }
 
 fn family(l: Language) -> Option<&'static str> {
@@ -1281,6 +1283,7 @@ impl SymbolIndex {
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
         let rust_tree = rust_mod::RustTree::build(inputs, probes);
+        ix.rust = rust_tree.files(inputs);
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;

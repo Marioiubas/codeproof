@@ -6,6 +6,7 @@
 
 use super::ScannedFile;
 use super::inert::{Span, callee, is_closure, named, short, span};
+use super::subtest_bodies::Values;
 use super::subtests::{Named, has_word, literal};
 use crate::language::Language;
 use regex::Regex;
@@ -15,8 +16,6 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
-/// Calls looked at for one subtest at most; with more it is not known.
-const MOST_CALLS: usize = 4_000;
 /// The most of a helper's body that is read.
 const MOST_BYTES: usize = 20_000;
 /// The most functions that are looked into for one helper.
@@ -29,17 +28,23 @@ fn regex(pattern: &str) -> Regex {
 /// What a file says of the calls in it, by their places.
 #[derive(Default)]
 pub(super) struct Code<'s> {
-    calls: Vec<Call<'s>>,
+    pub(super) calls: Vec<Call<'s>>,
     /// What each name of a function's own stands for, by where it is given.
     names: HashMap<&'s str, Vec<(usize, Value)>>,
     /// Where something is thrown.
-    throws: Vec<usize>,
+    pub(super) throws: Vec<usize>,
+    /// Where something is asserted by a statement of the language.
+    pub(super) asserts: Vec<usize>,
+    /// What its names stand for, for a body that is handed over.
+    pub(super) values: Values<'s>,
     /// Fields and keys that hold a function.
-    holders: HashSet<&'s str>,
+    pub(super) holders: HashSet<&'s str>,
     /// The names that a test's own handle has: `t`, `tb`.
     pub handles: HashSet<&'s str>,
     /// Those that the receiver of a method has, which can be a suite.
     pub suites: HashSet<&'s str>,
+    /// Where the receiver of each method stands.
+    receivers: HashSet<usize>,
     /// Those of every parameter.
     pub parameters: HashSet<&'s str>,
     /// The names that a loop or a function takes a row apart into.
@@ -49,25 +54,32 @@ pub(super) struct Code<'s> {
     /// The strings that names hold; `None` for one that can change.
     texts: HashMap<&'s str, Option<String>>,
     /// The fields of Go's structs, in order.
-    structs: HashMap<&'s str, Vec<&'s str>>,
+    pub(super) structs: HashMap<&'s str, Vec<&'s str>>,
 }
 
-struct Call<'s> {
-    at: usize,
+pub(super) struct Call<'s> {
+    pub at: usize,
+    pub end: usize,
     /// The first name of what is called, and the last: `c.check`.
-    root: &'s str,
-    name: &'s str,
+    pub root: &'s str,
+    pub name: &'s str,
+    /// There is nothing between the two.
+    pub direct: bool,
     /// The names among its arguments.
-    given: Vec<&'s str>,
+    pub given: Vec<&'s str>,
     /// What is called has no name: `row["check"](x)`, `make(t)(x)`.
-    unnamed: bool,
+    pub unnamed: bool,
+    /// An assertion about nothing but constants: `assert.True(t, true)`.
+    pub vain: bool,
 }
 
 #[derive(Clone, Copy)]
-enum Value {
+pub(super) enum Value {
     Function(Span),
-    /// A parameter or the variable of a loop.
+    /// A parameter.
     Given,
+    /// The variable of a loop.
+    Each,
     /// Anything else, and whether it was made with the test's handle.
     Other(bool),
 }
@@ -87,6 +99,7 @@ impl<'s> Code<'s> {
     /// Notes what `n` says; called for every node in document order.
     pub fn note(&mut self, language: Language, n: Node<'_>, source: &'s str) {
         let kind = n.kind();
+        self.values.note(language, n, source);
         if let Some(f) = callee(n) {
             self.note_call(language, n, f, source);
             return;
@@ -102,6 +115,7 @@ impl<'s> Code<'s> {
             "throw_statement" | "raise_statement" | "throw_expression" => {
                 self.throws.push(n.start_byte());
             }
+            "assert_statement" => self.asserts.push(n.start_byte()),
             // Kotlin's `throw` is a jump.
             "jump_expression" if short(n, source).starts_with("throw") => {
                 self.throws.push(n.start_byte());
@@ -109,6 +123,7 @@ impl<'s> Code<'s> {
             "method_declaration" if language == Language::Go => {
                 let receiver = n.child_by_field_name("receiver").map(named);
                 let first = receiver.and_then(|r| r.first()?.child_by_field_name("name"));
+                self.receivers.extend(first.map(|r| r.start_byte()));
                 self.suites.extend(first.map(|r| text(r, source)));
             }
             "parameter_declaration" | "variadic_parameter_declaration" => {
@@ -144,7 +159,7 @@ impl<'s> Code<'s> {
                     if left.kind() == "expression_list" {
                         self.note_pattern(left, source);
                     }
-                    self.give_all(left, Value::Given, source);
+                    self.give_all(left, Value::Each, source);
                 }
             }
             "arrow_function" | "lambda_expression" => {
@@ -192,6 +207,13 @@ impl<'s> Code<'s> {
             | "property_declaration" => self.note_value(n, source),
             _ => {}
         }
+    }
+
+    /// Go: whether `name` is, at `at`, what the method around it is called
+    /// on. To be asked in document order.
+    pub fn is_receiver(&self, name: &str, at: usize) -> bool {
+        let last = self.names.get(name).and_then(|all| all.last());
+        last.is_some_and(|(p, _)| *p < at && self.receivers.contains(p))
     }
 
     fn note_value(&mut self, n: Node<'_>, source: &'s str) {
@@ -256,7 +278,7 @@ impl<'s> Code<'s> {
             let all = self.names.get(name)?;
             let before = all.partition_point(|(p, _)| *p < at);
             let last = all[..before].last()?;
-            if !matches!(last.1, Value::Given) {
+            if !matches!(last.1, Value::Given | Value::Each) {
                 return None;
             }
         }
@@ -376,7 +398,7 @@ impl<'s> Code<'s> {
 
     fn give(&mut self, name: Node<'_>, value: Value, source: &'s str) {
         if matches!(name.kind(), "identifier" | "simple_identifier") {
-            if matches!(value, Value::Given) {
+            if matches!(value, Value::Given | Value::Each) {
                 self.parameters.insert(text(name, source));
             }
             let at = name.start_byte();
@@ -448,6 +470,15 @@ impl<'s> Code<'s> {
                     .then(|| named(f).pop())
                     .flatten()
             });
+        let given_here = |c: &Node<'_>| matches!(c.kind(), "value_arguments" | "call_suffix");
+        // Kotlin's `dynamicTest("a") { … }` is a call of the call, which is
+        // one in itself: the block is only one more argument.
+        if language == Language::Kotlin
+            && f.kind() == "call_expression"
+            && !named(n).iter().any(given_here)
+        {
+            return;
+        }
         let last = member.unwrap_or(f);
         let unnamed = matches!(
             f.kind(),
@@ -456,7 +487,7 @@ impl<'s> Code<'s> {
         let args = n.child_by_field_name("arguments").or_else(|| {
             let mut w = n.walk();
             let mut all = n.named_children(&mut w);
-            all.find(|c| matches!(c.kind(), "value_arguments" | "call_suffix"))
+            all.find(given_here)
         });
         let mut given = Vec::new();
         if let Some(args) = args {
@@ -499,12 +530,21 @@ impl<'s> Code<'s> {
                 self.handles.insert(text(one, source));
             }
         }
+        let first = if is_name { text(root, source) } else { "" };
+        let of = object.map_or(root.end_byte(), |o| o.end_byte());
+        let handle = |w: &str| self.handles.contains(w);
         self.calls.push(Call {
             at: n.start_byte(),
-            root: if is_name { text(root, source) } else { "" },
+            end: n.end_byte(),
+            root: first,
             name,
+            direct: of == root.end_byte()
+                && source
+                    .get(of..last.start_byte())
+                    .is_some_and(|b| matches!(b.trim(), "." | "?.")),
             given,
             unnamed,
+            vain: is_known_assertion(first, name) && says_nothing(short(n, source), handle),
         });
     }
 
@@ -515,11 +555,14 @@ impl<'s> Code<'s> {
         }
         self.calls.sort_by_key(|c| c.at);
         self.patterns.sort_by_key(|(at, _)| *at);
+        self.throws.sort_unstable();
+        self.asserts.sort_unstable();
+        self.values.finish();
     }
 
     /// What `name` stands for in the function at `within`: the last value
     /// it is given before `at`, or the first when a later one is hoisted.
-    fn value_of(&self, name: &str, within: Span, at: usize) -> Option<Value> {
+    pub(super) fn value_of(&self, name: &str, within: Span, at: usize) -> Option<Value> {
         let all = self.names.get(name)?;
         let from = all.partition_point(|(p, _)| *p < within.0);
         let to = all.partition_point(|(p, _)| *p < within.1);
@@ -527,128 +570,11 @@ impl<'s> Code<'s> {
         let before = here.partition_point(|(p, _)| *p < at);
         here.get(before.saturating_sub(1)).map(|(_, v)| *v)
     }
-
-    /// Whether the code at `span` of the test at `test`, without that at
-    /// `without`, can fail it for all that is known. `credited` says which
-    /// places of the file have an assertion that counts.
-    pub fn may_check(
-        &self,
-        span: Span,
-        without: &[Span],
-        test: Span,
-        helpers: &Helpers<'_>,
-        credited: &dyn Fn(Span) -> bool,
-    ) -> bool {
-        let mut open = vec![span];
-        let mut done: HashSet<Span> = HashSet::new();
-        let mut left = MOST_CALLS;
-        while let Some(part) = open.pop() {
-            if !done.insert(part) {
-                continue;
-            }
-            // The body itself was judged by the analysis.
-            if part != span && credited(part) {
-                return true;
-            }
-            let out = |at: usize| {
-                let i = without.partition_point(|s| s.1 <= at);
-                without.get(i).is_some_and(|s| s.0 <= at)
-            };
-            let first = self.throws.partition_point(|t| *t < part.0);
-            let thrown = self.throws[first..].iter().take_while(|t| **t < part.1);
-            if thrown.copied().any(|t| !out(t)) {
-                return true;
-            }
-            let first = self.calls.partition_point(|c| c.at < part.0);
-            for c in self.calls[first..].iter().take_while(|c| c.at < part.1) {
-                if out(c.at) {
-                    continue;
-                }
-                left -= 1;
-                if left == 0 || c.unnamed {
-                    return true;
-                }
-                let of = |name: &str| self.value_of(name, test, c.at);
-                // A function that is handed on: `rows.forEach(check)`.
-                for name in &c.given {
-                    match of(name) {
-                        Some(Value::Function(at)) => open.push(at),
-                        None if helpers.can_fail(name) == Some(Says::Fails) => return true,
-                        _ => {}
-                    }
-                }
-                if self.handles.contains(c.root) && c.root != c.name {
-                    // In a closure the analysis may not have seen it run.
-                    let fails = ["Error", "Fatal", "Fail"];
-                    if part != span && fails.iter().any(|f| c.name.starts_with(f)) {
-                        return true;
-                    }
-                    continue;
-                }
-                // Judged by the analysis where they stand.
-                if part == span && matches!(c.root, "assert" | "expect" | "require" | "should") {
-                    continue;
-                }
-                if self.suites.contains(c.root) && c.name == "Run" {
-                    continue;
-                }
-                let bare = c.root == c.name;
-                let given_handle = c
-                    .given
-                    .iter()
-                    .any(|g| self.handles.contains(g) || *g == "self");
-                let value = of(c.root);
-                if bare {
-                    match value {
-                        Some(Value::Function(at)) => {
-                            open.push(at);
-                            continue;
-                        }
-                        Some(_) => return true,
-                        None => {}
-                    }
-                } else if self.holders.contains(c.name) && value.is_some() {
-                    return true;
-                }
-                let of_test = c.root == "self" && !NO_CHECKS.contains(&c.name);
-                let holds_handle = matches!(value, Some(Value::Other(true)));
-                // Go's functions fail no test but through its handle.
-                let of_suite = self.suites.contains(c.root);
-                if helpers.language == Language::Go && !(given_handle || holds_handle || of_suite) {
-                    // `g.kit.Balance(3)`: what holds it is not always seen.
-                    if !bare && helpers.holds_a_check(c.name) {
-                        return true;
-                    }
-                    continue;
-                }
-                match helpers.can_fail(c.name) {
-                    Some(Says::Fails | Says::Unknown) => return true,
-                    Some(Says::Nothing) => {}
-                    None if given_handle || of_test || sounds_like_a_check(c.name) => return true,
-                    None if holds_handle => return true,
-                    // From a library: what it does is not known.
-                    None if bare && !BUILT_IN.contains(&c.name) => return true,
-                    // Go's would need the handle, which it was not given.
-                    None if !bare
-                        && helpers.language != Language::Go
-                        && c.root != "subtests"
-                        && !NO_CHECKS.contains(&c.name)
-                        && !BUILT_IN_OBJECTS.contains(&c.root)
-                        && !BUILT_IN_METHODS.contains(&c.name) =>
-                    {
-                        return true;
-                    }
-                    None => {}
-                }
-            }
-        }
-        false
-    }
 }
 
 /// Functions that every file has and that check nothing.
 #[rustfmt::skip]
-const BUILT_IN: &[&str] = &[
+pub(super) const BUILT_IN: &[&str] = &[
     // Python
     "print", "len", "str", "int", "float", "bool", "bytes", "list", "dict", "set", "tuple",
     "range", "sorted", "reversed", "enumerate", "zip", "map", "filter", "open", "repr", "type",
@@ -667,14 +593,14 @@ const BUILT_IN: &[&str] = &[
 /// Objects of a language or its library with methods that check nothing, and
 /// such methods whatever they are of.
 #[rustfmt::skip]
-const BUILT_IN_OBJECTS: &[&str] = &[
+pub(super) const BUILT_IN_OBJECTS: &[&str] = &[
     "console", "Math", "JSON", "Object", "Array", "Promise", "Number", "String", "Date",
     "Symbol", "Reflect", "process", "performance", "fs", "path", "os", "sys", "time", "json",
     "math", "random", "re", "logging", "logger", "log", "asyncio", "datetime", "shutil",
     "tempfile", "System", "Thread", "Arrays", "List", "Map", "Set", "Collections",
 ];
 #[rustfmt::skip]
-const BUILT_IN_METHODS: &[&str] = &[
+pub(super) const BUILT_IN_METHODS: &[&str] = &[
     "append", "extend", "insert", "remove", "pop", "push", "shift", "add", "put", "get", "set",
     "has", "update", "clear", "copy", "sort", "reverse", "slice", "splice", "concat", "keys",
     "values", "items", "entries", "join", "split", "strip", "trim", "lower", "upper",
@@ -687,7 +613,7 @@ const BUILT_IN_METHODS: &[&str] = &[
 
 /// Methods of Go's `testing.T` that fail nothing.
 #[rustfmt::skip]
-const OF_HANDLES: &[&str] = &[
+pub(super) const OF_HANDLES: &[&str] = &[
     "Helper", "Log", "Logf", "Name", "TempDir", "Setenv", "Chdir", "Context", "Parallel", "Run",
     "Skip", "Skipf", "SkipNow", "Skipped", "Cleanup", "Deadline", "Output", "Attr",
 ];
@@ -702,7 +628,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// Methods of a Python test case that check nothing.
-const NO_CHECKS: &[&str] = &[
+pub(super) const NO_CHECKS: &[&str] = &[
     "subTest",
     "skipTest",
     "id",
@@ -734,7 +660,7 @@ fn is_struct(n: &Node<'_>) -> bool {
 }
 
 /// The names of a Go struct's fields, in order.
-fn fields<'s>(n: Node<'_>, source: &'s str) -> Vec<&'s str> {
+pub(super) fn fields<'s>(n: Node<'_>, source: &'s str) -> Vec<&'s str> {
     let mut out = Vec::new();
     for f in n.named_child(0).map(named).unwrap_or_default() {
         let mut w = f.walk();
@@ -749,8 +675,69 @@ fn fields<'s>(n: Node<'_>, source: &'s str) -> Vec<&'s str> {
     out
 }
 
+/// Whether what is called is an assertion of a library, and not one that
+/// always fails: `assert.Fail(t, "…")` is reached or it is not.
+fn is_known_assertion(root: &str, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let fails = lower.contains("fail") || lower.contains("reach");
+    let bare = matches!(
+        name,
+        "assertTrue"
+            | "assertFalse"
+            | "assertEquals"
+            | "assertNotEquals"
+            | "assertSame"
+            | "assertNull"
+            | "assertNotNull"
+    );
+    !fails && (matches!(root, "assert" | "expect" | "require") || bare)
+}
+
+/// Whether an assertion names nothing but itself, the test's handle and
+/// constants: `assert.True(t, true, "refund")`, `expect(1).toBe(1)`.
+fn says_nothing(call: &str, is_handle: impl Fn(&str) -> bool) -> bool {
+    let mut quote = None;
+    let (mut from, mut before, mut first) = (None, ' ', true);
+    let mut escaped = false;
+    // One more, for a name at the end.
+    for (i, c) in call.char_indices().chain([(call.len(), ' ')]) {
+        if let Some(q) = quote {
+            let ends = c == q && !escaped;
+            escaped = c == '\\' && !escaped;
+            // `${total}` is something.
+            if c == '{' && q == '`' {
+                return false;
+            }
+            quote = (!ends).then_some(q);
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' || c == '$' {
+            from = from.or(Some(i));
+            continue;
+        }
+        if let Some(at) = from.take() {
+            let word = &call[at..i];
+            let plain = std::mem::take(&mut first)
+                || before == '.'
+                || word.starts_with(|c: char| c.is_ascii_digit())
+                || matches!(word, "true" | "false" | "nil" | "null" | "undefined")
+                || is_handle(word);
+            if !plain {
+                return false;
+            }
+        }
+        if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+        }
+        if !c.is_whitespace() {
+            before = c;
+        }
+    }
+    !call.is_empty()
+}
+
 /// A function that nobody can look into is taken at its name.
-fn sounds_like_a_check(name: &str) -> bool {
+pub(super) fn sounds_like_a_check(name: &str) -> bool {
     static CHECK: LazyLock<Regex> = LazyLock::new(|| {
         regex(
             r"^_*(?i:assert|expect|verify|check|should|ensure|must|fail|validate|panic|throw|confirm)|^_*require.",
@@ -761,7 +748,7 @@ fn sounds_like_a_check(name: &str) -> bool {
 
 /// The functions that the sources of one language declare.
 pub(super) struct Helpers<'f> {
-    language: Language,
+    pub language: Language,
     files: &'f [ScannedFile],
     heads: OnceCell<Heads<'f>>,
     asked: RefCell<HashMap<String, Option<Says>>>,
@@ -782,7 +769,7 @@ struct Heads<'f> {
 
 /// What a function can do to a test that calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Says {
+pub(super) enum Says {
     /// Something in it can fail the test.
     Fails,
     /// It calls something that nobody can look into, or too much.
@@ -811,7 +798,7 @@ impl<'f> Helpers<'f> {
 
     /// What the functions of this name can do to a test, with all that they
     /// call; `None` when none is declared here.
-    fn can_fail(&self, name: &str) -> Option<Says> {
+    pub fn can_fail(&self, name: &str) -> Option<Says> {
         if let Some(said) = self.asked.borrow().get(name) {
             return *said;
         }
@@ -824,7 +811,7 @@ impl<'f> Helpers<'f> {
 
     /// Whether a function of this name surely can fail a test, in a file
     /// that has to do with tests: Go's product code has no handle.
-    fn holds_a_check(&self, name: &str) -> bool {
+    pub fn holds_a_check(&self, name: &str) -> bool {
         if let Some(known) = self.held.borrow().get(name) {
             return *known;
         }
@@ -837,7 +824,7 @@ impl<'f> Helpers<'f> {
     }
 
     /// The names of the packages that a Go file imports.
-    fn packages(&self, file: usize) -> Rc<HashSet<&'f str>> {
+    pub fn packages(&self, file: usize) -> Rc<HashSet<&'f str>> {
         static PATH: LazyLock<Regex> = LazyLock::new(|| regex(r#"(\w*)[ \t]*"([^"\s]+)""#));
         let mut known = self.packages.borrow_mut();
         let of = known.entry(file).or_insert_with(|| {
@@ -1006,7 +993,11 @@ impl<'f> Helpers<'f> {
                 r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?]+\.)?(\w+)|\b(\w+)\s*\([^(){};]*\)\s*(?:throws\s[\w\s.,]+)?\{",
             )
         });
+        // `dynamicTest("a") { … }` is a call, not the head of a function.
+        static KOTLIN: LazyLock<Regex> =
+            LazyLock::new(|| regex(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?]+\.)?(\w+)"));
         let pattern = match self.language {
+            Language::Kotlin => &*KOTLIN,
             Language::Go => &*GO,
             Language::Python => &*PYTHON,
             _ if self.is_script() => &*SCRIPT,
@@ -1136,7 +1127,7 @@ fn parameters(text: &str) -> &str {
 }
 
 /// Whether a file is there for the tests, by its path.
-fn is_support(path: &str) -> bool {
+pub(super) fn is_support(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     Language::is_test_file(std::path::Path::new(&path))
         || [

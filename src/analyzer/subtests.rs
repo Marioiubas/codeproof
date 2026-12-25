@@ -7,13 +7,16 @@
 //! the results.
 
 use super::inert::{Span, callee, named};
+use super::subtest_bodies::{Body, Expr, read as read_expr};
 use super::subtest_checks::{self as checks, Code, Helpers};
+use super::subtest_judge::{Judge, Known, Lookup, Of};
 use super::tags::Tags;
-use super::{ScannedFile, node_text};
+use super::{PackageIndex, ScannedFile, node_text};
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
 use regex::Regex;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 use tree_sitter::Node;
@@ -56,7 +59,8 @@ pub(crate) struct Subtest {
     /// Its place among the subtests that the test returns, when each is
     /// written once: JUnit reports `payments()[2]`.
     pub nth: Option<usize>,
-    /// Whether it can check something, `None` when its body is elsewhere.
+    /// Whether it can check something, `None` when it is not known what it
+    /// runs.
     pub checks: Option<bool>,
     /// It has subtests of its own, and surely checks nothing outside them.
     pub only_holds: bool,
@@ -89,7 +93,7 @@ struct Found<'s> {
     span: Span,
     name: Option<String>,
     by: Option<By<'s>>,
-    has_body: bool,
+    body: Body<'s>,
     /// The one around it, by its place in the list.
     parent: Option<usize>,
 }
@@ -97,6 +101,8 @@ struct Found<'s> {
 /// A tag, before it is known what its subtests check.
 struct Mark {
     test: usize,
+    /// The row of a table that it stands on.
+    on: Option<Span>,
     ids: Vec<String>,
     of: Vec<(usize, Subtest)>,
     row: Row,
@@ -109,17 +115,58 @@ struct Mark {
 #[derive(Default)]
 struct Marked<'s> {
     marks: Vec<Mark>,
-    /// The bytes of each subtest of the file, and of those in it.
-    spans: Vec<(Span, Vec<Span>)>,
-    code: Code<'s>,
+    /// The bodies of the subtests of the file.
+    bodies: Vec<Body<'s>>,
+    file: FileCode<'s>,
 }
 
-/// The tags of `files` that are about subtests of `tests`. `credited` gives
-/// the places in a file whose assertions count for its tests.
+/// What a file says of its subtests and of the calls in it.
+#[derive(Default)]
+pub(super) struct FileCode<'s> {
+    pub code: Code<'s>,
+    /// The bytes of each subtest, and of those in it.
+    pub spans: Vec<(Span, Vec<Span>)>,
+}
+
+/// [`FileCode`] of a file that has no tag on a subtest.
+pub(super) fn read_code(file: &ScannedFile) -> FileCode<'_> {
+    let Ok(tree) = super::parse_guarded(file.language, &file.source) else {
+        return FileCode::default();
+    };
+    let (subtests, _, code) = scan(
+        file.language,
+        tree.root_node(),
+        &file.source,
+        &BTreeSet::new(),
+    );
+    let spans = with_inner(&subtests);
+    FileCode { code, spans }
+}
+
+/// The bytes of each subtest, and of those directly in it.
+fn with_inner(subtests: &[Found<'_>]) -> Vec<(Span, Vec<Span>)> {
+    let mut out: Vec<(Span, Vec<Span>)> = subtests.iter().map(|s| (s.span, Vec::new())).collect();
+    for s in subtests {
+        if let Some(p) = s.parent {
+            out[p].1.push(s.span);
+        }
+    }
+    out
+}
+
+/// What the analysis says of the files that have tags on subtests.
+pub(crate) struct Read {
+    /// The places whose assertions count for the tests.
+    pub places: Places,
+    pub packages: PackageIndex,
+}
+
+/// The tags of `files` that are about subtests of `tests`. `analyse` reads
+/// the files that have some once more, to see what they check.
 pub(crate) fn read(
     files: &[ScannedFile],
     tests: &[TestCase],
-    credited: &dyn Fn(&[&ScannedFile]) -> Places,
+    analyse: &dyn Fn(&[&ScannedFile]) -> Read,
 ) -> Vec<Focus> {
     let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, t) in tests.iter().enumerate() {
@@ -127,35 +174,102 @@ pub(crate) fn read(
             by_file.entry(t.file.as_str()).or_default().push(i);
         }
     }
-    let open: Vec<(&ScannedFile, &Vec<usize>)> = files
+    let open: Vec<(usize, &ScannedFile, &Vec<usize>)> = files
         .iter()
-        .filter(|f| has_subtests(f.language, &f.source))
-        .filter_map(|f| Some((f, by_file.get(f.rel_path.as_str())?)))
+        .enumerate()
+        .filter(|(_, f)| has_subtests(f.language, &f.source))
+        .filter_map(|(i, f)| Some((i, f, by_file.get(f.rel_path.as_str())?)))
         .collect();
     let jobs = super::default_analysis_options().jobs;
-    let found = super::par_map(&open, jobs, |(f, of)| of_file(f, tests, of));
+    let found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
     let with: Vec<&ScannedFile> = open
         .iter()
         .zip(&found)
         .filter(|(_, found)| !found.marks.is_empty())
-        .map(|((f, _), _)| *f)
+        .map(|((_, f, _), _)| *f)
         .collect();
     if with.is_empty() {
         return Vec::new();
     }
-    let credited = credited(&with);
+    let read = analyse(&with);
+    let codes: Vec<OnceCell<FileCode<'_>>> = files.iter().map(|_| OnceCell::new()).collect();
+    let by_path: HashMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.rel_path.as_str(), i))
+        .collect();
+    let mut credited: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (path, places) in &read.places {
+        let mut starts: Vec<usize> = places.iter().map(|p| p.0).collect();
+        starts.sort_unstable();
+        credited.extend(by_path.get(path.as_str()).map(|i| (*i, starts)));
+    }
+    let mut marked = Vec::new();
+    for ((i, f, _), found) in open.iter().zip(found) {
+        let _ = codes[*i].set(found.file);
+        marked.push((*i, *f, found.marks, found.bodies));
+    }
+    // What the files define is read when a function is first looked up.
+    let index = read.packages.symbol_index();
+    let languages: Vec<Language> = with.iter().map(|f| f.language).collect();
+    let calls = OnceCell::new();
+    let nearest = OnceCell::new();
+    let definitions = OnceCell::new();
+    let lookup = || Lookup {
+        definitions: definitions.get_or_init(|| {
+            let calls = calls.get_or_init(|| super::read_definitions(files, &languages, jobs));
+            let nearest =
+                nearest.get_or_init(|| super::as_nearest(calls, index, &Default::default()));
+            crate::dataflow::nearest::Definitions::new(nearest, super::has_other_jvm(files))
+        }),
+        index,
+    };
+    let judge = Judge {
+        files,
+        codes: &codes,
+        by_path,
+        credited,
+        lookup: &lookup,
+        found: OnceCell::new(),
+        left: Cell::new(super::subtest_judge::MOST_OF_ALL),
+        packages: OnceCell::new(),
+        changed: RefCell::default(),
+    };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
     let mut out = Vec::new();
-    for ((f, _), mut found) in open.iter().zip(found) {
+    for (i, f, marks, bodies) in &mut marked {
         if !helpers.iter().any(|(l, _)| *l == f.language) {
             helpers.push((f.language, Helpers::new(f.language, files)));
         }
         let helpers = helpers.iter().find(|(l, _)| *l == f.language);
         // Where nothing is known, nothing is held against them.
-        if let Some(((_, helpers), places)) = helpers.zip(credited.get(&f.rel_path)) {
-            judge(&mut found, places, helpers);
+        if let Some((_, helpers)) = helpers.filter(|_| judge.credited.contains_key(i)) {
+            let spans = &codes[*i].get().expect("set above").spans;
+            // Several tags can be about one subtest.
+            let mut known: HashMap<(usize, Option<Span>), Known> = HashMap::new();
+            for m in marks.iter_mut() {
+                for (n, s) in &mut m.of {
+                    let (span, inner) = &spans[*n];
+                    let is = *known.entry((*n, m.on)).or_insert_with(|| {
+                        judge.known(
+                            helpers,
+                            Of {
+                                file: *i,
+                                span: *span,
+                                inner,
+                                body: &bodies[*n],
+                                test: m.span,
+                                row: m.on,
+                            },
+                        )
+                    });
+                    s.checks = is.checks;
+                    s.only_holds = is.only_holds;
+                    s.may_skip |= is.may_skip;
+                }
+            }
         }
-        for m in found.marks {
+        for m in marks.drain(..) {
             let of: Arc<[Subtest]> = m.of.into_iter().map(|(_, s)| s).collect();
             out.extend(m.ids.into_iter().map(|id| Focus {
                 test: m.test,
@@ -167,38 +281,6 @@ pub(crate) fn read(
         }
     }
     out
-}
-
-/// Finds out which subtests surely check nothing. `places` are the credited
-/// assertions of the file.
-fn judge(found: &mut Marked<'_>, places: &[Span], helpers: &Helpers<'_>) {
-    let mut starts: Vec<usize> = places.iter().map(|p| p.0).collect();
-    starts.sort_unstable();
-    let count = |(from, to): Span| {
-        starts.partition_point(|s| *s < to) - starts.partition_point(|s| *s < from)
-    };
-    let credited = |at: Span| count(at) > 0;
-    // Several tags can be about one subtest.
-    let mut known: HashMap<usize, (bool, bool)> = HashMap::new();
-    for m in &mut found.marks {
-        for (i, s) in &mut m.of {
-            let (span, inner) = &found.spans[*i];
-            let (nothing, holds) = *known.entry(*i).or_insert_with(|| {
-                let may = |without: &[Span]| {
-                    let code = &found.code;
-                    code.may_check(*span, without, m.span, helpers, &credited)
-                };
-                let all = count(*span);
-                let within: usize = inner.iter().copied().map(count).sum();
-                (
-                    all == 0 && !may(&[]),
-                    !inner.is_empty() && all == within && !may(inner),
-                )
-            });
-            s.checks = s.checks.map(|_| !nothing);
-            s.only_holds = holds;
-        }
-    }
 }
 
 /// Whether a file can have subtests: a look at its text, before it is parsed.
@@ -214,7 +296,7 @@ fn has_subtests(language: Language, source: &str) -> bool {
 }
 
 /// Spans of each file.
-type Places = BTreeMap<String, Vec<Span>>;
+pub(crate) type Places = BTreeMap<String, Vec<Span>>;
 
 /// The subtests of one test: their places, and what several tags share.
 struct OfTest {
@@ -241,13 +323,10 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
     }
     let rows: BTreeSet<usize> = marks.iter().map(|(_, row, _)| *row).collect();
     let (subtests, nodes, code) = scan(file.language, root, source, &rows);
-    out.code = code;
-    let mut inner: Vec<Vec<Span>> = vec![Vec::new(); subtests.len()];
-    for s in &subtests {
-        if let Some(p) = s.parent {
-            inner[p].push(s.span);
-        }
-    }
+    out.file = FileCode {
+        code,
+        spans: with_inner(&subtests),
+    };
     let lines: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
@@ -267,10 +346,10 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
         let at = Asked {
             subtests: &subtests,
             all: mine.all.clone(),
-            code: &out.code,
+            code: &out.file.code,
             source,
         };
-        let Some((chosen, row)) = at.about(row, node, &mut tables) else {
+        let Some((chosen, row, on)) = at.about(row, node, &mut tables) else {
             continue;
         };
         let of = chosen.iter().map(|&i| {
@@ -279,7 +358,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
                 line: s.row + 1,
                 path: mine.paths[i - mine.all.start].clone(),
                 nth: mine.once.then(|| i - mine.all.start),
-                checks: s.has_body.then_some(true),
+                checks: matches!(s.body, Body::Here).then_some(true),
                 only_holds: false,
                 may_skip: can_skip(&source[s.span.0..s.span.1]),
             };
@@ -287,6 +366,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
         });
         out.marks.push(Mark {
             test: of_tests[t],
+            on,
             ids,
             of: of.collect(),
             row,
@@ -294,7 +374,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
             span: (start_of(first), start_of(last + 1)),
         });
     }
-    out.spans = subtests.iter().map(|s| s.span).zip(inner).collect();
+    out.bodies = subtests.into_iter().map(|s| s.body).collect();
     out
 }
 
@@ -335,13 +415,14 @@ struct Asked<'a, 's> {
 
 impl Asked<'_, '_> {
     /// Which of the subtests a tag is about whose statement is on `row`, and
-    /// what the table row says that it is. `None` for the whole test.
+    /// what the table row says that it is, with where that stands. `None` for
+    /// the whole test.
     fn about(
         &self,
         row: usize,
         node: Option<Node<'_>>,
         tables: &mut HashMap<(usize, Option<usize>), Table>,
-    ) -> Option<(Vec<usize>, Row)> {
+    ) -> Option<(Vec<usize>, Row, Option<Span>)> {
         let subtests = self.subtests;
         let place = |at: usize| at.clamp(self.all.start, self.all.end);
         // The one it stands on, or in.
@@ -356,7 +437,7 @@ impl Asked<'_, '_> {
             // The outermost: `t.Run("a", …)` with others on its line.
             let first = subtests[on.start].parent;
             let on = on.filter(|&i| subtests[i].parent == first);
-            return Some((on.collect(), Row::Unknown));
+            return Some((on.collect(), Row::Unknown, None));
         }
         // A statement that runs some: a loop, a block.
         if let Some(n) = node {
@@ -365,7 +446,7 @@ impl Asked<'_, '_> {
                 ..place(subtests.partition_point(|s| s.span.0 < to));
             let held: Vec<usize> = held.filter(within).collect();
             if !held.is_empty() {
-                return Some((held, Row::Unknown));
+                return Some((held, Row::Unknown, None));
             }
             // A row of the table that they are made from.
             if let Some(table) = table_around(n) {
@@ -387,11 +468,12 @@ impl Asked<'_, '_> {
                         all.retain(|s| strings.get(s) == Some(&1));
                         Row::Has(all.into())
                     };
-                    return Some((made.clone(), name.map_or_else(has, Row::Named)));
+                    let name = name.map_or_else(has, Row::Named);
+                    return Some((made.clone(), name, Some((from, to))));
                 }
             }
         }
-        around.map(|i| (vec![i], Row::Unknown))
+        around.map(|i| (vec![i], Row::Unknown, None))
     }
 
     /// The subtests with computed names that are made from `table`.
@@ -445,7 +527,7 @@ fn scan<'t, 's>(
             nodes.entry(row).or_insert(n);
         }
         code.note(language, n, source);
-        if let Some((title, has_body)) = subtest(language, n, source, &code) {
+        if let Some((title, body)) = subtest(language, n, source, &code) {
             while open
                 .last()
                 .is_some_and(|&i| subtests[i].span.1 <= n.start_byte())
@@ -459,7 +541,7 @@ fn scan<'t, 's>(
                 span: (n.start_byte(), n.end_byte()),
                 name: title.ok(),
                 by,
-                has_body,
+                body,
                 parent: open.last().copied(),
             });
             open.push(subtests.len() - 1);
@@ -561,7 +643,7 @@ fn named_by<'s>(n: Node<'_>, source: &'s str) -> Option<Named<'s>> {
     }
 }
 
-/// Whether `n` runs a subtest: its name, and whether its body is here. Many
+/// Whether `n` runs a subtest: its name, and what it runs. Many
 /// things have a method `Run` or `test`: only what is surely the handle of a
 /// test, or is given a function that takes one, runs a subtest.
 fn subtest<'s>(
@@ -569,14 +651,19 @@ fn subtest<'s>(
     n: Node<'_>,
     source: &'s str,
     code: &Code<'s>,
-) -> Option<(Title<'s>, bool)> {
+) -> Option<(Title<'s>, Body<'s>)> {
     if language == Language::Python {
         return python_subtest(n, source);
     }
     if !matches!(n.kind(), "call_expression" | "method_invocation") {
         return None;
     }
-    let f = callee(n)?;
+    let mut f = callee(n)?;
+    // Kotlin's `dynamicTest("a") { … }` calls a call.
+    let head = (language == Language::Kotlin && f.kind() == "call_expression").then_some(f);
+    if let Some(call) = head {
+        f = callee(call)?;
+    }
     let called = if n.kind() == "method_invocation" {
         node_text(n.child_by_field_name("name")?, source)
     } else {
@@ -584,12 +671,11 @@ fn subtest<'s>(
     };
     let (object, method) = called.rsplit_once('.').unwrap_or(("", called));
     let args = n.child_by_field_name("arguments").or_else(|| {
-        // Kotlin: `dynamicTest("a") { … }`.
-        named(n).into_iter().find(|c| {
+        named(head.unwrap_or(n)).into_iter().find(|c| {
             matches!(
                 c.kind(),
                 "value_arguments" | "call_suffix" | "annotated_lambda"
-            ) || c.kind() == "call_expression"
+            )
         })
     })?;
     let given = named(args);
@@ -604,54 +690,82 @@ fn subtest<'s>(
                 | "lambda_literal"
         )
     };
+    let body = |a: Node<'_>| match is_function(&a) {
+        true => Body::Here,
+        false => Body::Given(read_expr(language, a, source, 0)),
+    };
     match language {
         Language::Go if method == "Run" && !object.is_empty() && given.len() == 2 => {
-            let body = is_function(&given[1]);
             let parameters = given[1].child_by_field_name("parameters").map(named);
             let handle = |p: &Node<'_>| checks::is_handle(*p, source);
             let of_test = code.handles.contains(object)
                 || object.ends_with(".T()")
                 || parameters.as_ref().is_some_and(|p| p.iter().any(handle));
-            // `s.Run("a", func() {…})` of testify.
-            let of_suite = code.suites.contains(object) && parameters.is_some_and(|p| p.is_empty());
-            (of_test || of_suite).then(|| (title(given[0], source).map(|s| go_name(&s)), body))
+            // `s.Run("a", func() {…})` of testify, and `s.Run("a", s.refund)`
+            // in a method of that `s`.
+            let of_suite = match parameters {
+                Some(p) => code.suites.contains(object) && p.is_empty(),
+                None => code.is_receiver(object, n.start_byte()),
+            };
+            (of_test || of_suite)
+                .then(|| (title(given[0], source).map(|s| go_name(&s)), body(given[1])))
         }
         Language::JavaScript | Language::TypeScript | Language::Tsx
             if method == "test" && !object.is_empty() =>
         {
-            // `/a/.test(text)` takes no function.
-            let body = given.iter().any(is_function);
-            let first = given.first().filter(|_| given.len() > 1 || body)?;
-            let named = !is_function(first);
-            let handed = matches!(given.last()?.kind(), "identifier" | "member_expression");
+            let (first, last) = (*given.first()?, *given.last()?);
             let of_test = code.handles.contains(object);
-            (body && (of_test || code.parameters.contains(object)) || of_test && handed && named)
-                .then(|| {
-                    let title = if named {
-                        title(*first, source)
-                    } else {
-                        Err(None)
-                    };
-                    (title, body)
-                })
+            // `/a/.test(text)` takes no function.
+            let here = given.iter().any(is_function);
+            if !of_test && !(here && code.parameters.contains(object)) {
+                return None;
+            }
+            // `t.test(refund)` has the name of the function.
+            let title = match first.kind() {
+                "identifier" if given.len() == 1 => Ok(node_text(first, source).to_string()),
+                _ if given.len() == 1 && literal(first, source).is_none() => Err(None),
+                _ if is_function(&first) => Err(None),
+                _ => title(first, source),
+            };
+            let body = match (here, literal(last, source)) {
+                (true, _) => Body::Here,
+                // `t.test("refund")` runs nothing.
+                (_, Some(_)) => Body::Given(Expr::Data),
+                _ => body(last),
+            };
+            Some((title, body))
         }
-        Language::Java if method == "dynamicTest" => Some((
-            title(*given.first()?, source),
-            given.iter().any(is_function),
-        )),
+        Language::Java if method == "dynamicTest" => {
+            let last = given.last().filter(|_| given.len() > 1);
+            Some((title(*given.first()?, source), body(*last?)))
+        }
         Language::Kotlin if method == "dynamicTest" => {
+            // The call of the name alone is no subtest: the whole is.
+            if head.is_none() && args.kind() == "value_arguments" && given.len() < 2 {
+                return None;
+            }
             let mut first = args;
             while !matches!(first.kind(), "string_literal" | "line_string_literal") {
                 first = named(first).into_iter().next()?;
             }
-            Some((title(first, source), true))
+            // `dynamicTest("a", ::refund)`; most have a block behind them.
+            let handed = (head.is_none() && given.len() > 1)
+                .then(|| given.last().and_then(|a| named(*a).pop()))
+                .flatten();
+            let body = handed.map_or(Body::Here, |a| match a.kind() {
+                "callable_reference" | "identifier" | "simple_identifier" => body(a),
+                // The grammar's `this::refund`.
+                "navigation_expression" => body(a),
+                _ => Body::Here,
+            });
+            Some((title(first, source), body))
         }
         _ => None,
     }
 }
 
 /// `with self.subTest("a"):`, `with subtests.test(msg="a", i=1):`.
-fn python_subtest<'s>(n: Node<'_>, source: &'s str) -> Option<(Title<'s>, bool)> {
+fn python_subtest<'s>(n: Node<'_>, source: &'s str) -> Option<(Title<'s>, Body<'s>)> {
     if n.kind() != "with_statement" {
         return None;
     }
@@ -694,7 +808,7 @@ fn python_subtest<'s>(n: Node<'_>, source: &'s str) -> Option<(Title<'s>, bool)>
     let name = name.and_then(|n| if balanced(&n) { Ok(n) } else { Err(None) });
     Some((
         name.map(|n| n.replace(['[', ']'], " ").trim().to_string()),
-        true,
+        Body::Here,
     ))
 }
 
@@ -884,7 +998,7 @@ fn strings_in(n: Node<'_>, source: &str) -> Vec<String> {
 }
 
 /// Whether the source of a subtest has something that can skip it.
-fn can_skip(text: &str) -> bool {
+pub(super) fn can_skip(text: &str) -> bool {
     static SKIPS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\bskip|\.skip|\bassum(e|ing)\w*\(|\bimportorskip\b|\btodo\b")
             .expect("a valid pattern")
