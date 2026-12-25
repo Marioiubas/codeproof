@@ -207,17 +207,18 @@ fn a_large_comparison_still_reads_the_base_of_its_configuration() {
             std::fs::write(root.join(format!("data{i}.json")), format!("[{line}{end}]")).unwrap();
         }
     };
-    let ini = |names: &str| serde_json::json!({ "pytest.ini": format!("[pytest]\npython_files = {names}\n") });
+    let ini = |line: &str| serde_json::json!({ "pytest.ini": format!("[pytest]\n{line}\n") });
     git(root, &["init", "-q", "-b", "main"]);
     write(
         root,
         &serde_json::json!({
-            "price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+            "tests/test_empty.py": "from price import total\n\n\ndef test_empty():\n    assert total([]) == 0\n",
+            "tests/price_checks.py": "from price import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
             "price.py": "def total(p):\n    return sum(p)\n",
             "codeproof.toml": "[project]\nname = \"shop\"\ntest_command = \"pytest -v\"\n",
         }),
     );
-    write(root, &ini("*_checks.py"));
+    write(root, &ini("python_files = *_checks.py"));
     data("1");
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "base"]);
@@ -228,15 +229,15 @@ fn a_large_comparison_still_reads_the_base_of_its_configuration() {
         report["findings"].as_array().unwrap().len()
     };
     // Still collected.
-    write(root, &ini("*_checks.py *_more.py"));
+    write(root, &ini("python_files = *_checks.py *_more.py"));
     assert_eq!(shown(), 0);
     // The change leaves the file out, which it was not before.
-    write(root, &ini("*_more.py"));
+    write(root, &ini("addopts = -q"));
     assert_eq!(shown(), 1);
     // It was left out before.
     git(root, &["commit", "-qam", "base"]);
     data("3");
-    write(root, &ini("*_other.py"));
+    write(root, &ini("addopts = -v"));
     assert_eq!(shown(), 0);
 }
 
