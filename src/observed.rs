@@ -140,6 +140,67 @@ struct Pytest {
     /// Results without a header before them that puts the `rootdir` at the
     /// root of the project.
     moved: bool,
+    /// See [`ResultHints::sessions`], and the paths of all others.
+    sessions: Vec<BTreeSet<String>>,
+    other_paths: BTreeSet<String>,
+}
+
+/// The runs of pytest in a text, each from its header to its last line.
+///
+/// Its ids start where it was started, and `rootdir` does not say where that
+/// was: with a configuration in the root, one that is started in a package has
+/// the root there, too. Only when that is the root are all ids where they say:
+/// see [`ResultHints::moved_ids`].
+#[derive(Default)]
+struct Sessions {
+    open: bool,
+    at_root: bool,
+    /// The files of its ids, and the ids that passed.
+    paths: BTreeSet<String>,
+    passed: BTreeSet<String>,
+    done: Vec<BTreeSet<String>>,
+    others: BTreeSet<String>,
+    /// Results outside a run, or a run in another: the lines of two can stand
+    /// among each other.
+    mixed: bool,
+}
+
+impl Sessions {
+    fn line(&mut self, line: &str) {
+        if line.starts_with('=') && line.contains(" test session starts ") {
+            self.mixed |= self.open;
+            self.open = true;
+            self.at_root = false;
+        } else if let Some(passed) = pytest_end(line) {
+            self.mixed |= !self.open;
+            self.open = false;
+            let paths = std::mem::take(&mut self.paths);
+            // It lists all that it counts, and no other one's.
+            let all = std::mem::take(&mut self.passed).len() == passed;
+            match self.at_root && all && !paths.is_empty() {
+                true => self.done.push(paths),
+                false => self.others.extend(paths),
+            }
+        }
+    }
+
+    fn id(&mut self, id: &str, passed: bool) {
+        let file = id.split("::").next().unwrap_or_default();
+        self.mixed |= !self.open;
+        self.paths.insert(file.to_string());
+        if passed {
+            self.passed.insert(id.to_string());
+        }
+    }
+
+    fn end(mut self, found: &mut Pytest) {
+        self.others.append(&mut self.paths);
+        match self.mixed || self.open {
+            true => self.others.extend(self.done.into_iter().flatten()),
+            false => found.sessions.append(&mut self.done),
+        }
+        found.other_paths.append(&mut self.others);
+    }
 }
 
 impl Found {
@@ -178,12 +239,14 @@ impl Found {
         // pytest: its `rootdir`, and whether it is that of the project.
         let mut prefix = String::new();
         let mut at_root = false;
+        let mut sessions = Sessions::default();
         let mut nesting = Tap::default();
         // Go tests that were seen to start, and what libtest has begun to say.
         let mut started: BTreeSet<&str> = BTreeSet::new();
         let mut open = OpenLibtest::default();
         for line in text.lines() {
             let line = line.trim_end();
+            sessions.line(line);
             if let Some(name) = go_start(line) {
                 started.insert(name);
             }
@@ -254,11 +317,19 @@ impl Found {
                     .and_then(|r| below(r, Path::new(dir)))
                     .unwrap_or_default();
                 at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
+                sessions.at_root = at_root;
             } else if let Some(sub) = parse_subtest(line) {
+                let id = sub.id.map(|id| pytest_id(root, &prefix, id));
+                if let Some(id) = id {
+                    sessions.id(&id, false);
+                }
                 self.pytest_subtest(root, &prefix, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
                 let name = pytest_id(root, &prefix, name);
                 self.pytest.moved |= !at_root;
+                // It counts one that was to fail apart.
+                let as_expected = !line.split_whitespace().any(|w| w == "XPASS");
+                sessions.id(&name, outcome == Outcome::Passed && as_expected);
                 // pytest does not count an expected failure as a skip.
                 let expected = line.split_whitespace().any(|w| w == "XFAIL");
                 if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") && !expected {
@@ -273,7 +344,9 @@ impl Found {
                 self.pytest.named += 1;
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
-                self.pytest.open = Some(pytest_id(root, &prefix, id));
+                let id = pytest_id(root, &prefix, id);
+                sessions.id(&id, false);
+                self.pytest.open = Some(id);
             } else if let Some(n) = pytest_skipped_modules(line) {
                 self.pytest.listed += n;
             } else if let Some((skips, others)) = pytest_sum(line) {
@@ -286,6 +359,7 @@ impl Found {
         for (name, outcome) in of_package {
             self.add("go-test", &name, outcome, &nowhere);
         }
+        sessions.end(&mut self.pytest);
         nesting.flush(self);
         self.typed.0 += nesting.typed;
         self.typed.1 += nesting.untyped;
@@ -371,6 +445,8 @@ impl Found {
             hints: ResultHints {
                 without_suites: self.typed.0 > 0 && self.typed.1 == 0,
                 moved_ids: self.pytest.moved,
+                sessions: self.pytest.sessions,
+                other_paths: self.pytest.other_paths,
                 ..ResultHints::default()
             },
         })
@@ -769,6 +845,27 @@ fn bare_pytest_id(line: &str) -> Option<&str> {
     let (file, rest) = line.split_once("::")?;
     (file.ends_with(".py") && !file.contains(' ') && !rest.is_empty() && !rest.contains(' '))
         .then_some(line)
+}
+
+/// How many passed, on the last line of a run: `=== 3 passed in 0.01s ===`.
+fn pytest_end(line: &str) -> Option<usize> {
+    let line = line.trim_matches(['=', ' ']);
+    let (counts, time) = line.rsplit_once(" in ")?;
+    if !time.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    if counts == "no tests ran" {
+        return Some(0);
+    }
+    let mut passed = 0;
+    for part in counts.split(", ") {
+        let (n, word) = part.split_once(' ')?;
+        let n: usize = n.parse().ok()?;
+        if word == "passed" {
+            passed = n;
+        }
+    }
+    Some(passed)
 }
 
 /// How many skips the last line counts, and how many tests that were not

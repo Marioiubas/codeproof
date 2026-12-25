@@ -4,6 +4,7 @@ use super::classes::dotted;
 use super::parts;
 use super::paths::{Meant, Paths, Starts, starts_of};
 use crate::language::Language;
+use crate::model::ResultHints;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -29,7 +30,7 @@ fn moves_root(text: &str) -> bool {
 pub(super) struct Files<'a> {
     root: Option<&'a Path>,
     command: String,
-    moved_ids: bool,
+    hints: Option<&'a ResultHints>,
     /// The files of the tests in the list.
     own: BTreeSet<&'a str>,
     /// The paths and Python modules that the results of the run name.
@@ -45,6 +46,8 @@ struct Read {
     /// The Python modules by their dotted names, and the file of each.
     modules: Paths,
     python: Vec<usize>,
+    /// What the runs say of each path that they report.
+    settled: HashMap<String, usize>,
 }
 
 impl<'a> Files<'a> {
@@ -52,14 +55,14 @@ impl<'a> Files<'a> {
     pub fn new<'r>(
         root: Option<&'a Path>,
         command: Option<&str>,
-        moved_ids: bool,
+        hints: &'a ResultHints,
         own: BTreeSet<&'a str>,
         named: impl Iterator<Item = (&'r str, &'r [String])>,
     ) -> Self {
         let mut out = Self {
             root,
             command: command.unwrap_or_default().to_string(),
-            moved_ids,
+            hints: Some(hints),
             own,
             ..Self::default()
         };
@@ -112,7 +115,7 @@ impl<'a> Files<'a> {
             if let Starts::In {
                 several, pattern, ..
             } = &mut starts
-                && !self.moved_ids
+                && !self.hints.is_some_and(|h| h.moved_ids)
             {
                 *pattern = false;
                 several.clear();
@@ -160,18 +163,22 @@ impl<'a> Files<'a> {
             let whole = self.root.and_then(|r| r.canonicalize().ok());
             let whole = whole.unwrap_or_default().to_string_lossy().into_owned();
             let whole: Vec<String> = parts(&whole).into_iter().map(String::from).collect();
-            let paths = Paths::new(&split, starts.clone(), &self.command, whole.clone());
+            let settled = self.root.zip(self.hints).map(|(r, h)| {
+                super::sessions::settled(r, &whole, &split, &h.sessions, &h.other_paths)
+            });
+            let paths = Paths::new(&split, starts.clone(), whole.clone());
             let python: Vec<usize> = (0..all.len())
                 .filter(|&i| all[i].ends_with(".py"))
                 .collect();
             let split: Vec<Vec<&str>> = python.iter().map(|&i| dotted(&all[i])).collect();
-            let modules = Paths::new(&split, starts, &self.command, whole);
+            let modules = Paths::new(&split, starts, whole);
             Read {
                 numbers: all.iter().cloned().zip(0..).collect(),
                 all,
                 paths,
                 modules,
                 python,
+                settled: settled.unwrap_or_default(),
             }
         })
     }
@@ -191,14 +198,23 @@ impl<'a> Files<'a> {
         if path.is_empty() {
             return Meant::default();
         }
+        let reported = path;
         let (path, absolute) = self.relative(path);
+        // On this machine a whole path is what it says.
+        let is_whole = path.len() < reported.len();
         // Reports of the JVM name no file. The path is that of the module
         // whose build wrote the report: see `crate::results_import`.
         let of_jvm = [".java", ".kt"].iter().any(|end| path.ends_with(end));
-        if let Some(i) = self.number(path).filter(|_| of_jvm) {
+        if let Some(i) = self.number(path).filter(|_| of_jvm || is_whole) {
             return vec![i].into();
         }
-        self.read().paths.meant(&parts(path), absolute, report)
+        let read = self.read();
+        let of = read.paths.meant(&parts(path), absolute, report);
+        // One of those that the path alone leaves.
+        match read.settled.get(reported).filter(|f| of.contains(f)) {
+            Some(&f) => vec![f].into(),
+            None => of,
+        }
     }
 
     /// The files that a dotted name of a Python module can name.

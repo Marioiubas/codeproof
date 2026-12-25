@@ -10,7 +10,7 @@ use crate::analyzer::decl::js_escape;
 use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -107,6 +107,8 @@ fn near<'a, T>(all: &'a ByWord<T>, name: &str) -> impl Iterator<Item = &'a T> {
 pub(super) struct Open {
     fills: Vec<Fill>,
     flow: Flow,
+    /// What [`Titles::can_be_any`] said of it, for a title of that file.
+    any: OnceCell<(Rc<str>, bool)>,
 }
 
 impl std::ops::Deref for Open {
@@ -170,17 +172,18 @@ impl Alike {
         }
     }
 
-    /// Those that one of `names` can be of, in their order. It leaves out
+    /// Those that one of `names` can be of, the surest first. It leaves out
     /// only what [`is_filled`] refuses for each of them.
     fn like<'a>(&'a self, names: &[&str]) -> impl Iterator<Item = &'a Computed> + use<'a> {
         self.at(names).map(|i| &self.all[i])
     }
 
     /// The places of [`Self::like`] in `all`.
-    fn at(&self, names: &[&str]) -> impl Iterator<Item = usize> + use<> {
+    fn at(&self, names: &[&str]) -> impl Iterator<Item = usize> + use<'_> {
         let mut at: BTreeSet<usize> = BTreeSet::new();
+        let mut any: &[usize] = &[];
         for name in names.iter().filter(|n| fits_pattern(n, &self.title)) {
-            at.extend(&self.any_value);
+            any = &self.any_value;
             let ([first, last], false) = (&self.title[..], self.by_value.is_empty()) else {
                 continue;
             };
@@ -199,7 +202,7 @@ impl Alike {
                 );
             }
         }
-        at.into_iter()
+        at.into_iter().chain(any.iter().copied())
     }
 }
 
@@ -374,6 +377,7 @@ impl Made {
             test: Some(t),
             open: Rc::new(Open {
                 fills: vec![None; title.len() - 1],
+                any: OnceCell::new(),
                 flow: Flow {
                     unknown: true,
                     ..Flow::default()
@@ -498,13 +502,31 @@ pub(super) struct Titles {
     importers: HashMap<Rc<str>, Vec<Rc<str>>>,
     imported: RefCell<HashMap<Rc<str>, Near>>,
     callers: RefCell<HashMap<Rc<str>, Near>>,
+    /// The name, title and file that [`Titles::written_as`] was last asked for.
+    last_written: RefCell<Option<LastWritten>>,
     /// Every script of the project.
     scripts: HashSet<Rc<str>>,
+}
+
+type LastWritten = (Box<str>, Title, Rc<str>, Written);
+
+/// What a name is as one of a title whose values are not said.
+#[derive(Clone)]
+enum Written {
+    /// It cannot be one.
+    Unfit,
+    /// It is specific, or its values are found, and in what data file.
+    Found(Option<Rc<str>>),
+    Nowhere,
 }
 
 /// The most calls that are looked at for one result. When more than these
 /// can have made it, nobody can say which.
 const MOST_MADE: usize = 512;
+
+/// The most calls of no test in the list that are named as makers of one
+/// result. One is enough to refuse it.
+const MOST_OTHERS: usize = 16;
 
 impl Titles {
     /// Reads the files of `root`. `tests` are those of the list, of which
@@ -1085,10 +1107,12 @@ impl Titles {
     pub fn makers(
         &self,
         readings: &[Reading],
-        is_there: &dyn Fn(&Made) -> bool,
+        is_there: &dyn Fn(usize, &Made) -> bool,
     ) -> BTreeMap<usize, Option<Rc<str>>> {
         let mut out: BTreeMap<usize, Option<Rc<str>>> = BTreeMap::new();
         let mut looked = 0;
+        let others = Cell::new(0);
+        let is_enough = |i: &usize| self.made[*i].test.is_none() && others.get() >= MOST_OTHERS;
         for reading in readings {
             let text = reading.text.as_str();
             let mut ids: Vec<&[usize]> = Vec::new();
@@ -1115,16 +1139,30 @@ impl Titles {
             // Where the title is known, the calls of a file that are alike
             // are looked at once: thousands of them can be in it.
             let whole = reading.free || reading.title.is_some();
+            let mut computed = Vec::new();
             for alike in near(&self.computed, ends[0]) {
                 let is = |i: &usize| {
                     let c = &alike.all[*i];
-                    !whole || self.can_be(&c.title, &c.open, &c.file, ends[0]).is_some()
+                    !whole
+                        || alike.of[*i].iter().all(is_enough)
+                        || self.can_be(&c.title, &c.open, &c.file, ends[0]).is_some()
                 };
-                ids.extend(alike.at(&ends).filter(is).map(|i| alike.of[i].as_slice()));
+                let of = alike.at(&ends).filter(is).map(|i| alike.of[i].as_slice());
+                computed.push(of);
             }
-            for &i in ids.into_iter().flatten() {
+            // Read as they are asked for: it is over long before all of a
+            // thousand calls were looked at.
+            let ids = ids.into_iter().chain(computed.into_iter().flatten());
+            for &i in ids.flatten() {
                 let made = &self.made[i];
-                if out.contains_key(&i) || !is_there(made) {
+                if is_enough(&i) {
+                    looked += 1;
+                    if looked > MOST_MADE {
+                        return out;
+                    }
+                    continue;
+                }
+                if out.contains_key(&i) || !is_there(i, made) {
                     continue;
                 }
                 looked += 1;
@@ -1133,6 +1171,7 @@ impl Titles {
                     return out;
                 }
                 if let Some(data) = self.can_make(made, reading) {
+                    others.set(others.get() + usize::from(made.test.is_none()));
                     out.insert(i, data);
                 }
             }
@@ -1200,8 +1239,13 @@ impl Titles {
         if let [whole] = &title[..] {
             return text.ends_with(squeeze(whole).as_str());
         }
-        let unknown = vec![None; title.len() - 1];
         // One that is open can take the spaces around it, too.
+        if !title.iter().all(|p| text.contains(p.trim()))
+            || !title.last().is_some_and(|p| text.ends_with(p.trim()))
+        {
+            return false;
+        }
+        let unknown = vec![None; title.len() - 1];
         let title: Title = title.iter().map(|p| p.trim().to_string()).collect();
         let inside = text.match_indices(' ').map(|(i, _)| i + 1);
         let starts = &mut std::iter::once(0).chain(inside);
@@ -1343,16 +1387,58 @@ impl Titles {
         if let [whole] = title {
             return (squeeze(whole) == name).then_some(None);
         }
-        if !is_filled_from(&mut std::iter::once(0), name, title, open, &mut |_| true) {
-            return None;
+        let is_filled =
+            || is_filled_from(&mut std::iter::once(0), name, title, open, &mut |_| true);
+        if open.is_empty() || open.iter().any(Option::is_some) {
+            if !is_filled() {
+                return None;
+            }
+            if open.iter().all(Option::is_some) {
+                return Some(None);
+            }
         }
-        if is_specific(title, name) || open.iter().all(Option::is_some) {
-            return Some(None);
+        // A thousand calls of one file can have this title one after another.
+        // What it is made of is the same for all that do not say their values.
+        let mut last = self.last_written.borrow_mut();
+        let known = last
+            .as_ref()
+            .filter(|(n, t, f, _)| **n == *name && t[..] == *title && f == from);
+        let written = match known {
+            Some((.., written)) => written.clone(),
+            None => {
+                let written = if !is_filled() {
+                    Written::Unfit
+                } else if is_specific(title, name) {
+                    Written::Found(None)
+                } else {
+                    let data = self.written_as(title, from, name);
+                    data.map_or(Written::Nowhere, Written::Found)
+                };
+                *last = Some((name.into(), title.to_vec(), from.clone(), written.clone()));
+                written
+            }
+        };
+        match written {
+            Written::Unfit => None,
+            Written::Found(data) => Some(data),
+            Written::Nowhere => self.is_any(open, from).then_some(None),
         }
+    }
+
+    /// [`Titles::can_be_any`], asked once for each call.
+    fn is_any(&self, open: &Open, from: &Rc<str>) -> bool {
+        let of = |from: &Rc<str>| self.can_be_any(&open.flow, from);
+        let (file, is) = open.any.get_or_init(|| (from.clone(), of(from)));
+        if file == from { *is } else { of(from) }
+    }
+
+    /// Whether what the open parts of `title` are in `name` is written where
+    /// a title of the file `from` can take it from, and in what data file.
+    fn written_as(&self, title: &[String], from: &Rc<str>, name: &str) -> Option<Option<Rc<str>>> {
         let [first, .., last] = title else {
             return None;
         };
-        let written = self.of_values(title, name, name, from).or_else(|| {
+        self.of_values(title, name, name, from).or_else(|| {
             // `test(titleOf(row))`: a text that the file, or one that it
             // imports, puts together.
             let value = name
@@ -1369,8 +1455,7 @@ impl Titles {
                     self.of_values(made, value, name, from)
                 }
             })
-        });
-        written.or_else(|| self.can_be_any(&open.flow, from).then_some(None))
+        })
     }
 
     /// Whether what stands between the parts of `title` in `text`, which is
@@ -2635,7 +2720,11 @@ impl Calls {
                 }
                 false => Flow::default(),
             };
-            let open = Rc::new(Open { fills, flow });
+            let open = Rc::new(Open {
+                fills,
+                flow,
+                any: OnceCell::new(),
+            });
             levels.push(Rc::new(Level::Of(parts.clone(), open.clone())));
             if !f.test {
                 self.suites.push(parts);
@@ -3154,6 +3243,7 @@ fn subtests_at<'t>(text: &'t str) -> Vec<(usize, Subtest)> {
             let fill = |a: &Option<Access<'t>>| rows.fill(a.as_ref()?, i + 2);
             let open = Rc::new(Open {
                 fills: title.open.iter().map(fill).collect(),
+                any: OnceCell::new(),
                 flow: Flow::default(),
             });
             if open.iter().all(Option::is_some) {
@@ -3284,6 +3374,7 @@ mod tests {
                     let of = |i: usize| Computed {
                         title: title.clone(),
                         open: Rc::new(Open {
+                            any: OnceCell::new(),
                             fills: (1..title.len())
                                 .map(|n| lists[(i + n - 1) % lists.len()].clone())
                                 .collect(),

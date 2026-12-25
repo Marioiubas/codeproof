@@ -65,8 +65,7 @@ impl Ends {
         self.ending_in(path).map(|(_, i)| i).collect()
     }
 
-    /// Those that `path` ends in. The directory of the project can have the
-    /// name of one in it: `/ci/svc/tests/a.py` is `tests/a.py`, too.
+    /// Those that `path` ends in.
     fn ends_of(&self, path: &[&str]) -> Vec<usize> {
         (1..path.len())
             .flat_map(|from| self.exactly(&path[from..]))
@@ -100,6 +99,8 @@ pub(super) enum Starts {
         /// All that they are given, from the root, patterns as they are
         /// written. None if one of them can be anything.
         within: Vec<String>,
+        /// The names in what they are given.
+        names: BTreeSet<String>,
     },
     /// It goes to a directory that it does not write out, `cd $DIR`, or
     /// something else starts them: a script, `make`.
@@ -116,7 +117,6 @@ pub(super) struct Paths {
     starts: Starts,
     /// What the patterns of `starts` leave, if that is known.
     within: Option<Vec<GlobMatcher>>,
-    command: String,
     /// The path of the project itself.
     root: Vec<String>,
     known: RefCell<HashMap<(String, bool), Meant>>,
@@ -124,7 +124,7 @@ pub(super) struct Paths {
 
 impl Paths {
     /// `all` are the paths, in parts.
-    pub fn new(all: &[Vec<&str>], starts: Starts, command: &str, root: Vec<String>) -> Self {
+    pub fn new(all: &[Vec<&str>], starts: Starts, root: Vec<String>) -> Self {
         let within = match &starts {
             Starts::In { within, .. } if !within.is_empty() => within
                 .iter()
@@ -143,7 +143,6 @@ impl Paths {
                 .map(|p| p[0].to_string())
                 .collect(),
             starts,
-            command: without_ignored(command),
             known: RefCell::default(),
         }
     }
@@ -178,7 +177,7 @@ impl Paths {
         if absolute {
             let same = self.exactly(path);
             return if same.is_empty() {
-                self.ends.ends_of(path)
+                self.of_machine(path)
             } else {
                 same
             };
@@ -243,6 +242,22 @@ impl Paths {
 }
 
 impl Paths {
+    /// The files that the path of another machine can name. As much of its end
+    /// as leads to a file is the project's, or a package was put there alone:
+    /// `/app/tests/a.py` can be `svc/tests/a.py`, too. And the project can lie
+    /// in a directory of the name of one in it.
+    fn of_machine(&self, path: &[&str]) -> Vec<usize> {
+        let is = |from: &usize| !self.exactly(&path[*from..]).is_empty();
+        let mut ends = (1..path.len()).filter(is);
+        let Some(longest) = ends.next() else {
+            return Vec::new();
+        };
+        let mut out = self.ends.at_the_end(&path[longest..]);
+        let inside = ends.filter(|&from| self.is_root(&path[longest..from]));
+        out.extend(inside.flat_map(|from| self.exactly(&path[from..])));
+        out
+    }
+
     /// The files below `to` that pytest can name by `path`: see
     /// [`crate::model::ResultHints::moved_ids`].
     fn moved(&self, path: &[&str], to: &str) -> Vec<usize> {
@@ -275,34 +290,44 @@ impl Paths {
         };
         let first = below.and_then(|p| p.split('/').next());
         match given {
-            Given::Named => first.is_some_and(|d| self.command.contains(d)),
+            Given::Named => {
+                let names = match &self.starts {
+                    Starts::In { names, .. } => names,
+                    Starts::Unsaid => return true,
+                };
+                first.is_some_and(|d| names.contains(d))
+            }
             Given::Below => below.is_some_and(|p| p.contains('/')),
             Given::Any => true,
         }
     }
 }
 
-/// A command without the paths that it tells its runners to leave out:
-/// `pytest --ignore=svc` names `svc`, and gives it to none.
-fn without_ignored(command: &str) -> String {
-    const IGNORE: &[&str] = &[
-        "--ignore",
-        "--ignore-glob",
-        "--exclude",
-        "--testPathIgnorePatterns",
-    ];
-    let mut ignored = false;
-    let left = command.split_whitespace().filter(|word| {
-        let (flag, value) = match word.split_once('=') {
-            Some((flag, _)) => (flag, true),
-            None => (*word, false),
-        };
-        let is_flag = IGNORE.contains(&flag);
-        let drop = is_flag || ignored;
-        ignored = is_flag && !value;
+/// The names in the paths that a runner is given by these words. `pytest
+/// --ignore=svc` gives it no `svc`, and what it writes is no directory of
+/// tests: `--junitxml=reports/unit.xml`.
+fn names_in<'w>(words: &'w [&str]) -> impl Iterator<Item = &'w str> {
+    const OTHER: &[&str] = &["ignore", "exclude", "junit", "output", "report", "coverage"];
+    let mut other = false;
+    let left = words.iter().filter(move |word| {
+        let is_flag = word.starts_with('-');
+        let flag = word.split('=').next().unwrap_or(word).to_lowercase();
+        let is_other = is_flag && OTHER.iter().any(|o| flag.contains(o));
+        let drop = is_other || other && !is_flag;
+        other = is_other && !word.contains('=');
         !drop
     });
-    left.collect::<Vec<_>>().join(" ")
+    // `-cunit/pytest.ini`.
+    let short = |w: &&'w str| w.starts_with('-') && !w.starts_with("--") && w.is_char_boundary(2);
+    left.flat_map(move |w| {
+        let after = Some(w).filter(|w| w.len() > 2 && short(w)).map(|w| &w[2..]);
+        std::iter::once(*w).chain(after)
+    })
+    .flat_map(|w| {
+        // `python -m unittest svc.tests.test_a`.
+        let is_module = !w.starts_with('-') && !w.contains(['/', '\\']);
+        w.split(move |c: char| "/\\=,:\"'".contains(c) || is_module && c == '.')
+    })
 }
 
 /// The signs of a shell that make several names, or any, of a word.
@@ -555,6 +580,7 @@ pub(super) fn starts_of(command: &str) -> Starts {
     let mut given = Given::Named;
     let mut several = BTreeSet::new();
     let mut within = Vec::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
     let mut anything = false;
     let mut pattern = false;
     let mut unsaid = false;
@@ -594,6 +620,9 @@ pub(super) fn starts_of(command: &str) -> Starts {
             if elsewhere(&[value]) || (options && !is_plain(value)) {
                 return Starts::Unsaid;
             }
+            if options {
+                names.extend(names_in(&[value]).map(str::to_string));
+            }
         }
         if let Some(first) = words.next() {
             let words: Vec<&str> = words.collect();
@@ -626,6 +655,7 @@ pub(super) fn starts_of(command: &str) -> Starts {
                     return Starts::Unsaid;
                 }
                 given = to.iter().map(|w| given_by(w)).fold(given, Given::max);
+                names.extend(names_in(to).map(str::to_string));
                 let paths = to.iter().filter(|w| !w.starts_with('-'));
                 for w in paths {
                     let path = go(&here, w.split("::").next().unwrap_or(w));
@@ -671,6 +701,7 @@ pub(super) fn starts_of(command: &str) -> Starts {
                 true => Vec::new(),
                 false => within,
             },
+            names,
         },
     }
 }
@@ -836,7 +867,7 @@ mod tests {
                 *pattern = false;
                 several.clear();
             }
-            let paths = Paths::new(&all, starts, command, root());
+            let paths = Paths::new(&all, starts, root());
             let of = paths.meant(&parts(path), path.starts_with('/'), report);
             of.iter().map(|&i| files[i]).collect::<Vec<_>>()
         };
@@ -885,15 +916,48 @@ mod tests {
             (None, a, false, every),
             (None, svc_a, false, &[svc_a]),
             (None, "tests/test_b.py", false, &["svc/tests/test_b.py"]),
-            // The project can lie in a directory `svc`.
-            (None, "/ci/svc/tests/test_a.py", false, &[a, svc_a]),
+            // The longest end; `/ci/lib` can be the project, too.
+            (None, "/ci/svc/tests/test_a.py", false, &[svc_a]),
+            (None, "/ci/lib/tests/test_a.py", false, &[a, lib_a]),
             (
                 None,
                 "/ci/svc/tests/test_b.py",
                 false,
                 &["svc/tests/test_b.py"],
             ),
-            (None, "/ci/x/tests/test_a.py", false, &[a]),
+            // Any of them can have been put at `/ci/x`.
+            (None, "/ci/x/tests/test_a.py", false, &[a, lib_a, svc_a]),
+            // A name in another word gives no directory.
+            (
+                Some("pytest --junitxml=svc.xml"),
+                "tests/test_a.py",
+                true,
+                &[a],
+            ),
+            (
+                Some("pytest --junitxml out/svc/a.xml"),
+                "tests/test_a.py",
+                true,
+                &[a],
+            ),
+            (
+                Some("pytest -k svcs --lib=x"),
+                "tests/test_a.py",
+                true,
+                &[a],
+            ),
+            (
+                Some("python -m unittest svc.tests"),
+                "tests/test_a.py",
+                true,
+                &[a, svc_a],
+            ),
+            (
+                Some("pytest -csvc/pytest.ini"),
+                "tests/test_a.py",
+                true,
+                &[a, svc_a],
+            ),
             // Started above the project, whose directory is `lib`.
             (Some("cd .. && pytest lib"), lib_a, false, &[a, lib_a]),
             (
@@ -943,7 +1007,7 @@ mod tests {
             ("svc/* && pytest", &[1, 2]),
         ] {
             let command = format!("pytest {words}");
-            let paths = Paths::new(&all, starts_of(&command), &command, root());
+            let paths = Paths::new(&all, starts_of(&command), root());
             // The directory is that of a neighbour.
             let of = paths.meant(&["svc", "none", "test_a.py"], false, false);
             assert_eq!(*of, left, "{command}");

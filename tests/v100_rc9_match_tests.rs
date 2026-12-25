@@ -366,6 +366,373 @@ fn a_start_that_is_not_said_credits_no_shorter_path() {
     assert!(runs >= 840 && ran > 100, "{runs} runs, {ran} said");
 }
 
+/// Whether each of `tests` has a credit in `project`, for what a run said.
+fn credits(
+    dir: &Path,
+    command: &str,
+    said: &str,
+    report: bool,
+    tags: [&str; 2],
+) -> [Observation; 2] {
+    let (_, analyses) = codeproof::analyzer::analyze_repo(dir, &Default::default()).unwrap();
+    let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    let observed = if report {
+        write(dir, "out.xml", said);
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        codeproof::results_import::import(dir, &["out.xml".to_string()], since).observed
+    } else {
+        parse_observed_tests_in(Some(dir), said, "", true)
+    };
+    let observed = observed.unwrap_or_else(|| panic!("{said}"));
+    let matches = match_results_of(Some(dir), Some(command), &observed, &tests);
+    tags.map(|tag| {
+        matches.of(tests
+            .iter()
+            .find(|t| t.requirement_ids[..] == [tag])
+            .unwrap())
+    })
+}
+
+// `make`, `npm test` or a script lost the tests of the root when a package had
+// a file of the same path, although the same run reported paths that are only
+// there from the root on. The outputs are those of pytest, jest-junit and
+// mocha-junit-reporter, with every place of a configuration: the root alone,
+// the package alone, both, one after the other, and two reports merged.
+// @req(CP-76)
+#[test]
+fn the_paths_of_one_run_tell_where_it_started() {
+    let data: Value = serde_json::from_str(include_str!("data/rc9_match/sessions.json")).unwrap();
+    let (mut wrong, mut ran, mut open) = (Vec::new(), 0, 0);
+    let runs = data["runs"].as_array().unwrap();
+    for run in runs {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let of = |what: &str, i: &Value| &data[what][i.as_u64().unwrap() as usize];
+        for files in [of("files", &run["files"]), &run["more"]] {
+            for (path, text) in files.as_object().unwrap() {
+                write(dir, path, text.as_str().unwrap());
+            }
+        }
+        let said = of("outputs", &run["output"]).as_str().unwrap();
+        let said = said.replace("@ROOT@", dir.to_str().unwrap());
+        let command = run["command"].as_str().unwrap();
+        let report = run["report"] == true;
+        let found = credits(dir, command, &said, report, ["ROOT", "PAY"]);
+        for (found, of) in found.into_iter().zip(["root", "pay"]) {
+            let is_right = match run[of].as_str().unwrap() {
+                "ran" => found == Observation::Passed,
+                "open" => found == Observation::Ambiguous,
+                "no" => found != Observation::Passed,
+                word => panic!("{word}"),
+            };
+            if !is_right {
+                let (name, word) = (&run["name"], &run[of]);
+                wrong.push(format!("{name}: {of} is {found:?}, not {word}"));
+            }
+            ran += usize::from(run[of] == "ran");
+            open += usize::from(run[of] == "open");
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    assert!(ran > 250 && open > 150, "{ran} ran, {open} open");
+}
+
+// What is one run has to be certain: the lines of two can stand among each
+// other, and a run can end early or be told of without its first line.
+// @req(CP-76)
+#[test]
+fn what_is_not_certain_to_be_one_run_tells_no_start() {
+    const S: &str =
+        "============================= test session starts ==============================\n";
+    const ROOT: &str = "rootdir: @ROOT@\n";
+    const END: &str =
+        "============================== 2 passed in 0.01s ===============================\n";
+    const STORE: &str = "tests/test_store.py::test_refund PASSED [ 50%]\n";
+    const SHOP: &str = "tests/test_shop.py::test_shop PASSED [100%]\n";
+    const OTHER: &str = "tests/test_pay.py::test_pay PASSED [100%]\n";
+    let test = |tag: &str, name: &str| format!("{tag}def {name}():\n    assert 1 + 1 == 2\n");
+    let store = |tag: &str| test(&format!("# @req({tag})\n"), "test_refund");
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    write(dir, "pytest.ini", "[pytest]\n");
+    write(dir, "tests/test_store.py", &store("ROOT"));
+    write(dir, "tests/test_shop.py", &test("", "test_shop"));
+    write(dir, "svc/tests/test_store.py", &store("SVC"));
+    write(dir, "svc/tests/test_pay.py", &test("", "test_pay"));
+    let one = END.replace('2', "1");
+    let tail = "2 passed in 0.01s\n";
+    let sub = "tests/test_store.py::test_refund SUBPASSED [ 50%]\n";
+    let case = |file: &str, name: &str| {
+        let module = file.trim_end_matches(".py").replace('/', ".");
+        format!(
+            "<testcase classname=\"{module}\" name=\"{name}\" file=\"{file}\" line=\"0\" time=\"0.001\"/>"
+        )
+    };
+    let (a, b) = (
+        case("tests/test_store.py", "test_refund"),
+        case("tests/test_shop.py", "test_shop"),
+    );
+    let keys = |n: usize| {
+        format!(
+            "name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"{n}\" time=\"0.001\" timestamp=\"2026-01-01T00:00:00\" hostname=\"ci\""
+        )
+    };
+    let suite = |n: usize, cases: &str| format!("<testsuite {}>{cases}</testsuite>", keys(n));
+    let of = |suites: &str| format!("<testsuites name=\"pytest tests\">{suites}</testsuites>\n");
+    let both = format!("{a}{b}");
+    for (name, said, ran) in [
+        ("one run", format!("{S}{ROOT}{STORE}{SHOP}{END}"), true),
+        (
+            "one run, with -q",
+            format!("{S}{ROOT}{STORE}{SHOP}{tail}"),
+            true,
+        ),
+        (
+            "a subtest",
+            format!("{S}{ROOT}{sub}{STORE}{SHOP}{END}"),
+            true,
+        ),
+        (
+            "two runs of the root",
+            format!("{S}{ROOT}{STORE}{SHOP}{END}{S}{ROOT}{STORE}{SHOP}{END}"),
+            true,
+        ),
+        (
+            "then one of a package",
+            format!("{S}{ROOT}{STORE}{SHOP}{END}{S}{ROOT}{STORE}{OTHER}{END}"),
+            false,
+        ),
+        (
+            "then one that can be of both",
+            format!("{S}{ROOT}{STORE}{SHOP}{END}{S}{ROOT}{STORE}{one}"),
+            false,
+        ),
+        ("no header", format!("{STORE}{SHOP}{END}"), false),
+        ("no rootdir", format!("{S}{STORE}{SHOP}{END}"), false),
+        (
+            "another rootdir",
+            format!("{S}rootdir: /srv/shop\n{STORE}{SHOP}{END}"),
+            false,
+        ),
+        ("no end", format!("{S}{ROOT}{STORE}{SHOP}"), false),
+        (
+            "a result after the end",
+            format!("{S}{ROOT}{SHOP}{one}{STORE}"),
+            false,
+        ),
+        (
+            "another count",
+            format!("{S}{ROOT}{STORE}{SHOP}{}", END.replace('2', "3")),
+            false,
+        ),
+        (
+            "two at once",
+            format!("{S}{S}{ROOT}{ROOT}{STORE}{SHOP}{one}{one}"),
+            false,
+        ),
+        (
+            "two at once, the ends apart",
+            format!("{S}{ROOT}{S}{ROOT}{SHOP}{one}{STORE}{one}"),
+            false,
+        ),
+        (
+            "a file that is not there",
+            format!(
+                "{S}{ROOT}{STORE}{SHOP}tests/test_new.py::test_a PASSED [100%]\n{}",
+                END.replace('2', "3")
+            ),
+            false,
+        ),
+        ("a report", of(&suite(2, &both)), true),
+        (
+            "an older report",
+            of(&suite(2, &both)).replace(" name=\"pytest tests\"", ""),
+            true,
+        ),
+        (
+            "a report of another writer",
+            of(&suite(2, &both)).replace(" hostname=\"ci\"", ""),
+            false,
+        ),
+        (
+            "a report that counts another number",
+            of(&suite(3, &both)),
+            false,
+        ),
+        (
+            "two suites",
+            of(&format!("{}{}", suite(1, &a), suite(1, &b))),
+            false,
+        ),
+        (
+            "two reports, one after the other",
+            format!("{}{}", of(&suite(1, &a)), of(&suite(1, &b))),
+            false,
+        ),
+        (
+            "a suite in another",
+            of(&format!(
+                "<testsuite {}>{}</testsuite>",
+                keys(2),
+                suite(2, &both)
+            )),
+            false,
+        ),
+        (
+            "one test twice",
+            of(&suite(3, &format!("{a}{a}{b}"))),
+            false,
+        ),
+    ] {
+        let said = said.replace("@ROOT@", dir.to_str().unwrap());
+        let report = said.starts_with('<');
+        let [root, svc] = credits(dir, "make test", &said, report, ["ROOT", "SVC"]);
+        let expected = if ran {
+            Observation::Passed
+        } else {
+            Observation::Ambiguous
+        };
+        assert_eq!(root, expected, "{name}");
+        assert_ne!(svc, Observation::Passed, "{name}");
+    }
+}
+
+// A directory counted as given to the runner when its name stood anywhere in
+// the command: `unit` in `--junitxml`. And a path of another machine was of
+// the file at the root alone, also when a package can have been put there, or
+// of a shorter path than the longest that leads to a file.
+// @req(CP-76)
+#[test]
+fn a_name_in_a_command_and_a_path_of_another_machine_are_read_part_by_part() {
+    use Observation::{Ambiguous, Passed};
+    let store = |tag: &str| format!("# @req({tag})\ndef test_refund():\n    assert 1 + 1 == 2\n");
+    let direct = "python3 -m pytest --junitxml=reports/junit.xml -o junit_family=xunit1";
+    for (package, command, path, root, inside) in [
+        ("unit", direct, "tests/test_store.py", Passed, false),
+        ("test", direct, "tests/test_store.py", Passed, false),
+        ("py", direct, "tests/test_store.py", Passed, false),
+        ("reports", direct, "tests/test_store.py", Passed, false),
+        (
+            "lib",
+            "pytest -k library -o junit_family=xunit1",
+            "tests/test_store.py",
+            Passed,
+            false,
+        ),
+        // Controls: one that is given can have a configuration of its own.
+        (
+            "unit",
+            "pytest unit",
+            "tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "unit",
+            "pytest ./unit/tests",
+            "tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "unit",
+            "pytest -c unit/pytest.ini",
+            "tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "unit",
+            "pytest --rootdir=unit",
+            "tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "unit",
+            "PYTEST_ADDOPTS=unit pytest",
+            "tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        ("unit", "make test", "tests/test_store.py", Ambiguous, false),
+        // The package at `/app`, or the project.
+        (
+            "services/pay",
+            "make test",
+            "/app/tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "services/pay",
+            "make test",
+            "C:\\app\\tests\\test_store.py",
+            Ambiguous,
+            false,
+        ),
+        (
+            "services/pay",
+            "make test",
+            "/app/services/pay/tests/test_store.py",
+            Ambiguous,
+            true,
+        ),
+        (
+            "services/pay",
+            "make test",
+            "/srv/pay/tests/test_store.py",
+            Ambiguous,
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        write(dir, "tests/test_store.py", &store("ROOT"));
+        write(
+            dir,
+            &format!("{package}/tests/test_store.py"),
+            &store("PACKAGE"),
+        );
+        let said = format!(
+            "<testsuites><testsuite name=\"pytest\" tests=\"1\"><testcase classname=\"tests.test_store\" name=\"test_refund\" file=\"{path}\" line=\"1\" time=\"0.001\"/></testsuite></testsuites>\n"
+        );
+        let found = credits(dir, command, &said, true, ["ROOT", "PACKAGE"]);
+        let name = format!("{package}, `{command}`, {path}: {found:?}");
+        assert_eq!(found[1] == Passed, inside, "{name}");
+        match inside {
+            true => assert_ne!(found[0], Passed, "{name}"),
+            false => assert_eq!(found[0], root, "{name}"),
+        }
+    }
+}
+
+// There is an end to what is held against what: a test that was not looked at
+// by then can be one of the results, and is not said to have been left out.
+// @req(CP-76)
+#[test]
+fn what_is_too_much_to_compare_is_not_told_apart() {
+    let run = |n: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut source = "import { it } from \"node:test\";\nimport assert from \"node:assert\";\nconst mk = (s) => s.split(\"\").reverse().join(\"\");\n// @req(FIRST)\nit(\"pays\", () => { assert.equal(1 + 1, 2); });\n"
+            .to_string();
+        let mut said = "TAP version 13\nok 1 - pays\n".to_string();
+        for i in 0..n {
+            let tag = if i + 1 == n { "// @req(LAST)\n" } else { "" };
+            source += &format!(
+                "{tag}it(`gives ${{mk(\"t{i}\")}} back`, () => {{ assert.equal(1 + 1, 2); }});\n"
+            );
+            said += &format!("ok {} - a {}{i}\n", i + 2, "b ".repeat(200));
+        }
+        write(dir, "a.test.mjs", &source);
+        credits(dir, "node --test", &said, false, ["FIRST", "LAST"])
+    };
+    // No result can have its title, which is seen as long as all are read.
+    assert_eq!(run(3), [Observation::Passed, Observation::NotObserved]);
+    assert_eq!(run(150), [Observation::Passed, Observation::Ambiguous]);
+}
+
 // A test whose name is computed was "never observed running" although the
 // results had it, under a name that the source does not write out; and a name
 // with an escape was compared as it is written.
@@ -1270,6 +1637,27 @@ fn the_makers_of_results_are_found_in_linear_time() {
                 ("a.test.mjs".into(), one),
                 ("b.test.mjs".into(), two),
             ],
+            command: "node --test",
+            console: said,
+            ran: vec![true, false],
+            ..Made::default()
+        }
+    });
+    // Tests that have no result, with titles that are not known, and long
+    // results that nothing explains: each was held against each.
+    stays_linear(|n| {
+        let mut one = "import { it } from \"node:test\";\nimport assert from \"node:assert\";\nconst mk = (s) => s.split(\"\").reverse().join(\"\");\n// @req(T-0)\nit(\"pays\", () => { assert.equal(1 + 1, 2); });\n// @req(T-1)\n"
+            .to_string();
+        let mut said = "TAP version 13\nok 1 - pays\n".to_string();
+        for i in 0..n {
+            one += &format!(
+                "it(`a ${{mk(\"t{i}\")}} b ${{mk(\"u\")}} c`, {{ skip: !process.env.DB }}, () => {{ assert.equal(1 + 1, 2); }});\n"
+            );
+            said += &format!("ok {} - a {}{i}\n", i + 2, "b ".repeat(50));
+        }
+        Made {
+            name: "unread".into(),
+            files: vec![("a.test.mjs".into(), one)],
             command: "node --test",
             console: said,
             ran: vec![true, false],

@@ -10,13 +10,17 @@ use super::{Seen, Tree, can_print, class_parts, is_script, squeeze};
 use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// The most of these results that are held against each test. Of more nobody
 /// can say that none is of a test whose name is not known.
 const MOST: usize = 1000;
+
+/// How much work goes into holding results against titles, counted in looks at
+/// 64 letters: some seconds. What is not looked at can be of any such test.
+const MOST_WORK: usize = 4_000_000;
 
 /// The results that no test of the source explains.
 pub(super) struct Unread<'r, 's> {
@@ -28,6 +32,8 @@ pub(super) struct Unread<'r, 's> {
     formats: &'r [String],
     /// The files that choose other names for all their tests.
     renamed: RefCell<HashMap<&'r str, bool>>,
+    /// See [`MOST_WORK`].
+    work: Cell<usize>,
 }
 
 impl<'r, 's> Unread<'r, 's> {
@@ -49,6 +55,7 @@ impl<'r, 's> Unread<'r, 's> {
             classes,
             formats,
             renamed: RefCell::default(),
+            work: Cell::default(),
         }
     }
 
@@ -77,8 +84,17 @@ impl<'r, 's> Unread<'r, 's> {
                 }
             }
         };
+        let is_past = || self.work.get() > MOST_WORK;
         let mut can_be = self.texts.iter().zip(&self.all).filter(|(text, r)| {
-            self.is_there(r, test, lang, tree)
+            if is_past() {
+                return false;
+            }
+            // A title can begin at each word of the text.
+            let words = 1 + text.bytes().filter(|b| *b == b' ').count();
+            self.work
+                .set(self.work.get() + 16 + words * text.len() / 64);
+            !is_past()
+                && self.is_there(r, test, lang, tree)
                 && match is_script(lang) {
                     true => tree.titles().is_none_or(|t| t.ends_like(i, text)),
                     // These put the name of a function before what they add.
@@ -90,7 +106,7 @@ impl<'r, 's> Unread<'r, 's> {
         });
         let such = match can_be.next() {
             Some((_, r)) => format!(", such as `{}`,", shortened(r.name)),
-            None if self.all.len() > MOST => String::new(),
+            None if self.all.len() > MOST || is_past() => String::new(),
             None => return None,
         };
         Some(format!(
