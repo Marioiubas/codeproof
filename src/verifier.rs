@@ -1411,7 +1411,7 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 } else if !unclear.is_empty() {
                     reasons.push(format!(
-                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}",
+                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}. Packages with the same paths are told apart when the command itself starts the runner in one of them (`cd svc && pytest`), not a script or `make`",
                         unclear.join(", "),
                         if obs.located.is_empty() {
                             " (JUnit XML, `[project] results`)"
@@ -1461,6 +1461,10 @@ fn evaluate_single_requirement(
                     }
                     Some(Skipped::Counted) => counted.push(t.name.clone()),
                     Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
+                    Some(Skipped::Unread) => unchecked.push(format!(
+                        "{} ({}:{}: a test was skipped whose title nothing in the source has, and this one has a title that cannot be read there. Write the title out in the call)",
+                        t.name, t.file, t.line
+                    )),
                     None => {}
                 }
             }

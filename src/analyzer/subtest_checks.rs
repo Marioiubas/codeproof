@@ -534,6 +534,11 @@ impl<'s> Code<'s> {
                 return self.string(bare(*value), source);
             }
         }
+        // Go gives a field that the row does not name its zero value.
+        let is_keyed = |p: &Node<'_>| p.kind() == "keyed_element";
+        if keyed && row.kind() == "literal_value" && parts.iter().all(is_keyed) {
+            return Some(String::new());
+        }
         let i = match (by, row.kind()) {
             (Named::Field(name), "literal_value") => {
                 // `[]struct{…}`, `map[string]testCase`, `[]*testCase`.

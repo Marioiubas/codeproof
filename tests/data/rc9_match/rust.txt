@@ -1,0 +1,1039 @@
+=== cargo: a file beside the one that a path names
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[path = "pay_test.rs"]
+mod tests;
+@@@ file src/pay_test.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file beside a module that is written out
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file that no module declares
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a path in cfg_attr
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[cfg_attr(all(), path = "pay_test.rs")]
+mod tests;
+@@@ file src/pay_test.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file that is included
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+    include!("pay_test.rs");
+}
+@@@ file src/pay_test.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a test that a macro makes
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+macro_rules! t {
+    ($n:ident) => {
+        #[test]
+        fn $n() {
+            assert_eq!(fee(2), 6);
+        }
+    };
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    t!(refund_is_negative);
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file below the one that is the module
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests;
+@@@ file src/pay/tests.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/pay/tests/unit.rs
+use crate::pay::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file that a comment declares
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+// mod tests;
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: the file of another system, windows first
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[cfg_attr(windows, path = "imp_windows.rs")]
+#[cfg_attr(unix, path = "imp_unix.rs")]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: the file of this system, windows first
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[cfg_attr(windows, path = "imp_windows.rs")]
+#[cfg_attr(unix, path = "imp_unix.rs")]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: the file of another system, unix first
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[cfg_attr(unix, path = "imp_unix.rs")]
+#[cfg_attr(windows, path = "imp_windows.rs")]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: the file of this system, unix first
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[cfg_attr(unix, path = "imp_unix.rs")]
+#[cfg_attr(windows, path = "imp_windows.rs")]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: the file of another system, declared twice
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(all(test, unix))]
+#[path = "imp_unix.rs"]
+mod tests;
+#[cfg(all(test, windows))]
+#[path = "imp_windows.rs"]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: the file of this system, declared twice
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(all(test, unix))]
+#[path = "imp_unix.rs"]
+mod tests;
+#[cfg(all(test, windows))]
+#[path = "imp_windows.rs"]
+mod tests;
+@@@ file src/imp_unix.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ file src/imp_windows.rs
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a module in its file
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests;
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a path
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+#[path = "pay_test.rs"]
+mod tests;
+@@@ file src/pay_test.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a module in a directory
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay/mod.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests;
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a file that is included
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+    include!("pay_test.rs");
+}
+@@@ file src/pay_test.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a library of its own path
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+[lib]
+path = "lib/shop.rs"
+@@@ file lib/shop.rs
+pub mod pay;
+@@@ file lib/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests lib/shop.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a test target of its own path
+ran @P-1
+command cargo test --test pays
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+[[test]]
+name = "pays"
+path = "checks/pays.rs"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+@@@ file checks/pays.rs
+use shop::pay::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running checks/pays.rs (target/debug/build/shop/f922388188384017/out/pays-f922388188384017)
+
+=== cargo: control: a module that a macro wraps
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod pay;
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+macro_rules! only {
+    ($($i:item)*) => { $($i)* };
+}
+only! {
+    #[cfg(test)]
+    mod tests;
+}
+@@@ file src/pay/tests.rs
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: modules of two files
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod charge;
+pub mod pay;
+@@@ file src/charge.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+}
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+}
+@@@ console
+running 2 tests
+test pay::tests::refund_is_negative ... ok
+test charge::tests::refund_is_negative ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a module after one with braces of its own
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+mod sealed {
+    pub struct Key {
+        pub id: u8,
+    }
+    pub fn key() -> Key {
+        Key { id: 1 }
+    }
+}
+pub mod pay;
+pub fn id() -> u8 {
+    sealed::key().id
+}
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: a file where a module would be, were it in the one before
+no @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+mod sealed {
+    pub struct Key {
+        pub id: u8,
+    }
+    pub fn key() -> Key {
+        Key { id: 1 }
+    }
+}
+pub mod pay;
+pub fn id() -> u8 {
+    sealed::key().id
+}
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+}
+@@@ file src/sealed/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+}
+@@@ console
+running 1 test
+test pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+
+=== cargo: control: a module in one that has a macro before it
+ran @P-1
+command cargo test --lib
+@@@ file Cargo.toml
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod shop {
+    thread_local! {
+        static OPEN: u32 = if cfg!(unix) { 1 } else { 2 };
+    }
+    pub fn open() -> u32 {
+        OPEN.with(|o| *o)
+    }
+    pub mod pay;
+}
+@@@ file src/shop/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+// @req(P-1)
+#[test]
+fn refund_is_negative() {
+    assert_eq!(refund(2), -2);
+}
+}
+@@@ file src/pay.rs
+pub fn refund(n: i64) -> i64 {
+    0 - n
+}
+pub fn fee(n: i64) -> i64 {
+    n * 3
+}
+#[cfg(test)]
+mod tests {
+use super::*;
+#[test]
+fn refund_is_negative() {
+    assert_eq!(fee(2), 6);
+}
+}
+@@@ console
+running 1 test
+test shop::pay::tests::refund_is_negative ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
+

@@ -75,9 +75,14 @@ fn joined(path: &[Option<String>], go: bool) -> Option<String> {
     Some(parts?.join(&SEP.to_string()))
 }
 
+/// What Go calls a subtest with an empty name, the first in its test.
+const NAMELESS: &str = "#00";
+
 /// A `/` in a name looks like a subtest of a subtest in Go.
 fn reported_as(name: &str, go: bool) -> String {
-    if go {
+    if go && name.is_empty() {
+        NAMELESS.to_string()
+    } else if go {
         go_name(name).replace('/', &SEP.to_string())
     } else {
         name.to_string()
@@ -90,7 +95,11 @@ fn without_numbers(path: &str) -> String {
         let number = p
             .rsplit_once('#')
             .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        number.map_or(p, |(name, _)| name).to_string()
+        match number {
+            Some(("", _)) => NAMELESS.to_string(),
+            Some((name, _)) => name.to_string(),
+            None => p.to_string(),
+        }
     };
     path.split(SEP)
         .map(part)
@@ -153,6 +162,9 @@ fn add_those_around(of: &mut Vec<Reported>) {
 impl Children {
     /// Makes the lists of names, for the paths that the source writes.
     fn index(&mut self, written: &[Path], go: bool) {
+        for path in written.iter().filter_map(|p| joined(p, go)) {
+            *self.times.entry(path).or_default() += 1;
+        }
         for (i, c) in self.of.iter().enumerate() {
             let mut add = |key: String| {
                 let of = self.exact.entry(key).or_default();
@@ -162,15 +174,17 @@ impl Children {
             };
             add(c.path.clone());
             if go && c.path.contains('#') {
-                add(without_numbers(&c.path));
+                // `t.Run("a#01")` is no second `a`, unless there are two.
+                let name = without_numbers(&c.path);
+                let twice = self.times.get(&name).is_some_and(|n| *n > 1);
+                if twice || !self.times.contains_key(&c.path) {
+                    add(name);
+                }
             }
             let loose = letters(&c.path);
             if !loose.is_empty() {
                 self.loose.entry(loose).or_default().push(i);
             }
-        }
-        for path in written.iter().filter_map(|p| joined(p, go)) {
-            *self.times.entry(path).or_default() += 1;
         }
         self.written = vec![false; self.of.len()];
         for (path, times) in &self.times {
@@ -491,6 +505,7 @@ fn says(
     // The row of a table that says its name.
     let mut of_row: Vec<(&Subtest, &Reported)> = Vec::new();
     let (name, names) = match &f.row {
+        Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
         Row::Unknown => ("", Vec::new()),
@@ -561,7 +576,7 @@ fn says(
         // letters that it may write in another way proves nothing.
         let told = || {
             (!children.numbered || s.nth.is_some())
-                && s.path.iter().flatten().all(|n| children.tells(n))
+                && (s.path.iter().flatten()).all(|n| go && n.is_empty() || children.tells(n))
         };
         gone &= !of.is_empty() || (children.all && told()) || below_a_skip(s);
         // Two that the source gives the same name.

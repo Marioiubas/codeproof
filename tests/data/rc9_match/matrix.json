@@ -1,0 +1,165 @@
+{
+ "files": {
+ "tests/test_store.py": "def fee(n):\n    return n * 3\n\n\n# @req(ROOT)\ndef test_refund():\n    assert fee(2) == 6\n",
+ "services/pay/tests/test_store.py": "def fee(n):\n    return n * 3\n\n\n# @req(PAY)\ndef test_refund():\n    assert fee(3) == 9\n"
+},
+ "services": {
+ "nothing": {},
+ "requirements.txt": {
+  "services/pay/requirements.txt": "pytest\n"
+ },
+ "setup.py": {
+  "services/pay/setup.py": "import setuptools\n"
+ },
+ "setup.cfg": {
+  "services/pay/setup.cfg": "[metadata]\nname = pay\n"
+ },
+ "tox.ini": {
+  "services/pay/tox.ini": "[tox]\n"
+ },
+ "Makefile": {
+  "services/pay/Makefile": "all:\n"
+ },
+ "manage.py": {
+  "services/pay/manage.py": "import sys\n"
+ },
+ "conftest.py": {
+  "services/pay/conftest.py": "import sys\n"
+ },
+ "Dockerfile": {
+  "services/pay/Dockerfile": "FROM scratch\n"
+ },
+ ".pytest.ini": {
+  "services/pay/.pytest.ini": ""
+ },
+ "pyproject.toml": {
+  "services/pay/pyproject.toml": "[project]\nname = \"pay\"\n"
+ },
+ "pytest.ini": {
+  "services/pay/pytest.ini": "[pytest]\n"
+ },
+ "noxfile.py": {
+  "services/pay/noxfile.py": "import sys\n"
+ },
+ "setup.cfg with pytest": {
+  "services/pay/setup.cfg": "[tool:pytest]\n"
+ },
+ "a root with pytest.ini": {
+  "pytest.ini": "[pytest]\n"
+ }
+},
+ "starts": {
+  "cd": {"files": {}, "commands": {"junit": "cd services/pay && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "cd services/pay && python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "cd services/pay && python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "cd services/pay && python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "the directory": {"files": {}, "commands": {"junit": "python3 -m pytest -p no:cacheprovider services/pay -q --junitxml=out.xml", "verbose": "python3 -m pytest -p no:cacheprovider services/pay -v", "verbose, no header": "python3 -m pytest -p no:cacheprovider services/pay -v --no-header", "summary": "python3 -m pytest -p no:cacheprovider services/pay -q -rA"}},
+  "a pattern": {"files": {}, "commands": {"junit": "python3 -m pytest -p no:cacheprovider services/* -q --junitxml=out.xml", "verbose": "python3 -m pytest -p no:cacheprovider services/* -v", "verbose, no header": "python3 -m pytest -p no:cacheprovider services/* -v --no-header", "summary": "python3 -m pytest -p no:cacheprovider services/* -q -rA"}},
+  "make": {"files": {"junit": {"Makefile": "test:\n\t@cd services/pay && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml\n"}, "verbose": {"Makefile": "test:\n\t@cd services/pay && python3 -m pytest -p no:cacheprovider -v\n"}, "verbose, no header": {"Makefile": "test:\n\t@cd services/pay && python3 -m pytest -p no:cacheprovider -v --no-header\n"}, "summary": {"Makefile": "test:\n\t@cd services/pay && python3 -m pytest -p no:cacheprovider -q -rA\n"}}, "commands": {"junit": "make -s test", "verbose": "make -s test", "verbose, no header": "make -s test", "summary": "make -s test"}},
+  "sh": {"files": {"junit": {"ci/test.sh": "#!/bin/sh\nset -e\ncd services/pay && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml\n"}, "verbose": {"ci/test.sh": "#!/bin/sh\nset -e\ncd services/pay && python3 -m pytest -p no:cacheprovider -v\n"}, "verbose, no header": {"ci/test.sh": "#!/bin/sh\nset -e\ncd services/pay && python3 -m pytest -p no:cacheprovider -v --no-header\n"}, "summary": {"ci/test.sh": "#!/bin/sh\nset -e\ncd services/pay && python3 -m pytest -p no:cacheprovider -q -rA\n"}}, "commands": {"junit": "sh ci/test.sh", "verbose": "sh ci/test.sh", "verbose, no header": "sh ci/test.sh", "summary": "sh ci/test.sh"}},
+  "bash -c": {"files": {}, "commands": {"junit": "bash -c \"cd services/pay && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml\"", "verbose": "bash -c \"cd services/pay && python3 -m pytest -p no:cacheprovider -v\"", "verbose, no header": "bash -c \"cd services/pay && python3 -m pytest -p no:cacheprovider -v --no-header\"", "summary": "bash -c \"cd services/pay && python3 -m pytest -p no:cacheprovider -q -rA\""}},
+  "pushd": {"files": {}, "commands": {"junit": "bash -c \"pushd services/pay > log && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml\"", "verbose": "bash -c \"pushd services/pay > log && python3 -m pytest -p no:cacheprovider -v\"", "verbose, no header": "bash -c \"pushd services/pay > log && python3 -m pytest -p no:cacheprovider -v --no-header\"", "summary": "bash -c \"pushd services/pay > log && python3 -m pytest -p no:cacheprovider -q -rA\""}},
+  "a loop": {"files": {}, "commands": {"junit": "for s in services/*; do (cd $s && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml); done", "verbose": "for s in services/*; do (cd $s && python3 -m pytest -p no:cacheprovider -v); done", "verbose, no header": "for s in services/*; do (cd $s && python3 -m pytest -p no:cacheprovider -v --no-header); done", "summary": "for s in services/*; do (cd $s && python3 -m pytest -p no:cacheprovider -q -rA); done"}},
+  "a variable": {"files": {}, "commands": {"junit": "DIR=services/pay; cd $DIR && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "DIR=services/pay; cd $DIR && python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "DIR=services/pay; cd $DIR && python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "DIR=services/pay; cd $DIR && python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "env -C": {"files": {}, "commands": {"junit": "env -C services/pay python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "env -C services/pay python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "env -C services/pay python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "env -C services/pay python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "python3": {"files": {"junit": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "verbose": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "verbose, no header": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "summary": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}}, "commands": {"junit": "python3 run_in.py services/pay python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "python3 run_in.py services/pay python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "python3 run_in.py services/pay python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "python3 run_in.py services/pay python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "python3, a part": {"files": {"junit": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(\"services/\" + sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "verbose": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(\"services/\" + sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "verbose, no header": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(\"services/\" + sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}, "summary": {"run_in.py": "import os\nimport subprocess\nimport sys\n\nos.chdir(\"services/\" + sys.argv[1])\nsys.exit(subprocess.call(sys.argv[2:]))\n"}}, "commands": {"junit": "python3 run_in.py pay python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "python3 run_in.py pay python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "python3 run_in.py pay python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "python3 run_in.py pay python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "node": {"files": {"junit": {"run.mjs": "import { spawnSync } from \"node:child_process\";\nconst [cwd, ...rest] = process.argv.slice(2);\nprocess.exit(spawnSync(rest[0], rest.slice(1), { cwd, stdio: \"inherit\" }).status);\n"}, "verbose": {"run.mjs": "import { spawnSync } from \"node:child_process\";\nconst [cwd, ...rest] = process.argv.slice(2);\nprocess.exit(spawnSync(rest[0], rest.slice(1), { cwd, stdio: \"inherit\" }).status);\n"}, "verbose, no header": {"run.mjs": "import { spawnSync } from \"node:child_process\";\nconst [cwd, ...rest] = process.argv.slice(2);\nprocess.exit(spawnSync(rest[0], rest.slice(1), { cwd, stdio: \"inherit\" }).status);\n"}, "summary": {"run.mjs": "import { spawnSync } from \"node:child_process\";\nconst [cwd, ...rest] = process.argv.slice(2);\nprocess.exit(spawnSync(rest[0], rest.slice(1), { cwd, stdio: \"inherit\" }).status);\n"}}, "commands": {"junit": "node run.mjs services/pay python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml", "verbose": "node run.mjs services/pay python3 -m pytest -p no:cacheprovider -v", "verbose, no header": "node run.mjs services/pay python3 -m pytest -p no:cacheprovider -v --no-header", "summary": "node run.mjs services/pay python3 -m pytest -p no:cacheprovider -q -rA"}},
+  "npm": {"files": {"junit": {"package.json": "{\"scripts\": {\"test\": \"cd services/pay && python3 -m pytest -p no:cacheprovider -q --junitxml=../../out.xml\"}}\n"}, "verbose": {"package.json": "{\"scripts\": {\"test\": \"cd services/pay && python3 -m pytest -p no:cacheprovider -v\"}}\n"}, "verbose, no header": {"package.json": "{\"scripts\": {\"test\": \"cd services/pay && python3 -m pytest -p no:cacheprovider -v --no-header\"}}\n"}, "summary": {"package.json": "{\"scripts\": {\"test\": \"cd services/pay && python3 -m pytest -p no:cacheprovider -q -rA\"}}\n"}}, "commands": {"junit": "npm test --silent", "verbose": "npm test --silent", "verbose, no header": "npm test --silent", "summary": "npm test --silent"}}
+ },
+ "outputs": [
+  "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.001\"><testcase classname=\"tests.test_store\" name=\"test_refund\" time=\"0.001\" /></testsuite></testsuites>\n",
+  "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites name=\"pytest tests\"><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" skipped=\"0\" tests=\"1\" time=\"0.001\"><testcase classname=\"services.pay.tests.test_store\" name=\"test_refund\" time=\"0.001\" /></testsuite></testsuites>\n",
+  "============================= test session starts ==============================\nrootdir: @ROOT@/services/pay\n\ntests/test_store.py::test_refund PASSED                                  [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  "============================= test session starts ==============================\nrootdir: @ROOT@\n\ntests/test_store.py::test_refund PASSED                                  [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  "============================= test session starts ==============================\nrootdir: @ROOT@\n\nservices/pay/tests/test_store.py::test_refund PASSED                     [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  "============================= test session starts ==============================\nrootdir: @ROOT@/services/pay\n\nservices/pay/tests/test_store.py::test_refund PASSED                     [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  "============================= test session starts ==============================\n\ntests/test_store.py::test_refund PASSED                                  [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  "============================= test session starts ==============================\n\nservices/pay/tests/test_store.py::test_refund PASSED                     [100%]\n\n============================== 1 passed in 0.01s ===============================\n",
+  ".                                                                        [100%]\n==================================== PASSES ====================================\n=========================== short test summary info ============================\nPASSED tests/test_store.py::test_refund\n1 passed in 0.01s\n",
+  ".                                                                        [100%]\n==================================== PASSES ====================================\n=========================== short test summary info ============================\nPASSED services/pay/tests/test_store.py::test_refund\n1 passed in 0.01s\n"
+ ],
+ "runs": [
+  ["junit", "cd", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "cd", 1, ["a root with pytest.ini"]],
+  ["junit", "the directory", 1, ["nothing", "requirements.txt", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", "noxfile.py", "a root with pytest.ini"]],
+  ["junit", "the directory", 0, ["setup.py", ".pytest.ini", "pyproject.toml", "pytest.ini", "setup.cfg with pytest"]],
+  ["junit", "a pattern", 1, ["nothing", "requirements.txt", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", "noxfile.py", "a root with pytest.ini"]],
+  ["junit", "a pattern", 0, ["setup.py", ".pytest.ini", "pyproject.toml", "pytest.ini", "setup.cfg with pytest"]],
+  ["junit", "make", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "make", 1, ["a root with pytest.ini"]],
+  ["junit", "sh", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "sh", 1, ["a root with pytest.ini"]],
+  ["junit", "bash -c", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "bash -c", 1, ["a root with pytest.ini"]],
+  ["junit", "pushd", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "pushd", 1, ["a root with pytest.ini"]],
+  ["junit", "a loop", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "a loop", 1, ["a root with pytest.ini"]],
+  ["junit", "a variable", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "a variable", 1, ["a root with pytest.ini"]],
+  ["junit", "env -C", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "env -C", 1, ["a root with pytest.ini"]],
+  ["junit", "python3", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "python3", 1, ["a root with pytest.ini"]],
+  ["junit", "python3, a part", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "python3, a part", 1, ["a root with pytest.ini"]],
+  ["junit", "node", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "node", 1, ["a root with pytest.ini"]],
+  ["junit", "npm", 0, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["junit", "npm", 1, ["a root with pytest.ini"]],
+  ["verbose", "cd", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "cd", 3, ["a root with pytest.ini"]],
+  ["verbose", "the directory", 4, ["nothing", "requirements.txt", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", "noxfile.py", "a root with pytest.ini"]],
+  ["verbose", "the directory", 5, ["setup.py", ".pytest.ini", "pyproject.toml", "pytest.ini", "setup.cfg with pytest"]],
+  ["verbose", "a pattern", 4, ["nothing", "requirements.txt", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", "noxfile.py", "a root with pytest.ini"]],
+  ["verbose", "a pattern", 5, ["setup.py", ".pytest.ini", "pyproject.toml", "pytest.ini", "setup.cfg with pytest"]],
+  ["verbose", "make", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "make", 3, ["a root with pytest.ini"]],
+  ["verbose", "sh", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "sh", 3, ["a root with pytest.ini"]],
+  ["verbose", "bash -c", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "bash -c", 3, ["a root with pytest.ini"]],
+  ["verbose", "pushd", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "pushd", 3, ["a root with pytest.ini"]],
+  ["verbose", "a loop", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "a loop", 3, ["a root with pytest.ini"]],
+  ["verbose", "a variable", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "a variable", 3, ["a root with pytest.ini"]],
+  ["verbose", "env -C", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "env -C", 3, ["a root with pytest.ini"]],
+  ["verbose", "python3", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "python3", 3, ["a root with pytest.ini"]],
+  ["verbose", "python3, a part", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "python3, a part", 3, ["a root with pytest.ini"]],
+  ["verbose", "node", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "node", 3, ["a root with pytest.ini"]],
+  ["verbose", "npm", 2, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest"]],
+  ["verbose", "npm", 3, ["a root with pytest.ini"]],
+  ["verbose, no header", "cd", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "the directory", 7, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "a pattern", 7, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "make", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "sh", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "bash -c", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "pushd", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "a loop", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "a variable", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "env -C", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "python3", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "python3, a part", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "node", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["verbose, no header", "npm", 6, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "cd", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "the directory", 9, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "a pattern", 9, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "make", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "sh", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "bash -c", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "pushd", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "a loop", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "a variable", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "env -C", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "python3", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "python3, a part", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "node", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]],
+  ["summary", "npm", 8, ["nothing", "requirements.txt", "setup.py", "setup.cfg", "tox.ini", "Makefile", "manage.py", "conftest.py", "Dockerfile", ".pytest.ini", "pyproject.toml", "pytest.ini", "noxfile.py", "setup.cfg with pytest", "a root with pytest.ini"]]
+ ]
+}

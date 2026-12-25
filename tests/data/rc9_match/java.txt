@@ -1,0 +1,232 @@
+=== junit: a base of the same name in the package
+no @P-1
+command mvn test
+@@@ file src/test/java/com/orders/StoreContract.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    // @req(P-1)
+    @Test
+    void refund() {
+        assertEquals(-2, new Pay().refund(2));
+    }
+}
+@@@ file src/test/java/com/orders/DbStoreTest.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DbStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/billing/MemStoreTest.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MemStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/billing/StoreContract.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    @Test
+    void refund() {
+        assertEquals(6, new Fee().fee(2));
+    }
+}
+@@@ report target/r.xml
+<?xml version="1.0"?>
+<testsuite name="com.billing.MemStoreTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase name="refund" classname="com.billing.MemStoreTest" time="0.01"/>
+</testsuite>
+
+=== junit: a base of the same name, whose test is from its own base
+no @P-1
+command mvn test
+@@@ file src/test/java/com/orders/StoreContract.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    // @req(P-1)
+    @Test
+    void refund() {
+        assertEquals(-2, new Pay().refund(2));
+    }
+}
+@@@ file src/test/java/com/orders/DbStoreTest.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DbStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/billing/MemStoreTest.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MemStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/billing/StoreContract.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract extends FeeContract {
+}
+@@@ file src/test/java/com/billing/FeeContract.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class FeeContract {
+    @Test
+    void refund() {
+        assertEquals(6, new Fee().fee(2));
+    }
+}
+@@@ report target/r.xml
+<?xml version="1.0"?>
+<testsuite name="com.billing.MemStoreTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase name="refund" classname="com.billing.MemStoreTest" time="0.01"/>
+</testsuite>
+
+=== junit: a base of the same name, by its full name
+no @P-1
+command mvn test
+@@@ file src/test/java/com/orders/StoreContract.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    // @req(P-1)
+    @Test
+    void refund() {
+        assertEquals(-2, new Pay().refund(2));
+    }
+}
+@@@ file src/test/java/com/orders/DbStoreTest.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DbStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/billing/MemStoreTest.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MemStoreTest extends com.billing.StoreContract {
+}
+@@@ file src/test/java/com/billing/StoreContract.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    @Test
+    void refund() {
+        assertEquals(6, new Fee().fee(2));
+    }
+}
+@@@ report target/r.xml
+<?xml version="1.0"?>
+<testsuite name="com.billing.MemStoreTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase name="refund" classname="com.billing.MemStoreTest" time="0.01"/>
+</testsuite>
+
+=== junit: control: a base that is imported
+ran @P-1
+command mvn test
+@@@ file src/test/java/com/orders/StoreContract.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    // @req(P-1)
+    @Test
+    void refund() {
+        assertEquals(-2, new Pay().refund(2));
+    }
+}
+@@@ file src/test/java/com/billing/MemStoreTest.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+import com.orders.StoreContract;
+
+class MemStoreTest extends StoreContract {
+}
+@@@ report target/r.xml
+<?xml version="1.0"?>
+<testsuite name="com.billing.MemStoreTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase name="refund" classname="com.billing.MemStoreTest" time="0.01"/>
+</testsuite>
+
+=== junit: control: a base that is imported, beside one of the same name
+ran @P-1
+command mvn test
+@@@ file src/test/java/com/orders/StoreContract.java
+package com.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    // @req(P-1)
+    @Test
+    void refund() {
+        assertEquals(-2, new Pay().refund(2));
+    }
+}
+@@@ file src/test/java/com/billing/MemStoreTest.java
+package com.billing;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+import com.orders.StoreContract;
+
+class MemStoreTest extends StoreContract {
+}
+@@@ file src/test/java/com/other/StoreContract.java
+package com.other;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+abstract class StoreContract {
+    @Test
+    void refund() {
+        assertEquals(6, new Fee().fee(2));
+    }
+}
+@@@ report target/r.xml
+<?xml version="1.0"?>
+<testsuite name="com.billing.MemStoreTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase name="refund" classname="com.billing.MemStoreTest" time="0.01"/>
+</testsuite>
+
