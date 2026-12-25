@@ -21,6 +21,7 @@
 mod classes;
 mod crates;
 mod files;
+mod flow;
 mod go_build;
 mod identity;
 mod node_spec;
@@ -205,6 +206,19 @@ pub(crate) fn match_results_about(
     match_listed(root, command, obs, tests, focuses, ReadFor::Results)
 }
 
+/// Why a result of `test` can be one of `other`, whose title is put together
+/// when it runs.
+fn computed_like(test: &TestCase, other: &TestCase) -> String {
+    let (line, file) = (other.line, &other.file);
+    let of = match *file == test.file {
+        true => "the two",
+        false => "the two files",
+    };
+    format!(
+        "the title of the test in line {line} of {file} is put together when it runs and can be the same, and the result does not tell which of {of} it is of. Give the test a title or a suite of its own"
+    )
+}
+
 /// What results are read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadFor {
@@ -274,6 +288,11 @@ fn match_listed(
         }
     }
     let placed = Placed::new(tests, &langs, by_name.iter(), &tree);
+    // Only parts as long as some test's name are looked up: a title of ten
+    // thousand words has as many.
+    let names = [&by_name, &titled].map(|m| m.keys());
+    let names = names.into_iter().flatten().chain(in_go.keys());
+    let lengths: HashSet<usize> = names.map(String::len).collect();
     let like = |patterns: &[(usize, Vec<String>)], name: &str| -> BTreeSet<usize> {
         let name = squeeze(name);
         let fits = |(i, p): &&(usize, Vec<String>)| {
@@ -293,7 +312,7 @@ fn match_listed(
         }
         let said = JsResult::new(r);
         let made = tree.made_by(&said);
-        // TAP has a suite like a test with subtests.
+        // TAP has a suite like a test with subtests, but for its `type`.
         let a_suite = || {
             r.outcome == Outcome::Passed
                 && tree.around.contains(&subtests::path_of(r))
@@ -306,7 +325,7 @@ fn match_listed(
             }
             return fit;
         }
-        let keys = keys(r.name);
+        let keys = keys(r.name, &lengths);
         let of = keys.iter().filter_map(|k| titled.get(k)).flatten();
         let mut candidates: BTreeSet<usize> = of.copied().collect();
         if candidates.is_empty() {
@@ -343,10 +362,10 @@ fn match_listed(
             if is_subtest(r) && r.line.is_some() {
                 return Fit::default();
             }
-            let keys = keys(r.name);
+            let keys = keys(r.name, &lengths);
             let in_class = tree.of_classes(r, &keys, &placed, tests);
             let mut candidates: BTreeSet<usize> = BTreeSet::new();
-            for key in &keys {
+            for key in keys.iter() {
                 let all = placed.left.get(key).map_or(&[][..], Vec::as_slice);
                 candidates.extend(all);
                 candidates.extend(in_go.get(key).into_iter().flat_map(|g| g.of(r, &tree)));
@@ -484,6 +503,16 @@ fn match_listed(
                     before if before == said => said,
                     _ => Observation::Ambiguous,
                 };
+                // One of another name is not found by the name of this one.
+                let other = members.iter().find(|&&m| {
+                    is_script(langs[t])
+                        && is_script(langs[m])
+                        && squeeze(&tests[m].name) != squeeze(&tests[t].name)
+                });
+                if let Some(&m) = other.filter(|_| by_test[t] == Observation::Ambiguous) {
+                    why.entry(t)
+                        .or_insert_with(|| computed_like(&tests[t], &tests[m]));
+                }
             }
         }
     }
@@ -1145,35 +1174,51 @@ pub(crate) fn case_number(name: &str) -> Option<u32> {
 
 /// The names a test may have for a result called `name`: all of it, or what
 /// is left when its suite, module or class comes first and its parameters
-/// last.
-fn keys(name: &str) -> BTreeSet<String> {
+/// last. Nearly all are parts of the name, and stay that.
+struct Keys {
+    whole: String,
+    parts: BTreeSet<(usize, usize)>,
+    /// `charge doubles` for Rails' `test_charge_doubles`.
+    title: Option<String>,
+}
+
+impl Keys {
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        let parts = self.parts.iter().map(|&(from, to)| &self.whole[from..to]);
+        parts.chain(self.title.as_deref())
+    }
+}
+
+/// Those of the given lengths.
+fn keys(name: &str, lengths: &HashSet<usize>) -> Keys {
     let whole = squeeze(name);
-    let mut out = BTreeSet::new();
-    let mut add = |s: &str| {
-        let s = s.trim();
-        if !s.is_empty() {
-            out.insert(s.to_string());
+    let mut parts = BTreeSet::new();
+    // What stands there, without the white space around it.
+    let mut add = |from: usize, to: usize| {
+        let s = &whole[from..to];
+        let from = to - s.trim_start().len();
+        let to = from + whole[from..to].trim_end().len();
+        if from < to && lengths.contains(&(to - from)) {
+            parts.insert((from, to));
         }
     };
-    let mut forms = vec![whole.as_str()];
-    forms.extend(whole.strip_suffix("()"));
+    let mut forms = vec![whole.len()];
+    forms.extend(whole.strip_suffix("()").map(str::len));
     // `test_x[a b]`, `param(int)[1]`, `Adds(x: 1)`, `adds()`.
-    for cut in ['[', '('] {
-        if let Some(i) = whole.find(cut).filter(|&i| i > 0) {
-            forms.push(&whole[..i]);
-        }
-    }
-    for form in forms {
-        add(form);
-        for (i, c) in form.char_indices() {
+    forms.extend(['[', '('].iter().filter_map(|&cut| whole.find(cut)));
+    for end in forms.into_iter().filter(|&end| end > 0) {
+        add(0, end);
+        // Where the part before a `:` or `/` begins.
+        let mut last = 0;
+        for (i, c) in whole[..end].char_indices() {
             if matches!(c, ' ' | ':' | '.' | '/' | '#') {
-                add(&form[i + c.len_utf8()..]);
+                add(i + 1, end);
             }
             // `tests::adds::case_1` (rstest), `TestAdd/zero` (Go).
             if matches!(c, ':' | '/') {
-                let head = &form[..i];
-                add(head.rsplit([':', '/']).next().unwrap_or(head));
-                add(head);
+                add(last, i);
+                add(0, i);
+                last = i + 1;
             }
         }
     }
@@ -1183,13 +1228,16 @@ fn keys(name: &str) -> BTreeSet<String> {
         && n.len() == 4
         && n.bytes().all(|b| b.is_ascii_digit())
     {
-        add(title);
+        add(whole.len() - title.len(), whole.len());
     }
     // Rails: `test "charge doubles"` is the method `test_charge_doubles`.
-    if let Some(title) = whole.strip_prefix("test_") {
-        add(&title.replace('_', " "));
+    let title = whole.strip_prefix("test_");
+    let title = title.map(|t| t.replace('_', " ").trim().to_string());
+    Keys {
+        title: title.filter(|t| !t.is_empty()),
+        whole,
+        parts,
     }
-    out
 }
 
 /// White space as one space, as XML attributes and reporters write it.
@@ -1553,7 +1601,10 @@ impl<'a> Tree<'a> {
             classes: Default::default(),
             elsewhere_too: Default::default(),
             whole_names: whole_names(obs, seen, langs),
-            around: paths_around(seen),
+            around: match obs.hints.without_suites {
+                true => HashSet::new(),
+                false => paths_around(seen),
+            },
             functions: Default::default(),
             packages: Default::default(),
             scripts,
@@ -1789,12 +1840,12 @@ impl<'a> Tree<'a> {
             return None;
         }
         let mut known = self.elsewhere_too.borrow_mut();
+        // What is in the way is a call that is not in the list: one whose
+        // title is written before one that may only turn out the same.
+        let others = makers.iter().filter(|(i, _)| test(i).is_none());
+        let other = others.min_by_key(|(i, _)| titles.made[**i].title().is_none());
         for &t in &tests {
-            let other = |i: &usize| titles.made[*i].test != Some(t);
-            // One that is not in the list first.
-            let mut all = makers.iter().filter(|(i, _)| other(i));
-            let first = all.clone().find(|(i, _)| test(i).is_none());
-            if let Some((&i, data)) = first.or_else(|| all.next()) {
+            if let Some((&i, data)) = other {
                 let made = &titles.made[i];
                 let found = titles::Elsewhere {
                     file: made.file.clone(),

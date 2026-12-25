@@ -11,7 +11,7 @@
 //! Vitest default reporters), no per-test evidence is produced and the verifier
 //! reports that limitation instead of guessing.
 
-use crate::model::{LocatedResult, ObservedTests};
+use crate::model::{LocatedResult, ObservedTests, ResultHints};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -70,6 +70,9 @@ type Place = (String, Vec<String>);
 
 #[derive(Default)]
 struct Found {
+    /// How many results of TAP say that they are tests, and how many do not
+    /// say what they are.
+    typed: (usize, usize),
     formats: BTreeSet<&'static str>,
     passed: Vec<String>,
     failed: Vec<String>,
@@ -268,6 +271,8 @@ impl Found {
             self.add("go-test", &name, outcome, &nowhere);
         }
         nesting.flush(self);
+        self.typed.0 += nesting.typed;
+        self.typed.1 += nesting.untyped;
     }
 
     fn pytest_subtest(&mut self, prefix: &str, sub: &Subtest<'_>) {
@@ -342,7 +347,10 @@ impl Found {
                 })
                 .chain(self.skipped_at)
                 .collect(),
-            hints: Default::default(),
+            hints: ResultHints {
+                without_suites: self.typed.0 > 0 && self.typed.1 == 0,
+                ..ResultHints::default()
+            },
         })
     }
 }
@@ -746,6 +754,11 @@ struct Tap {
     open: Vec<(usize, String)>,
     /// The last result, held until its `type: 'suite'` would have come.
     held: Option<(String, Outcome, Place)>,
+    /// Whether it had its `type: 'test'`, and of how many results before it
+    /// that is known and is not.
+    is_test: bool,
+    typed: usize,
+    untyped: usize,
 }
 
 impl Tap {
@@ -760,6 +773,10 @@ impl Tap {
         // node:test reports a `describe` as a test of this type.
         if matches!(text, "type: 'suite'" | "type: suite" | "type: \"suite\"") {
             self.held = None;
+            return;
+        }
+        if matches!(text, "type: 'test'" | "type: test" | "type: \"test\"") {
+            self.is_test = self.held.is_some();
             return;
         }
         let Some((name, outcome, opens)) = parse_tap(text) else {
@@ -808,6 +825,10 @@ impl Tap {
     fn flush(&mut self, found: &mut Found) {
         if let Some((name, outcome, place)) = self.held.take() {
             found.add("tap", &name, outcome, &place);
+            match std::mem::take(&mut self.is_test) {
+                true => self.typed += 1,
+                false => self.untyped += 1,
+            }
         }
     }
 }

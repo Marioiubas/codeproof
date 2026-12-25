@@ -460,6 +460,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 *have = times.max(*have);
             }
             let mut hints = a.hints;
+            hints.without_suites |= b.hints.without_suites;
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);

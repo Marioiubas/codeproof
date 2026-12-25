@@ -385,7 +385,7 @@ impl Tree<'_> {
     pub(super) fn of_classes(
         &self,
         r: &Seen<'_>,
-        keys: &BTreeSet<String>,
+        keys: &super::Keys,
         placed: &Placed,
         tests: &[TestCase],
     ) -> Option<(Fit, Named)> {

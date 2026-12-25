@@ -2,6 +2,7 @@
 //! together when the file runs included: a result that names no file can be of
 //! any test with its title.
 
+use super::flow::{Exports, Flow, Flows, is_source};
 use super::places::{beside, files, read};
 use super::rows::{Access, Fill, Rows, Step, access};
 use super::{fits_pattern, squeeze};
@@ -99,10 +100,26 @@ fn near<'a, T>(all: &'a ByWord<T>, name: &str) -> impl Iterator<Item = &'a T> {
     of.into_iter().flatten()
 }
 
+/// What the open parts of a title can be, and where those have their values
+/// from of which the source does not say it.
+#[derive(Debug, Default)]
+pub(super) struct Open {
+    fills: Vec<Fill>,
+    flow: Flow,
+}
+
+impl std::ops::Deref for Open {
+    type Target = [Fill];
+
+    fn deref(&self) -> &[Fill] {
+        &self.fills
+    }
+}
+
 /// A title that is computed, what its open parts can be, and its file.
 struct Computed {
     title: Title,
-    open: Rc<[Fill]>,
+    open: Rc<Open>,
     file: Rc<str>,
     /// Made by a call like `t.test(…)`: mostly a subtest.
     member: bool,
@@ -116,6 +133,8 @@ struct Alike {
     all: Vec<Computed>,
     /// Where there is one open part: those with a short list, by its values.
     by_value: HashMap<String, Vec<usize>>,
+    /// How long those are: no other part of a long name is looked up.
+    lengths: HashSet<usize>,
     /// The others.
     any_value: Vec<usize>,
     /// The calls that each of `all` stands for.
@@ -143,6 +162,7 @@ impl Alike {
         Self {
             title,
             all,
+            lengths: by_value.keys().map(String::len).collect(),
             by_value,
             any_value,
             of: Vec::new(),
@@ -170,7 +190,9 @@ impl Alike {
                     .and_then(|v| v.strip_suffix(last.as_str()));
                 at.extend(
                     value
-                        .and_then(|v| self.by_value.get(v.trim()))
+                        .map(str::trim)
+                        .filter(|v| self.lengths.contains(&v.len()))
+                        .and_then(|v| self.by_value.get(v))
                         .into_iter()
                         .flatten(),
                 );
@@ -270,8 +292,10 @@ fn is_filled_from(
     let Some((first, rest)) = title.split_first() else {
         return false;
     };
-    if name.len() > LONGEST {
-        return false;
+    // Where each of several parts ends takes too long to try in a name that
+    // is this long. It can have the title, as far as is known.
+    if name.len() > LONGEST && rest.len() > 1 {
+        return fits_pattern(name, title);
     }
     // Where the part before ends.
     let mut at: BTreeSet<usize> = starts
@@ -284,8 +308,14 @@ fn is_filled_from(
         let mut next = BTreeSet::new();
         for from in at {
             let tail = &name[from..];
-            let ends = tail.match_indices(part.as_str()).map(|(i, _)| i);
-            for end in ends.filter(|end| !last || end + part.len() == tail.len()) {
+            let ends = match last {
+                true => vec![tail.strip_suffix(part.as_str()).map(str::len)],
+                false => tail
+                    .match_indices(part.as_str())
+                    .map(|(i, _)| Some(i))
+                    .collect(),
+            };
+            for end in ends.into_iter().flatten() {
                 let value = tail[..end].trim();
                 let is = match fill {
                     Some(all) => all.contains(value),
@@ -317,7 +347,7 @@ pub(super) struct Made {
     /// The test of the list that it is.
     pub test: Option<usize>,
     title: Title,
-    open: Rc<[Fill]>,
+    open: Rc<Open>,
     path: Vec<Rc<Level>>,
     /// In a function that another file can call.
     loose: bool,
@@ -330,7 +360,7 @@ impl Made {
     fn unread(test: &TestCase, t: usize) -> Self {
         let level = |name: &String| {
             Rc::new(match name.contains(char::is_whitespace) {
-                true => Level::Of(vec![squeeze(name)], Rc::new([])),
+                true => Level::Of(vec![squeeze(name)], Rc::default()),
                 // It can be the name of a variable.
                 false => Level::Any,
             })
@@ -341,7 +371,13 @@ impl Made {
             file: test.file.as_str().into(),
             line: test.line,
             test: Some(t),
-            open: vec![None; title.len() - 1].into(),
+            open: Rc::new(Open {
+                fills: vec![None; title.len() - 1],
+                flow: Flow {
+                    unknown: true,
+                    ..Flow::default()
+                },
+            }),
             title,
             path: test.scope.iter().map(level).collect(),
             loose: false,
@@ -400,7 +436,7 @@ struct Sources {
 #[derive(Default)]
 struct Suites {
     written: HashSet<String>,
-    computed: Vec<(Title, Rc<[Fill]>)>,
+    computed: Vec<(Title, Rc<Open>)>,
 }
 
 /// The files that one has to do with; `None` when they are too many to say.
@@ -419,6 +455,8 @@ pub(super) struct Titles {
     /// suites that are not written around them.
     written: HashMap<String, Vec<usize>>,
     anywhere: HashMap<String, Vec<usize>>,
+    /// How long the last are.
+    lengths: HashSet<usize>,
     /// Those in more than one suite, by the innermost and the title.
     inner: HashMap<String, Vec<usize>>,
     /// Those that are computed, of every file.
@@ -427,7 +465,7 @@ pub(super) struct Titles {
     suites: HashSet<String>,
     computed_suites: ByWord<Title>,
     /// Those with what their open parts can be, and their file.
-    open_suites: ByWord<(Title, Rc<[Fill]>, Rc<str>)>,
+    open_suites: ByWord<(Title, Rc<Open>, Rc<str>)>,
     suites_of: HashMap<Rc<str>, Suites>,
     /// What a part that is only known at run time may be, and where that is
     /// written. Only read when it matters.
@@ -441,6 +479,13 @@ pub(super) struct Titles {
     outside: HashSet<Rc<str>>,
     /// Whether a file or one that it imports is one of them.
     from_outside: RefCell<HashMap<Rc<str>, bool>>,
+    /// The data files of the project, and the paths that were looked for.
+    all_data: Vec<String>,
+    is_absent: RefCell<HashMap<String, bool>>,
+    /// What each file exports, once it was asked for.
+    exports: RefCell<HashMap<Rc<str>, Rc<Exports>>>,
+    flows: RefCell<HashMap<(Rc<str>, Flow), bool>>,
+    root: std::path::PathBuf,
     /// The texts that a file puts together, for those that a file with an
     /// open title has or imports.
     texts: HashMap<Rc<str>, ByWord<Title>>,
@@ -480,7 +525,7 @@ impl Titles {
             if !found.tests.is_empty() {
                 tested.push(rel.clone());
             }
-            let unknown = |fills: &Rc<[Fill]>| fills.iter().any(Option::is_none);
+            let unknown = |fills: &Rc<Open>| fills.iter().any(Option::is_none);
             if found.open.iter().chain(&found.suites_open).any(unknown) {
                 open.insert(rel.clone());
             }
@@ -614,11 +659,11 @@ impl Titles {
     /// Sorts the calls by what their results are looked up by.
     fn sort(&mut self) {
         // The same loop over the same list has the same values.
-        type Key<'a> = (&'a Title, &'a Rc<str>, bool, Vec<usize>);
+        type Key<'a> = (&'a Title, &'a Rc<str>, bool, Vec<usize>, &'a Flow);
         fn key(c: &Made) -> Key<'_> {
             let place = |f: &Fill| f.as_ref().map_or(0, |f| Rc::as_ptr(f) as usize);
             let open = c.open.iter().map(place).collect();
-            (&c.title, &c.file, c.member, open)
+            (&c.title, &c.file, c.member, open, &c.open.flow)
         }
         let mut computed: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, made) in self.made.iter().enumerate() {
@@ -642,6 +687,7 @@ impl Titles {
             self.titled.insert((title.clone(), made.file.clone()));
             self.written.entry(title).or_default().push(i);
         }
+        self.lengths = self.anywhere.keys().map(String::len).collect();
         for (word, mut of) in computed {
             of.sort_by(|&a, &b| key(&self.made[a]).cmp(&key(&self.made[b])));
             // Those with one title, and of them those with the same values.
@@ -750,7 +796,9 @@ impl Titles {
             (!paths.is_empty() && ends(rel, &paths))
                 || (!folders.is_empty() && above.into_iter().any(|d| ends(d, &folders)))
         };
-        for rel in files(root, is_data) {
+        self.root = root.to_path_buf();
+        self.all_data = files(root, is_data);
+        for rel in self.all_data.clone() {
             needed.remove(&rel);
             for (i, _) in rel.match_indices('/') {
                 needed.remove(&rel[i + 1..]);
@@ -823,8 +871,78 @@ impl Titles {
         near
     }
 
-    /// Whether the titles of `file` can have values that no file of the
-    /// project shows.
+    /// Whether a value in `from` can be one that no file of the project shows.
+    fn can_be_any(&self, flow: &Flow, from: &Rc<str>) -> bool {
+        if *flow == Flow::default() {
+            return false;
+        }
+        let key = (from.clone(), flow.clone());
+        if let Some(&is) = self.flows.borrow().get(&key) {
+            return is;
+        }
+        let mut seen: HashSet<(Rc<str>, String)> = HashSet::new();
+        let mut left = vec![(from.clone(), flow.clone())];
+        let mut is = false;
+        while let Some((file, flow)) = left.pop().filter(|_| !is) {
+            is = flow.outside
+                || flow.needed.iter().any(|p| self.is_absent(p))
+                || flow.unknown && self.is_from_outside(&file);
+            for (module, name) in flow.imports {
+                let near = self.imports.get(&file).into_iter().flatten();
+                let of: Vec<Rc<str>> = near.filter(|f| stem(f) == stem(&module)).cloned().collect();
+                // A package.
+                is |= of.is_empty() && self.is_from_outside(&file);
+                for f in of {
+                    if !seen.insert((f.clone(), name.clone())) {
+                        continue;
+                    }
+                    let exports = self.exports_of(&f);
+                    let found = exports.names.get(&name);
+                    match found.or_else(|| exports.names.get("default")) {
+                        Some(flow) => left.push((f, flow.clone())),
+                        None if exports.passed_on.is_empty() => is |= self.is_from_outside(&f),
+                        None => {
+                            let of = exports.passed_on.iter();
+                            let imports = of.map(|m| (m.clone(), name.clone())).collect();
+                            let flow = Flow {
+                                imports,
+                                ..Flow::default()
+                            };
+                            left.push((f, flow));
+                        }
+                    }
+                }
+            }
+        }
+        self.flows.borrow_mut().insert(key, is);
+        is
+    }
+
+    /// Whether no data file of the project has a path that ends so: the run
+    /// makes it, or Git ignores it.
+    fn is_absent(&self, path: &str) -> bool {
+        let mut known = self.is_absent.borrow_mut();
+        *known.entry(path.to_string()).or_insert_with(|| {
+            let is = |f: &String| {
+                f.strip_suffix(path)
+                    .is_some_and(|above| above.is_empty() || above.ends_with('/'))
+            };
+            !self.all_data.iter().any(is)
+        })
+    }
+
+    fn exports_of(&self, file: &Rc<str>) -> Rc<Exports> {
+        if let Some(known) = self.exports.borrow().get(file) {
+            return known.clone();
+        }
+        let source = read(&self.root, file).unwrap_or_default();
+        let out = Rc::new(Flows::new(&tokens(&source)).exports());
+        self.exports.borrow_mut().insert(file.clone(), out.clone());
+        out
+    }
+
+    /// Whether anything in `file`, or in what it imports, has values that no
+    /// file of the project shows.
     fn is_from_outside(&self, file: &Rc<str>) -> bool {
         if self.outside.is_empty() {
             return false;
@@ -938,7 +1056,9 @@ impl Titles {
                 ids.extend(self.written.get(text).map(Vec::as_slice));
             } else {
                 ids.extend(self.whole.get(text).map(Vec::as_slice));
-                let any = starts.iter().filter_map(|&i| self.anywhere.get(&text[i..]));
+                let any = starts.iter().map(|&i| &text[i..]);
+                let any = any.filter(|t| self.lengths.contains(&t.len()));
+                let any = any.filter_map(|t| self.anywhere.get(t));
                 ids.extend(any.map(Vec::as_slice));
             }
             let ends: Vec<&str> = match reading.title {
@@ -1044,9 +1164,8 @@ impl Titles {
     /// is around it.
     fn can_make(&self, made: &Made, reading: &Reading) -> Option<Option<Rc<str>>> {
         let text = reading.text.as_str();
-        let can_be = |title: &Title, open: &Rc<[Fill]>, name: &str| {
-            self.can_be(title, open, &made.file, name)
-        };
+        let can_be =
+            |title: &Title, open: &Rc<Open>, name: &str| self.can_be(title, open, &made.file, name);
         if reading.free {
             return can_be(&made.title, &made.open, text);
         }
@@ -1122,7 +1241,7 @@ impl Titles {
     fn can_be(
         &self,
         title: &[String],
-        open: &[Fill],
+        open: &Open,
         from: &Rc<str>,
         name: &str,
     ) -> Option<Option<Rc<str>>> {
@@ -1156,7 +1275,7 @@ impl Titles {
                 }
             })
         });
-        written.or_else(|| self.is_from_outside(from).then_some(None))
+        written.or_else(|| self.can_be_any(&open.flow, from).then_some(None))
     }
 
     /// Whether what stands between the parts of `title` in `text`, which is
@@ -1553,14 +1672,14 @@ struct Calls {
     /// The titles of its tests, and whether each is written in its call.
     tests: Vec<(Title, bool)>,
     /// What the open parts of each of them can be.
-    open: Vec<Rc<[Fill]>>,
+    open: Vec<Rc<Open>>,
     /// Whether each is called as a part of something: `t.test(…)`.
     members: Vec<bool>,
     /// Where each of them is, and the token that it begins with.
     places: Vec<Place>,
     starts: Vec<usize>,
     suites: Vec<Title>,
-    suites_open: Vec<Rc<[Fill]>>,
+    suites_open: Vec<Rc<Open>>,
     /// The first text that a call around a test gets which is not known.
     groups: BTreeSet<String>,
     strings: Vec<String>,
@@ -1598,7 +1717,7 @@ struct Place {
 /// What is around a test.
 enum Level {
     /// A suite, or a test with subtests, and what its open parts can be.
-    Of(Title, Rc<[Fill]>),
+    Of(Title, Rc<Open>),
     /// A function that is called by its name, or that is given to one which
     /// is not known: whatever is around those calls, or nothing.
     Any,
@@ -1957,7 +2076,7 @@ fn close_of(tokens: &[Token<'_>], open: usize) -> usize {
 }
 
 /// Reads the text of a file, leaving comments and regular expressions out.
-fn tokens(text: &str) -> Vec<Token<'_>> {
+pub(super) fn tokens(text: &str) -> Vec<Token<'_>> {
     tokens_at(text).0
 }
 
@@ -2370,7 +2489,7 @@ fn calls(text: &str, all: bool) -> Calls {
 }
 
 /// Whether the string at `i` is the module of an import.
-fn is_imported(tokens: &[Token<'_>], i: usize) -> bool {
+pub(super) fn is_imported(tokens: &[Token<'_>], i: usize) -> bool {
     match i.checked_sub(1).map(|b| &tokens[b]) {
         Some(Token::Word("from" | "import")) => true,
         Some(Token::Sign('(')) => i
@@ -2406,6 +2525,7 @@ impl Calls {
             }
             rows.sort();
         }
+        let flows: std::cell::OnceCell<Flows<'_, 't>> = std::cell::OnceCell::new();
         let around = Around::new(tokens, &found);
         let mut levels: Vec<Rc<Level>> = Vec::new();
         for (n, f) in found.into_iter().enumerate() {
@@ -2415,7 +2535,18 @@ impl Calls {
             };
             let parts: Title = title.parts.iter().map(|p| tidy(p)).collect();
             let fill = |a: &Option<Access<'t>>| rows.as_ref()?.fill(a.as_ref()?, f.at);
-            let open: Rc<[Fill]> = title.open.iter().map(fill).collect();
+            let fills: Vec<Fill> = title.open.iter().map(fill).collect();
+            let flow = match fills.iter().any(Option::is_none) {
+                true => {
+                    let flows = flows.get_or_init(|| Flows::new(tokens));
+                    let each = f.each.map(|each| flows.all_of(each));
+                    let of: Vec<(usize, usize)> =
+                        each.into_iter().chain([flows.first_of(f.at)]).collect();
+                    flows.of(&of)
+                }
+                false => Flow::default(),
+            };
+            let open = Rc::new(Open { fills, flow });
             levels.push(Rc::new(Level::Of(parts.clone(), open.clone())));
             if !f.test {
                 self.suites.push(parts);
@@ -2689,6 +2820,19 @@ fn end_of(tokens: &[Token<'_>], pairs: &[usize], from: usize) -> usize {
     at
 }
 
+/// The path that a script gives for what it reads, without its beginning:
+/// `${__dirname}/cases.json`, `../cases.json`.
+fn end_of_path(path: &str) -> Option<&str> {
+    let end = path.rsplit("../").next().unwrap_or(path);
+    let end = end.trim_start_matches("./").trim_matches('/');
+    (!end.is_empty() && !end.contains(char::is_whitespace)).then_some(end)
+}
+
+/// The same, where it is that of a file with data.
+pub(super) fn path_of_data(path: &str) -> Option<&str> {
+    end_of_path(path).filter(|end| is_data(Path::new(end)) && !end.contains('*'))
+}
+
 /// Reads the texts that a file puts together, and the data that it reads.
 fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls) {
     let lists = tokens.iter().any(|t| {
@@ -2726,10 +2870,8 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
             }
         }
         let calls = matches!(next, Some(Token::Sign('(')));
-        if let Token::Word("fetch" | "exec" | "execSync" | "execFileSync" | "spawnSync") = t {
-            // `/a/.exec(text)` is no command.
-            out.outside |=
-                calls && (!matches!(before, Some(Token::Sign('.'))) || *t != Token::Word("exec"));
+        if let Token::Word(word) = t {
+            out.outside |= is_source(word, calls, matches!(before, Some(Token::Sign('.'))));
         }
         match t {
             Token::Text(t) if !t.open.is_empty() => add(values.title_of(&tokens[i..=i], 0).parts),
@@ -2771,13 +2913,10 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
         let path = parts.last().expect("never empty");
         let imported = is_imported(tokens, i);
         let given = imported || matches!(before, Some(Token::Sign('(' | ',')));
-        // `${__dirname}/cases.json`, `../cases.json`.
-        let end = path.rsplit("../").next().unwrap_or(path);
-        let end = end.trim_start_matches("./").trim_matches('/');
-        if !given || end.is_empty() || end.contains(char::is_whitespace) {
+        let Some(end) = end_of_path(path).filter(|_| given) else {
             continue;
-        }
-        if is_data(Path::new(end)) && !end.contains('*') {
+        };
+        if path_of_data(path).is_some() {
             // `writeFileSync("out.json", …)` takes nothing from it.
             let call = i.checked_sub(2).map(|c| &tokens[c]);
             let is_made = |w: &str| {
@@ -2834,7 +2973,10 @@ fn subtests_at<'t>(text: &'t str) -> Vec<(usize, Subtest)> {
             }
             let rows = rows.get_or_init(|| Rows::new(&tokens, &values));
             let fill = |a: &Option<Access<'t>>| rows.fill(a.as_ref()?, i + 2);
-            let open: Rc<[Fill]> = title.open.iter().map(fill).collect();
+            let open = Rc::new(Open {
+                fills: title.open.iter().map(fill).collect(),
+                flow: Flow::default(),
+            });
             if open.iter().all(Option::is_some) {
                 let parts = title.parts.iter().map(|p| tidy(p)).collect();
                 out.push((line, Subtest::OfList(parts, open)));
@@ -2871,7 +3013,7 @@ impl FileSubtests {
 /// The title of a subtest: written, or with open parts from lists.
 enum Subtest {
     Written(String),
-    OfList(Title, Rc<[Fill]>),
+    OfList(Title, Rc<Open>),
 }
 
 /// Titles that something declares.
@@ -2879,7 +3021,7 @@ enum Subtest {
 pub(super) struct Declared {
     written: HashSet<String>,
     /// Those that take their open parts from lists that are written.
-    of_lists: Vec<(Title, Rc<[Fill]>)>,
+    of_lists: Vec<(Title, Rc<Open>)>,
 }
 
 impl Declared {
@@ -2953,9 +3095,12 @@ mod tests {
                 for title in [one, two] {
                     let of = |i: usize| Computed {
                         title: title.clone(),
-                        open: (1..title.len())
-                            .map(|n| lists[(i + n - 1) % lists.len()].clone())
-                            .collect(),
+                        open: Rc::new(Open {
+                            fills: (1..title.len())
+                                .map(|n| lists[(i + n - 1) % lists.len()].clone())
+                                .collect(),
+                            flow: Flow::default(),
+                        }),
                         file: i.to_string().into(),
                         member: false,
                     };
