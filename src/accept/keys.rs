@@ -3,8 +3,8 @@
 //! A revocation list is a text file of Ed25519 key ids (the 16-hex-digit
 //! ids CodeProof prints and records), one per line; `#` starts a comment.
 //! The gate checks every key it is given (`--evidence-key`,
-//! `--approver-key`, `--layer-key`, `--sign-key`) and refuses to run with a
-//! revoked one (exit 2), so a pipeline still configured with a rotated-out
+//! `--approver-key`, `--layer-key`, `--sign-key`, `--log-key`) and refuses to
+//! run with a revoked one (exit 2), so a pipeline still configured with a rotated-out
 //! key stops instead of trusting it. `check-decision --revoked` and
 //! `audit verify-log --revoked` refuse records signed by a revoked key. Rotation is adding the old key's id here and
 //! distributing the new public key; records signed before the revocation

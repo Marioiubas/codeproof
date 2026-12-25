@@ -115,6 +115,9 @@ pub struct PolicyMeta {
     /// switch the base's correction off. `None`: every rule counts.
     #[serde(skip)]
     pub correcting_rules: Option<std::collections::BTreeSet<String>>,
+    /// The same for a rule without a `metric` of such a layer, by its id.
+    #[serde(skip)]
+    pub correcting_for: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// The major version of a dotted number (`2`, `2.1`); `None` for anything
@@ -513,29 +516,7 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     let mut details: Vec<Vec<CheckOutcome>> = Vec::new();
     let repeated = repeated_reports(reports);
     for rule in &policy.rules {
-        let (mut r, d) = evaluate_rule(rule, reports, &repeated);
-        // A rule without a metric passes on each check's own verdict, which
-        // no correction can reach: under `multiplicity` it would let every
-        // statistical check through at its own level. Fail closed.
-        if policy.policy.multiplicity != Multiplicity::None
-            && rule.metric.is_none()
-            && r.outcome == RuleOutcome::Satisfied
-        {
-            let uncorrectable: Vec<&str> = reports
-                .iter()
-                .flat_map(|rep| &rep.checks)
-                .filter(|c| c.kind == EvidenceKind::Statistical && r.matched_checks.contains(&c.id))
-                .map(|c| c.id.as_str())
-                .collect();
-            if !uncorrectable.is_empty() {
-                r.outcome = RuleOutcome::Unresolved;
-                r.reasons.push(format!(
-                    "multiplicity = \"{}\" cannot correct statistical checks judged by their own verdict ({}); give this rule a `metric` and a bound",
-                    policy.policy.multiplicity.label(),
-                    uncorrectable.join(", ")
-                ));
-            }
-        }
+        let (r, d) = evaluate_rule(rule, reports, &repeated);
         results.push(r);
         details.push(d);
     }
@@ -550,27 +531,33 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
         );
     }
 
+    let correction = Correction::new(policy, &results);
+    // After the correction above, which decides the rules with a metric anew.
+    let first = results.len() - policy.rules.len();
+    let uncorrected: Vec<Vec<String>> = policy
+        .rules
+        .iter()
+        .zip(&results[first..])
+        .map(|(rule, r)| correction.missing_for(rule, r, reports))
+        .collect();
+    drop(correction);
+    for (r, missing) in results[first..].iter_mut().zip(uncorrected) {
+        if missing.is_empty() {
+            continue;
+        }
+        if r.outcome != RuleOutcome::Violated {
+            r.outcome = RuleOutcome::Unresolved;
+        }
+        r.reasons.push(format!(
+            "multiplicity = \"{}\" cannot correct statistical checks judged by their own verdict ({}); give this rule a `metric` and a bound, or add a rule with them for these checks, in the layer that asks for the correction",
+            policy.policy.multiplicity.label(),
+            missing.join(", ")
+        ));
+    }
+
     if policy.policy.require_all_checks_pass {
-        // As for a rule without a metric: a statistical check passing at its
-        // own level is uncorrected, unless a rule with a metric judged it
-        // (and so corrected it) above. A rule limited to one kind of subject
-        // judged only the reports about that kind.
-        let correcting: Vec<(&Rule, &RuleResult)> = policy
-            .rules
-            .iter()
-            .filter(|r| r.metric.is_some())
-            .filter(|r| {
-                let only = policy.policy.correcting_rules.as_ref();
-                only.is_none_or(|ids| ids.contains(&r.id))
-            })
-            .filter_map(|r| Some((r, results.iter().find(|x| x.rule == r.id)?)))
-            .collect();
-        let corrected = |rep: &AcceptanceReport, id: &String| {
-            correcting.iter().any(|(rule, res)| {
-                rule.subject.is_none_or(|k| k == rep.subject.kind)
-                    && res.matched_checks.contains(id)
-            })
-        };
+        let correction = Correction::new(policy, &results);
+        let only = policy.policy.correcting_rules.as_ref();
         let mut r = RuleResult {
             rule: "policy.require_all_checks_pass".into(),
             outcome: RuleOutcome::Satisfied,
@@ -593,7 +580,7 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
                     CheckVerdict::Pass
                         if policy.policy.multiplicity != Multiplicity::None
                             && c.kind == EvidenceKind::Statistical
-                            && !corrected(rep, &c.id) =>
+                            && !correction.covers(rep, &c.id, only) =>
                     {
                         if r.outcome != RuleOutcome::Violated {
                             r.outcome = RuleOutcome::Unresolved;
@@ -615,6 +602,172 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
         results.push(r);
     }
     results
+}
+
+/// Which statistical checks the correction for `multiplicity` reached.
+///
+/// The rule: under `multiplicity`, a statistical check counts as passed only
+/// if a rule with a `metric` and a bound judged it, since only such a
+/// comparison has a p-value to correct. What passes a check on its own
+/// verdict (a rule without a metric, `require_all_checks_pass`) lets it
+/// through at its own level, so it holds only for checks that such a rule
+/// judged as well. A rule limited to one kind of subject judged only the
+/// reports about that kind, and what one layer asks for, the rules of a
+/// lower layer cannot give.
+struct Correction<'a> {
+    on: bool,
+    for_rule: &'a std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The rules with a metric, and the checks they matched.
+    rules: Vec<(&'a Rule, std::collections::HashSet<&'a str>)>,
+}
+
+impl<'a> Correction<'a> {
+    fn new(policy: &'a Policy, results: &'a [RuleResult]) -> Self {
+        let on = policy.policy.multiplicity != Multiplicity::None;
+        let first = results.len() - policy.rules.len();
+        let rules = policy.rules.iter().zip(&results[first..]);
+        Self {
+            on,
+            for_rule: &policy.policy.correcting_for,
+            rules: rules
+                .filter(|(rule, _)| on && rule.metric.is_some())
+                .map(|(rule, r)| (rule, r.matched_checks.iter().map(String::as_str).collect()))
+                .collect(),
+        }
+    }
+
+    /// Whether one of the rules `only` (any, for `None`) judged the check.
+    fn covers(
+        &self,
+        rep: &AcceptanceReport,
+        id: &str,
+        only: Option<&std::collections::BTreeSet<String>>,
+    ) -> bool {
+        self.rules.iter().any(|(rule, matched)| {
+            only.is_none_or(|ids| ids.contains(&rule.id))
+                && rule.subject.is_none_or(|k| k == rep.subject.kind)
+                && matched.contains(id)
+        })
+    }
+
+    /// The statistical checks that `rule` passed on their own verdict and
+    /// that nothing corrected.
+    fn missing_for(
+        &self,
+        rule: &Rule,
+        result: &RuleResult,
+        reports: &[AcceptanceReport],
+    ) -> Vec<String> {
+        if !self.on || rule.metric.is_some() {
+            return vec![];
+        }
+        let matched: std::collections::HashSet<&str> =
+            result.matched_checks.iter().map(String::as_str).collect();
+        let only = self.for_rule.get(&rule.id);
+        let mut out: Vec<String> = Vec::new();
+        for rep in reports {
+            if rule.subject.is_some_and(|k| k != rep.subject.kind) {
+                continue;
+            }
+            for c in &rep.checks {
+                if c.kind == EvidenceKind::Statistical
+                    && c.verdict == CheckVerdict::Pass
+                    && matched.contains(c.id.as_str())
+                    && !self.covers(rep, &c.id, only)
+                {
+                    out.push(c.id.clone());
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// Below this, an interval says little: at 50% every second one misses the
+/// true value, at 0.01% nearly all do. 0.80 and 0.90 are in use.
+pub const LOW_CONFIDENCE: f64 = 0.80;
+
+/// What a gate says of the confidence levels its evidence was made with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConfidenceLevels {
+    /// How many intervals each level has, lowest level first.
+    pub levels: Vec<(f64, usize)>,
+    /// Why the evidence is weak: the check's interval is narrow because its
+    /// level is below [`LOW_CONFIDENCE`], and a rule that decides on it sets
+    /// no `min_confidence`. One that does has said what it accepts, whatever
+    /// that is.
+    pub low: Vec<String>,
+}
+
+/// A percentage without the noise of its multiplication.
+fn percent(share: f64) -> f64 {
+    (share * 1e8).round() / 1e6
+}
+
+/// The confidence levels of the intervals that `policy` decides on.
+pub fn confidence_levels(policy: &Policy, reports: &[AcceptanceReport]) -> ConfidenceLevels {
+    let rules: Vec<(&Rule, GlobMatcher)> = policy
+        .rules
+        .iter()
+        .filter_map(|r| Some((r, Glob::new(&r.checks).ok()?.compile_matcher())))
+        .collect();
+    let mut out = ConfidenceLevels::default();
+    // By their bits: positive numbers are in the same order.
+    let mut levels: std::collections::BTreeMap<u64, usize> = Default::default();
+    for rep in reports {
+        for c in &rep.checks {
+            let Some(est) = &c.estimate else { continue };
+            let about = rules.iter().filter(|(r, glob)| {
+                r.subject.is_none_or(|k| k == rep.subject.kind)
+                    && r.metric.as_ref().is_none_or(|m| *m == est.metric)
+                    && (r.checks == c.id || glob.is_match(&c.id))
+            });
+            let (stated, silent): (Vec<&Rule>, Vec<&Rule>) = about
+                .map(|(r, _)| *r)
+                .partition(|r| r.min_confidence.is_some());
+            let asked = policy.policy.require_all_checks_pass;
+            if !asked && stated.is_empty() && silent.is_empty() {
+                continue;
+            }
+            *levels.entry(est.confidence.to_bits()).or_default() += 1;
+            if est.confidence + 1e-12 >= LOW_CONFIDENCE {
+                continue;
+            }
+            let who = match silent.first() {
+                Some(r) => format!("rule `{}` sets", r.id),
+                None if asked && stated.is_empty() => "no rule about it sets".into(),
+                None => continue,
+            };
+            let not = if silent.is_empty() { "" } else { "no " };
+            out.low.push(format!(
+                "{}: the interval of `{}` has a confidence of {}%, below {}%, and {who} {not}`min_confidence`: measure it at a higher level, or set the level that the policy accepts",
+                c.id,
+                est.metric,
+                percent(est.confidence),
+                percent(LOW_CONFIDENCE),
+            ));
+        }
+    }
+    let levels = levels
+        .into_iter()
+        .map(|(bits, n)| (f64::from_bits(bits), n));
+    out.levels = levels.collect();
+    out
+}
+
+impl ConfidenceLevels {
+    /// One line for people, if there are intervals.
+    pub fn line(&self) -> Option<String> {
+        let one = |(level, n): &(f64, usize)| format!("{}% ({n})", percent(*level));
+        let more = self.levels.len().saturating_sub(5);
+        let mut all: Vec<String> = self.levels.iter().take(5).map(one).collect();
+        if more > 0 {
+            all.push(format!("{more} more"));
+        }
+        (!all.is_empty()).then(|| format!("confidence of the intervals: {}", all.join(", ")))
+    }
 }
 
 /// Calibration items a model judge needs when the rule sets no `min_n`.
@@ -1105,11 +1258,11 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
             );
         }
         let ci = format!(
-            "{metric}={:.4} [{:.4}, {:.4}] at {:.0}%, n={}",
+            "{metric}={:.4} [{:.4}, {:.4}] at {}%, n={}",
             est.value,
             est.lower,
             est.upper,
-            est.confidence * 100.0,
+            percent(est.confidence),
             est.n
         );
         if let Some(min) = rule.min {

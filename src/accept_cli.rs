@@ -150,11 +150,12 @@ pub struct GateArgs {
     #[arg(long = "min-layer-version", value_parser = parse_named_serial)]
     pub min_layer_versions: Vec<(String, u64)>,
     /// Keyring (TOML): every key the gate uses must hold the role for its
-    /// use (evidence, approval, decision, layer:<name>) and be inside its
+    /// use (evidence, approval, decision, log, layer:<name>) and be inside its
     /// validity window
     #[arg(long)]
     pub keyring: Option<PathBuf>,
-    /// Key revocation list: the gate refuses to use a revoked key
+    /// Key revocation list: the gate refuses to use a revoked key, that of
+    /// --log-key included
     #[arg(long)]
     pub revoked: Option<PathBuf>,
     /// Append the decision record to this transparency log. Keys revoked in
@@ -420,6 +421,9 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     for (what, k) in &configured {
         refuse_revoked(&revoked, what, Some(k))?;
     }
+    // Not one of `configured`: what the log says of the key that signs its
+    // own checkpoints is worth as much as that key (as for `verify-log`).
+    refuse_revoked(&revoked, "--log-key", a.log_key.as_deref())?;
     // The log is the trust anchor for revocation and rollback: read it
     // before anything is decided, and refuse a log that does not verify.
     let mut logged_serial = Default::default();
@@ -499,6 +503,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             ("evidence", a.evidence_key.as_deref()),
             ("approval", a.approver_key.as_deref()),
             ("decision", a.sign_key.as_deref()),
+            ("log", a.log_key.as_deref()),
         ] {
             if let Some(k) = k {
                 ring.check_file(k, role)?;
@@ -575,6 +580,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
     };
+    let levels = codeproof::accept::policy::confidence_levels(&policy.policy, &reports);
     let mut decision = gate::decide(
         &policy,
         &reports,
@@ -657,7 +663,14 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         write_file(p, format!("{json}\n"))?;
     }
     match a.format {
-        GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
+        GateFormat::Terminal => {
+            print!("{}", crate::term::paint(&render_decision(&decision)));
+            // At which level is in the evidence, and it decides how much a
+            // bound that holds is worth.
+            if let Some(line) = levels.line() {
+                say!("  {line}");
+            }
+        }
         GateFormat::Json => println!("{}", crate::term::json_visible(&json)),
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))
@@ -2964,10 +2977,11 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
                     policy_layers::merge_all(&all)?
                 }
             };
-            if merged.policy.correcting_rules.is_some() {
+            if merged.policy.correcting_rules.is_some() || !merged.policy.correcting_for.is_empty()
+            {
                 // The policy format has no field for it.
                 note!(
-                    "warning: gate with --base-policy, not with this output: a base layer sets both `multiplicity` and `require_all_checks_pass`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
+                    "warning: gate with --base-policy, not with this output: a base layer sets `multiplicity`, and with it `require_all_checks_pass` or a rule without a `metric`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
                 );
             }
             let text = toml::to_string_pretty(&merged)?;

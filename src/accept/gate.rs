@@ -1122,6 +1122,15 @@ fn decide_inner(
             reasons.push(format!("strict acceptance: {why}"));
         }
     }
+    // A high enough bound is met by any figure if the interval is narrow
+    // enough, and its level is in the evidence, not in the policy.
+    let low = super::policy::confidence_levels(&policy.policy, reports).low;
+    let any_low = strict && !low.is_empty();
+    if strict {
+        reasons.extend(low.iter().map(|why| format!("strict acceptance: {why}")));
+    } else {
+        warnings.extend(low);
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -1135,6 +1144,7 @@ fn decide_inner(
         || rules.iter().any(|r| r.outcome == RuleOutcome::Violated);
     let any_unresolved = reports.is_empty()
         || any_unbound
+        || any_low
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
