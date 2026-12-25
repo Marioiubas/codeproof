@@ -129,7 +129,7 @@ fn entries(log: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// Whether two contents are the same but for how their lines end.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn same(a: &[u8], b: &[u8]) -> bool {
     let lines = |t: &[u8]| -> Vec<Vec<u8>> {
         t.split(|b| *b == b'\n')
             .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())

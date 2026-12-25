@@ -149,7 +149,8 @@ struct GateParams {
     /// The commit (or ref) that `changed_paths` was made against. With it,
     /// and `repo_root`, a change of `.gitattributes` counts only for the
     /// protected files that it has checked out in another way; without it,
-    /// for every protected file below it (1.0.0-rc.9)
+    /// for every protected file below it (1.0.0-rc.9). So it does with a
+    /// commit at which a listed `.gitattributes` was as it is now
     #[serde(default)]
     changed_paths_base: Option<String>,
     /// Changed paths that are, or were, submodules (1.0.0-rc.4)
