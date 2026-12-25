@@ -25,6 +25,7 @@ pub mod setup;
 mod subtest_checks;
 pub(crate) mod subtests;
 mod tags;
+pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
@@ -1994,6 +1995,8 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// What other files use of a Python file, by its path.
+    py_used: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The hooks and base classes that skip the tests of other files.
     parked: parked::Repository,
     /// Go constructors of mocks that check themselves.
@@ -2060,6 +2063,7 @@ impl PackageIndex {
         let mut go_checked: BTreeMap<String, String> = BTreeMap::new();
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
+        let mut py_uses: Vec<(&str, BTreeSet<String>)> = Vec::new();
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
@@ -2267,6 +2271,9 @@ impl PackageIndex {
                 }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
+                if !h.used.is_empty() {
+                    py_uses.push((&f.rel_path, std::mem::take(&mut h.used)));
+                }
                 // Go's are its package's.
                 if f.language != Language::Go {
                     parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
@@ -2328,12 +2335,19 @@ impl PackageIndex {
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         parked.settle();
+        let py_files: Vec<&str> = files
+            .iter()
+            .filter(|f| f.language == Language::Python)
+            .map(|f| f.rel_path.as_str())
+            .collect();
+        let py_used = unwritten::across(&py_files, &py_uses);
         Self {
             scopes,
             typed_void,
             typed_value,
             py_overridden,
             py_coroutines,
+            py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
@@ -2449,6 +2463,9 @@ impl PackageIndex {
                     })
                     .map(|(_, _, local)| local.to_string()),
             );
+        }
+        if let Some(used) = self.py_used.get(&file.rel_path) {
+            out.used.extend(used.iter().cloned());
         }
         if file.language != Language::Go {
             *out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);

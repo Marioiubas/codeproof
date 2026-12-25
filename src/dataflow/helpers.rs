@@ -223,6 +223,11 @@ pub struct FileHelpers {
     /// Calling one runs nothing until it is awaited. Per file.
     #[serde(default)]
     pub coroutines: BTreeSet<String>,
+    /// Python: the functions whose result is used. A file's own are what it
+    /// uses; a package's are what other files use of this one. See
+    /// [`crate::analyzer::unwritten::used`].
+    #[serde(default)]
+    pub used: BTreeSet<String>,
     /// Python: classes that are `unittest.TestCase`s and no more, whose
     /// `async` tests nobody awaits.
     #[serde(default)]
@@ -713,6 +718,7 @@ impl FileHelpers {
             .extended
             .extend(other.collection.extended.iter().cloned());
         self.coroutines.extend(other.coroutines.iter().cloned());
+        self.used.extend(other.used.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
         self.owners.extend(&other.owners);
@@ -1055,6 +1061,7 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.plain_cases.is_empty()
             && self.coroutines.is_empty()
+            && self.used.is_empty()
             && self.collection.bare.is_empty()
             && self.collection.extended.is_empty()
             && self.collection.refused.is_empty()
@@ -3515,6 +3522,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.coroutines.retain(|c| !called_plainly.contains(c));
     note_receivers(&mut h, root, source);
     h.defs = Defs::read(super::assertion::Family::Python, root, source, judged);
+    h.used = crate::analyzer::unwritten::used(root, &fam, source);
     h
 }
 

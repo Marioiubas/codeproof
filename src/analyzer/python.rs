@@ -1,4 +1,6 @@
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{
+    contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text, unwritten,
+};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
@@ -194,6 +196,9 @@ fn walk<'t>(
                     && !overridden
                     && !is_deliberate_python_default(&fn_name, body, source)
                     && !is_whole_by_its_decorator(node, body, fam, source)
+                    && (!unwritten::only_documented(body)
+                        || !file.ends_with(".pyi")
+                            && unwritten::should_do_more(node, body, fam, &h.used, source))
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -692,7 +697,7 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
                     f == "print" || matches!(from, "log" | "logger" | "logging" | "LOG" | "LOGGER")
                 })
     };
-    // A docstring alone says what the function should do.
+    // Whether a docstring alone is enough: see [`unwritten`].
     let Some((&only, before)) = meaningful.split_last() else {
         return true;
     };
