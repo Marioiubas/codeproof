@@ -617,11 +617,18 @@ fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
 
 /// Whether a span that follows no convention for tool calls looks like one.
 fn hints_at_tool(sp: &Span) -> bool {
-    // As a word: `call_tool`, `toolCall`, `Tool: search`, not `/toolbox`.
     std::iter::once(&sp.name)
         .chain(sp.attrs.keys())
-        .flat_map(|s| read::words(s))
-        .any(|w| ["tool", "tools", "toolcall", "toolcalls", "tooluse"].contains(&w.as_str()))
+        .any(|s| names_tool(s))
+}
+
+/// Whether a name has the word in it: `call_tool`, `toolCall`,
+/// `Tool: search`, not `/toolbox`.
+fn names_tool(s: &str) -> bool {
+    let of_tools = ["tool", "tools", "toolcall", "toolcalls", "tooluse"];
+    read::words(s)
+        .iter()
+        .any(|w| of_tools.contains(&w.as_str()))
 }
 
 /// Whether a span follows one of the conventions that mark tool calls. In a
@@ -648,22 +655,53 @@ fn marked(attrs: &Map<String, Value>) -> bool {
     })
 }
 
-/// What the SDK dropped of `sp` that may have been about the agent. A
-/// request to a database or over HTTP says nothing of it, whole or not; a
-/// span with nothing left may have been anything.
+/// Whether a span, an event or a log record that lost attributes was about
+/// something else than the agent for certain.
+///
+/// The rule: what is left says so, and nothing that is left says otherwise.
+/// Which attributes an SDK drops is not known: some keep the first ones,
+/// some the last, and then what marked a tool call is what is gone
+/// (1.0.0-rc.8 audit). So a span that only does not look like a tool call
+/// may have been one, whatever else it says. `server.address` and its like
+/// are no sign either: requests to a model have them.
+fn is_of_another(name: &str, attrs: &Map<String, Value>) -> bool {
+    const ANOTHER: [&str; 6] = ["http.", "url.", "db.", "rpc.", "messaging.", "exception."];
+    const EITHER: [&str; 15] = [
+        "net.",
+        "network.",
+        "server.",
+        "client.",
+        "peer.",
+        "user_agent.",
+        "tls.",
+        "service.",
+        "host.",
+        "process.",
+        "thread.",
+        "code.",
+        "error.",
+        "otel.",
+        "telemetry.",
+    ];
+    let of = |k: &str, prefixes: &[&str]| prefixes.iter().any(|p| k.starts_with(p));
+    let mut keys = attrs.keys().map(String::as_str);
+    (name == "exception" || keys.clone().any(|k| of(k, &ANOTHER)))
+        && keys.all(|k| of(k, &ANOTHER) || of(k, &EITHER))
+        && !names_tool(name)
+        && !attrs.keys().any(|k| names_tool(k))
+        && !name.starts_with("gen_ai.")
+}
+
+/// What the SDK dropped of `sp` that may have been about the agent.
 fn lost_of(sp: &Span, root: bool) -> Option<Lost> {
-    let speaks =
-        |e: &Event| e.name.starts_with("gen_ai.") || marked(&e.attrs) || e.attrs.is_empty();
+    let another = |e: &Event| is_of_another(&e.name, &e.attrs);
+    let speaks = |e: &Event| e.name.starts_with("gen_ai.") || marked(&e.attrs);
     let lost = sp.lost.is_some() || sp.events.iter().any(|e| e.lost.is_some());
     if !lost {
         return None;
     }
-    let whole = root
-        || sp.attrs.is_empty()
-        || marks_tools(sp)
-        || hints_at_tool(sp)
-        || sp.events.iter().any(|e| !e.attrs.is_empty() && speaks(e));
-    let of_events = sp.events.iter().filter(|e| whole || speaks(e));
+    let whole = root || !is_of_another(&sp.name, &sp.attrs) || sp.events.iter().any(speaks);
+    let of_events = sp.events.iter().filter(|e| whole || !another(e));
     sp.lost
         .filter(|_| whole)
         .or_else(|| of_events.filter_map(|e| e.lost).min())

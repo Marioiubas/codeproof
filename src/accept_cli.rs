@@ -1110,7 +1110,7 @@ pub struct EvalPerturbArgs {
     pub predictions: PathBuf,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
     pub tolerance: f64,
     /// Correct predictions with a `confidence` below this are near misses
     #[arg(long, default_value_t = 0.6)]
@@ -1151,7 +1151,7 @@ pub struct EvalTrialsArgs {
     pub predictions: Vec<PathBuf>,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
     pub tolerance: f64,
     #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
@@ -1211,7 +1211,7 @@ pub struct EvalJudgeArgs {
     #[arg(long, default_value = "pass")]
     pub pass_label: String,
     /// Required judge–human agreement (Cohen's κ)
-    #[arg(long)]
+    #[arg(long, value_parser = parse_agreement, allow_negative_numbers = true)]
     pub min_agreement: Option<f64>,
     /// Fewest calibration items that can support a PASS
     #[arg(long, default_value_t = 30)]
@@ -1268,7 +1268,7 @@ pub struct EvalModelArgs {
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
     /// Absolute tolerance for the numeric scorer
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
     pub tolerance: f64,
     #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
@@ -1341,7 +1341,7 @@ pub struct EvalCompareArgs {
     pub baseline_name: String,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_tolerance)]
     pub tolerance: f64,
     #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
@@ -1388,8 +1388,8 @@ pub struct EvalDatasetArgs {
     /// Word n-gram length for the overlap check
     #[arg(long, default_value_t = 8)]
     pub ngram: usize,
-    /// Largest acceptable share of overlapping items
-    #[arg(long, default_value_t = 0.0)]
+    /// Largest acceptable share of overlapping items, from 0 to 1
+    #[arg(long, default_value_t = 0.0, value_parser = parse_share, allow_negative_numbers = true)]
     pub max_overlap: f64,
     /// Embeddings of the dataset items (JSONL: id, vector, model?, text_sha256?)
     #[arg(long, requires = "corpus_embeddings")]
@@ -1398,10 +1398,10 @@ pub struct EvalDatasetArgs {
     #[arg(long = "corpus-embeddings", requires = "embeddings")]
     pub corpus_embeddings: Vec<PathBuf>,
     /// Cosine similarity at or above which an item counts as contaminated
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_cosine, allow_negative_numbers = true)]
     pub similarity: f64,
-    /// Largest acceptable share of semantically contaminated items
-    #[arg(long, default_value_t = 0.0)]
+    /// Largest acceptable share of semantically contaminated items, from 0 to 1
+    #[arg(long, default_value_t = 0.0, value_parser = parse_share, allow_negative_numbers = true)]
     pub max_semantic_overlap: f64,
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -1469,7 +1469,61 @@ fn parse_confidence(s: &str) -> std::result::Result<f64, String> {
     }
 }
 
+/// A share of the items, between 0 and 1. `NaN`, and `5` for 5%, would
+/// allow any overlap.
+fn parse_share(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!(
+            "{s} is not a share in [0, 1]: 5% of the items are 0.05"
+        ))
+    }
+}
+
+/// A cosine: nothing is as similar as 1.1, and `NaN` compares with nothing.
+fn parse_cosine(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (-1.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{s} is not a cosine similarity in [-1, 1]"))
+    }
+}
+
+/// Cohen's kappa: no agreement is below `NaN`.
+fn parse_agreement(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if (-1.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{s} is not an agreement (Cohen's κ) in [-1, 1]"))
+    }
+}
+
+/// How far two numbers may be apart. Within `inf` every answer is right.
+fn parse_tolerance(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if v.is_finite() && v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(format!("{s} is not a tolerance: a number, 0 or more"))
+    }
+}
+
 fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
+    write_report(report, output)?;
+    note!("verdict: {}", report.verdict.label());
+    Ok(ExitCode::from(match report.verdict {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Fail => 1,
+        CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
+    }))
+}
+
+/// Writes the report, and what each of its checks says.
+fn write_report(report: &AcceptanceReport, output: Option<&Path>) -> Result<()> {
     write_or_print(&format!("{}\n", report.to_json()?), output)?;
     for c in &report.checks {
         note!(
@@ -1479,12 +1533,7 @@ fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> 
             c.reasons.first().map(String::as_str).unwrap_or("")
         );
     }
-    note!("verdict: {}", report.verdict.label());
-    Ok(ExitCode::from(match report.verdict {
-        CheckVerdict::Pass => 0,
-        CheckVerdict::Fail => 1,
-        CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
-    }))
+    Ok(())
 }
 
 pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
@@ -1958,17 +2007,18 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             commit: a.commit,
         },
     )?;
-    let code = finish(&report, a.output.as_deref())?;
     // An inventory (every check `info`) is a successful import, not an
     // inconclusive one: release policies decide on its counts.
-    if report
-        .checks
-        .iter()
-        .all(|c| c.verdict == CheckVerdict::Info)
-    {
+    let mut verdicts = report.checks.iter().map(|c| c.verdict);
+    if !report.checks.is_empty() && verdicts.all(|v| v == CheckVerdict::Info) {
+        write_report(&report, a.output.as_deref())?;
+        note!(
+            "imported: an inventory, which says neither pass nor fail (verdict {} in the report); a rule with a `metric` decides on its counts",
+            report.verdict.label()
+        );
         return Ok(ExitCode::SUCCESS);
     }
-    Ok(code)
+    finish(&report, a.output.as_deref())
 }
 
 // ---------------------------------------------------------------------------
