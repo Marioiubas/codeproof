@@ -539,12 +539,13 @@ impl Expected {
             let (its, others): (Vec<_>, Vec<_>) = runs.partition(|(_, l)| l.contains_key(&at));
             let its: Vec<&Session> = its.into_iter().map(|(s, _)| s).collect();
             // Another run can have had it too, and must have if as many were to
-            // fail there as have a mark. With `-q`, a subtest that fails shows.
+            // fail there as have a mark, and no table counts for several. With
+            // `-q`, a subtest that fails shows.
             let others: Vec<&Session> = others.iter().map(|(s, _)| *s).filter(unnamed).collect();
             let shows = |s: &Session| s.points && s.quiet && s.failed == 0;
-            let had_all = |s: &Session| s.failed + s.passed >= self.of_pytest;
+            let had_all = |s: &Session| !self.has_tables() && s.failed + s.passed >= self.of_python;
             let hidden = others.iter().any(|s| !shows(s) && had_all(s));
-            let perhaps = others.iter().any(|s| !shows(s) || speaks && !s.subtests);
+            let perhaps = others.iter().any(|s| !shows(s) || !s.subtests);
             // One that failed and has no line is a subtest, of this test or of
             // another.
             let unseen = its.iter().any(|s| s.failed > s.failed_lines);

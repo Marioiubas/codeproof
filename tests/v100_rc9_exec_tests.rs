@@ -2810,6 +2810,12 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
     let two = format!(
         "{own}\n@pytest.mark.xfail(reason=\"k\")\ndef test_known():\n    assert add(1, 2) == 3\n"
     );
+    let with_strict = format!(
+        "{own}\nclass TestAdd(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_bad(self):\n        self.assertEqual(add(1, 2), 4)\n"
+    );
+    let helped = format!(
+        "{head}@pytest.fixture\ndef steps(subtests):\n    return subtests\n\ndef each(steps):\n    with steps.test(\"two\"):\n        assert add(1, 2) == 4\n\n@pytest.mark.xfail(reason=\"x\")\n# @req(R-1)\ndef test_add(steps):\n    assert add(1, 2) == 3\n    each(steps)\n"
+    );
     let maybe = "may have failed as expected";
     let strict = format!(
         "{head}{TAGGED}\nclass TestAdd(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_bad(self):\n        self.assertEqual(add(1, 2), 4)\n"
@@ -2918,6 +2924,20 @@ fn each_run_of_pytest_is_judged_by_its_own_sum() {
         (
             &two,
             format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}{workers}"),
+            "verified",
+            maybe,
+        ),
+        // One of the two is to fail in unittest's way.
+        (
+            &with_strict,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}{workers}"),
+            "verified",
+            maybe,
+        ),
+        // By a helper, and `-q -o verbosity_subtests=0` in the second run.
+        (
+            &helped,
+            format!("test_calc.py::test_add SUBPASSED[two] [100%]\n{hidden}XX      [100%]\n2 xpassed in 0.02s\n"),
             "verified",
             maybe,
         ),
