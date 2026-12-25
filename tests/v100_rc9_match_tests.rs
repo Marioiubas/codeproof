@@ -299,7 +299,7 @@ fn a_path_is_of_every_directory_that_the_command_can_have_given() {
 // @req(CP-76)
 #[test]
 fn a_pass_makes_up_for_a_skip_only_of_the_same_test() {
-    check(include_str!("data/rc9_match/skips.txt"), 17);
+    check(include_str!("data/rc9_match/skips.txt"), 22);
 }
 
 // One title that is worked out took the credit of every flat test as soon as
@@ -308,7 +308,7 @@ fn a_pass_makes_up_for_a_skip_only_of_the_same_test() {
 // @req(CP-76)
 #[test]
 fn a_title_takes_credit_only_when_its_own_value_can_be_that() {
-    check(include_str!("data/rc9_match/titles.txt"), 16);
+    check(include_str!("data/rc9_match/titles.txt"), 20);
 }
 
 /// A made project, whose tests have the tags `T-0`, `T-1` and so on.

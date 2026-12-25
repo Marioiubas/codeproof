@@ -517,7 +517,7 @@ class PayTest < Minitest::Test
   end
 end
 @@@ console
-Run options: -v --seed 24433
+Run options: -v --seed 13393
 
 # Running:
 
@@ -566,7 +566,7 @@ class PayTest < Minitest::Test
   end
 end
 @@@ console
-Run options: -v --seed 6331
+Run options: -v --seed 20461
 
 # Running:
 
@@ -900,4 +900,90 @@ func TestPay(t *testing.T) {
     --- SKIP: TestPay/refund (0.00s)
 PASS
 ok  	example.org/shop/pay	0.003s
+
+=== skips: go: a row without a name, and a run that leaves it out
+no @P-1
+command go test -count=1 -v ./... -run TestPay/refund
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ name string }{
+		{"refund"},
+		// @req(P-1)
+		{""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: control: a row without a name
+ran @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ name string }{
+		{"refund"},
+		// @req(P-1)
+		{""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+=== RUN   TestPay/#00
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+    --- PASS: TestPay/#00 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.004s
 

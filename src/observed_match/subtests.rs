@@ -479,6 +479,7 @@ fn says(
     // The row of a table that says its name.
     let mut of_row: Vec<(&Subtest, &Reported)> = Vec::new();
     let (name, names) = match &f.row {
+        Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
         Row::Unknown => ("", Vec::new()),
