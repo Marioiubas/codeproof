@@ -292,7 +292,7 @@ Ids are the 16 hex characters CodeProof prints; any other length is refused. A r
 - `replaced_by`, `new_key_id`;
 - for a time in digits, `at`, `at_us`, `date`, `time`, `time_us`, `revoked_at`.
 
-The names are exact, and each may have `revocation_` before it. Whatever else has to be said goes into `note`. In a field called `revoked_keys`, or nearly so, a text without an id is refused as well: it may be one cut short. In a record of another `--kind`, a key id in a field that says `revoked` is refused.
+The names are exact, and each may have `revocation_` before it. Whatever else has to be said goes into `note`. In a field called `revoked_keys`, or nearly so, a text without an id is refused as well: it may be one cut short. In a record of another `--kind`, a key id in a field that says `revoked` is refused. *Limit:* a key id in groups with `/` or a line break between them, or with `_` inside other text, is not recognised as one.
 
 The command prints the ids it has revoked, and those that the record only names. A log that holds such a record from an earlier release is read as before: the ids outside `revoked_key_ids` were never revoked. `audit verify-log` names the entry and the field on stderr, until another entry revokes the id.
 
@@ -370,11 +370,14 @@ codeproof fleet report --repos repos.txt --format markdown
 - A repository with no readable report counts as inconclusive, not as passing.
 - Unreadable files are listed per repository, not silently dropped.
 - With `--log`, it also names a report that the log has and the directory has not (1.0.0-rc.10): one about a subject of that directory that a decision cited for the first time after the latest report there, or together with it. Reports older than the latest may be pruned.
-  - If a decision that cites the missing report did not accept, a pass of the repository counts as inconclusive. This also holds when the report is only in another directory of the list, among reports about something else.
-  - If every decision that cites it accepted, there is only a note: in the Markdown table's notes, or on stderr with `--format json`.
+  - Of several missing reports of a subject, only the last one counts: with every file there it would be the latest.
+  - If a decision that cites it did not accept, a pass of the repository counts as inconclusive. This also holds when the report is only in another directory of the list, among reports about something else.
+  - If every decision that cites it accepted, there is only a note.
+  - *Limit:* the note is no sign that the missing report passed. The log has what the decision said, not the verdict of each report, and a policy can accept a report that is FAIL itself, when no rule covers the check that failed. With the file there, the repository would show FAIL. In JSON output these notes are on stderr only.
+  - *Limit:* a decision about several reports does not say which of them it did not accept. A missing report that passed, gated together with another subject's failure, makes the pass inconclusive: gate them apart.
   - When the file is there with other contents, the message says that it changed since it was gated. Seal a report before the gate, not after: the log knows it by its digest.
   - A log that gates of pull requests also write to, or one shared with a team that has a subject of the same name, gives these notes and inconclusive results for reports that were never meant to be in the directory. Give those gates a log of their own, or the subjects different names, or store their reports in the directory too.
-  - *Limit:* one missing report is named for each subject, the last. In a directory about several subjects, only what is newer than the latest report of all of them is looked for.
+  - *Limit:* in a directory about several subjects, only what is newer than the latest report of all of them is looked for.
 
 ## CI and editor integrations
 

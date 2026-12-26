@@ -27,9 +27,10 @@
 //!
 //! A log also tells what is missing: a report about a subject of the
 //! directory, first cited after the latest one there or together with it, that
-//! is not there. What the decisions that cite it say counts. If one did not
-//! accept, a latest pass counts as `inconclusive`; if all did, there is a note
-//! and no more (1.0.0-rc.10). Older reports may be pruned, and a log may be
+//! is not there. Of several, the last one decides, as it would be the latest.
+//! If a decision that cites it did not accept, a latest pass counts as
+//! `inconclusive`; if all did, there is a note, for the log does not have the
+//! verdict of the report (1.0.0-rc.10). Older reports may be pruned, and a log may be
 //! shared: those of other subjects say nothing here.
 //!
 //! Each point names the subject of its report. A directory whose reports of
@@ -112,8 +113,8 @@ pub struct RepoSummary {
     // And reports that a decision did not accept, and that are not here
     // ([`name_missing`]). The text above is part of the published schema.
     pub skipped: Vec<String>,
-    // What is missing and changes nothing. Shown, and no part of the JSON,
-    // whose schema is published.
+    // What is missing and was accepted. Shown, and no part of the JSON, whose
+    // schema is published.
     #[serde(skip)]
     pub notes: Vec<String>,
     /// What decided `latest` (0.34): `log`, `signed` or `self-reported`.
@@ -188,6 +189,9 @@ struct Cited {
     subject: Option<(&'static str, String)>,
     /// Whether every logged decision that cites it accepts.
     accepted: bool,
+    /// Whether one that does not is about other reports too. It does not say
+    /// which of them it was for: its reasons name checks, not reports.
+    shared: bool,
 }
 
 /// Every report that a logged decision cites, once, in the order of the log.
@@ -214,8 +218,10 @@ fn cited_reports(log: &Path) -> Result<Vec<Cited>> {
         };
         for (n, ev) in d.evidence.iter().enumerate() {
             let accepted = d.outcome == super::gate::Outcome::Accept;
+            let shared = !accepted && d.evidence.len() > 1;
             if let Some(at) = seen.get(&ev.digest) {
                 out[*at].accepted &= accepted;
+                out[*at].shared |= shared;
                 continue;
             }
             seen.insert(ev.digest.clone(), out.len());
@@ -226,6 +232,7 @@ fn cited_reports(log: &Path) -> Result<Vec<Cited>> {
                 path: ev.path.clone(),
                 subject: subject.map(|s| (s.kind.label(), s.name.clone())),
                 accepted,
+                shared,
             });
         }
     }
@@ -494,11 +501,12 @@ fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
 /// report gone, the one before it was the latest, and nothing said so
 /// (1.0.0-rc.9 audit).
 ///
-/// One that some decision did not accept goes into `skipped`, also when the
-/// decision that cited the latest one cited it as well, or when it is only in
-/// a directory about several subjects, where a later report of another one
-/// covers it. One that was accepted is a note: gates for pull requests write
-/// to the same log, and so do others about something of the same name.
+/// Only that one counts: with every file there it would be the latest. If some
+/// decision did not accept it, it goes into `skipped`, also when the decision
+/// that cited the latest one cited it as well. If all accepted, it is a note:
+/// gates for pull requests write to the same log, and so do others about
+/// something of the same name. One that is only in a directory about several
+/// subjects is missing too, for a later report of another one covers it there.
 fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
     // Which directories have a report, and whether one of them shows it.
     let mut held: HashMap<&str, (usize, bool)> = HashMap::new();
@@ -511,13 +519,13 @@ fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
             files.extend(std::path::absolute(&p.file));
         }
     }
-    // The last one of each sort is enough, and keeps this linear in log and
-    // directories.
+    // The last one is enough, and keeps this linear in log and directories.
+    // Of one decision, the one that another did not accept.
+    let newer = |a: &Cited, b: &Cited| (a.seq, !a.accepted) >= (b.seq, !b.accepted);
     #[derive(Default)]
     struct Last<'a> {
-        refused: Option<&'a Cited>,
+        gone: Option<&'a Cited>,
         elsewhere: Option<(&'a Cited, usize)>,
-        accepted: Option<&'a Cited>,
     }
     let mut last: HashMap<Named, Last> = HashMap::new();
     for c in cited {
@@ -525,19 +533,26 @@ fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
             continue;
         };
         let of = last.entry((*kind, name.as_str())).or_default();
-        match (held.get(c.digest.as_str()), c.accepted) {
-            (None, false) => of.refused = Some(c),
-            (None, true) => of.accepted = Some(c),
-            (Some((i, false)), false) => of.elsewhere = Some((c, *i)),
+        match held.get(c.digest.as_str()) {
+            None if of.gone.is_none_or(|g| newer(c, g)) => of.gone = Some(c),
+            Some((i, false)) if of.elsewhere.is_none_or(|(e, _)| newer(c, e)) => {
+                of.elsewhere = Some((c, *i));
+            }
             _ => {}
         }
     }
-    let gone = |c: &Cited| {
+    let place = |c: &Cited, holder: Option<usize>| {
         let changed = std::path::absolute(&c.path).is_ok_and(|p| files.contains(&p));
-        let what = if changed {
-            "has other contents now: it was changed, sealed or written again since it was gated"
-        } else {
-            "is in no directory of the list"
+        let what = match holder {
+            Some(i) => format!(
+                "is only in the directory of {}, among reports about something else",
+                repositories[i].name
+            ),
+            None if changed => {
+                "has other contents now: it was changed, sealed or written again since it was gated"
+                    .into()
+            }
+            None => "is in no directory of the list".into(),
         };
         format!(
             "{}, cited by entry {} of the log, {what} ({})",
@@ -553,18 +568,27 @@ fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
         if let Some(latest) = r.latest.as_ref().and_then(|p| p.log_seq) {
             for of in subjects.iter().filter_map(|s| last.get(s)) {
                 let elsewhere = of.elsewhere.filter(|(c, _)| !own.contains(&*c.digest));
-                if let Some(c) = of.refused.filter(|c| c.seq >= latest) {
+                let (c, holder) = match (of.gone, elsewhere) {
+                    (Some(g), Some((e, _))) if newer(g, e) => (g, None),
+                    (_, Some((e, i))) => (e, Some(i)),
+                    (Some(g), None) => (g, None),
+                    (None, None) => continue,
+                };
+                if !c.accepted && c.seq >= latest {
+                    let whose = if c.shared {
+                        "A decision about it and other reports did not accept, and does not say for which"
+                    } else {
+                        "A decision about it did not accept"
+                    };
                     skipped.push(format!(
-                        "{}. A decision that did not accept cites it, not before the latest one here: put it back, or run the gate again and keep its report",
-                        gone(c)
+                        "{}. {whose}, and it is not older than the latest one here: put it back, or run the gate again and keep its report",
+                        place(c, holder)
                     ));
-                } else if let Some((c, i)) = elsewhere.filter(|(c, _)| c.seq >= latest) {
-                    skipped.push(format!(
-                        "{}, cited by entry {} of the log, is only in the directory of {}, among reports about something else ({}). A decision that did not accept cites it, not before the latest one here",
-                        c.path, c.seq, repositories[i].name, c.digest
+                } else if c.accepted && c.seq > latest {
+                    notes.push(format!(
+                        "{}. The decision accepted; the verdict of the report itself is not in the log",
+                        place(c, holder)
                     ));
-                } else if let Some(c) = of.accepted.filter(|c| c.seq > latest) {
-                    notes.push(format!("{}. It was accepted", gone(c)));
                 }
             }
         }
@@ -691,7 +715,7 @@ pub fn render_markdown(f: &FleetReport) -> String {
         }
     }
     if f.repositories.iter().any(|r| !r.notes.is_empty()) {
-        s.push_str("\nNewer than the latest here, and not here (changes no result):\n\n");
+        s.push_str("\nNewer than the latest here, and not here (accepted by the gate, whatever their own verdict; not counted):\n\n");
         for r in &f.repositories {
             for note in &r.notes {
                 s.push_str(&format!(
