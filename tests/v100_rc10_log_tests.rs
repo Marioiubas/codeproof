@@ -1573,7 +1573,7 @@ fn trials_that_are_the_same_are_named() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod limited {
     use super::*;
     use std::os::unix::process::CommandExt;
@@ -1601,8 +1601,8 @@ mod limited {
             unsafe {
                 c.pre_exec(move || {
                     let l = libc::rlimit {
-                        rlim_cur: bytes,
-                        rlim_max: bytes,
+                        rlim_cur: bytes as libc::rlim_t,
+                        rlim_max: bytes as libc::rlim_t,
                     };
                     match libc::setrlimit(libc::RLIMIT_FSIZE, &l) {
                         0 => Ok(()),
