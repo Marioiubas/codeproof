@@ -49,14 +49,22 @@ The other way round, one run is refused that may have tested something: a recipe
 
 **A command that exits 0 although tests failed** (1.0.0-rc.10). `|| true`, `| tee`, `; echo`, `-` in a Makefile, or `testFailureIgnore` of Maven hide the exit code of the runner. Then its own last sum and the results files decide, the same for `verify`, `evidence`, `compare` and `remote`:
 
-- A mapped test that the results name as failed, and not as passed later: the requirement is `Failed`.
-- Another test that failed, or failures that are only counted (`1 failed, 1 passed`): `INCONCLUSIVE`, with the test or the line. Let the command keep the exit code of the runner.
-- A test that failed and passed when it was run again counts as passed, mapped or not, and the report says so. So does a second run of the same runner (`pytest || pytest --lf`).
-- What was expected to fail (`xfail`, `todo`) is no failure, and nor is a line of a log. What a test prints of another runner is not the sum of the run: that is the last one of the runner that the command starts. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle), and of several runners, each counts.
+- A mapped test that the results name as failed: the requirement is `Failed`. A pass of the same name beside it changes nothing: that is another configuration, another row, or a second test with that title.
+- Another test that failed, or failures that are only counted (`1 failed, 1 passed`, `1 error in 0.05s`): `INCONCLUSIVE`, with the test or the line. Let the command keep the exit code of the runner.
+- A run that began and has no sum crashed, or its last lines are cut off: `INCONCLUSIVE`. The same for `BUILD FAILURE` and `BUILD FAILED`.
+- A failure is only taken back by what shows that this test was run again: the runner's own mark (`RERUN` of pytest-rerunfailures, `flaky` of nextest and Playwright, `flakyFailure` in a results file), or a command that does nothing but repeat a runner with the same settings (`pytest || pytest --lf`), which the report notes. Gradle's test-retry marks it with `mergeReruns = true`.
+- What was expected to fail (`xfail`, `todo`) is no failure, and nor is a line of a log.
 
-There is no setting for a quarantined suite (`pytest quarantine || true`): run it in a step of its own, outside the test command. An exit code other than 0 is a failure as before. Not judged: a runner that prints no sum and names no failure (`pytest -qq`, a silent reporter), a runner that is not known, and the command that collects coverage.
+Whose sum it is, the command tells. Where it starts one runner that is known (`pytest`, `npm test` with `jest` in it, `python test_a.py`), a sum of another one is printed by a test. A complete results file of this run then stands in for a runner that prints no sum; it never outweighs a red one. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle) each counts. Where it is not known what is started (`make test`, `sh ci.sh`), **every** sum counts, also one that a test may have printed, unless it stands between the first and the last line of a run of pytest or Cargo, or in an open test of Go: name the runner itself in `test_command`.
 
-**Names in `tests` that match nothing** (1.0.0-rc.10). Each entry that no test has is told. The requirement is `Inconclusive` if it is certain that the test is gone: the entry is a plain name (no glob, path, `file::name`, or an id such as `AUTH-01`), the runner named the tests that passed and none like it, or named none and the name stands nowhere in the sources, and it stands in no file that is not analysed, such as one in another language or of a workspace member. Otherwise it is a limitation.
+There is no setting for a quarantined suite (`pytest quarantine || true`): run it in a step of its own, outside the test command. An exit code other than 0 is a failure as before. Not judged:
+
+- a runner that prints no sum and names no failure (a silent reporter), also if it crashed, and the command that collects coverage;
+- a runner whose sum is not known: Ginkgo, gotestsum, WebdriverIO, Cypress, sbt, Flutter, Pester, Catch2, Zig, Foundry, and .NET's new test platform in another language than English;
+- two runs whose lines are mixed (`make -j`): a red sum between the first and the last line of another run is taken for one that a test printed;
+- a run that began before the part that is left out of a very long output, and crashed in it.
+
+**Names in `tests` that match nothing** (1.0.0-rc.10). Each entry that no test has is told, as a limitation. The requirement is `Inconclusive` only if the runner named every test that it ran and this one is not among them: the command starts one runner that is known, and that names the tests that pass (`pytest -v`). Even then it is only a limitation if the entry may be something else (a glob, a path, `file::name`, an id such as `AUTH-01`, a tag or a marker, the title of a suite), if a test makes its name when it runs, or if the entry stands in a file that is not analysed, such as one in another language, one of a workspace member, or `cases.json`. Without the names, no source shows that a test is gone: a macro, `setattr` or a table may make it.
 
 **Limitations** of a requirement, and those of the report that are about this project, stand in every output: terminal, Markdown, HTML, SARIF (as notes), `compare`, the reasons of converted evidence (`Limitation: …`), and the warnings of the gate and its decision (1.0.0-rc.10). They change no verdict. What is true of every report is in the JSON only.
 
