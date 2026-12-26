@@ -800,14 +800,18 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
     if !est.defects().is_empty() {
         return vec![];
     }
-    // The exact test counts items; a share that is none of whole items is
-    // judged by its interval.
-    let counted = matches!(est.method.as_str(), "wilson" | "clopper-pearson") && est.trials == 1;
-    let successes = super::stats::whole_successes(est.value, est.n).filter(|_| counted);
+    let exact = matches!(est.method.as_str(), "wilson" | "clopper-pearson")
+        && est.trials == 1
+        && (0.0..=1.0).contains(&est.value);
+    // The exact test counts items. A share that is none of whole ones counts
+    // as the next one down for `min` and up for `max`: the nearest one made a
+    // failure of some, and the interval alone is no test at every level
+    // (review of 1.0.0-rc.10).
+    let (at_least, at_most) = super::stats::whole_items(est.value, est.n);
     let mut out = Vec::new();
     for (lower_side, bound) in [(true, rule.min), (false, rule.max)] {
         let Some(t) = bound else { continue };
-        let (p, p_method) = if let Some(x) = successes {
+        let (p, p_method) = if exact {
             let p = if lower_side {
                 // H0: rate <= t. Evidence against it: many successes.
                 if t <= 0.0 {
@@ -815,14 +819,14 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
                 } else if t >= 1.0 {
                     1.0
                 } else {
-                    super::stats::binomial_upper_tail(x, est.n, t)
+                    super::stats::binomial_upper_tail(at_least, est.n, t)
                 }
             } else if t >= 1.0 {
                 0.0
             } else if t <= 0.0 {
                 1.0
             } else {
-                super::stats::binomial_lower_tail(x, est.n, t)
+                super::stats::binomial_lower_tail(at_most, est.n, t)
             };
             (p, "exact-binomial")
         } else {

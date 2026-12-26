@@ -295,13 +295,18 @@ pub fn wilson_interval_of(p: f64, n: usize, confidence: f64) -> (f64, f64) {
     ((centre - half).max(0.0), (centre + half).min(1.0))
 }
 
-/// How many of `n` items the share `value` is, if it is one of whole items, to
-/// the four decimals that a report may have rounded it to. A method that
-/// counts items has no number for any other.
-pub fn whole_successes(value: f64, n: usize) -> Option<usize> {
-    let x = (value * n as f64).round();
-    let is_whole = n > 0 && (0.0..=1.0).contains(&value) && (x / n as f64 - value).abs() <= 1e-4;
-    is_whole.then_some(x as usize)
+/// How many whole items out of `n` the share `value` has at least, and at most:
+/// one number for a share of whole items, its two neighbours for any other
+/// (a mean of several gradings, or one written with few decimals). A test that
+/// counts items takes the one that speaks against what it is to show.
+pub fn whole_items(value: f64, n: usize) -> (usize, usize) {
+    let x = value * n as f64;
+    let nearest = x.round();
+    // Dividing, writing, reading and multiplying are inexact by this much.
+    if (x - nearest).abs() <= 4.0 * f64::EPSILON * x {
+        return (nearest as usize, nearest as usize);
+    }
+    (x.floor() as usize, x.ceil() as usize)
 }
 
 /// Deterministic xorshift64* generator for resampling.
