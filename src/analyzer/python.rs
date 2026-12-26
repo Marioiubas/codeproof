@@ -201,6 +201,7 @@ fn walk<'t>(
                     && is_placeholder_python_block(body, source)
                     && !is_interface_declaration(node, fam, source)
                     && !overridden
+                    && !unwritten::is_for_types(node, fam, source)
                     && !is_deliberate_python_default(&fn_name, body, source)
                     && !is_whole_by_its_decorator(node, body, fam, source)
                     && (!unwritten::only_documented(body)

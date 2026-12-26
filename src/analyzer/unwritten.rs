@@ -156,8 +156,7 @@ fn is_a_value(annotation: &str) -> bool {
 }
 
 /// A method that takes no `self`, in a class that extends another: one of an
-/// interface (`zope.interface`), which only says what others do. What is
-/// declared under `if TYPE_CHECKING:` never runs.
+/// interface (`zope.interface`), which only says what others do.
 fn is_specification<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
     let decorated = fam
         .parent(function)
@@ -171,10 +170,27 @@ fn is_specification<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bo
         "class_definition" => {
             !bound && first != "_" && a.child_by_field_name("superclasses").is_some()
         }
-        "if_statement" => a
-            .child_by_field_name("condition")
-            .is_some_and(|c| node_text(c, source).ends_with("TYPE_CHECKING")),
         _ => false,
+    }) || is_for_types(function, fam, source)
+}
+
+/// What is declared under `if TYPE_CHECKING:` never runs: it tells the type
+/// checker of what is written elsewhere.
+pub(super) fn is_for_types<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
+    fam.ancestors(function).any(|a| {
+        a.kind() == "if_statement"
+            && a.child_by_field_name("condition").is_some_and(|c| {
+                // `t.TYPE_CHECKING`, of `import typing as t`.
+                let of_module =
+                    c.child_by_field_name("object").map(|o| o.kind()) == Some("identifier");
+                let text = node_text(c, source).trim();
+                match c.kind() {
+                    "attribute" => of_module && text.ends_with(".TYPE_CHECKING"),
+                    _ => text == "TYPE_CHECKING",
+                }
+            })
+            && a.child_by_field_name("consequence")
+                .is_some_and(|b| b.end_byte() >= function.end_byte())
     })
 }
 
