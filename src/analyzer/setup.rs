@@ -172,15 +172,24 @@ impl Setup {
         out
     }
 
-    /// The same, with what the requirements say of the files.
+    /// The same, with what the requirements say of the files. A pattern says
+    /// that code in a directory called for tests is what is tested only where
+    /// it names that directory, or the file: `**/*.js` is about neither.
     pub fn about(mut self, files: &[ScannedFile], config: &CodeProofConfig) -> Self {
         let patterns: BTreeSet<&String> =
             config.requirements.iter().flat_map(|r| &r.files).collect();
         let named = |f: &&ScannedFile| {
-            let dirs = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-            let dirs = dirs.to_ascii_lowercase();
-            (dirs.contains("test") || dirs.contains("spec"))
-                && patterns.iter().any(|p| path_matches(&f.rel_path, p))
+            let mut dirs: Vec<&str> = f.rel_path.split('/').collect();
+            let file = dirs.pop().unwrap_or_default();
+            dirs.retain(|d| {
+                let d = d.to_ascii_lowercase();
+                d.contains("test") || d.contains("spec")
+            });
+            let names = |p: &str| {
+                let has = |name: &str| p.split('/').any(|s| s.eq_ignore_ascii_case(name));
+                has(file) || dirs.iter().all(|d| has(d))
+            };
+            !dirs.is_empty() && (patterns.iter()).any(|p| names(p) && path_matches(&f.rel_path, p))
         };
         let products = files.iter().filter(named).map(|f| f.rel_path.clone());
         self.products = products.collect();

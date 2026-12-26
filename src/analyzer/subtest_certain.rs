@@ -71,6 +71,8 @@ pub(super) struct Found<'f> {
     /// of the tests that have none.
     pub handed_over: RefCell<HashMap<usize, Calls>>,
     pub harmless: RefCell<HashSet<Part>>,
+    /// The files that a file imports that give something to what is tested.
+    pub givers: RefCell<HashMap<usize, Rc<Vec<usize>>>>,
     /// Whether all functions of a name are the tests', and check.
     pub checks: RefCell<HashMap<&'f str, bool>>,
     /// The groups of other files that have something of a group, and those
