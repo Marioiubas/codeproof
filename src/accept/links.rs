@@ -14,14 +14,15 @@
 //! a link, `golden/v.json` protected).
 //!
 //! What is not followed is said: a link that leaves the repository, that
-//! leads to nothing git has, that goes round in a circle, or that leads to a
-//! directory it lies in (`golden/up -> ..`), by which everything would be
-//! protected.
+//! leads to nothing git has, or that goes round in a circle; and a link to a
+//! directory it lies in (`golden/up -> ..`), if all behind it is protected,
+//! which would be everything.
 
 use super::checkout::{as_seen, decides_checkout, entries};
+use super::gate::{ProtectedSet, in_line};
 use crate::git::{hardened_git, input};
 use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// As many links as Linux follows for one path.
@@ -130,16 +131,6 @@ enum End {
     Unknown,
 }
 
-/// What `[protect]` says of names.
-pub(super) trait Protects {
-    /// Of a file, or of a submodule.
-    fn covers(&self, path: &str, submodule: bool) -> bool;
-    /// Whether there can be a protected name below the directory `dir`.
-    fn below(&self, dir: &str) -> bool;
-    /// The same, for a pattern that begins with a directory.
-    fn stated_below(&self, dir: &str) -> bool;
-}
-
 /// What is reached: the key of each path, and the protected name that leads
 /// there. A directory stands for all that is below it.
 type Reached = BTreeMap<String, String>;
@@ -153,6 +144,8 @@ pub(super) struct Links {
     /// The commit, the index and the work tree.
     now: Vec<Side>,
     reached: Reached,
+    /// The protected names below links to directories.
+    pub(super) names: BTreeSet<String>,
     /// Attributes files and such that are links: what they lead to, and which
     /// it is that does.
     deciding: HashMap<String, String>,
@@ -178,7 +171,7 @@ impl Links {
         top: &Path,
         base: Option<&str>,
         changed: &[String],
-        protected: &dyn Protects,
+        protected: &ProtectedSet,
     ) -> Result<Self> {
         let changed: Vec<String> = changed
             .iter()
@@ -253,17 +246,16 @@ impl Links {
             now: sides,
             ..Self::default()
         };
-        let mut reached = Reached::new();
+        let (mut reached, mut names) = (Reached::new(), BTreeSet::new());
         let mut warnings = BTreeSet::new();
         for (at, side) in before.iter().chain(&found.now).enumerate() {
-            let mut walk = Walk::new(&found, side, protected, &mut reached);
+            let mut walk = Walk::new(&found, side, &mut reached);
             for link in side.links() {
                 if protected.covers(&link.path, false) {
                     walk.all_behind(&link.path, &link.path);
-                } else {
-                    walk.names_behind(&link.path);
                 }
             }
+            walk.names_behind(protected, &mut names)?;
             // Of the base, it no longer matters.
             if at > 0 || before.is_none() {
                 warnings.append(&mut walk.left);
@@ -281,7 +273,7 @@ impl Links {
                 }
             }
         }
-        found.reached = reached;
+        (found.reached, found.names) = (reached, names);
         found.warnings = said(&warnings);
         Ok(found)
     }
@@ -384,7 +376,7 @@ impl Links {
         let mut more = BTreeSet::new();
         for side in &self.now {
             let mut reached = Reached::new();
-            let mut walk = Walk::new(self, side, &Nothing, &mut reached);
+            let mut walk = Walk::new(self, side, &mut reached);
             for path in paths {
                 let link = side.get(path);
                 if link.is_some_and(|e| matches!(e.kind, Kind::Link(_))) {
@@ -416,7 +408,7 @@ impl Links {
                         more.insert(e.path.clone());
                     } else {
                         out.content
-                            .insert(format!("{}\treached:{}", e.path, e.state));
+                            .insert(format!("{}\treached:{}", in_line(&e.path), e.state));
                     }
                 }
             }
@@ -496,53 +488,26 @@ enum Left {
     Above,
 }
 
-/// Protects no name: for what a link itself leads to.
-struct Nothing;
-
-impl Protects for Nothing {
-    fn covers(&self, _: &str, _: bool) -> bool {
-        false
-    }
-    fn below(&self, _: &str) -> bool {
-        false
-    }
-    fn stated_below(&self, _: &str) -> bool {
-        false
-    }
-}
-
 /// Follows the links of one side.
 struct Walk<'a> {
     links: &'a Links,
     side: &'a Side,
-    protected: &'a dyn Protects,
     reached: &'a mut Reached,
     /// The links that were followed to all they lead to.
     seen: HashSet<String>,
     /// The directories whose links were.
     searched: HashSet<String>,
-    /// How many more names may be looked at behind linked directories: a few
-    /// links to one directory are nothing, thousands of them would take the
-    /// number of links times that of files.
-    names: usize,
     left: BTreeSet<(Left, String)>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(
-        links: &'a Links,
-        side: &'a Side,
-        protected: &'a dyn Protects,
-        reached: &'a mut Reached,
-    ) -> Self {
+    fn new(links: &'a Links, side: &'a Side, reached: &'a mut Reached) -> Self {
         Self {
             links,
             side,
-            protected,
             reached,
             seen: HashSet::new(),
             searched: HashSet::new(),
-            names: 16 * side.0.len() + 100_000,
             left: BTreeSet::new(),
         }
     }
@@ -551,6 +516,17 @@ impl<'a> Walk<'a> {
         self.reached
             .entry(key(path))
             .or_insert_with(|| via.to_string());
+    }
+
+    /// The links of a submodule are its own; the work tree shows whether one
+    /// at `to`, where `link` leads, goes out of it again.
+    fn in_submodule(&mut self, link: String, to: &str, module: &Entry) {
+        let real = |p: &str| self.links.top.join(p).canonicalize();
+        if let (Ok(there), Ok(module)) = (real(to), real(&module.path))
+            && !there.starts_with(module)
+        {
+            self.left.insert((Left::Submodule, link));
+        }
     }
 
     /// Everything that is behind the link at `path`, which the protected name
@@ -577,19 +553,13 @@ impl<'a> Walk<'a> {
                 }
             };
             let dir = key(&to);
-            if within(&key(&link), &dir) || within(&key(via), &dir) {
+            if within(&key(&link), &dir) {
                 self.left.insert((Left::Above, link));
                 continue;
             }
             self.add(&to, via);
             if let Some(module) = self.side.submodule(&dir) {
-                // Its links are its own; the work tree shows where they lead.
-                let real = |p: &str| self.links.top.join(p).canonicalize();
-                if let (Ok(there), Ok(module)) = (real(&to), real(&module.path))
-                    && !there.starts_with(module)
-                {
-                    self.left.insert((Left::Submodule, link));
-                }
+                self.in_submodule(link, &to, module);
                 continue;
             }
             if !self.side.has(&dir) {
@@ -605,75 +575,90 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The protected names below the link at `path`, if it is a directory.
-    fn names_behind(&mut self, path: &str) {
-        // A name, the link that it is, and the way there: links that were
-        // passed, and the directories they led to.
-        type Way = (Vec<String>, Vec<String>);
-        let mut todo: Vec<(String, String, Way)> =
-            vec![(path.to_string(), path.to_string(), Way::default())];
-        while let Some((name, link, (mut links, mut dirs))) = todo.pop() {
-            let (passed, end) = self.links.follow(self.side, &link);
-            links.extend(passed);
+    /// The protected names behind the links that are not protected themselves:
+    /// `golden/v.json`, where `golden` is a link. What is found below a
+    /// directory depends on it and on what a pattern has still to match there,
+    /// so each such pair is looked through once, however many ways lead to it.
+    fn names_behind(
+        &mut self,
+        protected: &ProtectedSet,
+        names: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let side = self.side;
+        let mut todo: VecDeque<(Option<usize>, String, &str)> = side
+            .links()
+            .filter(|link| !protected.covers(&link.path, false))
+            .map(|link| (None, link.path.clone(), &*link.path))
+            .collect();
+        let mut known = HashMap::new();
+        // For each pair, those from which links lead to it, and these links.
+        let mut ways: Vec<Vec<(Option<usize>, Vec<String>)>> = Vec::new();
+        let mut hits = Vec::new();
+        while let Some((from, name, link)) = todo.pop_front() {
+            let Some(ahead) = protected.ahead(&name)? else {
+                continue;
+            };
+            let (passed, end) = self.links.follow(side, link);
             let End::At(to) = end else {
-                let outside = end == End::Outside;
-                if self.protected.stated_below(&name) || (outside && self.protected.below(&name)) {
-                    let why = if outside {
-                        Left::Outside
-                    } else {
-                        Left::Nothing
-                    };
-                    self.left.insert((why, link));
-                }
+                let why = match end {
+                    End::Outside => Left::Outside,
+                    _ => Left::Nothing,
+                };
+                self.left.insert((why, link.to_string()));
                 continue;
             };
             let dir = key(&to);
-            if within(&key(&link), &dir) || dirs.contains(&dir) {
-                if self.protected.stated_below(&name) {
-                    self.left.insert((Left::Above, link));
-                }
+            let depth = to.split('/').filter(|n| !n.is_empty()).count();
+            let below = |path: &str| {
+                let rest = path.splitn(depth + 1, '/').last().unwrap_or_default();
+                format!("{name}/{rest}")
+            };
+            if within(&key(link), &dir) && protected.covers(&below(link), false) {
+                // All below it is protected, and so the link once more.
+                self.left.insert((Left::Above, link.to_string()));
                 continue;
             }
-            if self.side.submodule(&dir).is_some() {
-                if self.protected.below(&name) {
-                    links.iter().chain([&to]).for_each(|p| self.add(p, &name));
-                }
+            let new = ways.len();
+            let at = *known.entry((dir.clone(), ahead)).or_insert(new);
+            if at < new {
+                ways[at].push((from, passed));
                 continue;
             }
-            dirs.push(dir.clone());
-            let side = self.side;
-            let depth = to.split('/').count();
-            let mut any = false;
+            ways.push(vec![(from, passed)]);
+            if let Some(module) = side.submodule(&dir) {
+                self.in_submodule(link.to_string(), &to, module);
+                self.add(&to, &name);
+                hits.push((at, name));
+                continue;
+            }
+            let mut any = side.0.contains_key(&dir);
             for e in side.below(&dir) {
                 any = true;
-                self.names = self.names.saturating_sub(1);
-                if self.names == 0 {
-                    // Too many to look at: then all of it counts.
-                    if self.protected.below(&name) {
-                        links.iter().for_each(|p| self.add(p, &name));
-                        self.all_behind(&link, &name);
-                    }
-                    break;
-                }
-                let rest = e.path.splitn(depth + 1, '/').last().unwrap_or_default();
-                let inner = format!("{name}/{rest}");
+                let inner = below(&e.path);
                 let is_link = matches!(e.kind, Kind::Link(_));
-                if self.protected.covers(&inner, e.kind == Kind::Submodule) {
-                    links
-                        .iter()
-                        .chain([&e.path])
-                        .for_each(|p| self.add(p, &inner));
+                if protected.covers(&inner, e.kind == Kind::Submodule) {
+                    self.add(&e.path, &inner);
                     if is_link {
                         self.all_behind(&e.path, &inner);
                     }
-                } else if is_link && dirs.len() < MAX_LINKS {
-                    todo.push((inner, e.path.clone(), (links.clone(), dirs.clone())));
+                    names.insert(inner.clone());
+                    hits.push((at, inner));
+                } else if is_link {
+                    todo.push_back((Some(at), inner, &e.path));
                 }
             }
-            if !any && !side.0.contains_key(&dir) && self.protected.stated_below(&name) {
-                self.left.insert((Left::Nothing, link));
+            if !any {
+                self.left.insert((Left::Nothing, link.to_string()));
             }
         }
+        // The links on the way to a protected name are protected as well.
+        while let Some((at, name)) = hits.pop() {
+            for (from, passed) in std::mem::take(&mut ways[at]) {
+                passed.iter().for_each(|p| self.add(p, &name));
+                hits.extend(from.map(|from| (from, name.clone())));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -691,7 +676,7 @@ fn said(left: &BTreeSet<(Left, String)>) -> Vec<String> {
         ),
         (
             Left::Nothing,
-            "to nothing that git has here, so that a change of what is there is not seen until it is added",
+            "to nothing that git has here, so that a change of what is there is not seen",
         ),
         (
             Left::Above,

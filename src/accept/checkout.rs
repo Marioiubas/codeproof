@@ -530,8 +530,8 @@ impl Scratch {
         let line = |path: &Name, input: &Input| {
             format!("{}={} {}\0", path.escape_ascii(), input.object, input.link)
         };
-        // What those that are links lead to. It is not worked out which of
-        // them: any change of it counts.
+        // What those that are links lead to. Any change of it counts for all
+        // of them.
         let behind: String = side
             .iter()
             .filter(|(path, _)| kind(path).is_none())

@@ -754,16 +754,18 @@ fn same_file(a: &Path, b: &Path) -> Result<bool> {
 
 /// Whether `file` is the content that the Git LFS pointer in `pointer` names.
 fn is_lfs_content(file: &Path, pointer: &Path) -> Result<bool> {
-    use sha2::{Digest, Sha256};
     let Some((oid, size)) = lfs_pointer(pointer)? else {
         return Ok(false);
     };
-    if size != std::fs::metadata(file)?.len() {
-        return Ok(false);
-    }
+    Ok(size == std::fs::metadata(file)?.len() && content_id(file)? == (oid, size))
+}
+
+/// The SHA-256 and the size of the content of `file`.
+fn content_id(file: &Path) -> Result<(String, u64)> {
+    use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
-    Ok(hex::encode(hash.finalize()) == oid)
+    let size = std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+    Ok((hex::encode(hash.finalize()), size))
 }
 
 /// The SHA-256 and the size in the Git LFS pointer that `file` is, if it is
@@ -788,28 +790,30 @@ fn lfs_pointer(file: &Path) -> Result<Option<(String, u64)>> {
     Ok(size.parse().ok().filter(|_| known).map(|s| (oid.into(), s)))
 }
 
-/// For those of `paths` in the work tree at `top` where the pointer of a Git
-/// LFS file lies in place of its content: the SHA-256 of that content. Only
-/// where the tracked attributes give the file to Git LFS: any other file with
-/// such a text is that text.
+/// For those of `paths` in the work tree at `top` that the tracked attributes
+/// give to Git LFS: the SHA-256 and the size of the content, whether that lies
+/// there or the pointer to it. Any other file with the text of one is that
+/// text.
 pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<String, String>> {
-    let pointer = |path: &String| {
-        let full = top.join(path);
-        let plain = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file());
-        let (oid, _) = plain.then(|| lfs_pointer(&full).ok().flatten()).flatten()?;
-        Some((path.clone(), oid))
-    };
-    let mut found: Vec<(String, String)> = paths.iter().filter_map(pointer).collect();
-    if !found.is_empty() {
-        let names: Vec<&[u8]> = found.iter().map(|(p, _)| p.as_bytes()).collect();
-        let read = crate::accept::checkout::tracked_attributes(top, hardened_git, &names)?;
-        let mut read = read.iter();
-        found.retain(|_| {
-            read.next()
-                .is_some_and(|ways| ways.iter().all(|attributes| attributes[5] == "lfs"))
-        });
+    let is_file = |p: &&String| std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| m.is_file());
+    let files: Vec<&String> = paths.iter().filter(is_file).collect();
+    if files.is_empty() {
+        return Ok(HashMap::new());
     }
-    Ok(found.into_iter().collect())
+    let names: Vec<&[u8]> = files.iter().map(|p| p.as_bytes()).collect();
+    let read = crate::accept::checkout::tracked_attributes(top, hardened_git, &names)?;
+    let of_lfs = files.into_iter().zip(read);
+    of_lfs
+        .filter(|(_, ways)| ways.iter().all(|attributes| attributes[5] == "lfs"))
+        .map(|(path, _)| {
+            let full = top.join(path);
+            let (oid, size) = match lfs_pointer(&full)? {
+                Some(pointer) => pointer,
+                None => content_id(&full)?,
+            };
+            Ok((path.clone(), format!("{oid}\tsize:{size}")))
+        })
+        .collect()
 }
 
 /// The paths in the output of `git status --porcelain=v1 -z` that differ from
