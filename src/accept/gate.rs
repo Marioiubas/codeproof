@@ -256,7 +256,7 @@ impl ProtectedChanges {
         };
         let bound = links.bound(&paths, changed);
         let replaced = match (base, here()) {
-            (Some(base), Some(root)) => replaced_by_directories(root, base, &paths)?,
+            (Some(base), Some(root)) => replaced_by_directories(root, base, &paths, &set)?,
             _ => Default::default(),
         };
         Ok(Self {
@@ -586,15 +586,19 @@ fn submodule_commit(root: &Path, path: &str) -> Result<String> {
 
 /// Those of `paths` that are plain directories now and were something else at
 /// the commit `base`. Of a directory that was one before, a list that names
-/// it says nothing of the files in it.
+/// it says nothing of the files in it. Nor are they protected by a pattern for
+/// names that end as this one (`**/a`): nobody would see a later change.
 fn replaced_by_directories(
     root: &Path,
     base: &str,
     paths: &[String],
+    set: &ProtectedSet,
 ) -> Result<std::collections::HashSet<String>> {
     let is_dir = |p: &&String| {
         let full = root.join(p);
-        std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) && !is_there(&full)
+        std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir())
+            && !is_there(&full)
+            && (!set.covers(p, false) || set.covers(&format!("{p}/\u{2}"), false))
     };
     let mut out = std::collections::HashSet::new();
     let base = crate::git::resolve_base(root, base)?;
@@ -1042,20 +1046,33 @@ pub(super) struct ProtectedSet {
     globs: FoldedSet,
     /// What every match of a pattern starts with, and the policy's path.
     prefixes: Vec<Folded>,
+    patterns: Vec<String>,
 }
 
 impl ProtectedSet {
-    fn new(protect: &[String], policy_repo_path: Option<&str>) -> Result<Self> {
+    pub(super) fn new(protect: &[String], policy_repo_path: Option<&str>) -> Result<Self> {
         let mut patterns = Vec::new();
         for pat in protect {
             patterns.extend(super::policy::protect_readings(pat)?);
         }
         patterns.extend(policy_repo_path.map(|p| globset::escape(&normalise(p))));
+        Self::of(patterns)
+    }
+
+    fn of(patterns: Vec<String>) -> Result<Self> {
         let starts = patterns.iter().map(|p| Folded::new(&literal_start(p)));
         Ok(Self {
             prefixes: starts.collect(),
             globs: FoldedSet::new(&patterns).context("invalid [protect] globs")?,
+            patterns,
         })
+    }
+
+    /// Each pattern by itself.
+    pub(super) fn each(&self) -> Result<Vec<(&str, Self)>> {
+        let alone = |p: &'_ String| Self::of(vec![p.clone()]);
+        let each = self.patterns.iter().map(|p| Ok((p.as_str(), alone(p)?)));
+        each.collect()
     }
 
     fn names(&self, name: &Folded) -> bool {
@@ -1070,37 +1087,59 @@ impl ProtectedSet {
 
     /// Whether a file that git tracks, or a submodule, is protected.
     pub(super) fn covers(&self, path: &str, submodule: bool) -> bool {
-        let name = normalise(path);
-        let covers =
-            |name: &str| self.names(&Folded::new(name)) || (submodule && self.reaches_below(name));
-        let seen = super::checkout::as_seen(&name, false);
-        covers(&name) || (seen != name.as_str() && covers(&seen))
+        self.covers_name(&Name::new(path)) || (submodule && self.reaches_below(path))
+    }
+
+    pub(super) fn covers_name(&self, name: &Name) -> bool {
+        name.0.iter().any(|name| self.names(name))
     }
 
     /// Whether there can be a protected file below the directory `dir`; it is
     /// empty for the top of the repository.
     fn reaches_below(&self, dir: &str) -> bool {
         let above = match dir {
-            "" => String::new(),
-            dir => format!("{}/", normalise(dir)),
+            "" => Name(vec![Folded::new("")]),
+            dir => Name::above(dir),
         };
         // It counts as protected when that cannot be worked out.
-        let ahead = self.globs.ahead(&Folded::new(&above));
-        ahead.is_none_or(|a| a.is_some())
+        self.ahead(&above).is_none_or(|a| a.is_some())
     }
 
-    /// What can still make a name below the directory `dir` a protected one,
-    /// as it is and as the systems see it, if anything can. Below two
-    /// directories for which it is equal the same names are protected.
-    pub(super) fn ahead(&self, dir: &str) -> Result<Option<[Option<Ahead>; 2]>> {
-        let above = format!("{}/", normalise(dir));
-        let ahead = |above: &str| {
-            let ahead = self.globs.ahead(&Folded::new(above));
-            ahead.with_context(|| format!("a pattern of [protect] has too many ways to match below {dir}, a link: write it with fewer `*` and `?`"))
+    /// What can still make a name that starts with `above` a protected one, as
+    /// it is and as the systems see it, if anything can. After two for which it
+    /// is equal the same names are protected. `None` if that cannot be worked
+    /// out.
+    pub(super) fn ahead(&self, above: &Name) -> Option<Option<[Option<Ahead>; 2]>> {
+        let plain = self.globs.ahead(&above.0[0])?;
+        let seen = match above.0.get(1) {
+            Some(seen) => self.globs.ahead(seen)?,
+            None => plain.clone(),
         };
-        let seen = super::checkout::as_seen(&above, false);
-        let both = [ahead(&above)?, ahead(&seen)?];
-        Ok(both.iter().any(Option::is_some).then_some(both))
+        let any = plain.is_some() || seen.is_some();
+        Some(any.then_some([plain, seen]))
+    }
+
+    /// Whether the directory `above` has a part in what is protected below it
+    /// by its name.
+    pub(super) fn told_apart(&self, above: &Name) -> bool {
+        above.0.iter().any(|above| self.globs.told_apart(above))
+    }
+}
+
+/// A name as it is and, if that is another, as the systems see it.
+pub(super) struct Name(Vec<Folded>);
+
+impl Name {
+    pub(super) fn new(path: &str) -> Self {
+        let name = normalise(path);
+        let seen = super::checkout::as_seen(&name, false);
+        let seen = (seen != name.as_str()).then(|| Folded::new(&seen));
+        Self([Folded::new(&name)].into_iter().chain(seen).collect())
+    }
+
+    /// What all names below the directory `dir` start with.
+    pub(super) fn above(dir: &str) -> Self {
+        Self::new(&format!("{}/", normalise(dir)))
     }
 }
 
@@ -1725,6 +1764,7 @@ pub fn bind_evidence(
 /// How the notes of [`note_directories`] begin.
 const ABOUT: &str = "about the directory ";
 const MADE_IN: &str = "was made in ";
+const OTHERWISE: &str = "made with another configuration";
 
 /// Says of each verification report which directory of the repository at
 /// `repo` it is about, in its `evidence` note, and returns a warning if none is
@@ -1736,7 +1776,9 @@ const MADE_IN: &str = "was made in ";
 /// says is believed of a directory with the same sources: the one of that path
 /// here, the top, or one that the end of the path names. A checkout inside of
 /// this one is another, unless it is a submodule. Where none has the same
-/// sources, all that is said is that it is not known.
+/// sources, all that is said is that it is not known. That the configuration
+/// is not the one of that directory is said as well: a copy elsewhere can have
+/// the same sources and be tested in another way.
 pub fn note_directories(
     repo: &Path,
     reports: &[AcceptanceReport],
@@ -1744,14 +1786,14 @@ pub fn note_directories(
 ) -> Option<String> {
     let top = repo_toplevel(repo).ok()?.canonical().ok()?;
     // Each directory is read once, however many reports there are.
-    let mut known: std::collections::HashMap<String, Option<String>> = Default::default();
+    let mut known: std::collections::HashMap<String, Option<(String, String)>> = Default::default();
     let sources = |dir: &String| {
         let full = top.join(dir);
         let part = full.is_dir()
             && (repo_toplevel(&full).ok()?.canonical().ok()? == top
                 || index_gitlink(&top, dir).ok()?.is_some());
-        let digests = part.then(|| crate::artifact::tree_digests(&full, None).ok());
-        digests.flatten().map(|(sources, _)| sources)
+        part.then(|| crate::artifact::tree_digests(&full, None).ok())
+            .flatten()
     };
     let (mut only, mut whole, mut unknown) = (Vec::new(), false, false);
     for (report, evidence) in reports.iter().zip(evidence) {
@@ -1770,16 +1812,24 @@ pub fn note_directories(
             .chain(ends.map(String::from))
             .find(|dir| {
                 let sources = known.entry(dir.clone()).or_insert_with_key(sources);
-                sources.as_ref() == Some(&scanned.source_tree_hash)
+                let sources = sources.as_ref().map(|(sources, _)| sources);
+                sources == Some(&scanned.source_tree_hash)
             });
+        let config = about.as_ref().and_then(|dir| known[dir].as_ref());
+        let same = config.is_none_or(|(_, config)| *config == scanned.config_digest);
         let note = match about.as_deref() {
             Some("") => {
                 whole = true;
-                continue;
+                if same {
+                    continue;
+                }
+                format!("{OTHERWISE} than that of this repository")
             }
             Some(dir) => {
                 only.push(format!("{} is {ABOUT}{dir} alone", evidence.path));
-                format!("{ABOUT}{dir} alone")
+                let otherwise = format!(", {OTHERWISE} than the one there");
+                let otherwise = if same { "" } else { &otherwise };
+                format!("{ABOUT}{dir} alone{otherwise}")
             }
             None => {
                 unknown = true;
@@ -2519,7 +2569,7 @@ pub fn render_decision(d: &Decision) -> String {
     ));
     for e in &d.evidence {
         let about = e.note.as_deref().and_then(|n| {
-            let at = [ABOUT, MADE_IN].iter().find_map(|w| n.find(w))?;
+            let at = [ABOUT, MADE_IN, OTHERWISE].iter().find_map(|w| n.find(w))?;
             Some(format!(" ({})", &n[at..]))
         });
         let about = about.unwrap_or_default();

@@ -165,7 +165,8 @@ impl Reader {
         use regex_automata::{nfa::thompson, util::syntax};
         let config = DFA::config()
             // A state is known by its number for as long as none is dropped.
-            .cache_capacity(1 << 26)
+            // One with more states than fit here has too many to go through.
+            .cache_capacity(1 << 20)
             .minimum_cache_clear_count(Some(0));
         let dfa = DFA::builder()
             .configure(config)
@@ -244,6 +245,32 @@ impl FoldedSet {
     /// What can still match of the names that start with `prefix`: `Some(None)`
     /// for nothing, `None` if that cannot be worked out.
     pub fn ahead(&self, prefix: &Folded) -> Option<Option<Ahead>> {
+        let (states, any) = self.states(prefix)?;
+        Some(any.then(|| Ahead {
+            states,
+            separate: prefix.separate,
+            ascii: prefix.lower.is_ascii(),
+        }))
+    }
+
+    /// Whether names that start with `prefix` match more or less than others,
+    /// whose directories have names as long: `golden/` does for
+    /// `**/golden/*`, and nothing does for `*.lock`.
+    pub fn told_apart(&self, prefix: &Folded) -> bool {
+        let mask = |name: &str| -> String {
+            let no_name = |b| if b == b'/' { '/' } else { '\u{2}' };
+            name.bytes().map(no_name).collect()
+        };
+        let other = Folded {
+            lower: mask(&prefix.lower),
+            alike: mask(&prefix.alike),
+            separate: prefix.separate,
+        };
+        self.states(prefix) != self.states(&other)
+    }
+
+    /// The states after `prefix`, and whether anything can match after it.
+    fn states(&self, prefix: &Folded) -> Option<(Vec<LazyStateID>, bool)> {
         let both = |g: &FoldedGlob| Some([Reader::new(&g.lower)?, Reader::new(&g.alike)?]);
         let readers = self
             .readers
@@ -256,11 +283,7 @@ impl FoldedSet {
             any |= !lower.is_dead() || (glob.loosely(prefix) && !alike.is_dead());
             states.extend([lower, alike]);
         }
-        Some(any.then(|| Ahead {
-            states,
-            separate: prefix.separate,
-            ascii: prefix.lower.is_ascii(),
-        }))
+        Some((states, any))
     }
 }
 
