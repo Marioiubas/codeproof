@@ -6,8 +6,9 @@
 //! repositories with one test to a file, each with the findings expected in
 //! it, as `kind:symbol`. A file that is not named there stays silent. The
 //! valid tests come first: they are what the audit and the review of its fixes
-//! (`r_…`) held against the rule. In the groups of the tests that say nothing
-//! are some that stay silent too: more is not known of them for certain.
+//! (`r_…`, `q_…`) held against the rule. `noted` has the files of which the
+//! report says that it cannot be told: the valid tests there only call the
+//! constructor of the class, or read a property.
 
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -39,7 +40,33 @@ impl Repo {
         let err = String::from_utf8_lossy(&o.stderr);
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"))
     }
+
+    /// The limitations of a requirement for each of `tests`, as in
+    /// `codeproof.toml`.
+    fn limitations(&self, tests: &[&str]) -> Vec<Vec<String>> {
+        let mut config = String::from("[project]\nname = \"t\"\n");
+        for (i, of) in tests.iter().enumerate() {
+            let _ = writeln!(
+                config,
+                "[[requirements]]\nid = \"N-{i}\"\ntitle = \"t\"\ntests = [{of}]"
+            );
+        }
+        self.write("codeproof.toml", &config);
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["verify", ".", "--skip-tests", "--no-artifact"])
+            .args(["--format", "json"])
+            .current_dir(self.0.path())
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let all = report["requirements"].as_array().unwrap().iter();
+        let all = all.map(|r| r["limitations"].as_array().unwrap().iter());
+        all.map(|l| l.map(|l| l.as_str().unwrap().to_string()).collect())
+            .collect()
+    }
 }
+
+const NOTE: &str = " asserts only what its own stand-in gives back; whether the project's code worked on that cannot be told";
 
 /// The findings of a report, as `file kind:symbol`.
 fn found(report: &Value) -> Vec<String> {
@@ -85,6 +112,29 @@ fn cases(subject: &str) -> (usize, u64) {
         if report["test_cases_found"] != case["tests"] {
             wrong.push(format!("{name}: {} tests", report["test_cases_found"]));
         }
+        if let Some(noted) = case.get("noted") {
+            let noted: Vec<&str> = noted
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap())
+                .collect();
+            let files: Vec<&String> = case["files"].as_object().unwrap().keys().collect();
+            let quoted: Vec<String> = files.iter().map(|f| format!("\"{f}\"")).collect();
+            let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
+            for (file, all) in files.iter().zip(repo.limitations(&quoted)) {
+                let is_noted = all.iter().any(|l| l.contains(NOTE));
+                if is_noted != noted.contains(&file.as_str()) {
+                    wrong.push(format!("{name}: {file}: noted: {is_noted}"));
+                }
+                // Of those of the review nothing is left without a word.
+                let is_test = file.contains("tests/test_") || file.contains(".test.");
+                let silent = !is_noted && !got.iter().any(|f| f.starts_with(file.as_str()));
+                if subject.ends_with("_wrong") && name.starts_with("q_") && is_test && silent {
+                    wrong.push(format!("{name}: {file}: neither flagged nor noted"));
+                }
+            }
+        }
         hidden += got.iter().filter(|f| f.contains(HIDDEN)).count();
         tests += case["tests"].as_u64().unwrap();
     }
@@ -101,9 +151,9 @@ fn cases(subject: &str) -> (usize, u64) {
 #[test]
 fn a_test_that_reaches_the_code_is_valid() {
     let (hidden, tests) = cases("python_valid");
-    assert!(hidden == 0 && tests >= 339, "{hidden} of {tests}");
+    assert!(hidden == 0 && tests >= 440, "{hidden} of {tests}");
     let (_, tests) = cases("js_valid");
-    assert!(tests >= 204, "{tests}");
+    assert!(tests >= 270, "{tests}");
 }
 
 // `patch.object(service, "get_order", return_value=Order(1, 100))` and an
@@ -118,6 +168,63 @@ fn an_object_that_the_test_gives_itself_is_no_evidence() {
     assert!(hidden >= 72, "{hidden}");
     let (hidden, _) = cases("js_wrong");
     assert!(hidden >= 32, "{hidden}");
+}
+
+// Between a test that is certain to say nothing of the code and one that calls
+// it nothing was said: 32 of 52 usual forms of the first kind passed without a
+// word. The note is one line for a requirement, names three tests at most, and
+// is for no test that calls anything of the project but a constructor.
+// @req(CP-76)
+#[test]
+fn a_test_that_may_say_nothing_is_noted_with_its_requirement() {
+    let repo = Repo::new();
+    repo.write(
+        "shop/service.py",
+        "class Order:\n    def __init__(self, id, net):\n        self.id = int(id)\n        self.net = net\n\n    def tax(self):\n        return self.net // 5\n\n\ndef get(i):\n    raise RuntimeError('db')\n\n\ndef price(i):\n    return get(i).net * 2\n",
+    );
+    let test = |name: &str, does: &str| {
+        format!(
+            "\n\ndef test_{name}():\n    with patch(\"shop.service.get\", return_value=service.Order(1, 5)):\n        {does}\n"
+        )
+    };
+    let gives = "assert service.get(1).id == 1";
+    let mut text = String::from("from unittest.mock import patch\nfrom shop import service\n");
+    for name in ["a", "b", "c", "d", "e"] {
+        text += &test(name, gives);
+    }
+    text += &test("function", "assert service.price(1) == 10");
+    text += &test("beside", &format!("{gives}; service.price(1)"));
+    text += &test("method", "assert service.get(1).tax() == 1");
+    text += &test(
+        "other",
+        "o = service.get(1); assert service.Order(2, 3).id == 2",
+    );
+    text += "\n\ndef test_real():\n    assert service.Order(\"1\", 5).id == 1\n";
+    repo.write("tests/test_shop.py", &text);
+    let asked = [
+        "\"test_a\"",
+        "\"test_a\", \"test_b\", \"test_c\"",
+        "\"tests/test_shop.py\"",
+        "\"test_function\", \"test_beside\", \"test_method\", \"test_other\", \"test_real\"",
+    ];
+    // Read anew, and from the cache.
+    for _ in 0..2 {
+        let all = repo.limitations(&asked);
+        let notes: Vec<Vec<&str>> = all
+            .iter()
+            .map(|l| l.iter().filter_map(|l| l.strip_suffix(NOTE)).collect())
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                vec!["test_a"],
+                vec!["Each of test_a, test_b, test_c"],
+                vec!["Each of test_a, test_b, test_c, 2 more"],
+                vec![],
+            ]
+        );
+    }
+    assert!(found(&repo.scan()).is_empty());
 }
 
 // `expect<number>(x).toBe(4)` was no assertion, and
@@ -272,6 +379,31 @@ fn many_groups_of_one_test_are_linear() {
     });
 }
 
+// `a1 = [a0, a0]`, `a2 = [a1, a1]`: each asked again of all that is in it, so
+// that 31 such lines took 32 s, and 60 would have taken years. So deep a list
+// is not judged; one that is not is.
+// @req(CP-76)
+#[test]
+fn a_list_that_holds_another_twice_is_asked_once() {
+    for (n, is_found) in [(3, true), (60, false)] {
+        let repo = Repo::new();
+        repo.write("shop/service.py", "def get():\n    return 1\n");
+        let mut text = String::from(
+            "from unittest.mock import patch\nfrom shop import service\n\n\ndef test_all():\n    a0 = [1]\n",
+        );
+        for i in 1..n {
+            let _ = writeln!(text, "    a{i} = [a{0}, a{0}]", i - 1);
+        }
+        let last = n - 1;
+        let _ = writeln!(
+            text,
+            "    with patch(\"shop.service.get\", return_value=a{last}) as m:\n        assert service.get() == a{last}\n        m.assert_called_once_with()"
+        );
+        repo.write("tests/test_service.py", &text);
+        assert_eq!(!found(&repo.scan()).is_empty(), is_found, "{n}");
+    }
+}
+
 // What is asked of the classes of a project, of the objects a stand-in gives
 // and of the answers in a test, is asked once, or looked up.
 // @req(CP-76)
@@ -325,6 +457,28 @@ fn objects_and_answers_are_linear() {
         }
         repo.write("src/s.js", &code);
         repo.write("test/s.test.js", &text);
+    });
+    scales("python, not certain", 300, |repo, n| {
+        repo.write(
+            "shop/service.py",
+            "class Order:\n    def __init__(self, id):\n        self.id = int(id)\n\n\ndef get(i):\n    raise RuntimeError('db')\n",
+        );
+        let mut text = String::from(
+            "from unittest.mock import patch\nfrom shop import service\n\n\n@patch(\"shop.service.get\", return_value=service.Order(1))\ndef test_all(m):\n",
+        );
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "    o{i} = service.get({i})\n    a{i} = b{i} = o{i}\n    assert a{i}.id == 1"
+            );
+        }
+        for i in 1..n {
+            let _ = writeln!(
+                text,
+                "\n\n@patch(\"shop.service.get\", return_value=service.Order({i}))\ndef test_{i}(m):\n    assert service.get({i}).id == {i}"
+            );
+        }
+        repo.write("tests/test_service.py", &text);
     });
     scales("kotlin, answers", 300, |repo, n| {
         let mut text = String::from(
