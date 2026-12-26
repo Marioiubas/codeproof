@@ -9,10 +9,12 @@
 //!   `min_trials`, `min_checks`, `min_agreement` and `min_level`, a narrower
 //!   `kinds` list, and the same `checks`, `metric` and `subject`;
 //! - new rules may be added;
-//! - a `min_confidence` below 80% may be stated only where the base states one
-//!   as low: a strict gate leaves an interval below 80% unresolved unless a
-//!   rule says that it is enough, and saying so loosens a base that is silent
-//!   (1.0.0-rc.9 audit);
+//! - a `min_confidence` below 80% may not be stated in a rule whose base is
+//!   silent, nor in a new rule about checks that only
+//!   `require_all_checks_pass` asks for: a strict gate leaves an interval
+//!   below 80% unresolved unless a rule says that it is enough (1.0.0-rc.9
+//!   audit). Where a base rule is about the same checks, that rule still asks
+//!   for its own;
 //! - `on_inconclusive` may go from `escalate` to `block`, not back;
 //!   `require_all_checks_pass`, `require_signed_evidence` and `strict` may
 //!   be turned on, not off; `multiplicity` may only get stronger (none → by → holm)
@@ -30,6 +32,7 @@ use super::policy::{
     DEFAULT_MIN_CALIBRATION, LOW_CONFIDENCE, Multiplicity, OnInconclusive, Policy, Rule,
 };
 use anyhow::{Result, bail};
+use globset::Glob;
 
 pub const PURPOSE: &str = "policy-layer";
 
@@ -60,7 +63,7 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
             rule_loosenings(br, or, &mut out);
         }
         if let Some(level) = or.min_confidence.filter(|l| *l < LOW_CONFIDENCE)
-            && base_expects_more(base, or, level)
+            && base_expects_more(base, or)
         {
             out.push(format!(
                 "rule {}: min_confidence {level} accepts intervals below {}%, which the base does not say it does (state {LOW_CONFIDENCE} or more, or have the base state the level)",
@@ -74,22 +77,33 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
 
 /// Whether `rule` of a layer, with a low `min_confidence` of `level`, gives up
 /// what `base` asks of the same checks by saying nothing.
-fn base_expects_more(base: &Policy, rule: &Rule, level: f64) -> bool {
+fn base_expects_more(base: &Policy, rule: &Rule) -> bool {
     match base.rules.iter().find(|b| b.id == rule.id) {
         // A stated one is compared with the rest of the rule.
         Some(b) => b.min_confidence.is_none(),
-        // Another rule of the base about the same checks still asks for its
-        // own. Without one, the checks are looked at if all are.
+        // The rules of the base stay, and one about the same checks still
+        // asks for what it states, or for 80%. Without one, the checks are
+        // looked at if all are.
         None => {
             base.policy.require_all_checks_pass
                 && !base.rules.iter().any(|b| {
-                    b.checks == rule.checks
+                    all_match(&b.checks, &rule.checks)
                         && b.subject.is_none_or(|s| Some(s) == rule.subject)
                         && (b.metric.is_none() || b.metric == rule.metric)
-                        && b.min_confidence.is_some_and(|b| b <= level)
                 })
         }
     }
+}
+
+/// Whether every check that `inner` matches is one that `outer` does; `false`
+/// also where that would take more than a look.
+fn all_match(outer: &str, inner: &str) -> bool {
+    let plain = |p: &str| !p.contains(['*', '?', '[', ']', '{', '}', '\\']);
+    outer == inner
+        || (plain(inner) && Glob::new(outer).is_ok_and(|g| g.compile_matcher().is_match(inner)))
+        || outer
+            .strip_suffix('*')
+            .is_some_and(|start| plain(start) && inner.starts_with(start))
 }
 
 fn rule_loosenings(b: &Rule, o: &Rule, out: &mut Vec<String>) {
