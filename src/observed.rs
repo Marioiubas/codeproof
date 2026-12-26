@@ -78,6 +78,9 @@ struct Found {
     failed: Vec<String>,
     ignored: Vec<String>,
     located: BTreeMap<(String, String, Vec<String>, &'static str), u32>,
+    /// Tests whose last result is a failure, and those that passed after one.
+    failing: BTreeSet<(String, String, Vec<String>)>,
+    passed_again: BTreeSet<(String, String, Vec<String>)>,
     /// By binary or package, what it has reported already.
     ran: std::collections::HashSet<(String, String, Outcome)>,
     pytest: Pytest,
@@ -218,6 +221,13 @@ impl Found {
                 outcome.word(),
             );
             *self.located.entry(key).or_default() += 1;
+        }
+        let key = || (name.to_string(), place.0.clone(), place.1.clone());
+        if outcome == Outcome::Failed {
+            self.passed_again.remove(&key());
+            self.failing.insert(key());
+        } else if outcome == Outcome::Passed && !self.failing.is_empty() {
+            self.passed_again.extend(self.failing.take(&key()));
         }
         match outcome {
             Outcome::Passed => self.passed.push(name.to_string()),
@@ -449,6 +459,7 @@ impl Found {
                 moved_ids: self.pytest.moved,
                 sessions: self.pytest.sessions,
                 other_paths: self.pytest.other_paths,
+                passed_again: self.passed_again,
                 ..ResultHints::default()
             },
         })

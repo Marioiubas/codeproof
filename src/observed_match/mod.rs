@@ -1391,6 +1391,13 @@ fn flat(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Whether `name` can be what `t` is called when it runs: a part of its title
+/// is put together then.
+pub(crate) fn may_be_called(t: &TestCase, name: &str) -> bool {
+    placeholders(&squeeze(&t.name)).is_some()
+        && title_pattern(t).is_none_or(|p| fits_pattern(&squeeze(name), &p))
+}
+
 /// The fixed parts of a title with placeholders (`adds %i and $b`,
 /// `` `adds ${n}` ``, `"adds #{n}"`), `None` when it has none or too little
 /// text to tell it by.

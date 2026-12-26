@@ -58,6 +58,12 @@ Each kind looks at its own expectations, and `expect_json_fields` works in all t
 
 Since 1.0.0-rc.9 a `sqlite` contract that expects nothing is an error, and so is an expectation of another kind (`expect_stdout_contains` in a `sqlite` contract, `expected_status` in a `cli` contract, also with the value 200). Before, both passed whatever the answer was. `expect_row_count = 0` is an expectation.
 
+## Which requirement and which server (`1.0.0-rc.10`)
+
+- A `requirement_id` that no requirement has (`R-01` for `R-1`) counts for none. The report says so in its limitations, and so does `codeproof doctor`. If such a contract fails, the run fails as before.
+- `path` is a path below `base_url`, or a whole `http://` address. A whole address is asked as it stands, also with `--contract-base-url`; the report says so if it is another server.
+- `method` is one word, and the address holds no control characters (write `%0A`): otherwise the contract is an error and nothing is sent.
+
 ## Safety & Execution Guardrails
 
 1. **Opt-In Execution**: Contracts never run unless `--run-contracts` (CLI) or `run_contracts = true` (MCP) is explicitly passed. Otherwise configured contracts record `ContractOutcome::Skipped`.

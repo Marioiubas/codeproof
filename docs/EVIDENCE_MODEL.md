@@ -47,11 +47,33 @@ The other way round, one run is refused that may have tested something: a recipe
 
 **`files` of a requirement that match nothing** (1.0.0-rc.9). Findings in the code count for a requirement by its `files`, so without a match there is nothing to find, and renaming a file made a pass of a failure. If no pattern matches a file in the project, one that git ignores included, the requirement is `Inconclusive`; if only some do not, it says which. A pattern is a file, a directory, `.` for all, or a glob with `*`, `?`, `[ab]` or `{a,b}` (the last two also mean a file of that very name). Of what git ignores, at most 200,000 files and directories are looked at: begin the pattern with the directory if the reason says that not all was.
 
+**A command that exits 0 although tests failed** (1.0.0-rc.10). `|| true`, `| tee`, `; echo`, `-` in a Makefile, or `testFailureIgnore` of Maven hide the exit code of the runner. Then its own last sum and the results files decide, the same for `verify`, `evidence`, `compare` and `remote`:
+
+- A mapped test that the results name as failed: the requirement is `Failed`. A pass of the same name beside it changes nothing: that is another configuration, another row, or a second test with that title.
+- Another test that failed, or failures that are only counted (`1 failed, 1 passed`, `1 error in 0.05s`): `INCONCLUSIVE`, with the test or the line. Let the command keep the exit code of the runner.
+- A run that began and has no sum crashed, or a filter (`| head -5`, `| grep -v`) cut its last lines off: `INCONCLUSIVE`. The same for `BUILD FAILURE` and `BUILD FAILED`. The sum of a later run makes no crash good.
+- A runner that is known, whose exit code the command hides (`||`, `;`, a pipe without `pipefail`) and that printed no sum: `INCONCLUSIVE`, since nobody would know if it crashed (`python3 test_a.py || true` with a module that cannot be imported). A complete results file of this run stands in for the sum, if the command starts nothing else.
+- A failure is only taken back by what shows that this test was run again: the runner's own mark (`RERUN` of pytest-rerunfailures, `flaky` of nextest and Playwright, `flakyFailure` in a results file), or a command that does nothing but repeat a runner with the same settings (`pytest || pytest --lf`), which the report notes. Gradle's test-retry marks it with `mergeReruns = true`. No rerun is what cannot be told from another run: a loop, a `sleep` between the tries, other options or settings, a script that is started twice, `;` in place of `||`.
+- What was expected to fail (`xfail`, `todo`) is no failure, and nor is a line of a log.
+
+Whose sum it is, the command tells. Where it starts one runner that is known (`pytest`, `npm test` with `jest` in it, `python test_a.py`), a sum of another one is printed by a test. A complete results file of this run then stands in for a runner that prints no sum; it never outweighs a red one. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle) each counts. Where it is not known what is started (`make test`, `sh ci.sh`), **every** sum counts, also one that a test may have printed, unless it stands between the first and the last line of a run of pytest or Cargo, in an open test of Go, or in a class of Maven: name the runner itself in `test_command`.
+
+There is no setting for a quarantined suite (`pytest quarantine || true`): run it in a step of its own, outside the test command. An exit code other than 0 is a failure as before. Not judged:
+
+- a runner that prints no sum and names no failure (a silent reporter), also if it crashed, where the command does not show that its exit code is hidden: in a script or a Makefile (`make test`, `sh ci.sh`), which are not read, in an `if` or a loop, or behind `$(…)`; and the command that collects coverage;
+- a runner whose sum is not known: Ginkgo, gotestsum, WebdriverIO, Cypress, sbt, Flutter, Pester, Catch2, Zig, Foundry, and .NET in another language than English and German (its new test platform: than English);
+- two runs whose lines are mixed (`make -j`): a red sum between the first and the last line of another run is taken for one that a test printed;
+- a run that began before the part that is left out of a very long output, and crashed in it.
+
+**Names in `tests` that match nothing** (1.0.0-rc.10). Each entry that no test has is told, as a limitation. The requirement is `Inconclusive` only if the runner named every test that it ran and this one is not among them: the command starts one runner that is known, and that names the tests that pass (`pytest -v`). Even then it is only a limitation if the entry may be something else (a glob, a path, `file::name`, an id such as `AUTH-01`, a tag or a marker, the title of a suite), if a test makes its name when it runs, or if the entry stands in a file that is not analysed, such as one in another language, one of a workspace member, or `cases.json`. Without the names, no source shows that a test is gone: a macro, `setattr` or a table may make it.
+
+**Limitations** of a requirement, and those of the report that are about this project, stand in every output: terminal, Markdown, HTML, SARIF (as notes), `compare`, the reasons of converted evidence (`Limitation: …`), and the warnings of the gate and its decision (1.0.0-rc.10). They change no verdict. What is true of every report is in the JSON only.
+
 ## 2. Three-State Policy Verdict (`Verdict`) & Exit Codes
 
 - `PASS` (**exit `0`**): `threshold_failures` is empty AND `inconclusive_gates` is empty.
 - `FAIL` (**exit `1`**): At least one observed failure in `threshold_failures` (failed baseline tests, blocker findings above max threshold, conclusive mutation score below `min_mutation_score`, or `Failed`/`Weak` required requirement).
-- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, or zero-test baseline run).
+- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, zero-test baseline run, or a test command that exits 0 although its runner reports failures, or hides the exit code of one that prints no sum).
 - Error (**exit `2`**): Invalid CLI arguments, missing config file, blocked `ExecutionPolicy`, or internal I/O failure.
 
 ## 3. Orthogonal Mutation Metrics

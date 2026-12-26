@@ -2,6 +2,7 @@ use crate::model::{
     ContractOutcome, EvidenceStatus, Finding, MutantStatus, MutationSummary, Severity, Verdict,
     VerificationReport,
 };
+use crate::run_outcome::gate_in;
 use owo_colors::OwoColorize;
 
 /// Renders a rich Unicode terminal verification report.
@@ -58,6 +59,13 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         .bold()
         .to_string(),
         // Else nothing says that what is shown is not all.
+        Some(tr) if tr.passed && gate_in(&report.inconclusive_gates).is_some() => format!(
+            "EXIT 0, FAILURES REPORTED ({} ms, inconclusive)",
+            tr.duration_ms
+        )
+        .yellow()
+        .bold()
+        .to_string(),
         Some(tr) if tr.passed && tr.output_truncated => format!(
             "PASS ({} ms; long output, of which the middle was not kept)",
             tr.duration_ms
@@ -281,6 +289,15 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         out.push('\n');
     }
 
+    let limitations = crate::limitations::of_report(report);
+    if !limitations.is_empty() {
+        out.push_str(&format!("{}\n", "Limitations".bold().underline()));
+        for l in &limitations {
+            out.push_str(&format!("  - {}\n", crate::term::sanitize(l)));
+        }
+        out.push('\n');
+    }
+
     out
 }
 
@@ -412,6 +429,8 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 "TIMEOUT"
             } else if tr.zero_tests_detected {
                 "ZERO TESTS"
+            } else if tr.passed && gate_in(&report.inconclusive_gates).is_some() {
+                "EXIT 0, FAILURES REPORTED"
             } else if tr.passed {
                 "PASS"
             } else {
@@ -502,6 +521,14 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         out.push_str("### Inconclusive / Missing Evidence\n\n");
         for ig in &report.inconclusive_gates {
             out.push_str(&format!("- {}\n", crate::term::md_text(ig)));
+        }
+        out.push('\n');
+    }
+    let limitations = crate::limitations::of_report(report);
+    if !limitations.is_empty() {
+        out.push_str("### Limitations\n\n");
+        for l in &limitations {
+            out.push_str(&format!("- {}\n", crate::term::md_text(l)));
         }
         out.push('\n');
     }

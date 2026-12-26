@@ -26,9 +26,16 @@ pub struct CommandExecution {
     /// `TestRunSummary` is a breaking library-API change, so it waits for
     /// the next breaking release.
     pub broker_evidence: Option<String>,
+    /// What the output says of failures, whatever the exit code is.
+    pub(crate) failures: crate::run_outcome::Failures,
 }
 
 impl CommandExecution {
+    /// What the runner says of failures although the command exited 0.
+    pub(crate) fn says_failed(&self, command: &str) -> Option<String> {
+        crate::run_outcome::judge(command, &self.failures, None).failed
+    }
+
     pub fn into_summary(self, command: &str) -> TestRunSummary {
         self.into_summary_in(command, None)
     }
@@ -54,6 +61,7 @@ impl CommandExecution {
             ),
             refused_results: Vec::new(),
             skips: crate::observed_match::read_skips(&self.stdout, &self.stderr),
+            failures: self.failures,
         }
     }
 }
@@ -374,21 +382,22 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
-    let zero_tests_detected = !timed_out
-        && exit_code == 0
-        && match cut {
-            [None, None] => {
-                crate::zero_tests::no_test_ran_by(command, Some(working_dir), &stdout, &stderr)
+    let mut zero_tests_detected = false;
+    let mut failures = crate::run_outcome::Failures::default();
+    if !timed_out && exit_code == 0 {
+        use crate::zero_tests::{go_named_no_test, none_ran, said};
+        let mut said = said(Some(working_dir), &stdout, &stderr);
+        // The part that was left out was read for it, as far as it goes.
+        for (stream, c) in cut.iter().enumerate() {
+            if let Some(c) = c {
+                said.add_cut(&c.said, c.all_read);
+                said.fill(stream, &c.said);
             }
-            // The part that was left out was read for it, as far as it goes.
-            cut => {
-                let mut said = crate::zero_tests::said(Some(working_dir), &stdout, &stderr);
-                for c in cut.iter().flatten() {
-                    said.add_cut(&c.said, c.all_read);
-                }
-                crate::zero_tests::none_ran(command, Some(working_dir), &said)
-            }
-        };
+        }
+        zero_tests_detected = none_ran(command, Some(working_dir), &said)
+            || cut.iter().all(Option::is_none) && go_named_no_test(command, &stdout, &stderr);
+        failures = said.into_failures();
+    }
 
     Ok((
         CommandExecution {
@@ -401,6 +410,7 @@ pub(crate) fn run_command_leaving_out(
             stdout,
             stderr,
             broker_evidence,
+            failures,
         },
         isolated_workspace
             .map(Workspace::Isolated)
@@ -752,6 +762,10 @@ impl Cut {
 }
 
 const CUT_MARK: &str = "\n[codeproof: this output is long, and a part of it is left out here]\n";
+
+/// The line that [`CUT_MARK`] is.
+pub(crate) const CUT_LINE: &str =
+    "[codeproof: this output is long, and a part of it is left out here]";
 
 /// The text up to the mark that [`read_output`] sets.
 fn before_the_cut(text: &str, truncated: bool) -> &str {

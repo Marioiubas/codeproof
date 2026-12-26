@@ -81,6 +81,7 @@ pub mod confined;
 pub mod contracts;
 #[doc(hidden)]
 pub mod dataflow;
+mod dead_names;
 #[doc(hidden)]
 pub mod deadline;
 #[doc(hidden)]
@@ -100,6 +101,7 @@ pub mod git_diff;
 pub mod interrupt;
 #[doc(hidden)]
 pub mod language;
+mod limitations;
 mod listing;
 #[doc(hidden)]
 pub mod matcher;
@@ -126,6 +128,7 @@ mod results_xml;
 #[doc(hidden)]
 mod revision;
 pub(crate) mod run_config;
+mod run_outcome;
 pub mod runner;
 #[doc(hidden)]
 pub mod runtime;
