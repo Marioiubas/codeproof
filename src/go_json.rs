@@ -4,8 +4,8 @@
 //!
 //! What a test prints is in `Output`, and it prints what it likes: that is
 //! read only for the end of a test that began and has no event for its end,
-//! as when it printed no line end before. An event that stands in the output
-//! of `go test -v` is one that a test printed.
+//! as when it printed no line end before. An event behind a line of
+//! `go test -v` is one that a test printed.
 
 use crate::observed::Outcome;
 use std::collections::BTreeMap;
@@ -44,17 +44,14 @@ pub(crate) fn is_event(line: &str) -> bool {
     line.starts_with('{') && line.contains("\"Action\"")
 }
 
-impl Packages {
-    /// Those in `text`, which must be all of the output.
-    pub fn new(text: &str) -> Self {
-        let plain = |l: &str| l.contains("=== RUN   ") && !is_event(l);
-        Self {
-            ignored: text.lines().any(plain),
-            open: BTreeMap::new(),
-        }
-    }
+/// Whether `go test -v` begins a test here.
+pub(crate) fn is_plain(line: &str) -> bool {
+    line.contains("=== RUN   ") && !is_event(line)
+}
 
+impl Packages {
     pub fn line(&mut self, line: &str) -> Line {
+        self.ignored |= is_plain(line);
         if self.ignored || !is_event(line) {
             return Line::Other;
         }

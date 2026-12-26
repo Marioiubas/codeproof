@@ -254,7 +254,7 @@ impl Found {
         let mut started: BTreeSet<&str> = BTreeSet::new();
         let mut open = OpenLibtest::default();
         let mut mixed = Mixed::default();
-        let mut events = crate::go_json::Packages::new(text);
+        let mut events = crate::go_json::Packages::default();
         for line in text.lines() {
             let line = line.trim_end();
             match events.line(line) {

@@ -674,15 +674,18 @@ pub struct RunSkips {
 pub struct ReportedSkips {
     /// The languages whose tests it runs.
     pub of: Vec<crate::language::Language>,
-    /// The tests that it names, when it names one that was skipped.
+    /// The tests that it names as passed, and those only as skipped.
     pub results: Option<ObservedTests>,
+    /// Those that it names as skipped, and that can have run beside that.
+    pub doubtful: Option<ObservedTests>,
     /// It names those that passed, too.
     pub lists: bool,
-    /// How many were skipped that it does not name, and of how many tests.
+    /// How many were skipped that it does not name.
     pub counted: usize,
-    pub total: usize,
-    /// It shows one run, of which each test is a part once.
-    pub one_run: bool,
+    /// How many runs it shows.
+    pub runs: usize,
+    /// For each class, how many tests each run of it has and has skipped.
+    pub classes: std::collections::BTreeMap<String, Vec<(usize, usize)>>,
 }
 
 /// A test that a runner says it skipped.

@@ -754,13 +754,19 @@ impl Cut {
 const CUT_MARK: &str = "\n[codeproof: this output is long, and a part of it is left out here]\n";
 
 /// The text up to the mark that [`read_output`] sets, and the events of
-/// `go test -json` after it. What another line there is within is not known.
+/// `go test -json` after it, where it had such events before and no line of
+/// `go test -v`. What another line there is within is not known.
 fn whole_part(text: &str, truncated: bool) -> Cow<'_, str> {
     let cut = truncated.then(|| text.rsplit_once(CUT_MARK)).flatten();
     let Some((before, after)) = cut else {
         return text.into();
     };
-    let events = after.lines().filter(|l| crate::go_json::is_event(l));
+    use crate::go_json::{is_event, is_plain};
+    let is_other = |l: &str| is_plain(l) || l.trim_start().starts_with("--- ");
+    if !before.lines().any(is_event) || before.lines().chain(after.lines()).any(is_other) {
+        return before.into();
+    }
+    let events = after.lines().filter(|l| is_event(l));
     let events: String = events.flat_map(|l| ["\n", l]).collect();
     format!("{before}{events}").into()
 }

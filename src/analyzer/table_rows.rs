@@ -21,8 +21,33 @@ pub(crate) struct Case {
     pub words: Vec<String>,
     /// `Skip = "later"`, `=> ignore`: it never runs.
     pub skipped: bool,
-    /// How many rows of the table are reported as skipped in any case.
-    pub never: usize,
+    pub table: Arc<Table>,
+}
+
+/// The rows of a table that are marked as skipped.
+#[derive(Debug, Default)]
+pub(crate) struct Table {
+    /// The words of each, but not of those that some runners leave out.
+    pub marked: Vec<Vec<String>>,
+    /// A mark has a condition, or is in a part that may not be compiled.
+    pub unsure: bool,
+}
+
+/// A row as it is read, with how many marks it has.
+struct Read {
+    case: Case,
+    marks: usize,
+    conditional: bool,
+}
+
+/// The last part of each constant among `words`: `currency.eur` is reported as
+/// `EUR`.
+pub(crate) fn last_parts(words: &[String]) -> Vec<String> {
+    let last = |w: &String| match w.rsplit_once('.') {
+        Some((of, last)) if of.starts_with(char::is_alphabetic) => last.to_string(),
+        _ => w.clone(),
+    };
+    words.iter().map(last).collect()
 }
 
 /// The values of a case as every runner writes them: without quotes, and
@@ -56,13 +81,36 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
             continue;
         }
         let of_row = |row| Some((row, case(file.language, &lines, row)?));
-        let mut cases: HashMap<usize, Case> = rows.filter_map(of_row).collect();
-        let never = cases.values().map(|c| c.never).sum();
+        let is_maybe = |row: usize| {
+            let parts = ["/*", "*/", "#if", "#el", "#endif", "cfg(", "cfg_attr("];
+            let line = lines
+                .get(row)
+                .copied()
+                .unwrap_or_default()
+                .replace("# ", "#");
+            parts.iter().any(|p| line.contains(p))
+        };
+        let mut table = Table {
+            unsure: rows.clone().any(is_maybe),
+            ..Table::default()
+        };
+        let live = |row: &usize| !lines.get(*row).is_some_and(|l| l.trim().starts_with("//"));
+        let mut cases: HashMap<usize, Read> = rows.filter(live).filter_map(of_row).collect();
+        for r in cases.values() {
+            table.unsure |= r.conditional;
+            table
+                .marked
+                .extend((0..r.marks).map(|_| r.case.words.clone()));
+        }
+        let table = Arc::new(table);
         for (row, ids) in tagged {
-            let Some(case) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
+            let Some(read) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
                 continue;
             };
-            let case = Case { never, ..case };
+            let case = Case {
+                table: table.clone(),
+                ..read.case
+            };
             let case = Arc::new(case);
             out.extend(ids.into_iter().map(|id| Focus {
                 test: i,
@@ -80,7 +128,7 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
 const LONGEST: usize = 40;
 
 /// The row of a table that begins on `row`.
-fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
+fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
     static CSHARP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\b(?:InlineData|DataRow|TestCase)(?:Attribute)?\s*\(").expect("a pattern")
     });
@@ -117,11 +165,15 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
                 let code = text();
                 let code = code.split(" //").next().unwrap_or_default();
                 let at = code.find('(').filter(|_| is_call).unwrap_or(0);
-                Case {
-                    line: row + 1,
-                    words: words(&code[at..]),
-                    skipped: false,
-                    never: 0,
+                Read {
+                    case: Case {
+                        line: row + 1,
+                        words: words(&code[at..]),
+                        skipped: false,
+                        table: Arc::default(),
+                    },
+                    marks: 0,
+                    conditional: false,
                 }
             });
         }
@@ -136,15 +188,22 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
         .collect();
     let ends = starts.iter().skip(1).map(|s| s.0).chain([text.len()]);
     let each = starts.iter().zip(ends).map(|(s, end)| &text[s.0..end]);
-    let (mut skipped, mut never) = (true, 0);
+    let (mut skipped, mut marks, mut conditional) = (true, 0, false);
     for a in each {
         let is = match language {
             Language::CSharp => super::csharp::is_row_skipped(a),
             _ => IGNORED.is_match(a),
         };
         skipped &= is;
-        // Not each runner reports an explicit one.
-        never += usize::from(is && !a.contains("Explicit"));
+        // What is behind `//` is no mark, and not each runner reports an
+        // explicit one.
+        let live = a.split("//").next().unwrap_or(a);
+        let is = is && (language != Language::CSharp || super::csharp::is_row_skipped(live));
+        marks += usize::from(is && !a.contains("Explicit"));
+        conditional |= is
+            && ["SkipUnless", "SkipWhen", "Until"]
+                .iter()
+                .any(|w| a.contains(w));
     }
     // Of two on one line, nobody knows which is meant.
     let words = match &starts[..] {
@@ -160,10 +219,14 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
         }
         _ => Vec::new(),
     };
-    Some(Case {
-        line: row + 1,
-        words,
-        skipped,
-        never,
+    Some(Read {
+        case: Case {
+            line: row + 1,
+            words,
+            skipped,
+            table: Arc::default(),
+        },
+        marks,
+        conditional,
     })
 }

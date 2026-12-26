@@ -2,10 +2,10 @@
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
 use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
-use crate::analyzer::table_rows::{Case, words};
+use crate::analyzer::table_rows::{Case, last_parts, words};
 use crate::language::Language;
 use crate::observed::Observation;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Between the names of a path.
@@ -441,8 +441,11 @@ fn put(out: &mut Said, f: &Focus, said: (Observation, String)) {
 struct Rows {
     /// How many were skipped, and did not run in another run either.
     skipped: usize,
-    /// By their values, whether each that has them ran.
+    /// By their values, and by these with the last part of a constant alone,
+    /// whether each that has them ran.
     ran: HashMap<Vec<String>, bool>,
+    /// Whether the source says of all that were skipped that they always are.
+    marked: OnceCell<bool>,
 }
 
 impl Rows {
@@ -459,6 +462,7 @@ impl Rows {
         let mut out = Self {
             skipped: skipped.count(),
             ran: HashMap::new(),
+            marked: OnceCell::new(),
         };
         if out.skipped == 0 {
             return out;
@@ -471,21 +475,38 @@ impl Rows {
                 name.rsplit_once("::"),
             ];
             for (_, v) in values.into_iter().flatten() {
-                *out.ran.entry(words(v)).or_insert(true) &= ran;
+                let words = words(v);
+                let last = last_parts(&words);
+                if last != words {
+                    *out.ran.entry(last).or_insert(true) &= ran;
+                }
+                *out.ran.entry(words).or_insert(true) &= ran;
             }
         }
         out
     }
 
     /// What they say of one row: nothing, unless a row was skipped. Then it
-    /// has to be found by its values, or as many were skipped as the source
-    /// marks, and it is none of those.
+    /// has to be found by its values, or those that were skipped are the ones
+    /// that the source marks, and it is none of them.
     fn says(&self, case: &Case) -> Option<(Observation, String)> {
         if self.skipped == 0 {
             return None;
         }
-        let ran = self.ran.get(&case.words).filter(|_| !case.words.is_empty());
-        match ran {
+        let of_row = |words: &Vec<String>| {
+            let of = self
+                .ran
+                .get(words)
+                .or_else(|| self.ran.get(&last_parts(words)));
+            of.filter(|_| !words.is_empty()).copied()
+        };
+        // Nobody knows which was skipped when a marked one ran.
+        let marked = || {
+            let t = &case.table;
+            let ran = |words: &Vec<String>| of_row(words) == Some(true);
+            !t.unsure && self.skipped == t.marked.len() && !t.marked.iter().any(ran)
+        };
+        match of_row(&case.words) {
             Some(true) => None,
             Some(false) => Some((
                 Observation::Ignored,
@@ -494,7 +515,7 @@ impl Rows {
                     case.line
                 ),
             )),
-            None if self.skipped == case.never => None,
+            None if *self.marked.get_or_init(marked) => None,
             None => Some((
                 Observation::Ambiguous,
                 format!(
