@@ -138,6 +138,12 @@ fn base_command(root: &Path, owned: Option<&Path>) -> Command {
     ] {
         cmd.env_remove(var);
     }
+    // What the clone was told to read in place of an object, or to take for a
+    // commit's parents, is no part of the history: whoever can write a ref
+    // (the tests of the change itself) could give the base another content
+    // (1.0.0-rc.9 audit). No file is called so; git warns of an empty one.
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null/none");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")

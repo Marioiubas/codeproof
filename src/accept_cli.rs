@@ -584,6 +584,16 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         ),
         None => (None, None),
     };
+    // A branch name as the base is where a test of the change could have moved
+    // it to, in this clone (1.0.0-rc.9 audit).
+    let no_commits = a.diff.as_ref().filter(|base| {
+        changed_paths_head.is_some() && changed_paths_base == changed_paths_head && *base != "HEAD"
+    });
+    let no_commits = no_commits.map(|base| {
+        format!(
+            "--diff {base} is the commit that is checked out: only what is not committed was looked at. For a change of several commits give the id of the commit it starts from, as the platform names it"
+        )
+    });
     let changed_paths_parents = match &changed_paths_head {
         Some(head) => gate::merge_parents(&a.repo, head)?,
         None => vec![],
@@ -616,6 +626,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     )?;
     decision.warnings.extend(trust.notes());
     decision.warnings.extend(unused);
+    decision.warnings.extend(no_commits);
     for name in &missing_layers {
         decision.warnings.push(format!(
             "policy layer `{name}` was used by earlier decisions in the log and is not among the layers of this one (--min-layer-version {name}=SERIAL requires it)"
