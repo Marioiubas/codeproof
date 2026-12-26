@@ -84,7 +84,8 @@ impl Lock {
         for name in links_from(log) {
             match Name::acquire(&name, &me, patience) {
                 Ok(name) => names.push(name),
-                // No file can be made next to the log, which will do.
+                // No file can be made next to the log: the lock on the log itself
+                // will do, and it is taken below. codeproof:ignore[swallowed_error]
                 Err(e) if there && locks_logs(log) && not_allowed(&e) => {}
                 Err(e) => return Err(e),
             }

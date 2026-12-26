@@ -257,6 +257,9 @@ mod imp {
         }
     }
 
+    /// For SIGXFSZ: with a handler, the write returns an error instead of the
+    /// signal ending CodeProof. Ignoring it would pass on to the test commands.
+    // It is there to do nothing: codeproof:ignore[placeholder_impl]
     extern "C" fn do_nothing(_: libc::c_int) {}
 
     /// Handles `sig`, unless it was ignored when CodeProof started (`nohup`,

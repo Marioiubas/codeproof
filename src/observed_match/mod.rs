@@ -3183,18 +3183,27 @@ mod tests {
             ("store.rb", MIX),
         ];
         std::thread::scope(|s| {
-            for letter in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            let each = ["\u{e9}", "\u{20ac}", "\u{1f600}"].map(|letter| {
                 s.spawn(move || {
                     let dir = tempfile::tempdir().unwrap();
+                    let mut cuts = 0;
                     for (name, text) in all {
                         let text = text.replace('~', letter);
                         for at in 0..=text.len() {
                             let (a, b) = text.as_bytes().split_at(at);
                             read_all(dir.path(), name, a);
                             read_all(dir.path(), name, b);
+                            cuts += 1;
                         }
                     }
-                });
+                    (letter, cuts)
+                })
+            });
+            // A reader that panics ends its thread before the last cut.
+            for thread in each {
+                let (letter, cuts) = thread.join().expect("a reader panicked");
+                let ends = |(_, text): &(&str, &str)| text.replace('~', letter).len() + 1;
+                assert_eq!(cuts, all.iter().map(ends).sum::<usize>());
             }
         });
     }

@@ -551,7 +551,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let at = over.min(body.end_byte());
         // `yield send, load`: the test may do with them what it wants.
         if let Some(g) = gives.filter(|_| given.is_none()) {
-            match self.mock_of(g, &scope, at) {
+            match self.put_by_call(g, &scope, at) {
                 Some(targets) => {
                     for (path, _) in targets {
                         done.link(GIVEN, &path, 0, usize::MAX);
@@ -590,7 +590,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             done.put(&path, kind, (0, usize::MAX));
         }
         let made = gives.and_then(|g| {
-            let patched = || match &self.mock_of(g, &scope, at)?[..] {
+            let patched = || match &self.put_by_call(g, &scope, at)?[..] {
                 [(_, kind)] => Some(itself(*kind)),
                 _ => None,
             };
@@ -1069,7 +1069,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
 
     /// What a call puts in place at once, when it gives the mock itself:
     /// `mocker.patch(…)`, `patch(…).start()`, `self.enterContext(patch(…))`.
-    fn mock_of(
+    fn put_by_call(
         &self,
         n: Node<'t>,
         scope: &Scope<'t, 's>,
@@ -1292,7 +1292,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         match left.kind() {
             "identifier" => {
                 let name = text(left);
-                if let Some(targets) = self.mock_of(right, scope, at) {
+                if let Some(targets) = self.put_by_call(right, scope, at) {
                     scope.kept.insert(right.id());
                     bind(scope, name, at, Bound::Other);
                     let own = scope.local(name, at);
@@ -1327,7 +1327,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 };
                 let mut of = self.place(object, scope, at, 0);
                 // `mocker.patch("shop.auth.verify").return_value = True`
-                if let (None, Some([(path, _)])) = (&of, self.mock_of(object, scope, at).as_deref())
+                if let (None, Some([(path, _)])) =
+                    (&of, self.put_by_call(object, scope, at).as_deref())
                 {
                     scope.kept.insert(object.id());
                     of = Some(Place::of(path.clone()));
@@ -1401,7 +1402,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             return self.told(of, name, value, scope, at);
         }
         let path = of.clone().member(name).own;
-        match self.mock_of(value, scope, at) {
+        match self.put_by_call(value, scope, at) {
             Some(targets) => {
                 scope.kept.insert(value.id());
                 self.is_mock_of(&path, &targets, scope, at);
@@ -1506,7 +1507,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             // `self.enterContext(patch(…))`
             _ if is_enter(name) => {
-                for (path, kind) in self.mock_of(n, scope, at).unwrap_or_default() {
+                for (path, kind) in self.put_by_call(n, scope, at).unwrap_or_default() {
                     self.begins(n, &path, kind, scope, at);
                 }
                 return;
