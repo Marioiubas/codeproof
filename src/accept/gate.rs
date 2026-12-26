@@ -685,6 +685,16 @@ pub fn merge_parents(repo: &Path, commit: &str) -> Result<Vec<String>> {
     Ok(if parents.len() > 1 { parents } else { vec![] })
 }
 
+/// The commit that is checked out in `repo`, if there is one, and its parents
+/// when it is a merge: what a decision about its changes says it judged.
+pub fn judged_commit(repo: &Path) -> Result<(Option<String>, Vec<String>)> {
+    let Ok(head) = crate::git::resolve_commit(repo, "HEAD") else {
+        return Ok((None, vec![]));
+    };
+    let parents = merge_parents(repo, &head)?;
+    Ok((Some(head), parents))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
@@ -700,7 +710,8 @@ pub struct GateOptions {
     /// checked out is then compared as well. Without it, a change of an
     /// attributes file counts for every protected file below it.
     pub checkout_base: Option<String>,
-    /// The commit that is checked out, when `changed_paths_base` is set.
+    /// The commit that is checked out, when `changed_paths` is set
+    /// ([`judged_commit`]).
     pub changed_paths_head: Option<String>,
     /// The parents of `changed_paths_head` when it is a merge, else none.
     pub changed_paths_parents: Vec<String>,
@@ -751,6 +762,8 @@ pub struct Protection {
     pub changed_paths_base: Option<String>,
     /// The commit that was checked out then, whose changes since the base
     /// were looked at (schema 1.2.0; absent as the base is).
+    // Since 1.0.0-rc.10 with a list as well, and then without a base. The
+    // text above is part of the frozen schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_head: Option<String>,
     /// The parents of that commit when it is a merge (schema 1.2.0). In a

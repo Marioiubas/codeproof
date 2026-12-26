@@ -273,18 +273,53 @@ pub fn wilson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64
     if n == 0 {
         return (0.0, 1.0);
     }
+    wilson_interval_of(successes as f64 / n as f64, n, confidence)
+}
+
+/// [`wilson_interval`] of the share `p` of `n` items, which need not be one of
+/// whole items: the mean over several trials is not.
+pub fn wilson_interval_of(p: f64, n: usize, confidence: f64) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
     let z = z_for_confidence(confidence);
-    if z.is_nan() {
+    if z.is_nan() || p.is_nan() {
         // `f64::max`/`min` would turn NaN bounds into [0, 1] below.
         return (f64::NAN, f64::NAN);
     }
     let n_f = n as f64;
-    let p = successes as f64 / n_f;
     let z2 = z * z;
     let denom = 1.0 + z2 / n_f;
     let centre = (p + z2 / (2.0 * n_f)) / denom;
     let half = z * ((p * (1.0 - p) / n_f + z2 / (4.0 * n_f * n_f)).sqrt()) / denom;
     ((centre - half).max(0.0), (centre + half).min(1.0))
+}
+
+/// How many whole items out of `n` the share `value` has at least, and at most:
+/// one number for a share of whole items, its two neighbours for any other
+/// (a mean of several gradings, or one written with few decimals). A test that
+/// counts items takes the one that speaks against what it is to show.
+pub fn whole_items(value: f64, n: usize) -> (usize, usize) {
+    let x = value * n as f64;
+    let nearest = x.round();
+    // Dividing, writing, reading and multiplying are inexact by this much.
+    if (x - nearest).abs() <= 4.0 * f64::EPSILON * x {
+        return (nearest as usize, nearest as usize);
+    }
+    (x.floor() as usize, x.ceil() as usize)
+}
+
+/// `stated` as the number of whole items behind the share `value` of `n`, if
+/// they agree: 295 of 300 is 0.983 when that is written with three decimals.
+/// A number does not keep the zeros at its end, so 0.9 may be 0.90, and 1 is
+/// not taken for half of anything.
+pub fn stated_items(value: f64, n: usize, stated: f64) -> Option<usize> {
+    let written = value.to_string();
+    let decimals = written.split_once('.').map_or(0, |(_, d)| d.len()).max(2);
+    let half = 0.5 * 10_f64.powi(-i32::try_from(decimals).ok()?);
+    let whole = stated.fract() == 0.0 && (0.0..=n as f64).contains(&stated);
+    let near = (stated / n as f64 - value).abs() <= half + 4.0 * f64::EPSILON;
+    (whole && near).then_some(stated as usize)
 }
 
 /// Deterministic xorshift64* generator for resampling.
@@ -428,8 +463,12 @@ pub fn quantile(values: &[f64], q: f64) -> f64 {
     quantile_sorted(&v, q)
 }
 
-/// Smallest sample size whose Wilson interval half-width at proportion `p`
-/// is at most `margin` (normal approximation `z² p(1-p) / margin²`).
+/// Smallest sample size whose Wilson interval at proportion `p` has a
+/// half-width of at most `margin`.
+///
+/// The half-width is `z √(p(1-p)n + z²/4) / (n + z²)`, which only falls with
+/// `n`; solved for `n + z²`. The normal approximation `z² p(1-p) / margin²`
+/// says 1 at `p = 1` (1.0.0-rc.9 audit).
 pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
     if margin <= 0.0 {
         return usize::MAX;
@@ -440,9 +479,10 @@ pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
         return usize::MAX;
     }
     let p = p.clamp(0.0, 1.0);
-    ((z * z * p * (1.0 - p)) / (margin * margin))
-        .ceil()
-        .max(1.0) as usize
+    let (z2, pq, m2) = (z * z, p * (1.0 - p), margin * margin);
+    let whole = z2 * (pq + (pq * pq + m2 * (1.0 - 4.0 * pq)).max(0.0).sqrt()) / (2.0 * m2);
+    // A hair less, so that rounding errors do not add an item.
+    ((whole - z2) * (1.0 - 1e-12)).ceil().max(1.0) as usize
 }
 
 #[cfg(test)]

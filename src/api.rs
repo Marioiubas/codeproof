@@ -368,6 +368,10 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         }
         _ => None,
     };
+    let (changed_paths_head, changed_paths_parents) = match (&top, &p.changed_paths) {
+        (Some(top), Some(_)) => gate::judged_commit(top)?,
+        _ => (None, vec![]),
+    };
     let mut decision = gate::decide(
         &policy,
         &reports,
@@ -377,8 +381,8 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             changed_paths_from: None,
             changed_paths_base: None,
             checkout_base,
-            changed_paths_head: None,
-            changed_paths_parents: vec![],
+            changed_paths_head,
+            changed_paths_parents,
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,

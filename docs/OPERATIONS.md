@@ -293,7 +293,7 @@ Ids are the 16 hex characters CodeProof prints; any other length is refused. A r
 - `replaced_by`, `new_key_id`;
 - for a time in digits, `at`, `at_us`, `date`, `time`, `time_us`, `revoked_at`.
 
-The names are exact, and each may have `revocation_` before it. Whatever else has to be said goes into `note`. In a field called `revoked_keys`, or nearly so, a text without an id is refused as well: it may be one cut short. In a record of another `--kind`, a key id in a field that says `revoked` is refused.
+The names are exact, and each may have `revocation_` before it. Whatever else has to be said goes into `note`. In a field called `revoked_keys`, or nearly so, a text without an id is refused as well: it may be one cut short. In a record of another `--kind`, a key id in a field that says `revoked` is refused. *Limit:* a key id in groups with `/` or a line break between them, or with `_` inside other text, is not recognised as one.
 
 The command prints the ids it has revoked, and those that the record only names. A log that holds such a record from an earlier release is read as before: the ids outside `revoked_key_ids` were never revoked. `audit verify-log` names the entry and the field on stderr, until another entry revokes the id.
 
@@ -325,7 +325,7 @@ codeproof audit cosign witness-copy.jsonl --checkpoint cp.json --sign-key witnes
 codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --witness-key witness.pub.pem --witnesses 1
 ```
 
-`cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once, however its file is written (a comment above the key, DER). A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
+`cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once, however its file is written (a comment above the key, DER). With `--keyring`, each signature of a witness is held against the validity window by the time that it signs itself; the others under the same key id say nothing about it (1.0.0-rc.10). `--key` is refused without `--checkpoint`, which is all that it checks. A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
 
 ### A log that is refused
 
@@ -343,7 +343,7 @@ Up to 1.0.0-rc.7 the last three can follow a command that exited 0. Update every
 
 ### The lock
 
-The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits five seconds first. (A release up to 1.0.0-rc.7 that stalls for longer than that between making the file and writing its name loses its lock.)
+The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits five seconds first. A writer that has no room for its whole name leaves the file empty (1.0.0-rc.10). (A release up to 1.0.0-rc.7 that stalls for longer than that between making the file and writing its name loses its lock.)
 
 Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, with other content, or that this user may neither write nor remove, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone. The same message with `another name` means that the log itself is locked: by a writer that reaches it by another name, or by a program around this command, such as `flock audit.jsonl codeproof …`. Use another file for that.
 
@@ -370,6 +370,15 @@ codeproof fleet report --repos repos.txt --format markdown
 - It names what the latest report is about (`subject`, 1.0.0-rc.7), and lists the directories whose reports of one kind are about more than one subject. A latest report that was most likely stored in the wrong place is named, and a pass of it counts as inconclusive: the same file is also in the directory it belongs to (two directories with that one report and no other say nothing of each other), or all reports before it are about one other thing and another listed repository is the one about this, or two directories are named after each other's subjects. Several models or datasets in one directory, or several services of a monorepo, are no sign of that. *Limit:* a directory with nothing but a report that was written for another repository, and is not in that one's directory, shows only in the subject.
 - A repository with no readable report counts as inconclusive, not as passing.
 - Unreadable files are listed per repository, not silently dropped.
+- With `--log`, it also names a report that the log has and the directory has not (1.0.0-rc.10): one about a subject of that directory that a decision cited for the first time after the latest report there, or together with it. Reports older than the latest may be pruned.
+  - Of several missing reports of a subject, only the last one counts: with every file there it would be the latest.
+  - If a decision that cites it did not accept, a pass of the repository counts as inconclusive. This also holds when the report is only in another directory of the list, among reports about something else.
+  - If every decision that cites it accepted, there is only a note.
+  - *Limit:* the note is no sign that the missing report passed. The log has what the decision said, not the verdict of each report, and a policy can accept a report that is FAIL itself, when no rule covers the check that failed. With the file there, the repository would show FAIL. In JSON output these notes are on stderr only.
+  - *Limit:* a decision about several reports does not say which of them it did not accept. A missing report that passed, gated together with another subject's failure, makes the pass inconclusive: gate them apart.
+  - When the file is there with other contents, the message says that it changed since it was gated. Seal a report before the gate, not after: the log knows it by its digest.
+  - A log that gates of pull requests also write to, or one shared with a team that has a subject of the same name, gives these notes and inconclusive results for reports that were never meant to be in the directory. Give those gates a log of their own, or the subjects different names, or store their reports in the directory too.
+  - *Limit:* in a directory about several subjects, only what is newer than the latest report of all of them is looked for.
 
 ## CI and editor integrations
 

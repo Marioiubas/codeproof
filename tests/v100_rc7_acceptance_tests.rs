@@ -1731,7 +1731,8 @@ fn an_export_is_bound_to_the_commit_that_was_judged() {
             "pass",
             "inconclusive",
         ),
-        ("only a model", vec![model.clone()], "pass", "pass"),
+        // Its commit was judged too (1.0.0-rc.9 audit).
+        ("only a model", vec![model.clone()], "pass", "inconclusive"),
         (
             "uncommitted files",
             vec![dirty],
@@ -1752,11 +1753,7 @@ fn an_export_is_bound_to_the_commit_that_was_judged() {
         ];
         let e = export(&args);
         assert_eq!(e["status"], later, "{case}, later: {e}");
-        let commit = if later == "pass" { &old } else { &head };
-        assert_eq!(
-            e["detail"]["binds"]["git"]["commit"], **commit,
-            "{case}: {e}"
-        );
+        assert_eq!(e["detail"]["binds"]["git"]["commit"], *head, "{case}: {e}");
         d.git(&["checkout", "-q", "-"]);
     }
 }

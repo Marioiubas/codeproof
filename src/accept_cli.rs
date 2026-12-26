@@ -102,7 +102,9 @@ pub struct GateArgs {
     /// diff, and a formal result, have to name it (`import … --commit`)
     #[arg(long)]
     pub strict: bool,
-    /// Repository of the change under evaluation (for --diff)
+    /// Repository of the change under evaluation. The commit that is checked
+    /// out there is the one that is judged and recorded, also with
+    /// --changed-files: not a checkout of the base
     #[arg(long, default_value = ".")]
     pub repo: PathBuf,
     /// Base ref of the change; changed files are checked against [protect]
@@ -578,12 +580,13 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         evidence.push(integrity);
     }
     let partial = gate::note_directories(&a.repo, &reports, &mut evidence);
-    let (changed_paths_base, changed_paths_head) = match &a.diff {
-        Some(base) => (
-            Some(codeproof::git::resolve_commit(&a.repo, base)?),
-            codeproof::git::resolve_commit(&a.repo, "HEAD").ok(),
-        ),
-        None => (None, None),
+    let changed_paths_base = match &a.diff {
+        Some(base) => Some(codeproof::git::resolve_commit(&a.repo, base)?),
+        None => None,
+    };
+    let (changed_paths_head, changed_paths_parents) = match &changed_paths {
+        Some(_) => gate::judged_commit(&a.repo)?,
+        None => (None, vec![]),
     };
     // A branch name as the base is where a test of the change could have moved
     // it to, in this clone (1.0.0-rc.9 audit).
@@ -598,10 +601,6 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             "--diff {base} is the commit that is checked out, and nothing is uncommitted: no change was looked at. For a change of several commits give the id of the commit it starts from, as the platform names it"
         )
     });
-    let changed_paths_parents = match &changed_paths_head {
-        Some(head) => gate::merge_parents(&a.repo, head)?,
-        None => vec![],
-    };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
@@ -1738,6 +1737,9 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     ..Default::default()
                 },
             );
+            if let Some(why) = model::same_predictions(&trials) {
+                note!("warning: {why}");
+            }
             finish(&report, a.output.as_deref())
         }
         EvalCommand::Perturb(a) => {
@@ -1797,8 +1799,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
-                "{n} independent items give a {:.0}% interval of about ±{} at p = {} (normal approximation; Wilson is close for p away from 0 and 1)",
-                a.confidence * 100.0,
+                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5)",
+                codeproof::accept::policy::percent(a.confidence),
                 a.margin,
                 a.p
             );
@@ -2768,7 +2770,7 @@ pub enum AuditCommand {
         #[arg(long, requires = "key")]
         checkpoint: Option<PathBuf>,
         /// Public key the checkpoint must be signed with
-        #[arg(long)]
+        #[arg(long, requires = "checkpoint")]
         key: Option<PathBuf>,
         /// Key revocation list: a checkpoint, witness or logged record
         /// signed by (or relying on) a revoked key fails
@@ -2869,7 +2871,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             if witnesses > witness_keys.len() {
                 anyhow::bail!("--witnesses {witnesses} needs at least that many --witness-key");
             }
-            let cp = match &checkpoint {
+            let mut cp = match &checkpoint {
                 Some(p) => Some(load_checkpoint(p)?),
                 None => None,
             };
@@ -2882,34 +2884,35 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::from(1));
             }
-            let mut witness_keys = witness_keys;
-            if let (Some(c), Some(p)) = (&cp, &keyring) {
-                let ring = keys::Keyring::load(p)?;
-                if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
-                    say!("INVALID: checkpoint key: {why:#}");
-                    return Ok(ExitCode::from(1));
-                }
-                let mut kept = Vec::new();
-                for k in witness_keys {
-                    let id = keys::key_id(&k)?;
-                    let at = c
-                        .witnesses
-                        .iter()
-                        .find(|w| w.key_id.eq_ignore_ascii_case(&id))
-                        .map_or(c.signed_at, |w| w.signed_at);
-                    match ring.check(&id, "witness", at) {
-                        Ok(_) => kept.push(k),
-                        Err(why) => note!("not counting witness {}: {why:#}", k.display()),
-                    }
-                }
-                witness_keys = kept;
-            }
             if let (Some(c), Some(p)) = (&cp, &revoked) {
                 let list = keys::RevocationList::load(p)?;
                 if let Some(w) = c.witnesses.iter().find(|w| list.is_revoked(&w.key_id)) {
                     say!("INVALID: witness key {} is revoked", w.key_id);
                     return Ok(ExitCode::from(1));
                 }
+            }
+            if let (Some(c), Some(p)) = (&mut cp, &keyring) {
+                let ring = keys::Keyring::load(p)?;
+                if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
+                    say!("INVALID: checkpoint key: {why:#}");
+                    return Ok(ExitCode::from(1));
+                }
+                let mut given = std::collections::BTreeMap::new();
+                for k in &witness_keys {
+                    given.insert(keys::key_id(k)?, k);
+                }
+                // Each signature by the time that it signs, and only by that:
+                // nobody signs the list, so whoever edits the file can put
+                // the same key with another time before it (1.0.0-rc.9 audit).
+                c.witnesses.retain(|w| {
+                    let id = w.key_id.to_ascii_lowercase();
+                    let Some(k) = given.get(&id) else { return true };
+                    let held = ring.check(&id, "witness", w.signed_at);
+                    if let Err(why) = &held {
+                        note!("not counting witness {}: {why:#}", k.display());
+                    }
+                    held.is_ok()
+                });
             }
             let v = translog::verify_with(
                 &log,
@@ -3133,7 +3136,17 @@ pub fn run_fleet(cmd: FleetCommand) -> Result<ExitCode> {
     let f = fleet::fleet_report_with(&repos, &fleet::FleetOptions { log, evidence_key })?;
     let text = match format {
         TextOrJson::Markdown => fleet::render_markdown(&f),
-        TextOrJson::Json => format!("{}\n", serde_json::to_string_pretty(&f)?),
+        TextOrJson::Json => {
+            for r in &f.repositories {
+                for note in &r.notes {
+                    note!(
+                        "{}: newer than the latest here, and not here: {note}",
+                        r.name
+                    );
+                }
+            }
+            format!("{}\n", serde_json::to_string_pretty(&f)?)
+        }
     };
     write_or_print(&text, output.as_deref())?;
     Ok(ExitCode::SUCCESS)

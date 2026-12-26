@@ -367,7 +367,7 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
     let (file, writable) = match options().write(true).create_new(true).open(path) {
         Ok(mut f) => {
             made = true;
-            let _ = f.write_all(me.line.as_bytes());
+            me.sign(&mut f);
             (f, true)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -439,8 +439,8 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
     read.with_context(|| format!("cannot read {}", path.display()))?;
     let text = String::from_utf8_lossy(&text).into_owned();
     // One that this writer made is its own even if the disk was too full for
-    // the name.
-    if text == me.line || lock.made && text.is_empty() {
+    // the whole name.
+    if text == me.line || lock.made && me.line.starts_with(&text) {
         return Ok(Found::Free(lock));
     }
     if text.is_empty() {
@@ -490,11 +490,10 @@ fn claim(path: &Path, mut lock: LockFile, me: &Me, text: String) -> Found {
             Err(_) => Found::Held(text),
         };
     }
-    if f.set_len(0).is_err() {
+    if f.set_len(0).and_then(|()| f.rewind()).is_err() {
         return Found::Held(text);
     }
-    // Without a name it is held for them just as well.
-    let _ = f.rewind().and_then(|()| f.write_all(me.line.as_bytes()));
+    me.sign(f);
     Found::Free(lock)
 }
 
@@ -521,6 +520,16 @@ impl Me {
             line,
             host,
             namespace,
+        }
+    }
+
+    /// Writes the name into an empty lock file, all of it or nothing: with a
+    /// part of a name the file belongs to somebody unknown, for good, and
+    /// nobody could write to the log again (1.0.0-rc.9 audit). An empty one is
+    /// held for older releases just as well.
+    fn sign(&self, file: &mut File) {
+        if file.write_all(self.line.as_bytes()).is_err() {
+            let _ = file.set_len(0);
         }
     }
 }
