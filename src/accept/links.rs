@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// As many links as Linux follows for one path.
 const MAX_LINKS: usize = 40;
 /// How many names one pattern may look at behind links, beside some for each
-/// file: a second at most.
+/// file: a second at most. A pattern for a few names looks at each about once.
 const MOST_LOOKS: usize = 20_000;
 /// No system opens a longer path.
 const MAX_PATH: usize = 4096;
@@ -155,6 +155,9 @@ pub(super) struct Links {
     deciding: HashMap<String, String>,
     /// What was not followed.
     pub(super) warnings: Vec<String>,
+    /// Why it is not known any more what is protected: patterns that could be
+    /// gone through before the change, and cannot be now.
+    pub(super) unclear: Option<String>,
 }
 
 /// What an approval binds of the links among the changed paths.
@@ -250,19 +253,29 @@ impl Links {
             now: sides,
             ..Self::default()
         };
-        found.reach(before.as_ref(), protected)?;
+        found.reach(before.as_ref(), &changed, protected)?;
         Ok(found)
     }
 
     /// Follows the links of the base, `before`, and of now.
-    fn reach(&mut self, before: Option<&Side>, protected: &ProtectedSet) -> Result<()> {
+    fn reach(
+        &mut self,
+        before: Option<&Side>,
+        changed: &[String],
+        protected: &ProtectedSet,
+    ) -> Result<()> {
         let (mut reached, mut names) = (Reached::new(), BTreeSet::new());
         let (mut warnings, mut wide) = (BTreeSet::new(), BTreeSet::new());
+        let mut wide_before: Vec<String> = Vec::new();
         let mut deciding = HashMap::new();
         let each = protected.each()?;
         for (at, side) in before.into_iter().chain(&self.now).enumerate() {
             let mut walk = Walk::new(self, side, &mut reached);
-            wide.extend(walk.all(&each, &mut names));
+            let of_this = walk.all(&each, &mut names);
+            if at == 0 && before.is_some() {
+                wide_before = of_this.iter().map(|p| p.to_string()).collect();
+            }
+            wide.extend(of_this);
             // Of the base, it no longer matters.
             if at > 0 || before.is_none() {
                 warnings.append(&mut walk.left);
@@ -280,6 +293,22 @@ impl Links {
                 }
             }
         }
+        // Without a base, what the change does not touch stands for it.
+        if let (None, false, Some(now)) = (before, wide.is_empty(), self.now.last()) {
+            let mut rest = now.clone();
+            changed.iter().for_each(|path| rest.remove(path));
+            let mut reached = Reached::new();
+            // The states of a pattern that is spent are no more use.
+            let each = protected.each()?;
+            let spent = Walk::new(self, &rest, &mut reached).all(&each, &mut BTreeSet::new());
+            wide_before = spent.into_iter().map(String::from).collect();
+        }
+        let grown = wide.iter().copied();
+        let grown = grown.filter(|p| !wide_before.iter().any(|b| b == p));
+        let grown: Vec<&str> = grown.collect();
+        self.unclear = (!grown.is_empty()).then(|| {
+            format!("with this change, [protect] path `{}` can match in too many ways to be looked for behind links to directories, and without it that was possible: it is not known what is protected now, so all that the change touches counts. Take back the links or directories that it adds, or have it approved", grown.join("`, `"))
+        });
         (self.reached, self.names, self.deciding) = (reached, names, deciding);
         self.warnings = said(&warnings);
         let wide = wide.iter().map(|pattern| {
@@ -511,6 +540,33 @@ struct Way<'a> {
     dir: String,
 }
 
+/// The name, the [`key`], and the entry, if it is no directory.
+type Inner<'a> = (&'a str, &'a str, Option<&'a Entry>);
+
+/// What lies directly in each directory, by the [`key`] of that.
+struct Dirs<'a>(HashMap<&'a str, Vec<Inner<'a>>>);
+
+impl<'a> Dirs<'a> {
+    fn new(side: &'a Side) -> Self {
+        let mut dirs: HashMap<_, Vec<_>> = HashMap::new();
+        let mut known = HashSet::new();
+        for (key, entry) in side
+            .0
+            .iter()
+            .flat_map(|(k, all)| all.iter().map(move |e| (k, e)))
+        {
+            let (mut key, mut path, mut entry) = (key.as_str(), entry.path.as_str(), Some(entry));
+            while !path.is_empty() && (entry.is_some() || known.insert(path)) {
+                let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let dir = key.rsplit_once('/').map_or("", |(dir, _)| dir);
+                dirs.entry(dir).or_default().push((name, key, entry.take()));
+                (key, path) = (dir, above);
+            }
+        }
+        Self(dirs)
+    }
+}
+
 /// Follows the links of one side.
 struct Walk<'a> {
     links: &'a Links,
@@ -581,13 +637,14 @@ impl<'a> Walk<'a> {
         });
         let ways: Vec<Way> = ways.collect();
         let at: HashMap<&str, usize> = ways.iter().enumerate().map(|(i, w)| (w.path, i)).collect();
+        let dirs = Dirs::new(side);
         for (pattern, alone) in each {
             let (itself, others): (Vec<&Way>, Vec<&Way>) =
                 ways.iter().partition(|way| alone.covers_name(&way.name));
             for link in itself {
                 self.all_behind(link.path, link.path);
             }
-            match self.names_behind(alone, others, &|path| &ways[at[path]]) {
+            match self.names_behind(alone, &dirs, others, &|path| &ways[at[path]]) {
                 Some(more) => names.extend(more),
                 None => wide.push(*pattern),
             }
@@ -647,10 +704,12 @@ impl<'a> Walk<'a> {
     /// `golden/v.json`, where `golden` is a link. What is found below a
     /// directory depends on it and on what the pattern has still to match
     /// there, so each such pair is looked through once, however many ways lead
-    /// to it. `None`, and nothing is protected for it, if there are too many.
+    /// to it, through links or from the directory above. `None`, and nothing is
+    /// protected for it, if there are too many.
     fn names_behind<'w>(
         &mut self,
         protected: &ProtectedSet,
+        dirs: &'w Dirs<'w>,
         links: Vec<&'w Way<'w>>,
         way: &dyn Fn(&str) -> &'w Way<'w>,
     ) -> Option<Vec<String>> {
@@ -664,39 +723,49 @@ impl<'a> Walk<'a> {
                 left.push((why, link.path.to_string()));
             }
         };
-        let mut todo: VecDeque<(Option<usize>, Option<String>, &Way)> =
-            links.into_iter().map(|link| (None, None, link)).collect();
+        // A link, or the key of a directory; from which pair, and its name.
+        type Next<'w> = std::result::Result<&'w Way<'w>, &'w str>;
+        let mut todo: VecDeque<(Option<usize>, Option<String>, Next)> = links
+            .into_iter()
+            .map(|link| (None, None, Ok(link)))
+            .collect();
         let mut known = HashMap::new();
-        // For each pair, those from which links lead to it, and these links.
-        let mut ways: Vec<Vec<(Option<usize>, &Way)>> = Vec::new();
+        // For each pair, those that lead to it, and through which link.
+        let mut ways: Vec<Vec<(Option<usize>, Option<&Way>)>> = Vec::new();
         let (mut hits, mut found) = (Vec::new(), Vec::new());
-        while let Some((from, name, link)) = todo.pop_front() {
+        while let Some((from, name, next)) = todo.pop_front() {
             looks = looks.checked_sub(1)?;
+            let link = next.ok();
             let above = name.as_deref().map(Name::above);
-            let above = above.as_ref().unwrap_or(&link.above);
+            let above = above.as_ref().or(link.map(|l| &l.above))?;
             let Some(ahead) = protected.ahead(above)? else {
                 continue;
             };
-            let End::At(to) = &link.end else {
-                let why = match link.end {
-                    End::Outside => Left::Outside,
-                    _ => Left::Nothing,
-                };
-                leave(why, link, above);
-                continue;
+            let name = name.as_deref().or(link.map(|l| l.path))?;
+            let dir = match next {
+                Err(dir) => dir,
+                Ok(link) => {
+                    let End::At(to) = &link.end else {
+                        let why = match link.end {
+                            End::Outside => Left::Outside,
+                            _ => Left::Nothing,
+                        };
+                        leave(why, link, above);
+                        continue;
+                    };
+                    let again = || {
+                        let depth = to.split('/').filter(|n| !n.is_empty()).count();
+                        let rest = link.path.splitn(depth + 1, '/').last();
+                        format!("{name}/{}", rest.unwrap_or_default())
+                    };
+                    if within(&key(link.path), &link.dir) && protected.covers(&again(), false) {
+                        // All below it is protected, and so the link once more.
+                        leave(Left::Above, link, above);
+                        continue;
+                    }
+                    &link.dir
+                }
             };
-            let dir = &link.dir;
-            let name = name.as_deref().unwrap_or(link.path);
-            let depth = to.split('/').filter(|n| !n.is_empty()).count();
-            let below = |path: &str| {
-                let rest = path.splitn(depth + 1, '/').last().unwrap_or_default();
-                format!("{name}/{rest}")
-            };
-            if within(&key(link.path), dir) && protected.covers(&below(link.path), false) {
-                // All below it is protected, and so the link once more.
-                leave(Left::Above, link, above);
-                continue;
-            }
             let new = ways.len();
             let at = *known.entry((dir, ahead)).or_insert(new);
             if at < new {
@@ -704,29 +773,33 @@ impl<'a> Walk<'a> {
                 continue;
             }
             ways.push(vec![(from, link)]);
-            if let Some(module) = side.submodule(dir) {
-                if self.leaves(to, module) {
-                    leave(Left::Submodule, link, above);
+            if let Some((link, End::At(to))) = link.map(|l| (l, &l.end)) {
+                if let Some(module) = side.submodule(dir) {
+                    if self.leaves(to, module) {
+                        leave(Left::Submodule, link, above);
+                    }
+                    found.push((to.clone(), name.to_string(), false));
+                    hits.push((at, name.to_string()));
+                    continue;
                 }
-                found.push((to.clone(), name.to_string(), false));
-                hits.push((at, name.to_string()));
-                continue;
+                if !dirs.0.contains_key(dir) && !side.0.contains_key(dir) {
+                    leave(Left::Nothing, link, above);
+                }
             }
-            let mut any = side.0.contains_key(dir);
-            for e in side.below(dir) {
-                any = true;
+            for (inner, key, entry) in dirs.0.get(dir).into_iter().flatten() {
                 looks = looks.checked_sub(1)?;
-                let inner = below(&e.path);
+                let inner = format!("{name}/{inner}");
+                let Some(e) = entry else {
+                    todo.push_back((Some(at), Some(inner), Err(key)));
+                    continue;
+                };
                 let is_link = matches!(e.kind, Kind::Link(_));
                 if protected.covers(&inner, e.kind == Kind::Submodule) {
                     found.push((e.path.clone(), inner.clone(), is_link));
                     hits.push((at, inner));
                 } else if is_link {
-                    todo.push_back((Some(at), Some(inner), way(&e.path)));
+                    todo.push_back((Some(at), Some(inner), Ok(way(&e.path))));
                 }
-            }
-            if !any {
-                leave(Left::Nothing, link, above);
             }
         }
         self.left.extend(left);
@@ -739,7 +812,8 @@ impl<'a> Walk<'a> {
         // The links on the way to a protected name are protected as well.
         while let Some((at, name)) = hits.pop() {
             for (from, link) in std::mem::take(&mut ways[at]) {
-                link.passed.iter().for_each(|p| self.add(p, &name));
+                let passed = link.into_iter().flat_map(|l| &l.passed);
+                passed.for_each(|p| self.add(p, &name));
                 hits.extend(from.map(|from| (from, name.clone())));
             }
         }
