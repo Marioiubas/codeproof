@@ -356,12 +356,24 @@ struct Chains<'t, 's> {
 /// call may be to be asked about (each is read whole, to its end).
 const DEPTH: usize = 64;
 
-/// The spans of a file's assertions that no test waits for, in order.
-pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
+/// What is lost if the function it starts from, of another file, returns a
+/// flow: `prices().map { assertEquals(3, it) }` is one step of a flow that
+/// nobody collects, or the whole of a list.
+pub(crate) type Unsettled = Vec<(String, Span)>;
+
+/// Whether a function that returns `ty` returns something that runs when it
+/// is asked for.
+pub(crate) fn is_pipeline(ty: &str) -> bool {
+    TYPES.contains(&ty) || ty.ends_with("Flow")
+}
+
+/// The spans of a file's assertions that no test waits for, in order, and
+/// those for which another file decides.
+pub(crate) fn lost(root: Node<'_>, source: &str) -> (Vec<Span>, Unsettled) {
     let used = |list: &[&str]| list.iter().any(|w| source.contains(w));
     if !(used(LAZY) || used(ENDS) || used(MAKES) || used(SCHEDULES) || used(TYPES) || used(STARTS))
     {
-        return Vec::new();
+        return Default::default();
     }
     let mut c = Chains {
         source,
@@ -392,12 +404,13 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         }),
     };
     let mut lost = Vec::new();
+    let mut unsettled = Vec::new();
     let calls = c.index(root);
     c.hooked |= calls.iter().any(|n| c.hooks(*n));
     for call in calls {
-        c.read(call, &mut lost);
+        c.read(call, &mut lost, &mut unsettled);
     }
-    super::decl::outermost(lost)
+    (super::decl::outermost(lost), unsettled)
 }
 
 fn is_lambda(n: Node<'_>) -> bool {
@@ -688,7 +701,7 @@ impl<'t, 's> Chains<'t, 's> {
     }
 
     /// Records what is lost of the functions given to `node`.
-    fn read(&mut self, node: Node<'t>, lost: &mut Vec<Span>) {
+    fn read(&mut self, node: Node<'t>, lost: &mut Vec<Span>, unsettled: &mut Unsettled) {
         // Read as part of the call around it.
         if self.links.parent(node).is_some_and(|p| {
             p.kind() == "call_expression"
@@ -721,7 +734,8 @@ impl<'t, 's> Chains<'t, 's> {
                 || (SHARED.contains(&call.name) && self.of_pipeline(&call))
                 || self.makes(&call)
         };
-        if !holds || self.runs_at_once(node) {
+        let by = if holds { None } else { self.source_of(&call) };
+        if !(holds || by.is_some()) || self.runs_at_once(node) {
             return;
         }
         for l in &lambdas {
@@ -731,10 +745,43 @@ impl<'t, 's> Chains<'t, 's> {
             if !kept && (ends || self.value(node) == Value::Dropped) {
                 let from = self.last_tell(*l).unwrap_or(l.start_byte());
                 if from < l.end_byte() {
-                    lost.push((from, l.end_byte()));
+                    let span = (from, l.end_byte());
+                    match by {
+                        Some(function) => unsettled.push((function.to_string(), span)),
+                        None => lost.push(span),
+                    }
                 }
             }
         }
+    }
+
+    /// Kotlin: the function that says whether `call` is a step of a flow,
+    /// where nothing in this file does.
+    fn source_of(&self, call: &Call<'t, 's>) -> Option<&'s str> {
+        let kotlin = call.node.kind() == "call_expression";
+        if !kotlin || !self.reactive || !SHARED.contains(&call.name) {
+            return None;
+        }
+        let mut o = call.object?;
+        if self.kind(o) != Kind::Unknown {
+            return None;
+        }
+        // Down the steps that give the same kind back.
+        for _ in 0..DEPTH {
+            let Some(c) = self.call(o) else {
+                // `val prices = service.prices()`
+                let is = (o.kind() == "identifier")
+                    .then(|| self.declaration(self.text(o), o.start_byte()))??
+                    .ty;
+                let (callee, _) = is.split_once('(')?;
+                return callee.rsplit('.').next().map(str::trim);
+            };
+            if !(SHARED.contains(&c.name) || PASSES.contains(&c.name)) {
+                return Some(c.name);
+            }
+            o = c.object?;
+        }
+        None
     }
 
     /// `Mono.fromCallable(() -> …)`, `pool.submit(() -> …)`.
@@ -1108,9 +1155,9 @@ impl<'t, 's> Chains<'t, 's> {
             return Err(Value::Consumed);
         };
         match self.call(node).map_or("", |c| c.name) {
-            "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch" => {
-                Err(Value::Dropped)
-            }
+            // JUnit's `Executable` gives nothing back.
+            "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch"
+            | "dynamicTest" => Err(Value::Dropped),
             "run" | "let" | "with" | "runBlocking" | "withContext" | "coroutineScope" => Ok(node),
             _ => Err(Value::Consumed),
         }

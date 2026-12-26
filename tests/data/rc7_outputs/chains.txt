@@ -1,0 +1,572 @@
+=== js: helpers that call helpers
+ran @K-1
+ran @K-2
+ran @K-3
+ran @K-4
+ran @K-5
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { direct, looped, CartPage, inline } from "./helpers.js";
+test("orders", async (t) => {
+  const page = new CartPage();
+  assert.equal(twice(1), 2);
+  // @req(K-1)
+  await t.test("direct", () => { direct(2, 4); });
+  // @req(K-2)
+  await t.test("looped", () => { looped([1, 2]); });
+  // @req(K-3)
+  await t.test("page", async () => { await page.hasTotal(4); });
+  // @req(K-4)
+  await t.test("page inline", async () => { await page.shows(4); });
+  // @req(K-5)
+  await t.test("inline", () => { inline([1, 2]); });
+});
+@@@ file helpers.js
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+function same(a, b) { assert.equal(a, b); }
+export function direct(n, m) { same(twice(n), m); }
+export function looped(ns) { ns.forEach((n) => same(twice(n), n + n)); }
+export function inline(ns) { ns.forEach((n) => assert.equal(twice(n), n + n)); }
+export class CartPage {
+  total() { return twice(2); }
+  async shows(n) { assert.equal(this.total(), n); }
+  async hasTotal(n) { await this.shows(n); }
+}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: direct
+    ok 1 - direct
+    # Subtest: looped
+    ok 2 - looped
+    # Subtest: page
+    ok 3 - page
+    # Subtest: page inline
+    ok 4 - page inline
+    # Subtest: inline
+    ok 5 - inline
+    1..5
+ok 1 - orders
+1..1
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== js: a helper of an object that a helper makes
+ran @S-4
+ran @S-5
+no @S-6
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file tools.js
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+export async function rejectsWith(p, m) { await assert.rejects(p, { message: m }); }
+export async function server(t) { t.after(() => {}); return { get: (n) => ({ gives: async (m) => { compare(twice(n), m); } }) }; }
+function compare(a, b) { assert.equal(a, b); }
+export function eqAll(a, b) { a.forEach((x, i) => compare(x, b[i])); }
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { once } from "node:events";
+import { rejectsWith, server, eqAll } from "./tools.js";
+const check = (got, want) => assert.equal(got, want);
+test("orders", async (t) => {
+  assert.equal(twice(1), 2);
+  const same = (a, b) => { if (a !== b) throw new Error("no"); };
+  const srv = await server(t);
+  // @req(S-1)
+  await t.test("closure", () => { same(twice(2), 4); });
+  // @req(S-2)
+  await t.test("module helper", async () => { await rejectsWith(Promise.reject(new Error("x")), "x"); });
+  // @req(S-3)
+  await t.test("context assert", (t) => { t.plan(1); t.assert.equal(twice(2), 4); });
+  // @req(S-4)
+  await t.test("server object", async () => { await srv.get(2).gives(4); });
+  // @req(S-5)
+  await t.test("all of them", () => { eqAll([twice(1), twice(2)], [2, 4]); });
+  // @req(S-6)
+  await t.test("does not throw", () => { twice(3); });
+  // @req(S-7)
+  await t.test("needs a db", { skip: !process.env.DB && "no db" }, () => { check(twice(3), 6); });
+  for (const { name, n } of [
+    // @req(S-8)
+    { name: "row one", n: 1 },
+    // @req(S-9)
+    { name: "row two", n: 2 },
+  ]) await t.test(name, () => { check(twice(n), n + n); });
+  // @req(S-10)
+  await t.test("group", async (t) => {
+    await t.test("inner", () => { check(twice(5), 10); });
+    await t.test("inner later", { skip: true }, () => { check(twice(5), 10); });
+  });
+  // @req(S-11)
+  await t.test("mock", (t) => { const f = t.mock.fn(twice); f(2); assert.equal(f.mock.callCount(), 1); });
+});
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: closure
+    ok 1 - closure
+    # Subtest: module helper
+    ok 2 - module helper
+    # Subtest: context assert
+    ok 3 - context assert
+    # Subtest: server object
+    ok 4 - server object
+    # Subtest: all of them
+    ok 5 - all of them
+    # Subtest: does not throw
+    ok 6 - does not throw
+    # Subtest: needs a db
+    ok 7 - needs a db # SKIP no db
+    # Subtest: row one
+    ok 8 - row one
+    # Subtest: row two
+    ok 9 - row two
+    # Subtest: group
+        # Subtest: inner
+        ok 1 - inner
+        # Subtest: inner later
+        ok 2 - inner later # SKIP
+        1..2
+    ok 10 - group
+    # Subtest: mock
+    ok 11 - mock
+    1..11
+ok 1 - orders
+1..1
+# tests 14
+# suites 0
+# pass 12
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 0
+# duration_ms 0
+=== js: helpers that check nothing, however far they are followed
+no @N-1
+no @N-2
+no @N-3
+ran @N-4
+ran @N-5
+ran @N-6
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file helpers.js
+import { twice } from "./pay.js";
+import { until } from "./until.cjs";
+
+function note(x) { console.log("note (see below)", x); return twice(x); }
+export function logs(n) { note(n); }
+// Each calls the other.
+export function even(n) { return n === 0 ? true : odd(n - 1); }
+export function odd(n) { return n === 0 ? false : even(n - 1); }
+export function each(ns, run) { for (const n of ns) run(n); }
+export function eventually(n) { return until(() => twice(n)); }
+export class Page { total() { return twice(2); } }
+export function page() { return new Page().total(); }
+@@@ file until.cjs
+exports.until = require('node:util').inspect;
+@@@ file a.test.js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+import { logs, even, each, eventually, page } from "./helpers.js";
+
+test("orders", async (t) => {
+  assert.equal(twice(1), 2);
+  // @req(N-1)
+  await t.test("logs", () => { logs(1); });
+  // @req(N-2)
+  await t.test("each other", () => { even(3); });
+  // @req(N-3)
+  await t.test("page", () => { page(); });
+  // @req(N-4)
+  await t.test("what a library does is not known", () => { eventually(3); });
+  // @req(N-5)
+  await t.test("a check that is handed on", () => { each([1, 2], (n) => { assert.equal(twice(n), n + n); }); });
+  // @req(N-6)
+  await t.test("a function that is handed on", () => { each([1, 2], same); });
+});
+
+function same(n) { assert.equal(twice(n), n + n); }
+@@@ console
+TAP version 13
+# note (see below) 1
+# Subtest: orders
+    # Subtest: logs
+    ok 1 - logs
+    # Subtest: each other
+    ok 2 - each other
+    # Subtest: page
+    ok 3 - page
+    # Subtest: what a library does is not known
+    ok 4 - what a library does is not known
+    # Subtest: a check that is handed on
+    ok 5 - a check that is handed on
+    # Subtest: a function that is handed on
+    ok 6 - a function that is handed on
+    1..6
+ok 1 - orders
+1..1
+# tests 7
+# suites 0
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== go: a kit whose methods call each other
+ran @K-1
+ran @K-2
+ran @K-3
+ran @K-4
+ran @K-5
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+
+	"ex.com/pay/testkit"
+)
+
+func TestKit(t *testing.T) {
+	k := testkit.New(t)
+	if Twice(1) != 2 { t.Fatal("x") }
+	// @req(K-1)
+	t.Run("pays", func(t *testing.T) { k.Pay(3).Balance(3) })
+	// @req(K-2)
+	t.Run("pays direct", func(t *testing.T) { k.Pay(3).Direct(6) })
+	// @req(K-3)
+	t.Run("own kit", func(t *testing.T) { testkit.New(t).Pay(3).Balance(3) })
+	// @req(K-4)
+	t.Run("own kit in a variable", func(t *testing.T) { k := testkit.New(t); k.Pay(3); k.Balance(3) })
+	var g group
+	g.k = k
+	// @req(K-5)
+	t.Run("field", func(t *testing.T) { g.k.Balance(6) })
+}
+type group struct{ k *testkit.Kit }
+@@@ file testkit/kit.go
+package testkit
+
+import "testing"
+
+type Kit struct{ tb testing.TB; bal int }
+
+func New(tb testing.TB) *Kit { return &Kit{tb: tb} }
+func (k *Kit) Pay(n int) *Kit { k.bal += n; return k }
+func (k *Kit) same(a, b int) { k.tb.Helper(); if a != b { k.tb.Fatalf("%d != %d", a, b) } }
+func (k *Kit) Balance(n int) *Kit { k.tb.Helper(); k.same(k.bal, n); return k }
+func (k *Kit) Direct(n int) *Kit { k.tb.Helper(); if k.bal != n { k.tb.Fatal("x") }; return k }
+@@@ console
+=== RUN   TestKit
+=== RUN   TestKit/pays
+=== RUN   TestKit/pays_direct
+=== RUN   TestKit/own_kit
+=== RUN   TestKit/own_kit_in_a_variable
+=== RUN   TestKit/field
+--- PASS: TestKit (0.00s)
+    --- PASS: TestKit/pays (0.00s)
+    --- PASS: TestKit/pays_direct (0.00s)
+    --- PASS: TestKit/own_kit (0.00s)
+    --- PASS: TestKit/own_kit_in_a_variable (0.00s)
+    --- PASS: TestKit/field (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+?   	ex.com/pay/testkit	[no test files]
+=== go: control: a kit that only logs
+no @K-1
+ran @K-2
+no @K-3
+no @K-4
+no @K-5
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+
+	"ex.com/pay/testkit"
+)
+
+func TestKit(t *testing.T) {
+	k := testkit.New(t)
+	if Twice(1) != 2 { t.Fatal("x") }
+	// @req(K-1)
+	t.Run("pays", func(t *testing.T) { k.Pay(3).Trace(3) })
+	// @req(K-2)
+	t.Run("pays direct", func(t *testing.T) { k.Pay(3).Direct(6) })
+	// @req(K-3)
+	t.Run("own kit", func(t *testing.T) { testkit.New(t).Pay(3).Trace(3) })
+	// @req(K-4)
+	t.Run("own kit in a variable", func(t *testing.T) { k := testkit.New(t); k.Pay(3); k.Trace(3) })
+	var g group
+	g.k = k
+	// @req(K-5)
+	t.Run("field", func(t *testing.T) { g.k.Trace(6) })
+}
+type group struct{ k *testkit.Kit }
+@@@ file testkit/kit.go
+package testkit
+
+import "testing"
+
+type Kit struct{ tb testing.TB; bal int }
+
+func New(tb testing.TB) *Kit { return &Kit{tb: tb} }
+func (k *Kit) Pay(n int) *Kit { k.bal += n; return k }
+func (k *Kit) same(a, b int) { k.tb.Helper(); if a != b { k.tb.Fatalf("%d != %d", a, b) } }
+func (k *Kit) Balance(n int) *Kit { k.tb.Helper(); k.same(k.bal, n); return k }
+func (k *Kit) Direct(n int) *Kit { k.tb.Helper(); if k.bal != n { k.tb.Fatal("x") }; return k }
+
+func (k *Kit) note(a, b int) { k.tb.Helper(); k.tb.Log(a, b) }
+func (k *Kit) Trace(n int) *Kit { k.tb.Helper(); k.note(k.bal, n); return k }
+@@@ console
+=== RUN   TestKit
+=== RUN   TestKit/pays
+=== NAME  TestKit
+    pay_test.go:13: 3 3
+=== RUN   TestKit/pays_direct
+=== RUN   TestKit/own_kit
+    pay_test.go:17: 3 3
+=== RUN   TestKit/own_kit_in_a_variable
+    pay_test.go:19: 3 3
+=== RUN   TestKit/field
+=== NAME  TestKit
+    pay_test.go:23: 6 6
+--- PASS: TestKit (0.00s)
+    --- PASS: TestKit/pays (0.00s)
+    --- PASS: TestKit/pays_direct (0.00s)
+    --- PASS: TestKit/own_kit (0.00s)
+    --- PASS: TestKit/own_kit_in_a_variable (0.00s)
+    --- PASS: TestKit/field (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+?   	ex.com/pay/testkit	[no test files]
+=== python: helpers that call helpers
+ran @H-1
+ran @H-2
+ran @H-3
+ran @H-4
+@@@ file checks.py
+import unittest
+from store import twice
+
+def one_double(n):
+    assert twice(n) == n + n
+
+def all_double(ns):
+    for n in ns:
+        one_double(n)
+
+class Base(unittest.TestCase):
+    def pair(self, n, exp):
+        self.assertEqual(twice(n), exp)
+
+    def pairs(self, rows):
+        for n, exp in rows:
+            self.pair(n, exp)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import unittest
+from checks import Base, all_double, one_double
+from store import twice
+
+class TestPay(Base):
+    def test_all(self):
+        self.assertEqual(twice(1), 2)
+        # @req(H-1)
+        with self.subTest("pairs"):
+            self.pairs([(1, 2), (2, 4)])
+        # @req(H-2)
+        with self.subTest("function"):
+            all_double([1, 2])
+        # @req(H-3)
+        with self.subTest("control: one deep"):
+            one_double(3)
+        # @req(H-4)
+        with self.subTest("control: method one deep"):
+            self.pair(1, 2)
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collecting ... collected 1 item
+
+test_a.py::TestPay::test_all 
+test_a.py::TestPay::test_all PASSED                                      [100%]
+
+===================== 1 passed, 4 subtests passed in 0.00s =====================
+=== python: control: helpers that only print
+no @H-1
+no @H-2
+no @H-3
+no @H-4
+@@@ file checks.py
+import unittest
+from store import twice
+
+def one_double(n):
+    print(twice(n))
+
+def all_double(ns):
+    for n in ns:
+        one_double(n)
+
+class Base(unittest.TestCase):
+    def pair(self, n, exp):
+        print(twice(n), exp)
+
+    def pairs(self, rows):
+        for n, exp in rows:
+            self.pair(n, exp)
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import unittest
+from checks import Base, all_double, one_double
+from store import twice
+
+class TestPay(Base):
+    def test_all(self):
+        self.assertEqual(twice(1), 2)
+        # @req(H-1)
+        with self.subTest("pairs"):
+            self.pairs([(1, 2), (2, 4)])
+        # @req(H-2)
+        with self.subTest("function"):
+            all_double([1, 2])
+        # @req(H-3)
+        with self.subTest("control: one deep"):
+            one_double(3)
+        # @req(H-4)
+        with self.subTest("control: method one deep"):
+            self.pair(1, 2)
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collecting ... collected 1 item
+
+test_a.py::TestPay::test_all 
+test_a.py::TestPay::test_all PASSED                                      [100%]
+
+===================== 1 passed, 4 subtests passed in 0.00s =====================
+=== python: control: helpers that only print, of code that raises nothing
+no @H-1
+no @H-2
+no @H-3
+no @H-4
+@@@ file checks.py
+import unittest
+from store import twice
+
+def one_double(n):
+    print(twice(n))
+
+def all_double(ns):
+    for n in ns:
+        one_double(n)
+
+class Base(unittest.TestCase):
+    def pair(self, n, exp):
+        print(twice(n), exp)
+
+    def pairs(self, rows):
+        for n, exp in rows:
+            self.pair(n, exp)
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_a.py
+import unittest
+from checks import Base, all_double, one_double
+from store import twice
+
+class TestPay(Base):
+    def test_all(self):
+        self.assertEqual(twice(1), 2)
+        # @req(H-1)
+        with self.subTest("pairs"):
+            self.pairs([(1, 2), (2, 4)])
+        # @req(H-2)
+        with self.subTest("function"):
+            all_double([1, 2])
+        # @req(H-3)
+        with self.subTest("control: one deep"):
+            one_double(3)
+        # @req(H-4)
+        with self.subTest("control: method one deep"):
+            self.pair(1, 2)
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collecting ... collected 1 item
+
+test_a.py::TestPay::test_all 
+test_a.py::TestPay::test_all PASSED                                      [100%]
+
+===================== 1 passed, 4 subtests passed in 0.00s =====================

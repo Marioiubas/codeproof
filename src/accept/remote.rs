@@ -657,7 +657,12 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default()
     };
-    c = if exit == 0 && crate::runner::detect_zero_tests(&log("stdout.log"), &log("stderr.log")) {
+    // As for a run here: by the command too, and what it reads in the bundle.
+    let none_ran = || {
+        let (out, err) = (log("stdout.log"), log("stderr.log"));
+        crate::zero_tests::no_test_ran_by(&opts.command, Some(&staging.join("bundle")), &out, &err)
+    };
+    c = if exit == 0 && none_ran() {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("the test command exited 0 on the worker but ran no tests")
     } else if exit == 0 {

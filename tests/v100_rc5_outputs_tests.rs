@@ -325,7 +325,8 @@ fn a_test_that_did_not_run_is_not_credited_with_its_namesake_on_the_console() {
             &rust,
             Console(&both_modules),
             &rust_ids,
-            "ran ran",
+            // No `mod` leads to the second file, so another one can have it.
+            "ran no",
         ),
         // Only the `Running` line says which file this is.
         (
@@ -1820,12 +1821,17 @@ fn a_result_of_a_file_that_is_not_mapped_is_no_other_tests() {
         ("tests/test_m.py", CHARGE_PY),
         ("legacy/tests/test_m.py", CHARGE_PY),
     ];
+    let py_apart = [
+        ("tests/test_m.py", CHARGE_PY),
+        ("legacy/tests/test_old.py", CHARGE_PY),
+    ];
     let go = [
         ("go.mod", GO_MOD),
         ("charge/charge_test.go", CHARGE_GO),
         ("legacy/legacy_test.go", CHARGE_GO),
     ];
     let js = [("a.test.js", WORKS_JS), ("legacy/a.test.js", WORKS_JS)];
+    let js_apart = [("a.test.js", WORKS_JS), ("legacy/old.test.js", WORKS_JS)];
     let (py_id, go_id, js_id) = (
         ["tests/test_m.py::test_ok"],
         ["charge/charge_test.go::TestOK"],
@@ -1840,9 +1846,16 @@ fn a_result_of_a_file_that_is_not_mapped_is_no_other_tests() {
             judge_with(&py, exclude, &pytest("legacy/tests/test_m.py"), &py_id),
             "no",
         ),
+        // The command does not say where the runner started: `legacy` can have
+        // printed this path too (1.0.0-rc.9).
+        (
+            "pytest, a path that both can have",
+            judge_with(&py, exclude, &pytest("tests/test_m.py"), &py_id),
+            "no",
+        ),
         (
             "pytest, control",
-            judge_with(&py, exclude, &pytest("tests/test_m.py"), &py_id),
+            judge_with(&py_apart, exclude, &pytest("tests/test_m.py"), &py_id),
             "ran",
         ),
         (
@@ -1861,8 +1874,13 @@ fn a_result_of_a_file_that_is_not_mapped_is_no_other_tests() {
             "no",
         ),
         (
-            "tap, control",
+            "tap, a path that both can have",
             judge_with(&js, exclude, &tap("a.test.js"), &js_id),
+            "no",
+        ),
+        (
+            "tap, control",
+            judge_with(&js_apart, exclude, &tap("a.test.js"), &js_id),
             "ran",
         ),
     ] {

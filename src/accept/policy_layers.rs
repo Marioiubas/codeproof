@@ -196,6 +196,14 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
         (b.require_all_checks_pass && b.multiplicity != Multiplicity::None)
             .then(|| base.rules.iter().map(|r| r.id.clone()).collect())
     });
+    m.policy.correcting_for = b.correcting_for.clone();
+    if b.multiplicity != Multiplicity::None {
+        let of_base = || base.rules.iter().map(|r| r.id.clone()).collect();
+        for r in base.rules.iter().filter(|r| r.metric.is_none()) {
+            let known = m.policy.correcting_for.entry(r.id.clone());
+            known.or_insert_with(of_base);
+        }
+    }
     if o.subjects.is_empty() {
         m.policy.subjects = b.subjects.clone();
     }
@@ -267,6 +275,33 @@ pub struct LayerTrust<'a> {
     pub min_serial: std::collections::BTreeMap<String, u64>,
     /// Highest serial seen per (layer name, layer key id), from the log.
     pub logged_serial: std::collections::BTreeMap<(String, String), u64>,
+}
+
+fn refuse_below(name: &str, serial: Option<u64>, floor: u64) -> Result<()> {
+    match serial {
+        None => {
+            bail!("policy layer `{name}` states no serial, but serial {floor} or later is required")
+        }
+        Some(s) if s < floor => bail!(
+            "policy layer `{name}` is serial {s}, older than {floor}: refusing a rolled-back layer"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `layers` if one is older than the log's highest `serials` for it
+/// ([`super::translog::layer_serials`]).
+#[doc(hidden)]
+pub fn refuse_older(
+    layers: &[LayerRef],
+    serials: &std::collections::BTreeMap<(String, String), u64>,
+) -> Result<()> {
+    for l in layers {
+        if let Some(floor) = serials.get(&(l.name.clone(), l.key_id.to_ascii_lowercase())) {
+            refuse_below(&l.name, l.serial, *floor)?;
+        }
+    }
+    Ok(())
 }
 
 /// Loads base layers (outermost first), each with its attestation
@@ -343,15 +378,7 @@ pub fn resolve_with(
             (a, b) => a.or(b),
         };
         if let Some(floor) = floor {
-            match serial {
-                None => bail!(
-                    "policy layer `{name}` states no serial, but serial {floor} or later is required"
-                ),
-                Some(s) if s < floor => bail!(
-                    "policy layer `{name}` is serial {s}, older than {floor}: refusing a rolled-back layer"
-                ),
-                _ => {}
-            }
+            refuse_below(&name, serial, floor)?;
         }
         refs.push(LayerRef {
             name,

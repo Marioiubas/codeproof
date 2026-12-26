@@ -4,21 +4,37 @@ pub(crate) mod collected;
 pub mod common;
 pub mod csharp;
 pub mod decl;
+pub(crate) mod expected;
 mod flushed;
 pub mod go;
 mod go_main;
 pub(crate) mod guards;
-mod hollow;
+pub(crate) mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
+mod jest;
 pub mod js_ts;
 pub mod kotlin;
+pub(crate) mod parked;
+mod pools;
 pub mod python;
+mod reading;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
+pub mod setup;
+mod subtest_bodies;
+mod subtest_certain;
+mod subtest_changes;
+mod subtest_checks;
+mod subtest_fakes;
+mod subtest_held;
+mod subtest_judge;
+mod subtest_names;
+pub(crate) mod subtests;
 mod tags;
+pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
@@ -620,12 +636,15 @@ pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     const STACK: usize = ANALYSIS_STACK;
     // The analysis thread inherits the caller's deadline and trace.
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     std::thread::scope(|s| {
         match std::thread::Builder::new()
             .stack_size(STACK)
             .spawn_scoped(s, move || {
-                crate::telemetry::with_context(span, || crate::deadline::scope(deadline, f))
+                crate::telemetry::with_context(span, || {
+                    crate::deadline::scope(deadline, || crate::earlier::scope(earlier, f))
+                })
             }) {
             Ok(h) => match h.join() {
                 Ok(v) => v,
@@ -891,7 +910,9 @@ fn mark_redefined_tests(
                         .named_children(&mut w)
                         .filter(|d| d.kind() == "decorator")
                         .all(|d| {
-                            let d = node_text(d, source).trim_start_matches('@').trim_start();
+                            let d = crate::dataflow::helpers::python_decorator(d, source)
+                                .trim_start_matches('@')
+                                .trim_start();
                             let root = d.split(['.', '(']).next().unwrap_or(d).trim();
                             matches!(
                                 root,
@@ -1469,11 +1490,15 @@ pub fn effective_jobs(jobs: usize) -> usize {
 }
 
 /// How many analysis workers fit an address-space limit (`ulimit -v`):
-/// their stacks may take at most a quarter of it, leaving the rest to the
-/// parsers. Unlimited when no limit is set.
+/// their stacks, and what the allocator reserves for each thread, may take at
+/// most half of it, leaving the rest to the program and the parsers. A
+/// thread that starts with nothing left aborts the process. Unlimited when no
+/// limit is set.
 fn workers_within_address_space() -> usize {
     #[cfg(unix)]
     {
+        /// What glibc maps for a thread's own arena, before it trims it.
+        const ARENA: u128 = 128 << 20;
         let mut lim = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -1481,8 +1506,8 @@ fn workers_within_address_space() -> usize {
         // SAFETY: getrlimit only writes the struct it is given.
         let ok = unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut lim) } == 0;
         if ok && lim.rlim_cur != libc::RLIM_INFINITY {
-            let budget = (lim.rlim_cur as u128) / 4;
-            return ((budget / ANALYSIS_STACK as u128) as usize).max(1);
+            let budget = (lim.rlim_cur as u128) / 2;
+            return ((budget / (ANALYSIS_STACK as u128 + ARENA)) as usize).max(1);
         }
     }
     usize::MAX
@@ -1502,17 +1527,20 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
     let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
     slots.resize_with(items.len(), || None);
     let deadline = crate::deadline::current();
+    let earlier = crate::earlier::current();
     let span = crate::telemetry::current_context();
     let work = || {
         crate::telemetry::with_context(span.clone(), || {
             crate::deadline::scope(deadline, || {
-                let mut out = Vec::new();
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(item) = items.get(i) else { break };
-                    out.push((i, f(item)));
-                }
-                out
+                crate::earlier::scope(earlier.clone(), || {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        out.push((i, f(item)));
+                    }
+                    out
+                })
             })
         })
     };
@@ -1585,15 +1613,20 @@ pub struct CausedElsewhere {
     /// Changed submodules that are not checked out. They have files on
     /// neither side, so nothing here is known to come from them.
     pub absent: Vec<String>,
+    /// Why the base could not be judged by its own configuration: `findings`
+    /// holds all that were given.
+    pub not_judged: Option<String>,
 }
 
 /// The findings of `analyses` in files the change since `base` leaves alone
 /// that were not there before it: what the change does to code elsewhere,
-/// such as a test whose shared helper no longer asserts anything. Those files
-/// are analysed again beside the base's version of each changed file, those of
-/// a changed submodule included.
+/// such as a test whose shared helper no longer asserts anything, or one that
+/// a changed `pytest.ini` no longer has collected. The project is analysed as
+/// it was: with the base's version of every file that the change touches,
+/// sources and configuration alike, those of a changed submodule included.
 pub fn findings_caused_elsewhere(
     root: &Path,
+    config_path: Option<&Path>,
     config: &CodeProofConfig,
     files: &[ScannedFile],
     findings: &[Finding],
@@ -1606,31 +1639,112 @@ pub fn findings_caused_elsewhere(
     let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
         .into_iter()
         .collect();
-    let excludes = build_exclude_globset(&config.project.exclude)?;
-    let built_in = config.project.exclude == crate::config::default_excludes();
-    let options = default_analysis_options();
-    // A tracked file is left out only by an exclude the project wrote.
-    let read = |p: &str| {
-        (built_in || !excludes.is_match(p))
-            .then(|| Language::from_path(Path::new(p)))
-            .flatten()
-    };
-    let of_base: Vec<(&String, Language)> =
-        changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+    let outside: Vec<String> = crate::git_diff::changed_files_outside(root, base)?;
+    let mut submodules = crate::git_diff::changed_submodules(root, &commit, &changed, |p| {
+        Language::from_path(Path::new(p)).is_some() || crate::earlier::may_configure(p)
+    })?;
     // git names a changed submodule, not the files in it.
     let is_changed = |path: &str| {
         std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(dir, _)| dir))
             .any(|p| changed.contains(p))
     };
-    let mut before: Vec<ScannedFile> = files
+
+    // A `package.json` or a `pom.xml` above the project counts, too.
+    let up = crate::git::top_and_prefix(root).map_or(String::new(), |(_, below)| {
+        "../".repeat(below.matches('/').count())
+    });
+    let outside: Vec<String> = outside.iter().map(|p| format!("{up}{p}")).collect();
+    let asked: Vec<&str> = changed
         .iter()
-        .filter(|f| !is_changed(&f.rel_path))
-        .cloned()
+        .chain(&outside)
+        .map(String::as_str)
+        .filter(|p| crate::earlier::may_configure(p))
         .collect();
-    let submodules =
-        crate::git_diff::changed_submodules(root, &commit, &changed, |p| read(p).is_some())?;
-    // What these held cannot be compared: nothing that may use it is said to
-    // be old.
+    let mut earlier = crate::earlier::Earlier::read(root, &commit, &asked)?;
+    let not_read = |p: &String| submodules.unreadable.contains(p) || submodules.absent.contains(p);
+    for path in changed.iter().filter(|p| !not_read(p)) {
+        if root.join(path).is_dir() {
+            earlier.replace(&root.join(path));
+        }
+    }
+    for (path, bytes) in &mut submodules.files {
+        if crate::earlier::may_configure(path) {
+            // Only what is no source is asked for there alone.
+            let bytes = match Language::from_path(Path::new(path)) {
+                Some(_) => bytes.clone(),
+                None => std::mem::take(bytes),
+            };
+            earlier.add(&root.join(&*path), bytes);
+        }
+    }
+    let earlier = std::sync::Arc::new(earlier);
+
+    let judged = crate::earlier::scope(Some(earlier), || -> Result<Vec<FileAnalysis>> {
+        let was = CodeProofConfig::load_earlier(root, config_path)?;
+        let excludes = build_exclude_globset(&was.project.exclude)?;
+        let built_in = was.project.exclude == crate::config::default_excludes();
+        let options = default_analysis_options();
+        // A tracked file is left out only by an exclude the project wrote.
+        let read = |p: &str| {
+            (built_in || !excludes.is_match(p))
+                .then(|| Language::from_path(Path::new(p)))
+                .flatten()
+        };
+        // What the project left out then is not what it leaves out now.
+        let others = (was.project.exclude != config.project.exclude)
+            .then(|| collect_source_files_reporting(root, &was))
+            .transpose()?;
+        let now = others.as_ref().map_or(files, |(files, _)| files);
+        let mut before: Vec<ScannedFile> = now
+            .iter()
+            .filter(|f| !is_changed(&f.rel_path))
+            .cloned()
+            .collect();
+        before.extend(submodules.files.iter().filter_map(|(path, bytes)| {
+            Some(ScannedFile {
+                abs_path: root.join(path),
+                language: read(path)?,
+                rel_path: path.clone(),
+                source: source_lossy(bytes.clone()),
+            })
+        }));
+        let of_base: Vec<(&String, Language)> =
+            changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+        before.extend(
+            par_map(&of_base, options.jobs, |(path, language)| {
+                let out = crate::git::hardened_git(root)
+                    .args(["cat-file", "blob", &format!("{commit}:./{path}")])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())?;
+                Some(ScannedFile {
+                    abs_path: root.join(path),
+                    rel_path: (*path).clone(),
+                    language: *language,
+                    source: source_lossy(out.stdout),
+                })
+            })
+            .into_iter()
+            .flatten(),
+        );
+        before.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        Ok(analyze_files(&before, &[], &was, &options)?.0)
+    });
+    let analyses = match judged {
+        Ok(a) => a,
+        Err(e) if e.is::<crate::deadline::Exceeded>() => return Err(e),
+        // Nothing is said to be old that was not found to be.
+        Err(e) => {
+            return Ok(CausedElsewhere {
+                findings: findings.to_vec(),
+                unreadable: submodules.unreadable,
+                absent: submodules.absent,
+                not_judged: Some(format!("{e:#}")),
+            });
+        }
+    };
+    // What a changed submodule held that git could not give cannot be
+    // compared: nothing that may use it is said to be old.
     let unknown: std::collections::BTreeSet<&str> = files
         .iter()
         .filter(|f| {
@@ -1641,37 +1755,21 @@ pub fn findings_caused_elsewhere(
         })
         .map(|f| f.rel_path.as_str())
         .collect();
-    before.extend(submodules.files.into_iter().filter_map(|(path, bytes)| {
-        Some(ScannedFile {
-            abs_path: root.join(&path),
-            language: read(&path)?,
-            rel_path: path,
-            source: source_lossy(bytes),
-        })
-    }));
-    before.extend(
-        par_map(&of_base, options.jobs, |(path, language)| {
-            let out = crate::git::hardened_git(root)
-                .args(["cat-file", "blob", &format!("{commit}:./{path}")])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())?;
-            Some(ScannedFile {
-                abs_path: root.join(path),
-                rel_path: (*path).clone(),
-                language: *language,
-                source: source_lossy(out.stdout),
-            })
-        })
-        .into_iter()
-        .flatten(),
-    );
-    before.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    let (analyses, _) = analyze_files(&before, &[], config, &options)?;
-    let key = |f: &Finding| (f.file.clone(), f.line, f.kind.slug());
+    // The line stays the same in a file that is left alone; two findings of
+    // one kind can stand on it, and one can become worse.
+    let key = |f: &Finding| {
+        (
+            f.file.clone(),
+            f.line,
+            f.kind.slug(),
+            f.symbol.clone(),
+            f.severity,
+        )
+    };
     let old: std::collections::BTreeSet<_> = analyses
-        .iter()
-        .flat_map(|a| a.findings.iter().map(key))
+        .into_iter()
+        .flat_map(|a| a.findings)
+        .map(|f| key(&crate::verifier::sanitize_finding(f)))
         .collect();
     Ok(CausedElsewhere {
         findings: findings
@@ -1681,6 +1779,7 @@ pub fn findings_caused_elsewhere(
             .collect(),
         unreadable: submodules.unreadable,
         absent: submodules.absent,
+        not_judged: None,
     })
 }
 
@@ -1721,7 +1820,8 @@ fn analyze_files(
     with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         crate::deadline::check()?;
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-        let mut packages = PackageIndex::build_cached(files, jobs, cache.as_ref());
+        let setup = setup::Setup::read(files, config.project.test_command.as_deref());
+        let mut packages = PackageIndex::build_for(files, jobs, cache.as_ref(), setup);
         crate::deadline::check()?;
         packages.set_packs(
             crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
@@ -1736,13 +1836,7 @@ fn analyze_files(
             if let Err(e) = crate::deadline::check() {
                 return (Err(e), false);
             }
-            // The only file of a Go package is all of it.
-            let package = packages.for_file(file).or_else(|| {
-                (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
-                    in_package: true,
-                    ..Default::default()
-                })
-            });
+            let package = packages.for_file(file).or_else(|| go_package_of_one(file));
             let package = package.as_ref();
             let declared_test = declared_tests.contains(&file.rel_path);
             let key = cache.as_ref().map(|_| {
@@ -1802,12 +1896,73 @@ fn analyze_files(
                     findings: Vec::new(),
                     tests: Vec::new(),
                     suppressed_findings: 0,
+                    suppressing_lines: Vec::new(),
                     unanalyzed: Some(u.reason.clone()),
                 });
             }
             analyses.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Ok((analyses, stats))
+    })
+}
+
+/// The tags of `tests` that are about subtests. Only files with such a tag
+/// are analysed again, to see what their subtests check.
+pub(crate) fn subtest_tags(
+    files: &[ScannedFile],
+    tests: &[crate::model::TestCase],
+    config: &CodeProofConfig,
+) -> Vec<subtests::Focus> {
+    with_large_stack(|| subtests::read(files, tests, &|| Again::new(files, config)))
+}
+
+/// What it takes to analyse one file of `files` again, for what the analysis
+/// says of the places in it ([`reading`]).
+pub(crate) struct Again {
+    ts_helpers: std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>,
+    declared: std::collections::BTreeSet<String>,
+    pub packages: PackageIndex,
+}
+
+impl Again {
+    fn new(files: &[ScannedFile], config: &CodeProofConfig) -> Self {
+        let options = default_analysis_options();
+        let cache = options
+            .cache_dir
+            .as_deref()
+            .and_then(crate::analysis_cache::AnalysisCache::new);
+        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
+            packages.set_packs(v);
+        }
+        if let Ok(m) = crate::packs::project_markers(&config.framework_packs) {
+            packages.set_markers(m);
+        }
+        Self {
+            ts_helpers: crate::dataflow::resolve_ts_helper_exports(files),
+            declared: declared_test_modules(files),
+            packages,
+        }
+    }
+
+    /// `None` when the file cannot be analysed.
+    pub fn read(&self, file: &ScannedFile) -> Option<reading::Reading> {
+        let package = (self.packages.for_file(file)).or_else(|| go_package_of_one(file));
+        let known = self.declared.contains(&file.rel_path);
+        let mut read = false;
+        let said = reading::during(|| {
+            let of = analyze_contained(file, &self.ts_helpers, package.as_ref(), known);
+            read = of.is_ok_and(|of| of.unanalyzed.is_none());
+        });
+        read.then_some(said)
+    }
+}
+
+/// The only file of a Go package is all of it.
+fn go_package_of_one(file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
+    (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
+        in_package: true,
+        ..Default::default()
     })
 }
 
@@ -1876,6 +2031,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         findings: Vec::new(),
         tests: Vec::new(),
         suppressed_findings: 0,
+        suppressing_lines: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -1888,15 +2044,15 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
     let root = tree.root_node();
     let h = crate::dataflow::helpers::FileHelpers::default();
     match language {
-        Language::Rust => rust::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Rust => rust::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze_with(root, source, rel_path, is_test_file, h, &mut out)
         }
         Language::Python => {
             python::analyze_with(root, source, rel_path, is_test_file, &h, &mut out)
         }
-        Language::Go => go::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
-        Language::Java => java::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Go => go::analyze(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Java => java::analyze(root, source, rel_path, is_test_file, &h, &mut out),
         Language::Kotlin => {
             let h = kotlin::file_helpers(root, source);
             kotlin::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
@@ -1926,7 +2082,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
 /// names it can ask about.
 #[derive(Debug, Default)]
 pub struct PackageIndex {
-    scopes: std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers>,
+    scopes: std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     typed_void: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
@@ -1940,12 +2096,21 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// What other files use of a Python file, by its path.
+    py_used: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The hooks and base classes that skip the tests of other files.
+    parked: parked::Repository,
+    /// Go constructors of mocks that check themselves.
+    go_checked: std::collections::BTreeMap<String, String>,
     symbols: crate::index::SymbolIndex,
     index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
     packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     /// The project's own framework-pack skip and focus names per family.
     markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
+    setup: setup::Setup,
+    /// Kotlin: whether all functions of a name return a flow.
+    flows: std::collections::BTreeMap<String, bool>,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -1973,7 +2138,18 @@ impl PackageIndex {
         jobs: usize,
         cache: Option<&crate::analysis_cache::AnalysisCache>,
     ) -> Self {
+        Self::build_for(files, jobs, cache, setup::Setup::read(files, None))
+    }
+
+    /// [`PackageIndex::build_cached`], for a project whose set-up is known.
+    pub fn build_for(
+        files: &[ScannedFile],
+        jobs: usize,
+        cache: Option<&crate::analysis_cache::AnalysisCache>,
+        setup: setup::Setup,
+    ) -> Self {
         use crate::dataflow::helpers::{self, FileHelpers, Share, package_scope};
+        use crate::dataflow::shared::Shared;
         use std::collections::{BTreeMap, BTreeSet};
         // Helpers per peer file, grouped by scope.
         let mut scopes: BTreeMap<String, FileHelpers> = BTreeMap::new();
@@ -1984,8 +2160,11 @@ impl PackageIndex {
         let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         // Python classes, repository-wide, to find overridden base methods.
         let mut py_classes = Vec::new();
+        let mut parked = parked::Repository::default();
+        let mut go_checked: BTreeMap<String, String> = BTreeMap::new();
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
+        let mut py_uses: Vec<(&str, BTreeSet<String>)> = Vec::new();
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
@@ -2010,7 +2189,17 @@ impl PackageIndex {
                 Option<Vec<helpers::PyClass>>,
                 Option<crate::index::FileSymbols>,
             )>;
-            let key = cache.map(|_| crate::analysis_cache::extract_key(f));
+            let own_setup = setup.of(f);
+            let _reading = setup::Reading::enter(own_setup);
+            let key = cache.map(|_| {
+                let key = crate::analysis_cache::extract_key(f);
+                // Read otherwise, it says something else.
+                if own_setup.jsdom {
+                    format!("{key}-jsdom-{}-{}", own_setup.rxjs, own_setup.rxjs_ends)
+                } else {
+                    key
+                }
+            });
             // With a cache, each extract is stored with the digest of what
             // it contributes to the symbol index (see `index::cache`).
             let cached: Option<(Extract, Option<String>)> = match (cache, &key) {
@@ -2053,12 +2242,17 @@ impl PackageIndex {
                 stored
             });
             let (h, classes, symbols) = extract?;
+            let harness = helpers::go_harness_scope(&f.rel_path, &h);
+            let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
         let started = std::time::Instant::now();
-        let (symbols, reused) = {
+        // Stored once the calls are judged too, below.
+        let mut unstored = None;
+        let mixed = has_other_jvm(files);
+        let (mut symbols, reused) = {
             let mut parts: Vec<crate::index::cache::KeyPart<'_>> = Vec::new();
             let mut keyed = cache.is_some();
             let inputs: Vec<crate::index::IndexInput<'_>> = files
@@ -2088,31 +2282,70 @@ impl PackageIndex {
                 .collect();
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
-                .then(|| crate::index::cache::index_key(&parts));
+                .then(|| crate::index::cache::index_key(&parts))
+                .map(|k| if mixed { format!("{k}-mixed") } else { k });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
                     None => {
                         let probes = crate::index::cache::Probes::default();
-                        let ix = crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
-                        if !crate::deadline::expired() {
-                            crate::index::cache::store(c, k, &ix, probes);
-                        }
+                        let mut ix =
+                            crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
+                        ix.test_code = supporting(&inputs);
+                        unstored = Some((c, k.clone(), probes));
                         (ix, false)
                     }
                 },
-                _ => (crate::index::SymbolIndex::build(&inputs, jobs), false),
+                _ => {
+                    let mut ix = crate::index::SymbolIndex::build(&inputs, jobs);
+                    ix.test_code = supporting(&inputs);
+                    (ix, false)
+                }
             }
         };
-        let index_timing = crate::index::cache::IndexTiming {
+        let mut index_timing = crate::index::cache::IndexTiming {
             reused,
             micros: started.elapsed().as_micros() as u64,
         };
+        let mut calls: Vec<Calls<'_>> = Vec::new();
+        let mut flows: BTreeMap<String, bool> = BTreeMap::new();
         for (f, item) in files.iter().zip(extracted) {
-            let Some((scope, share, typed, mut h, classes, file_syms, _)) = item else {
+            let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
+            let defs = std::mem::take(&mut h.defs);
+            if !reused {
+                let symbols = file_syms.as_mut();
+                calls.push(Calls {
+                    path: &f.rel_path,
+                    scope: if scope.is_empty() {
+                        // Go: not what the tests of the directory share.
+                        let dir = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+                        format!("!{dir}")
+                    } else {
+                        scope.clone()
+                    },
+                    defs,
+                    own: FileHelpers {
+                        asserting: h.asserting.clone(),
+                        free: h.free.clone(),
+                        methods: h.methods.clone(),
+                        foreign: h.foreign.clone(),
+                        library_values: h.library_values.clone(),
+                        modules: h.modules.clone(),
+                        ..FileHelpers::default()
+                    },
+                    package: symbols.as_ref().and_then(|s| s.package.clone()),
+                    imports: symbols.map(|s| std::mem::take(&mut s.imports)),
+                });
+            }
             {
+                if f.language == Language::Kotlin {
+                    for (name, ty) in h.owners.returned() {
+                        *flows.entry(name.to_string()).or_insert(true) &=
+                            chains_jvm::is_pipeline(ty);
+                    }
+                }
                 if let Some(k) = typed {
                     typed_void
                         .entry(k)
@@ -2142,6 +2375,21 @@ impl PackageIndex {
                 }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
+                if !h.used.is_empty() {
+                    py_uses.push((&f.rel_path, std::mem::take(&mut h.used)));
+                }
+                // Go's are its package's.
+                if f.language != Language::Go {
+                    parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
+                } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
+                    h.parked.undecided();
+                }
+                go_checked.extend(
+                    h.go_makes
+                        .iter()
+                        .filter(|(_, ty)| ty.starts_with(decl::CHECKED))
+                        .map(|(name, ty)| (name.clone(), ty.clone())),
+                );
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
                 }
@@ -2149,6 +2397,7 @@ impl PackageIndex {
                     Share::Nothing => continue,
                     Share::Macros => {
                         h.asserting.clear();
+                        h.by_error.retain(|n| n.ends_with('!'));
                         h.no_return.clear();
                         h.returns_value.clear();
                         h.calls.clear();
@@ -2173,23 +2422,49 @@ impl PackageIndex {
                 scopes.entry(scope).or_default().extend(&h);
             }
         }
+        let started = std::time::Instant::now();
+        let scopes: BTreeMap<String, Shared> = scopes
+            .into_iter()
+            .map(|(scope, h)| (scope, Shared::new(h)))
+            .collect();
+        if !reused && !crate::deadline::expired() {
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
+        }
+        if let Some((cache, key, probes)) = unstored
+            && !crate::deadline::expired()
+        {
+            crate::index::cache::store(cache, &key, &symbols, probes);
+        }
+        index_timing.micros += started.elapsed().as_micros() as u64;
         let py_overridden = helpers::python_overridden(&py_classes);
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
+        parked.settle();
+        let py_files: Vec<&str> = files
+            .iter()
+            .filter(|f| f.language == Language::Python)
+            .map(|f| f.rel_path.as_str())
+            .collect();
+        let py_used = unwritten::across(&py_files, &py_uses);
         Self {
             scopes,
             typed_void,
             typed_value,
             py_overridden,
             py_coroutines,
+            py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
+            parked,
+            go_checked,
             symbols,
             index_timing,
             packs: Default::default(),
             markers: Default::default(),
+            setup,
+            flows,
         }
     }
 
@@ -2222,10 +2497,12 @@ impl PackageIndex {
     /// What `file` can see from the rest of the repository, if anything.
     pub fn for_file(&self, file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
         use crate::dataflow::helpers::package_scope;
-        let mut out = package_scope(file.language, &file.rel_path)
-            .and_then(|(scope, _)| self.scopes.get(&scope))
-            .cloned()
-            .unwrap_or_default();
+        // Read once, if at all.
+        let tokens = std::cell::OnceCell::new();
+        let idents = || tokens.get_or_init(|| identifier_tokens(&file.source));
+        let shared = package_scope(file.language, &file.rel_path)
+            .and_then(|(scope, _)| self.scopes.get(&scope));
+        let mut out = shared.map(|s| s.seen_with(idents())).unwrap_or_default();
         let typed = typed_key(file.language);
         let void = typed.and_then(|k| self.typed_void.get(k));
         let value = typed.and_then(|k| self.typed_value.get(k));
@@ -2234,16 +2511,12 @@ impl PackageIndex {
         let cases = (file.language == Language::Python && !self.py_plain_cases.is_empty())
             .then_some(&self.py_plain_cases);
         if void.is_some() || value.is_some() || overridden.is_some() || cases.is_some() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             if let Some(cases) = cases {
-                out.plain_cases.extend(
-                    cases
-                        .iter()
-                        .filter(|c| idents.contains(c.as_str()))
-                        .cloned(),
-                );
+                let used = idents.iter().filter(|i| cases.contains(**i));
+                out.plain_cases.extend(used.map(|i| i.to_string()));
             }
-            for ident in &idents {
+            for ident in idents {
                 if void.is_some_and(|v| v.contains(*ident)) {
                     out.no_return.insert((*ident).to_string());
                 }
@@ -2253,31 +2526,33 @@ impl PackageIndex {
             }
             if let Some(o) = overridden {
                 // `Class.method`: asked only about methods this file defines.
-                out.overridden.extend(
-                    o.iter()
-                        .filter(|cm| cm.rsplit('.').next().is_some_and(|m| idents.contains(m)))
-                        .cloned(),
-                );
+                for class in idents {
+                    let of = format!("{class}.");
+                    out.overridden.extend(
+                        o.range(of.clone()..)
+                            .take_while(|cm| cm.starts_with(&of))
+                            .filter(|cm| idents.contains(&cm[of.len()..]))
+                            .cloned(),
+                    );
+                }
             }
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
-            let idents = identifier_tokens(&file.source);
+            let idents = idents();
             out.collection = collected::Collection {
-                bare: self
-                    .py_bare
+                bare: idents
                     .iter()
-                    .filter(|c| idents.contains(c.as_str()))
-                    .cloned()
+                    .filter(|i| self.py_bare.contains(**i))
+                    .map(|i| i.to_string())
                     .collect(),
                 renamed: file
                     .abs_path
                     .ancestors()
                     .any(|d| self.py_renamed.contains(d)),
                 extended: Default::default(),
-                refused: self
-                    .py_refused
+                refused: idents
                     .iter()
-                    .filter(|(c, _)| idents.contains(c.as_str()))
+                    .filter_map(|i| self.py_refused.get_key_value(*i))
                     .map(|(c, why)| (c.clone(), why.clone()))
                     .collect(),
             };
@@ -2294,10 +2569,37 @@ impl PackageIndex {
                     .map(|(_, _, local)| local.to_string()),
             );
         }
+        if let Some(used) = self.py_used.get(&file.rel_path) {
+            out.used.extend(used.iter().cloned());
+        }
+        if file.language != Language::Go {
+            *out.parked = self.parked.seen_by(file.language, &file.rel_path, idents);
+        } else if !self.go_checked.is_empty() {
+            let idents = idents();
+            for (name, ty) in &self.go_checked {
+                if idents.contains(name.as_str()) {
+                    out.go_makes
+                        .entry(name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
+            }
+        }
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
             out.production.extend(b.production.iter().cloned());
+            out.of_tests.extend(b.of_tests.iter().cloned());
+        }
+        out.indexed = true;
+        out.setup = self.setup.of(file);
+        if file.language == Language::Kotlin {
+            let used = idents()
+                .iter()
+                .filter(|i| self.flows.get(**i) == Some(&true));
+            out.flows.extend(used.map(|i| i.to_string()));
+        }
+        if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
+            out.calls_to = v.clone();
         }
         // The data flow of these languages resolves production names through
         // the index alone, never by guessing from the file.
@@ -2310,7 +2612,7 @@ impl PackageIndex {
         if let Some(names) = self.packs.get(crate::packs::language_family(file.language)) {
             // Only the names the file could call, so a pack does not change
             // the cache key of files that never use it.
-            out.imported_asserting.extend(
+            out.pack_checks.extend(
                 names
                     .iter()
                     .filter(|n| {
@@ -2320,6 +2622,7 @@ impl PackageIndex {
                     })
                     .cloned(),
             );
+            (out.imported_asserting).extend(out.pack_checks.iter().cloned());
         }
         if let Some(m) = self
             .markers
@@ -2328,8 +2631,137 @@ impl PackageIndex {
             out.pack_skips.extend(m.skips.iter().cloned());
             out.pack_focus.extend(m.focus.iter().cloned());
         }
-        (!out.is_empty()).then_some(out)
+        let known = shared.is_some()
+            || !out.flows.is_empty()
+            || !out.is_empty()
+            || out.setup != Default::default();
+        known.then_some(out)
     }
+}
+
+/// What [`judge_calls`] needs of a file.
+struct Calls<'a> {
+    path: &'a str,
+    scope: String,
+    defs: crate::dataflow::defs::Defs,
+    own: crate::dataflow::helpers::FileHelpers,
+    package: Option<String>,
+    imports: Option<Vec<crate::index::Import>>,
+}
+
+/// Which files hold test code whose definitions judge a call.
+fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTreeSet<String> {
+    inputs
+        .iter()
+        .filter(|i| {
+            // `cypress/support/commands.js`: only a test runs these.
+            crate::index::is_judged_as_test_code(i) || i.helpers.defs.commands.is_some()
+        })
+        .map(|i| i.rel_path.to_string())
+        .collect()
+}
+
+/// Whether some of a project's tests or code are in a language of the JVM that
+/// is not read: its classes can extend those of Java and Kotlin.
+fn has_other_jvm(files: &[ScannedFile]) -> bool {
+    const OTHERS: [&str; 3] = ["groovy", "scala", "clojure"];
+    let mut seen: std::collections::BTreeSet<&Path> = Default::default();
+    files
+        .iter()
+        .filter(|f| matches!(f.language, Language::Java | Language::Kotlin))
+        .any(|f| {
+            // `src/test` of `src/test/java/com/acme/PriceTest.java`
+            let sources = f.abs_path.ancestors().find(|a| {
+                let name = a.file_name().and_then(|n| n.to_str());
+                name.is_some_and(|n| matches!(n, "java" | "kotlin") || OTHERS.contains(&n))
+            });
+            let Some((own, of)) = sources.and_then(|s| Some((s, s.parent()?))) else {
+                return false;
+            };
+            OTHERS.iter().any(|o| own.ends_with(o))
+                || seen.insert(of) && OTHERS.iter().any(|o| crate::earlier::is_dir(&of.join(o)))
+        })
+}
+
+fn as_nearest<'a>(
+    calls: &'a [Calls<'a>],
+    index: &'a crate::index::SymbolIndex,
+    support: &std::collections::BTreeSet<String>,
+) -> Vec<crate::dataflow::nearest::File<'a>> {
+    let file = |c: &'a Calls<'a>| crate::dataflow::nearest::File {
+        path: c.path,
+        defs: &c.defs,
+        imports: c.imports.as_deref().unwrap_or_default(),
+        package: c.package.as_deref().unwrap_or(""),
+        deps: index.imports_of(c.path),
+        group: c.scope.clone(),
+        support: support.contains(c.path),
+        modules: &index.rust,
+    };
+    calls.iter().map(file).collect()
+}
+
+/// The files of `languages` as [`crate::dataflow::nearest::Definitions`] needs
+/// them. The index keeps no more of what each defines than its verdicts.
+fn read_definitions<'a>(
+    files: &'a [ScannedFile],
+    languages: &[Language],
+    jobs: usize,
+) -> Vec<Calls<'a>> {
+    use crate::dataflow::helpers;
+    let of: Vec<&ScannedFile> = (files.iter())
+        .filter(|f| languages.contains(&f.language))
+        .collect();
+    let read = par_map(&of, jobs, |f| {
+        let tree = parse_guarded(f.language, &f.source).ok()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = tree.root_node();
+            let mut h = helpers::file_helpers(f.language, root, &f.source);
+            let symbols = crate::index::file_symbols(f.language, root, &f.source);
+            let dir = f.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+            let shared = helpers::go_harness_scope(&f.rel_path, &h)
+                .map(|s| (s, helpers::Share::All))
+                .or_else(|| helpers::package_scope(f.language, &f.rel_path));
+            Calls {
+                path: &f.rel_path,
+                scope: match shared {
+                    Some((scope, _)) if !scope.is_empty() => scope,
+                    _ => format!("!{dir}"),
+                },
+                defs: std::mem::take(&mut h.defs),
+                own: Default::default(),
+                package: symbols.package,
+                imports: Some(symbols.imports),
+            }
+        }))
+        .ok()
+    });
+    read.into_iter().flatten().collect()
+}
+
+/// What each call of each file does, by the function it names.
+fn judge_calls(
+    calls: &[Calls<'_>],
+    mixed: bool,
+    scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
+    index: &crate::index::SymbolIndex,
+    support: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
+    let files = as_nearest(calls, index, support);
+    let by_name = |i: usize, callee: &str| {
+        let c = &calls[i];
+        c.own.credits(
+            scopes.get(&c.scope).map(|s| s.all()),
+            index.bindings(c.path),
+            callee,
+        )
+    };
+    crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
+        .into_iter()
+        .zip(calls)
+        .filter(|(v, _)| !v.is_empty())
+        .map(|(v, c)| (c.path.to_string(), v))
+        .collect()
 }
 
 /// The directories above the Python files, up to the scanned root, whose
@@ -2416,6 +2848,7 @@ fn analyze_source_with_helpers(
             focus: package.map(|p| p.pack_focus.clone()).unwrap_or_default(),
         },
     );
+    let _reading = setup::Reading::enter(package.map(|p| p.setup).unwrap_or_default());
     let tree = match parse_guarded(language, source) {
         Ok(t) => t,
         Err(reason) => {
@@ -2426,6 +2859,7 @@ fn analyze_source_with_helpers(
                 findings: Vec::new(),
                 tests: Vec::new(),
                 suppressed_findings: 0,
+                suppressing_lines: Vec::new(),
                 unanalyzed: Some(reason),
             });
         }
@@ -2438,18 +2872,22 @@ fn analyze_source_with_helpers(
         findings: Vec::new(),
         tests: Vec::new(),
         suppressed_findings: 0,
+        suppressing_lines: Vec::new(),
         unanalyzed: None,
     };
 
     let root = tree.root_node();
+    use crate::dataflow::helpers;
+    // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
-            rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_rust_dataflow_with_package(
+            let h = &helpers::rust_file_helpers(root, source).with_package(package);
+            rust::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_rust_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }
@@ -2470,25 +2908,34 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Python => {
-            python::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = helpers::python_file_helpers(root, source).with_package(package);
+            python::analyze(
+                root,
+                source,
+                rel_path,
+                is_test_file,
+                h.clone(),
+                &mut analysis,
+            );
             if is_test_file {
-                crate::dataflow::analyze_python_dataflow_with_package(
+                crate::dataflow::analyze_python_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
         }
         Language::Go => {
-            go::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            let h = &helpers::go_file_helpers(root, source).with_package(package);
+            go::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
             if is_test_file || rel_path.ends_with("_test.go") {
-                crate::dataflow::analyze_go_dataflow_with_package(
+                crate::dataflow::analyze_go_dataflow_with_helpers(
                     root,
                     source,
                     rel_path,
-                    package,
+                    h,
                     &mut analysis,
                 );
             }
@@ -2503,12 +2950,13 @@ fn analyze_source_with_helpers(
             ruby::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
         }
         Language::Java => {
-            java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
-            crate::dataflow::analyze_java_dataflow_with_package(
+            let h = &helpers::java_file_helpers(root, source).with_package(package);
+            java::analyze(root, source, rel_path, is_test_file, h, &mut analysis);
+            crate::dataflow::analyze_java_dataflow_with_helpers(
                 root,
                 source,
                 rel_path,
-                package,
+                h,
                 &mut analysis,
             );
         }
@@ -2549,7 +2997,19 @@ fn analyze_source_with_helpers(
             &own
         }
     };
-    collected::mark(language, root, source, rel_path, collection, &mut analysis);
+    collected::mark(
+        language,
+        root,
+        source,
+        rel_path,
+        collection,
+        setup::current(),
+        &mut analysis,
+    );
+    if is_test_file || !analysis.tests.is_empty() {
+        let package = package.map(|p| &*p.parked);
+        parked::mark(language, root, source, rel_path, package, &mut analysis);
+    }
 
     let comments = CommentSpans::new(root, source);
     if !is_test_file {
@@ -2557,7 +3017,7 @@ fn analyze_source_with_helpers(
     }
     detect_weak_oracles(source, rel_path, &mut analysis);
 
-    apply_inline_suppressions(source, &comments, &mut analysis);
+    apply_inline_suppressions(root, source, &comments, &mut analysis);
 
     Ok(analysis)
 }
@@ -2606,56 +3066,464 @@ impl CommentSpans {
     }
 }
 
-/// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
-/// in a comment on the finding line or the line immediately preceding it.
-fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &mut FileAnalysis) {
-    let lines: Vec<&str> = source.lines().collect();
-    // What follows `codeproof:ignore` on each line, read once per line
-    // however many findings it has (all of them, in a file written on one
-    // line).
-    let mut markers: Vec<Option<Option<String>>> = vec![None; lines.len()];
-    let mut suppressed = |idx: Option<usize>, kind: FindingKind| -> bool {
-        let Some(i) = idx.filter(|&i| i < lines.len()) else {
-            return false;
-        };
-        markers[i]
-            .get_or_insert_with(|| suppression_marker(lines[i], |c| comments.holds(i, c)))
-            .as_deref()
-            .is_some_and(|rest| marker_suppresses(rest, kind))
-    };
-    let mut kept = Vec::with_capacity(analysis.findings.len());
+/// The lines from the first attribute or decorator of a declaration to its
+/// name, from 0, and the name.
+struct Head {
+    rows: (usize, usize),
+    name: String,
+    /// The lines within a list of an argument there, from 0: what is said on
+    /// one is about the row of the table it holds, not about the test.
+    tables: Vec<(usize, usize)>,
+}
 
-    for finding in analysis.findings.drain(..) {
-        let line_idx = finding.line.saturating_sub(1);
-        if suppressed(Some(line_idx), finding.kind)
-            || suppressed(line_idx.checked_sub(1), finding.kind)
+/// The declarations of a file that begin on a line above their name.
+fn heads(root: Node<'_>, source: &str) -> Vec<Head> {
+    let mut out: Vec<Head> = Vec::new();
+    // Rust has the attributes of an item before it.
+    let mut attributes: Option<usize> = None;
+    crate::walk::preorder(root, |n, _| {
+        let row = n.start_position().row;
+        match n.kind() {
+            "attribute_item" => {
+                attributes.get_or_insert(row);
+                return crate::walk::Visit::Skip;
+            }
+            kind if kind.contains("comment") => return crate::walk::Visit::Skip,
+            _ if !n.is_named() => return crate::walk::Visit::Descend,
+            _ => {}
+        }
+        let table = matches!(
+            n.kind(),
+            "array"
+                | "array_expression"
+                | "collection_literal"
+                | "dictionary"
+                | "element_value_array_initializer"
+                | "initializer_expression"
+                | "list"
+                | "set"
+                | "tuple"
+        );
+        let last = n.end_position().row;
+        if table
+            && last > row + 1
+            && let Some(head) = out.last_mut().filter(|h| last <= h.rows.1)
         {
-            analysis.suppressed_findings += 1;
-        } else {
-            kept.push(finding);
+            head.tables.push((row + 1, last - 1));
+        }
+        let from = attributes.take().unwrap_or(row);
+        let of = n.child_by_field_name("definition").unwrap_or(n);
+        let kind = of.kind();
+        let declares = kind.ends_with("_declaration")
+            || kind.ends_with("_definition")
+            || kind == "function_item";
+        if declares
+            && let Some(name) = of.child_by_field_name("name")
+            && name.start_position().row > from
+            && out.last().is_none_or(|h| h.rows.1 < from)
+        {
+            out.push(Head {
+                rows: (from, name.start_position().row),
+                // Kotlin: a name of several words is written in backticks.
+                name: node_text(name, source).trim().trim_matches('`').to_string(),
+                tables: Vec::new(),
+            });
+        }
+        crate::walk::Visit::Descend
+    });
+    out
+}
+
+/// The suppression markers of a file, and what each covers.
+struct Markers<'s> {
+    lines: Vec<&'s str>,
+    /// Read once per line however many findings it has (all of them, in a
+    /// file written on one line).
+    read: Vec<Option<Option<Marker>>>,
+    heads: Vec<Head>,
+    /// The lines of each head that have a marker.
+    of_head: Vec<Option<Vec<usize>>>,
+}
+
+impl<'s> Markers<'s> {
+    fn new(root: Node<'_>, source: &'s str) -> Self {
+        let lines: Vec<&str> = source.lines().collect();
+        let heads = heads(root, source);
+        Self {
+            read: vec![None; lines.len()],
+            of_head: vec![None; heads.len()],
+            lines,
+            heads,
         }
     }
 
-    analysis.findings = kept;
+    fn at(&mut self, i: usize, comments: &CommentSpans) -> Option<&Marker> {
+        let line = self.lines.get(i)?;
+        self.read[i]
+            .get_or_insert_with(|| suppression_marker(line, |c| comments.holds(i, c)))
+            .as_ref()
+    }
+
+    /// The head that `finding` is on, if it is about what is declared there.
+    fn head_of(&self, finding: &Finding) -> Option<usize> {
+        let row = finding.line.saturating_sub(1);
+        let i = self.heads.partition_point(|h| h.rows.0 <= row);
+        let i = i.checked_sub(1)?;
+        let head = &self.heads[i];
+        (row <= head.rows.1 && finding.symbol.ends_with(&head.name)).then_some(i)
+    }
+
+    /// The lines, from 0, of the markers that suppress `finding`.
+    fn covering(&mut self, finding: &Finding, comments: &CommentSpans) -> Vec<usize> {
+        let row = finding.line.saturating_sub(1);
+        // Each place a marker for it may be, and whether that is above it.
+        let mut at: Vec<(Option<usize>, bool)> =
+            vec![(Some(row), false), (row.checked_sub(1), true)];
+        if let Some(h) = self.head_of(finding) {
+            let (from, to) = self.heads[h].rows;
+            if self.of_head[h].is_none() {
+                let mut with: Vec<usize> = (from..=to)
+                    .filter(|&i| self.at(i, comments).is_some())
+                    .collect();
+                let tables = &self.heads[h].tables;
+                with.retain(|i| !tables.iter().any(|t| (t.0..=t.1).contains(i)));
+                self.of_head[h] = Some(with);
+            }
+            at.push((from.checked_sub(1), true));
+            at.extend(self.of_head[h].iter().flatten().map(|&i| (Some(i), false)));
+        }
+        let mut out: Vec<usize> = Vec::new();
+        for (i, above) in at {
+            let Some(i) = i.filter(|i| !out.contains(i)) else {
+                continue;
+            };
+            if self
+                .at(i, comments)
+                .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, finding.kind))
+            {
+                out.push(i);
+            }
+        }
+        out
+    }
 }
 
-/// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
-/// one. `codeproof:ignored` and `codeproof:ignore-file` are other words.
-fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
+/// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
+/// in a comment on the finding's line, or in one that has the line above it
+/// to itself. Behind code a marker is about that code: it says nothing of
+/// the line below. One behind an attribute or a decorator of a test, or above
+/// the first of them, is about the test; one behind a row of a table there is
+/// about that row.
+fn apply_inline_suppressions(
+    root: Node<'_>,
+    source: &str,
+    comments: &CommentSpans,
+    analysis: &mut FileAnalysis,
+) {
+    if analysis.findings.is_empty() || !mentions_marker(source) {
+        return;
+    }
+    let mut markers = Markers::new(root, source);
+    let before = analysis.findings.len();
+    let mut used = std::collections::BTreeSet::new();
+    analysis.findings.retain(|f| {
+        let covering = markers.covering(f, comments);
+        used.extend(covering.iter().map(|i| i + 1));
+        covering.is_empty()
+    });
+    analysis.suppressed_findings += before - analysis.findings.len();
+    analysis.suppressing_lines.extend(used);
+}
+
+const MARK: &str = "codeproof:ignore";
+
+fn mentions_marker(source: &str) -> bool {
+    let (text, mark) = (source.as_bytes(), MARK.as_bytes());
+    text.windows(mark.len())
+        .any(|w| w[0].eq_ignore_ascii_case(&mark[0]) && w.eq_ignore_ascii_case(mark))
+}
+
+/// A suppression that is written near a finding and does not cover it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IdleMarker {
+    pub file: String,
+    pub line: usize,
+    /// The line of the finding that is still reported.
+    pub finding: usize,
+    pub reason: &'static str,
+}
+
+/// The last line of what begins on each, from 0: a declaration, by the line
+/// of its name as well, or a call (`it.skip('refunds', …)`).
+fn ends(root: Node<'_>) -> std::collections::BTreeMap<usize, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        let kind = n.kind();
+        let declares = kind.ends_with("_declaration")
+            || kind.ends_with("_definition")
+            || matches!(kind, "function_item" | "method" | "singleton_method");
+        if declares || matches!(kind, "call_expression" | "call" | "expression_statement") {
+            let end = n.end_position().row;
+            out.entry(n.start_position().row).or_insert(end);
+            if let Some(name) = n.child_by_field_name("name").filter(|_| declares) {
+                out.entry(name.start_position().row).or_insert(end);
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    out
+}
+
+/// The `codeproof:ignore` comments that whoever wrote them most likely takes
+/// to be in effect for one of `findings`, which were all reported all the
+/// same: on the lines just above one, and in what it is about. `root` is
+/// what the files of the findings are named from. One of the lines that
+/// `used` has for a file did suppress something, and is not idle.
+pub fn idle_markers(
+    root: &std::path::Path,
+    findings: &[Finding],
+    used: &std::collections::BTreeSet<(String, usize)>,
+) -> Vec<IdleMarker> {
+    /// How far above a finding a marker is still taken to be meant for it.
+    const NEAR: usize = 3;
+    let mut by_file: std::collections::BTreeMap<&str, Vec<&Finding>> = Default::default();
+    for f in findings {
+        by_file.entry(&f.file).or_default().push(f);
+    }
+    let mut out = Vec::new();
+    for (file, findings) in by_file {
+        let path = std::path::Path::new(file);
+        let Some(language) = Language::from_path(path) else {
+            continue;
+        };
+        let Ok(source) = std::fs::read_to_string(root.join(path)) else {
+            continue;
+        };
+        if !mentions_marker(&source) {
+            continue;
+        }
+        let Ok(tree) = parse_guarded(language, &source) else {
+            continue;
+        };
+        let comments = CommentSpans::new(tree.root_node(), &source);
+        let mut markers = Markers::new(tree.root_node(), &source);
+        // The lines with a marker that suppressed nothing.
+        let mut idle: Vec<usize> = Vec::new();
+        for (i, line) in markers.lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            let written = lower.match_indices(MARK).any(|(at, _)| {
+                let after = &lower[at + MARK.len()..];
+                comments.holds(i, at) && !continues_the_word(after)
+            });
+            if written && !used.contains(&(file.to_string(), i + 1)) {
+                idle.push(i);
+            }
+        }
+        if idle.is_empty() {
+            continue;
+        }
+        let ends = ends(tree.root_node());
+        let mut seen = std::collections::BTreeSet::new();
+        for f in findings {
+            let row = f.line.saturating_sub(1);
+            let head = markers
+                .head_of(f)
+                .map_or((row, row), |h| markers.heads[h].rows);
+            let from = head.0.saturating_sub(NEAR);
+            let end = ends.get(&row).copied().unwrap_or(row);
+            let first = idle.partition_point(|&i| i < from);
+            for &i in idle[first..].iter().take_while(|&&i| i <= end) {
+                if seen.contains(&i) {
+                    continue;
+                }
+                let inside = i > row;
+                let on_it = (head.0..=head.1).contains(&i) || i == row;
+                let above = i + 1 == head.0 || i + 1 == row;
+                let reason = match markers.at(i, &comments) {
+                    None if inside => continue,
+                    None => {
+                        "the comment only mentions it: a comment has to begin with it, or to end with it behind a reason and a `-`, `:` or `.`, and a reason with a word such as `not` or `removed` is none"
+                    }
+                    Some(m) if marker_suppresses(&m.rest, f.kind) => match m.alone {
+                        _ if inside => {
+                            "it belongs on the line of the finding, or alone on the line directly above"
+                        }
+                        true => "it is not on the line directly above",
+                        false => "it stands behind other code, and is about that line alone",
+                    },
+                    Some(m) if names_a_rule(&m.rest) => {
+                        if !(on_it || (above && m.alone)) {
+                            continue;
+                        }
+                        "it is for another rule"
+                    }
+                    Some(_) if inside => continue,
+                    Some(_) => "it names no rule there is",
+                };
+                seen.insert(i);
+                out.push(IdleMarker {
+                    file: file.to_string(),
+                    line: i + 1,
+                    finding: f.line,
+                    reason,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// [`idle_markers`] in words.
+pub fn idle_markers_notes(markers: &[IdleMarker]) -> Vec<String> {
+    markers
+        .iter()
+        .map(|m| {
+            format!(
+                "{}:{}: this codeproof:ignore does not cover the finding on line {}: {}",
+                crate::term::sanitize(&m.file),
+                m.line,
+                m.finding,
+                m.reason
+            )
+        })
+        .collect()
+}
+
+/// Whether what follows a marker names a rule, though not the one asked for.
+fn names_a_rule(rest: &str) -> bool {
+    FindingKind::all()
+        .iter()
+        .any(|k| marker_suppresses(rest, *k))
+}
+
+/// A `codeproof:ignore` on a line.
+#[derive(Clone)]
+struct Marker {
+    /// What follows it, in lower case.
+    rest: String,
+    /// The line holds nothing but comments.
+    alone: bool,
+}
+
+/// The `codeproof:ignore` on `line`, if a comment begins with one, or ends
+/// with one after its reason (`// flaky, #12 - codeproof:ignore[skipped_test]`):
+/// a comment that only mentions the marker (`never write codeproof:ignore
+/// here`) is prose. `codeproof:ignored` and `codeproof:ignore-file` are other
+/// words.
+fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<Marker> {
     let lower = line.to_ascii_lowercase();
-    let pos = lower
-        .match_indices("codeproof:ignore")
-        .map(|(at, _)| at)
-        .find(|at| {
-            in_comment(*at)
-                && !lower[at + "codeproof:ignore".len()..]
-                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        })?;
-    Some(
-        lower[pos + "codeproof:ignore".len()..]
-            .trim_start()
-            .to_string(),
-    )
+    let pos = lower.match_indices(MARK).map(|(at, _)| at).find(|&at| {
+        let before = lower[..at].trim_end();
+        let after = &lower[at + MARK.len()..];
+        // `//`, `///`, `/*`, `/**`, `#`, or the `*` a block comment's line
+        // begins with.
+        let begins = before.is_empty()
+            || before.trim_start() == "*"
+            || ["//", "/*", "#", "/**", "//!", "/*!"]
+                .iter()
+                .any(|sign| before.ends_with(sign));
+        in_comment(at)
+            && (begins || ends_comment(&lower, at, after, &in_comment))
+            && !continues_the_word(after)
+    })?;
+    // JSX has its comments in braces: `{/* codeproof:ignore */}`.
+    let inner = line
+        .trim()
+        .strip_prefix('{')
+        .and_then(|l| l.strip_suffix('}'));
+    let jsx = inner.is_some_and(|l| l.trim().starts_with("/*") && l.trim().ends_with("*/"));
+    let alone = line
+        .char_indices()
+        .all(|(at, c)| c.is_whitespace() || (jsx && matches!(c, '{' | '}')) || in_comment(at));
+    Some(Marker {
+        rest: lower[pos + MARK.len()..].trim_start().to_string(),
+        alone,
+    })
+}
+
+/// Whether `after` makes another word of the marker before it.
+fn continues_the_word(after: &str) -> bool {
+    after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// Whether the marker at `at` of `line`, in lower case, closes a comment that
+/// began with a reason, which punctuation sets apart from it. One that
+/// speaks of taking the marker away, or of not writing it, is no reason.
+/// `after` is what follows the marker.
+fn ends_comment(line: &str, at: usize, after: &str, in_comment: &impl Fn(usize) -> bool) -> bool {
+    /// A longer text is no reason but a description.
+    const LONGEST: usize = 400;
+    const AGAINST: &[&str] = &[
+        "avoid",
+        "cannot",
+        "delete",
+        "deleted",
+        "deletes",
+        "deleting",
+        "dont",
+        "drop",
+        "dropped",
+        "dropping",
+        "drops",
+        "eg",
+        "example",
+        "forbid",
+        "forbidden",
+        "had",
+        "instead",
+        "longer",
+        "neither",
+        "never",
+        "no",
+        "none",
+        "nor",
+        "not",
+        "obsolete",
+        "reject",
+        "rejected",
+        "rejects",
+        "removal",
+        "remove",
+        "removed",
+        "removes",
+        "removing",
+        "replace",
+        "replaced",
+        "replaces",
+        "stale",
+        "stop",
+        "unlike",
+        "was",
+        "were",
+        "without",
+    ];
+    let rest = match after.strip_prefix('[').and_then(|l| l.split_once(']')) {
+        Some((_, rest)) => rest,
+        None => after,
+    };
+    let rest = rest.trim();
+    let ends = rest.is_empty() || matches!(rest, "*/" | "*/}" | "*/ }") || rest.starts_with("-- ");
+    let before = line[..at].trim_end();
+    if !ends || !before.ends_with(['-', ':', '.', '\u{2013}', '\u{2014}']) {
+        return false;
+    }
+    // The code before the comment says nothing of the marker.
+    let mut from = at;
+    for (i, _) in line[..at].char_indices().rev() {
+        if !in_comment(i) {
+            break;
+        }
+        if at - i > LONGEST {
+            return false;
+        }
+        from = i;
+    }
+    let reason = line[from..at].replace("e.g", "eg").replace('\u{2019}', "'");
+    reason
+        // `jest/no-disabled-tests` is the name of something.
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '_' | '-' | '/')))
+        .map(|w| w.trim_matches(['\'', '-', '/']))
+        .all(|w| !(AGAINST.contains(&w) || w.ends_with("n't")))
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
@@ -2722,8 +3590,14 @@ fn detect_hardcoded_secrets(
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
         let indent = raw_line.len() - raw_line.trim_start().len();
+        let mut raw_line = *raw_line;
         if (trimmed.starts_with("//") || trimmed.starts_with('#')) && comments.holds(idx, indent) {
-            continue;
+            // To JavaScript, C# and others a line, and the comment with it,
+            // ends at each of these too: what follows runs.
+            match raw_line.find(['\r', '\u{2028}', '\u{2029}', '\u{85}']) {
+                Some(end) => raw_line = &raw_line[end..],
+                None => continue,
+            }
         }
 
         if pem_begins_key(raw_line, pem_tail)
@@ -2877,13 +3751,12 @@ pub fn clip_chars(s: &str, max: usize) -> String {
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
 pub fn extract_requirement_ids(text: &str) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for id in tags::tags_in(text).into_iter().flat_map(|(_, _, ids)| ids) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+    let mut seen = std::collections::HashSet::new();
+    tags::tags_in(text)
+        .into_iter()
+        .flat_map(|(_, _, ids)| ids)
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -2910,6 +3783,17 @@ pub(crate) fn make_finding(
     message: impl Into<String>,
     source: &str,
 ) -> Finding {
+    // Both name the test, which may be named by as long a string as its file
+    // holds, once for each of its findings.
+    const MAX_SYMBOL: usize = 500;
+    const MAX_MESSAGE: usize = 2000;
+    let clipped = |s: String, max: usize| {
+        if s.len() > max {
+            clip_chars(&s, max)
+        } else {
+            s
+        }
+    };
     let pos = node.start_position();
     Finding {
         kind,
@@ -2918,8 +3802,8 @@ pub(crate) fn make_finding(
         file: file.to_string(),
         line: pos.row + 1,
         column: pos.column + 1,
-        symbol: symbol.into(),
-        message: message.into(),
+        symbol: clipped(symbol.into(), MAX_SYMBOL),
+        message: clipped(message.into(), MAX_MESSAGE),
         snippet: first_line_snippet(node, source),
     }
 }

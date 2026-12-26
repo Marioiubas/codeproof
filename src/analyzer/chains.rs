@@ -8,6 +8,15 @@
 //! of the expression go? A statement, `void`, `forEach` or a variable that
 //! nothing reads drops it, and the assertion with it.
 //!
+//! `Promise.allSettled` never rejects: what fails in it is in its result, so
+//! there the question is whether anything reads that ([`Chains::settled`]).
+//!
+//! An RxJS subscriber is told of a value the same way, and what it throws
+//! is thrown again outside the test, by a timer. A runner on Node fails with
+//! it. So does Jest's jsdom if a test of the file is still running then: one
+//! has to wait for a timer of its own. Where none does, the assertion is lost
+//! too (see [`Chains::subscribed`] and [`Chains::last_wait`]).
+//!
 //! Whatever is undecided is consumed: the promise is an argument of an
 //! unknown function, is stored in a field, or a callback calls a parameter
 //! of the function around it (`done`, `resolve`, tape's `t`) or changes a
@@ -54,6 +63,8 @@ const BUILDS: &[&str] = &[
     "use",
     "withCredentials",
 ];
+
+const ALL_SETTLED: &str = "Promise.allSettled";
 
 const VERBS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "del", "head", "options",
@@ -122,6 +133,10 @@ struct Chains<'t, 's> {
     flushed: super::flushed::Flushed<'s>,
     /// How many variables and functions deep [`Chains::value`] is.
     depth: usize,
+    /// What a subscriber throws is lost, unless something waits: up to where
+    /// it is not.
+    uncaught: bool,
+    waits: usize,
 }
 
 /// Where a chain of variables is taken for consumed. A call in more functions
@@ -131,9 +146,11 @@ const DEPTH: usize = 64;
 
 /// The spans of a file's assertions that no test waits for, in order.
 pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
-    if ![".then(", ".expect(", "async", ".catch("]
-        .iter()
-        .any(|w| source.contains(w))
+    let uncaught = source.contains(".subscribe(") && super::setup::loses_uncaught(source);
+    if !uncaught
+        && ![".then(", ".expect(", "async", ".catch(", "allSettled"]
+            .iter()
+            .any(|w| source.contains(w))
     {
         return Vec::new();
     }
@@ -155,14 +172,26 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         factories: RefCell::default(),
         ends: HashMap::new(),
         depth: 0,
+        uncaught,
+        waits: 0,
     };
     let calls = c.index(root);
+    if uncaught {
+        c.waits = c.last_wait(&calls);
+    }
     let queued = c.queues();
     let mut lost = Vec::new();
     for call in calls {
         c.read(call, queued, &mut lost);
     }
     super::decl::outermost(lost)
+}
+
+/// Whether `n` is a call of `Promise.allSettled`.
+pub(super) fn settles(n: Node<'_>, source: &str) -> bool {
+    n.kind() == "call_expression"
+        && n.child_by_field_name("function")
+            .is_some_and(|f| node_text(f, source) == ALL_SETTLED)
 }
 
 fn is_async(f: Node<'_>) -> bool {
@@ -360,8 +389,15 @@ impl<'t, 's> Chains<'t, 's> {
         const RUNNERS: &[&str] = &["protractor", "webdriverio", "@wdio/", "cypress"];
         ["cy", "Cypress", "protractor", "browser"].iter().any(|w| {
             self.names.get(w).is_some_and(|at| {
-                // An import comes first, a parameter anywhere.
+                // An import comes first, a parameter anywhere. `typeof cy`
+                // asks whether there is one.
                 !self.declared.contains_key(w)
+                    && at.iter().take(256).any(|u| {
+                        !self
+                            .links
+                            .parent(*u)
+                            .is_some_and(|p| self.text(p).starts_with("typeof "))
+                    })
                     && at.iter().take(256).all(|u| {
                         !self.links.ancestors(*u).take(8).any(|p| {
                             matches!(
@@ -378,6 +414,15 @@ impl<'t, 's> Chains<'t, 's> {
                         })
                     })
             })
+        })
+    }
+
+    /// The function that an argument is, or names: one of the file.
+    fn runs(&self, a: Node<'t>) -> Option<Node<'t>> {
+        function(a).or_else(|| {
+            (a.kind() == "identifier")
+                .then(|| self.functions.get(self.text(a)).copied())
+                .flatten()
         })
     }
 
@@ -423,23 +468,54 @@ impl<'t, 's> Chains<'t, 's> {
         };
         match method {
             "then" | "catch" | "finally" if !queued => {
-                let handlers: Vec<Node<'t>> =
-                    arguments(call).into_iter().filter_map(function).collect();
-                if !handlers.is_empty() && self.value(call, false) == Value::Dropped {
-                    for h in handlers {
+                let (own, named): (Vec<Node<'t>>, _) = arguments(call)
+                    .into_iter()
+                    .partition(|a| function(*a).is_some());
+                let named: Vec<Node<'t>> = (named.into_iter())
+                    .filter(|a| self.runs(*a).is_some())
+                    .collect();
+                if !(own.is_empty() && named.is_empty())
+                    && self.value(call, false) == Value::Dropped
+                {
+                    for h in own.into_iter().filter_map(function) {
                         lost.extend(self.untold(h));
                     }
+                    lost.extend(named.iter().map(|a| (a.start_byte(), a.end_byte())));
                 }
             }
             "forEach" | "map" | "flatMap" => {
                 if method != "forEach" && self.value(call, true) == Value::Consumed {
                     return;
                 }
-                for h in arguments(call).into_iter().filter_map(function) {
-                    if is_async(h) {
-                        lost.extend(self.untold(h));
+                for a in arguments(call) {
+                    match (function(a), self.runs(a)) {
+                        (Some(h), _) if is_async(h) => lost.extend(self.untold(h)),
+                        (None, Some(h)) if is_async(h) => {
+                            lost.push((a.start_byte(), a.end_byte()));
+                        }
+                        _ => {}
                     }
                 }
+            }
+            // `Promise.allSettled([expect(load()).resolves.toBe(1)])`
+            "allSettled" if self.text(f) == ALL_SETTLED => {
+                let list = arguments(call).first().copied();
+                let checks: Vec<Span> = list
+                    .filter(|l| l.kind() == "array")
+                    .map_or(Vec::new(), named)
+                    .into_iter()
+                    .filter(|e| {
+                        let t = self.text(*e);
+                        t.starts_with("expect(") || t.starts_with("assert.")
+                    })
+                    .map(|e| (e.start_byte(), e.end_byte()))
+                    .collect();
+                if !checks.is_empty() && self.settled(call, 0) == Value::Dropped {
+                    lost.extend(checks);
+                }
+            }
+            "subscribe" if self.uncaught && call.end_byte() > self.waits => {
+                self.subscribed(call, lost)
             }
             "expect" if self.is_expectation(call) => {
                 // `req.expect(200); await req;`: the request is the
@@ -460,6 +536,190 @@ impl<'t, 's> Chains<'t, 's> {
             }
             _ => {}
         }
+    }
+
+    /// Where the file last waits for a timer, or for something that may take
+    /// as long: what was thrown before that is seen by the test that waits.
+    /// The end of the file for what a hook does after each test.
+    fn last_wait(&self, calls: &[Node<'t>]) -> usize {
+        const HOOKS: &[&str] = &["beforeEach", "afterEach", "afterAll"];
+        const TESTS: &[&str] = &["test", "it", "beforeEach", "afterEach", "afterAll"];
+        let mut by_name: HashMap<&'s str, Vec<Node<'t>>> = HashMap::new();
+        for call in calls {
+            let callee = call.child_by_field_name("function");
+            let name = callee.and_then(|f| match f.kind() {
+                "identifier" => Some(f),
+                _ => f.child_by_field_name("property"),
+            });
+            if let Some(name) = name {
+                by_name.entry(self.text(name)).or_default().push(*call);
+            }
+        }
+        let named: HashMap<usize, &'s str> = self
+            .functions
+            .iter()
+            .map(|(name, f)| (f.id(), *name))
+            .collect();
+        let mut last = 0;
+        // The places that wait, and the file's functions that do.
+        let mut open: Vec<Node<'t>> = Vec::new();
+        let mut known: HashSet<&'s str> = HashSet::new();
+        for (name, all) in &by_name {
+            open.extend(
+                all.iter()
+                    .filter(|c| waits_for_a_timer(name, **c, self.source)),
+            );
+        }
+        // `await new Promise(r => server.listen(0, r))`
+        for n in self.names.get("Promise").into_iter().flatten() {
+            let made = self
+                .links
+                .parent(*n)
+                .filter(|p| p.kind() == "new_expression");
+            let within = made.and_then(|m| self.links.parent(m));
+            if within.is_some_and(|p| matches!(p.kind(), "await_expression" | "return_statement")) {
+                open.extend(made);
+            }
+        }
+        // `(done) => { server.close(done); }`
+        for call in TESTS.iter().filter_map(|t| by_name.get(t)).flatten() {
+            let body = arguments(*call)
+                .into_iter()
+                .filter_map(function)
+                .next_back();
+            let Some(f) = body else { continue };
+            for done in parameters(f)
+                .into_iter()
+                .flat_map(|p| bound(p, self.source))
+            {
+                let all = self.names.get(done).map_or(&[][..], |all| all);
+                let from = all.partition_point(|n| n.start_byte() < f.start_byte());
+                let given = all[from..]
+                    .iter()
+                    .take_while(|n| n.end_byte() <= f.end_byte())
+                    .filter_map(|n| self.links.parent(*n).filter(|p| p.kind() == "arguments"))
+                    .filter_map(|args| self.links.parent(args))
+                    .filter(|c| self.method(*c).is_none_or(|(_, m)| m != "subscribe"));
+                open.extend(given);
+            }
+        }
+        while let Some(n) = open.pop() {
+            let around = self.around(n);
+            if let Some(name) = around.iter().find_map(|f| named.get(&f.id())) {
+                if known.insert(name) {
+                    open.extend(by_name.get(name).into_iter().flatten());
+                }
+                continue;
+            }
+            // `setTimeout(poll, 5);` in a test that does not wait for it.
+            let steps = self.method(n).map_or("", |(_, m)| m).contains("Timer")
+                || n.child_by_field_name("function")
+                    .is_some_and(|f| matches!(self.text(f), "tick" | "flush"));
+            let waited = |f: &Node<'t>| {
+                is_async(*f) || !parameters(*f).is_empty() || self.returned(*f).is_some()
+            };
+            if !steps && !around.iter().any(waited) {
+                continue;
+            }
+            let hook = self.links.ancestors(n).any(|p| {
+                p.kind() == "call_expression"
+                    && p.child_by_field_name("function")
+                        .is_some_and(|f| HOOKS.contains(&self.text(f)))
+            });
+            last = last.max(if hook { usize::MAX } else { n.end_byte() });
+        }
+        last
+    }
+
+    /// Records what the callbacks of an RxJS subscription lose: a subscriber
+    /// that throws, and an operator that does (`tap(v => expect(v)…)`) when
+    /// the subscriber tells nobody how it went.
+    fn subscribed(&self, call: Node<'t>, lost: &mut Vec<Span>) {
+        let Some((object, _)) = self.method(call) else {
+            return;
+        };
+        // `client.subscribe("prices", message => …)`
+        if arguments(call)
+            .first()
+            .is_some_and(|a| matches!(a.kind(), "string" | "template_string" | "number"))
+        {
+            return;
+        }
+        // The calls of the chain, `load().pipe(…)`.
+        let chain: Vec<Node<'t>> = std::iter::successors(Some(object), |n| {
+            self.method(*n).map(|(o, _)| o).or_else(|| {
+                (n.kind() == "member_expression")
+                    .then(|| n.child_by_field_name("object"))
+                    .flatten()
+            })
+        })
+        .take(DEPTH)
+        .collect();
+        if !self.observable(object, &chain) {
+            return;
+        }
+        // The subscriber: `next, error, complete`, or an object with them.
+        let mut next = Vec::new();
+        let mut rest = Vec::new();
+        for (i, a) in arguments(call).into_iter().enumerate() {
+            if a.kind() != "object" {
+                if i == 0 { &mut next } else { &mut rest }.push(a);
+                continue;
+            }
+            for p in named(a) {
+                let (name, value) = match p.kind() {
+                    "pair" => (p.child_by_field_name("key"), p.child_by_field_name("value")),
+                    "method_definition" => (p.child_by_field_name("name"), Some(p)),
+                    // `{ ...observer }`, `{ next }`
+                    _ => (None, Some(p)),
+                };
+                let first = name.is_some_and(|n| self.text(n) == "next");
+                if first { &mut next } else { &mut rest }.extend(value);
+            }
+        }
+        let inline = |n: Node<'t>| function(n).or((n.kind() == "method_definition").then_some(n));
+        // Whether a callback says how it went, as far as can be seen.
+        let tells = |n: &Node<'t>| match inline(*n) {
+            Some(f) => self.last_tell(f).is_some(),
+            None => !matches!(n.kind(), "null" | "undefined" | "comment"),
+        };
+        // Before RxJS 7 a subscriber that throws hears of nothing more.
+        let ended = super::setup::current().rxjs_ends && rest.iter().any(tells);
+        if !ended {
+            for f in next.iter().chain(&rest).filter_map(|n| inline(*n)) {
+                lost.extend(self.untold(f));
+            }
+        }
+        if next.iter().chain(&rest).any(tells) {
+            return;
+        }
+        for piped in chain {
+            if !self.method(piped).is_some_and(|(_, m)| m == "pipe") {
+                continue;
+            }
+            for operator in arguments(piped) {
+                for f in arguments(operator).into_iter().filter_map(function) {
+                    lost.extend(self.untold(f));
+                }
+            }
+        }
+    }
+
+    /// Whether what is subscribed to is an RxJS observable: the file or the
+    /// chain says so, or it is what a function of a project with RxJS gives
+    /// back. A Redux store throws what its listener throws.
+    fn observable(&self, object: Node<'t>, chain: &[Node<'t>]) -> bool {
+        let name = self.text(object);
+        let has = |words: &[&str]| words.iter().any(|w| self.source.contains(w));
+        if name.to_lowercase().ends_with("store") && has(&["redux", "zustand", "createStore"]) {
+            return false;
+        }
+        name.trim_end_matches("()").ends_with('$')
+            || chain
+                .iter()
+                .any(|c| self.method(*c).is_some_and(|(_, m)| m == "pipe"))
+            || has(&["\"rxjs", "'rxjs", "\"@angular/", "'@angular/"])
+            || (super::setup::current().rxjs && object.kind() == "call_expression")
     }
 
     /// The object and the name of a method called.
@@ -680,13 +940,12 @@ impl<'t, 's> Chains<'t, 's> {
                     let to = call
                         .child_by_field_name("function")
                         .map_or("", |f| self.text(f));
+                    if to == ALL_SETTLED {
+                        break self.settled(call, 0);
+                    }
                     if !matches!(
                         to,
-                        "Promise.all"
-                            | "Promise.allSettled"
-                            | "Promise.race"
-                            | "Promise.any"
-                            | "Promise.resolve"
+                        "Promise.all" | "Promise.race" | "Promise.any" | "Promise.resolve"
                     ) {
                         break Value::Consumed;
                     }
@@ -717,6 +976,85 @@ impl<'t, 's> Chains<'t, 's> {
         v
     }
 
+    /// What becomes of the result `n` of `Promise.allSettled`, or of the
+    /// promise of it: consumed where something reads it, for only that tells
+    /// what failed. To wait for it, or to return it from a test, does not.
+    fn settled(&self, n: Node<'t>, depth: usize) -> Value {
+        if depth > 8 {
+            return Value::Consumed;
+        }
+        let mut n = n;
+        loop {
+            let Some(p) = self.links.parent(n) else {
+                return Value::Consumed;
+            };
+            match p.kind() {
+                "parenthesized_expression"
+                | "await_expression"
+                | "as_expression"
+                | "satisfies_expression"
+                | "non_null_expression" => n = p,
+                "expression_statement" | "unary_expression" => return Value::Dropped,
+                "variable_declarator" => {
+                    let name = p.child_by_field_name("name");
+                    let Some(name) = name.filter(|v| v.kind() == "identifier") else {
+                        return Value::Consumed;
+                    };
+                    let Some((_, uses)) = self.uses(name) else {
+                        return Value::Consumed;
+                    };
+                    let read =
+                        |u: &Node<'t>| *u != name && self.settled(*u, depth + 1) == Value::Consumed;
+                    return match uses.len() > 256 || uses.iter().any(read) {
+                        true => Value::Consumed,
+                        false => Value::Dropped,
+                    };
+                }
+                // `.then(() => done())` is not told; `.then((all) => …)` is.
+                "member_expression" => {
+                    let method = p.child_by_field_name("property").map(|m| self.text(m));
+                    let call = self
+                        .links
+                        .parent(p)
+                        .filter(|c| c.child_by_field_name("function") == Some(p));
+                    let (Some(method), Some(call)) = (method, call) else {
+                        return Value::Consumed;
+                    };
+                    let unheard = arguments(call)
+                        .iter()
+                        .all(|a| function(*a).is_some_and(|h| parameters(h).is_empty()));
+                    if !matches!(method, "then" | "catch" | "finally")
+                        || method == "then" && !unheard
+                    {
+                        return Value::Consumed;
+                    }
+                    n = call;
+                }
+                "return_statement" | "arrow_function" => {
+                    // A test's own function: the runner reads no result.
+                    let f = if p.kind() == "arrow_function" {
+                        Some(p)
+                    } else {
+                        self.around(p).first().copied()
+                    };
+                    let to = f
+                        .and_then(|f| self.links.parent(f))
+                        .filter(|a| a.kind() == "arguments")
+                        .and_then(|a| self.links.parent(a))
+                        .and_then(|c| c.child_by_field_name("function"));
+                    let first =
+                        to.map_or("", |t| self.text(t).split(['.', '(']).next().unwrap_or(""));
+                    return match first {
+                        "it" | "test" | "specify" | "beforeEach" | "afterEach" | "beforeAll"
+                        | "afterAll" | "before" | "after" => Value::Dropped,
+                        _ => Value::Consumed,
+                    };
+                }
+                _ => return Value::Consumed,
+            }
+        }
+    }
+
     /// What calling `method` on a promise or request does with its failure;
     /// `None` when the result of the call stands for it.
     fn step(&mut self, n: Node<'t>, method: &str, call: Node<'t>, list: bool) -> Option<Value> {
@@ -727,10 +1065,10 @@ impl<'t, 's> Chains<'t, 's> {
                 // `.then(done, done)`: what they do is unknown.
                 let unknown = args
                     .iter()
-                    .any(|a| function(*a).is_none() && !matches!(a.kind(), "null" | "undefined"));
+                    .any(|a| self.runs(*a).is_none() && !matches!(a.kind(), "null" | "undefined"));
                 let told = args
                     .iter()
-                    .filter_map(|a| function(*a))
+                    .filter_map(|a| self.runs(*a))
                     .any(|h| self.last_tell(h).is_some());
                 (unknown || told).then_some(Value::Consumed)
             }
@@ -899,9 +1237,10 @@ impl<'t, 's> Chains<'t, 's> {
         if told { Value::Consumed } else { outcome }
     }
 
-    /// What becomes of the promise in a variable, over all its uses but the
-    /// one in `except`.
-    fn variable(&mut self, name: Node<'t>, except: usize, list: bool) -> Value {
+    /// The function `name` is a variable of, none for one of the file, and
+    /// every place there that says it.
+    #[allow(clippy::type_complexity)]
+    fn uses(&self, name: Node<'t>) -> Option<(Option<Node<'t>>, Vec<Node<'t>>)> {
         let text = self.text(name);
         // The function it is a variable of.
         let declared = self.declared.get(text);
@@ -912,9 +1251,7 @@ impl<'t, 's> Chains<'t, 's> {
             })
         });
         // Or of the file.
-        let Some(scope) = around.or_else(|| declared.map(|_| self.links.root())) else {
-            return Value::Consumed;
-        };
+        let scope = around.or_else(|| declared.map(|_| self.links.root()))?;
         let uses: Vec<Node<'t>> = self.names.get(text).map_or(Vec::new(), |at| {
             let i = at.partition_point(|u| u.start_byte() < scope.start_byte());
             at[i..]
@@ -923,6 +1260,15 @@ impl<'t, 's> Chains<'t, 's> {
                 .copied()
                 .collect()
         });
+        Some((around, uses))
+    }
+
+    /// What becomes of the promise in a variable, over all its uses but the
+    /// one in `except`.
+    fn variable(&mut self, name: Node<'t>, except: usize, list: bool) -> Value {
+        let Some((around, uses)) = self.uses(name) else {
+            return Value::Consumed;
+        };
         if uses.len() > 256 {
             return Value::Consumed;
         }
@@ -1031,6 +1377,39 @@ impl<'t, 's> Chains<'t, 's> {
         let from = self.last_tell(f).unwrap_or(f.start_byte());
         (from < f.end_byte()).then_some((from, f.end_byte()))
     }
+}
+
+/// Whether a call of this name takes a timer's time: `setTimeout(done, 5)`,
+/// `await flushPromises()`, `jest.runAllTimers()`.
+fn waits_for_a_timer(name: &str, call: Node<'_>, source: &str) -> bool {
+    let on = call
+        .child_by_field_name("function")
+        .and_then(|f| f.child_by_field_name("object"));
+    let lower = name.to_ascii_lowercase();
+    let part = [
+        "settimeout",
+        "setinterval",
+        "setimmediate",
+        "delay",
+        "flushpromises",
+        "pause",
+        "settle",
+        "sleep",
+        "timeout",
+        "timer",
+        "whenstable",
+    ];
+    // `jest.setTimeout(10000)`, `req.flush(prices)`
+    let other = ["clear", "use", "micro"].iter().any(|w| lower.contains(w))
+        || name == "setTimeout" && on.is_some_and(|o| node_text(o, source) == "jest")
+        || name == "flush" && on.is_some();
+    !other
+        && (part.iter().any(|w| lower.contains(w))
+            || lower.starts_with("wait")
+            || matches!(
+                lower.as_str(),
+                "axios" | "fetch" | "flush" | "interval" | "request" | "supertest" | "tick"
+            ))
 }
 
 /// The name a callee or an assigned expression starts with.

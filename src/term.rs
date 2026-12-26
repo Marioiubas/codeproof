@@ -5,10 +5,47 @@
 //! the user forces it. `NO_COLOR` (any non-empty value) and `TERM=dumb`
 //! disable it; `CLICOLOR_FORCE` or `--color always` force it.
 
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Write};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static COLOR: AtomicBool = AtomicBool::new(false);
+/// What first went wrong with standard output. Nothing is written after it.
+static STDOUT_ERROR: OnceLock<std::io::Error> = OnceLock::new();
+
+/// Writes to standard output. An error is kept for the end of the command
+/// ([`stdout_error`]): the verdict stands whether or not anybody reads it,
+/// and `println!` would end the command in a panic.
+pub fn print(text: std::fmt::Arguments) {
+    if stdout_gone() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    // At the end of the process an error would be lost.
+    if let Err(e) = out.write_fmt(text).and_then(|()| out.flush()) {
+        let _ = STDOUT_ERROR.set(e);
+    }
+}
+
+/// Writes a line to standard error, if anybody reads it.
+pub fn tell(text: std::fmt::Arguments) {
+    let mut line = text.to_string();
+    line.push('\n');
+    let _ = std::io::stderr().write_all(line.as_bytes());
+}
+
+/// Whether nothing written to standard output arrives any more.
+pub fn stdout_gone() -> bool {
+    STDOUT_ERROR.get().is_some()
+}
+
+/// Why the output of this command is incomplete. A reader that has left
+/// (`codeproof … | head`) had what it wanted, which is no error.
+pub fn stdout_error() -> Option<&'static std::io::Error> {
+    STDOUT_ERROR
+        .get()
+        .filter(|e| e.kind() != ErrorKind::BrokenPipe)
+}
 
 /// User choice from `--color`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

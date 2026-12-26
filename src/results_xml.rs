@@ -1,5 +1,5 @@
-//! A small, strict XML reader for test results files. It reports elements
-//! only: comments, CDATA and text cannot pass for results, and a document
+//! A small, strict XML reader for test results files. It reports elements,
+//! and comments as such: CDATA and text cannot pass for results, and a document
 //! that ends early or whose tags do not match is an error, never a shorter
 //! list of results.
 
@@ -10,6 +10,8 @@ pub(crate) enum Event<'a> {
     /// after the name.
     Open(&'a str, &'a str),
     Close(&'a str),
+    /// What a comment says, between its marks.
+    Comment(&'a str),
 }
 
 /// Several documents one after another are read as one: `cargo test --
@@ -32,7 +34,12 @@ pub(crate) fn read<'a>(text: &'a str, on: &mut dyn FnMut(Event<'a>)) -> Result<(
                 .ok_or_else(|| format!("it ends inside {what}"))
         };
         if rest.starts_with("<!--") {
-            rest = skip("-->", "a comment")?;
+            let after = skip("-->", "a comment")?;
+            let end = rest.len() - after.len() - "-->".len();
+            on(Event::Comment(
+                rest.get("<!--".len()..end).unwrap_or_default(),
+            ));
+            rest = after;
         } else if rest.starts_with("<![CDATA[") {
             rest = skip("]]>", "a CDATA section")?;
         } else if rest.starts_with("<?") {

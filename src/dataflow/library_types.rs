@@ -233,7 +233,7 @@ pub fn values(root: Node<'_>, source: &str, family: Family) -> BTreeSet<String> 
                             .child_by_field_name("value")
                             .or_else(|| d.named_child(d.named_child_count().saturating_sub(1)));
                         let library = if inferred {
-                            value.is_some_and(&made)
+                            value.is_some_and(made)
                         } else {
                             ty.is_some_and(of_type)
                         };
@@ -273,7 +273,7 @@ pub fn values(root: Node<'_>, source: &str, family: Family) -> BTreeSet<String> 
                     declared.named_child(0),
                     match ty {
                         Some(t) => of_type(t),
-                        None => value.is_some_and(&made),
+                        None => value.is_some_and(made),
                     },
                 );
             }

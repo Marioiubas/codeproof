@@ -574,7 +574,7 @@ pub fn trusted_keys(paths: &[PathBuf]) -> Result<BTreeMap<String, PathBuf>> {
             if !String::from_utf8_lossy(&pem).contains("PUBLIC KEY") {
                 bail!("{} is not a public key PEM", f.display());
             }
-            out.insert(crate::artifact::compute_public_key_id(&pem), f);
+            out.insert(super::keys::public_key_id(&f)?, f);
         }
     }
     Ok(out)

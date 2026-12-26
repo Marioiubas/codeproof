@@ -1,0 +1,989 @@
+=== skips: unittest: a decorator, and a class of a mixin that passed
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: skipTest, and a class of a mixin that passed
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    def test_refund(self):
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("db")
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: the class, and a class of a mixin that passed
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+@unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: setUp, and a class of a mixin that passed
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    def setUp(self):
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("db")
+
+    # @req(P-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: a mixin in the same file
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+
+class Contract:
+    def test_refund(self):
+        self.assertEqual(refund(1), -1)
+
+
+class TestMem(Contract, unittest.TestCase):
+    pass
+@@@ console
+test_refund (tests.test_pay.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: a class that a function makes
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/test_mem.py
+import unittest
+from pay import fee
+
+
+def make():
+    class T(unittest.TestCase):
+        def test_refund(self):
+            self.assertEqual(fee(2), 6)
+    return T
+
+
+TestMem = make()
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.make.<locals>.T.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: an heir with a method of its own
+no @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file tests/test_two.py
+from pay import fee
+from tests import test_pay
+
+
+class TestTwo(test_pay.TestPay):
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ console
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+test_refund (tests.test_two.TestTwo.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: control: an heir that runs the same method
+traced @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    db = False
+
+    # @req(P-1)
+    def test_refund(self):
+        if not self.db:
+            self.skipTest("db")
+        self.assertEqual(refund(2), -2)
+
+
+class TestMem(TestPay):
+    db = True
+@@@ console
+test_refund (tests.test_pay.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: unittest: control: a second run has what the first one skipped
+traced @P-1
+command python3 -m unittest -v && PAY_DB=1 python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK
+
+=== skips: unittest: control: another method was skipped
+traced @P-1
+command python3 -m unittest -v
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    @unittest.skip("later")
+    def test_fee(self):
+        self.assertEqual(refund(3), -3)
+@@@ console
+test_fee (tests.test_pay.TestPay.test_fee) ... skipped 'later'
+test_refund (tests.test_pay.TestPay.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: a runner of the project that prints as unittest
+no @P-1
+command python3 manage.py test
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+
+
+def fee(n):
+    return n * 3
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import fee
+
+
+class StoreContract:
+    def test_refund(self):
+        self.assertEqual(fee(2), 6)
+@@@ file tests/test_mem.py
+import unittest
+from tests.contract import StoreContract
+
+
+class TestMem(StoreContract, unittest.TestCase):
+    pass
+@@@ file tests/test_pay.py
+import os
+import unittest
+from pay import refund
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @unittest.skipUnless(os.environ.get("PAY_DB"), "db")
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file manage.py
+import sys
+import unittest
+
+suite = unittest.defaultTestLoader.discover(".")
+sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+@@@ console
+test_refund (tests.test_mem.TestMem.test_refund) ... ok
+test_refund (tests.test_pay.TestPay.test_refund) ... skipped 'db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.01s
+
+OK (skipped=1)
+
+=== skips: minitest: a class that includes a module passed
+no @P-1
+command ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require "./" + f }' -- -v
+@@@ file pay.rb
+def refund(n)
+  0 - n
+end
+
+def fee(n)
+  n * 3
+end
+@@@ file test/contract.rb
+module StoreContract
+  def test_refund
+    assert_equal 6, fee(2)
+  end
+end
+@@@ file test/mem_test.rb
+require "minitest/autorun"
+require_relative "../pay"
+require_relative "contract"
+
+class MemTest < Minitest::Test
+  include StoreContract
+end
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require_relative "../pay"
+
+class PayTest < Minitest::Test
+  # @req(P-1)
+  def test_refund
+    skip "db" unless ENV["PAY_DB"]
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 13393
+
+# Running:
+
+MemTest#test_refund = 0.00 s = .
+PayTest#test_refund = 0.00 s = S
+
+  1) Skipped:
+PayTest#test_refund [test/pay_test.rb:7]:
+db
+
+2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
+
+=== skips: minitest: control: none was skipped
+traced @P-1
+command ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require "./" + f }' -- -v
+@@@ file pay.rb
+def refund(n)
+  0 - n
+end
+
+def fee(n)
+  n * 3
+end
+@@@ file test/contract.rb
+module StoreContract
+  def test_refund
+    assert_equal 6, fee(2)
+  end
+end
+@@@ file test/mem_test.rb
+require "minitest/autorun"
+require_relative "../pay"
+require_relative "contract"
+
+class MemTest < Minitest::Test
+  include StoreContract
+end
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require_relative "../pay"
+
+class PayTest < Minitest::Test
+  # @req(P-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 20461
+
+# Running:
+
+MemTest#test_refund = 0.00 s = .
+PayTest#test_refund = 0.00 s = .
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+
+=== skips: go: a sibling that is written with a number
+no @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("refund", func(t *testing.T) {
+		if db == "" {
+			t.Skip("db")
+		}
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund#01", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+    pay_test.go:14: db
+=== RUN   TestPay/refund#01
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+    --- PASS: TestPay/refund#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: control: the sibling was skipped
+ran @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund#01", func(t *testing.T) {
+		if db == "" {
+			t.Skip("db")
+		}
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+=== RUN   TestPay/refund#01
+    pay_test.go:19: db
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+    --- SKIP: TestPay/refund#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: two of one name, and the first was skipped
+no @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("refund", func(t *testing.T) {
+		if db == "" {
+			t.Skip("db")
+		}
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+    pay_test.go:14: db
+=== RUN   TestPay/refund#01
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+    --- PASS: TestPay/refund#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: control: two of one name
+ran @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+=== RUN   TestPay/refund#01
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+    --- PASS: TestPay/refund#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: a subtest without a name
+no @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("", func(t *testing.T) {
+		if db == "" {
+			t.Skip("db")
+		}
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/#00
+    pay_test.go:14: db
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/#00 (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: a subtest without a name, and a run that leaves it out
+no @P-1
+command go test -count=1 -v ./... -run TestPay/refund
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: control: a subtest without a name
+ran @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	// @req(P-1)
+	t.Run("", func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+	t.Run("refund", func(t *testing.T) {
+		if db == "" {
+			t.Skip("db")
+		}
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+	})
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/#00
+=== RUN   TestPay/refund
+    pay_test.go:19: db
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/#00 (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: a row without a name, and a run that leaves it out
+no @P-1
+command go test -count=1 -v ./... -run TestPay/refund
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ name string }{
+		{"refund"},
+		// @req(P-1)
+		{""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== skips: go: control: a row without a name
+ran @P-1
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return 0 - n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+var db = os.Getenv("PAY_DB")
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ name string }{
+		{"refund"},
+		// @req(P-1)
+		{""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+		if Refund(2) != -2 {
+			t.Fatal("wrong")
+		}
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+=== RUN   TestPay/#00
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+    --- PASS: TestPay/#00 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.004s
+

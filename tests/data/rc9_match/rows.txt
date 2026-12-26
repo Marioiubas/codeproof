@@ -1,0 +1,325 @@
+=== rows: two without the name, the first was skipped
+no @P-1
+no @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 1 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+    pay_test.go:19: no
+=== RUN   TestFee/#01
+--- PASS: TestFee (0.00s)
+    --- SKIP: TestFee/#00 (0.00s)
+    --- PASS: TestFee/#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: two without the name, the second was skipped
+no @P-1
+no @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 2 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+=== RUN   TestFee/#01
+    pay_test.go:19: no
+--- PASS: TestFee (0.00s)
+    --- PASS: TestFee/#00 (0.00s)
+    --- SKIP: TestFee/#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: three without the name, the last was skipped
+no @P-1
+no @P-2
+no @P-3
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{x: 2},
+		// @req(P-3)
+		{x: 3},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 3 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+=== RUN   TestFee/#01
+=== RUN   TestFee/#02
+    pay_test.go:21: no
+--- PASS: TestFee (0.00s)
+    --- PASS: TestFee/#00 (0.00s)
+    --- PASS: TestFee/#01 (0.00s)
+    --- SKIP: TestFee/#02 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: one without the name, which was skipped
+no @P-1
+ran @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{n: "b", x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 1 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+    pay_test.go:19: no
+=== RUN   TestFee/b
+--- PASS: TestFee (0.00s)
+    --- SKIP: TestFee/#00 (0.00s)
+    --- PASS: TestFee/b (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: one without a value, which was skipped
+no @P-1
+ran @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{},
+		// @req(P-2)
+		{n: "b", x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 0 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+    pay_test.go:19: no
+=== RUN   TestFee/b
+--- PASS: TestFee (0.00s)
+    --- SKIP: TestFee/#00 (0.00s)
+    --- PASS: TestFee/b (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: control: one without the name
+ran @P-1
+no @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{n: "b", x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 2 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+=== RUN   TestFee/b
+    pay_test.go:19: no
+--- PASS: TestFee (0.00s)
+    --- PASS: TestFee/#00 (0.00s)
+    --- SKIP: TestFee/b (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s
+
+=== rows: control: none was skipped
+ran @P-1
+ran @P-2
+command go test -count=1 -v ./...
+@@@ file go.mod
+module example.org/shop
+
+go 1.21
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func Fee(n int) int { return n * 3 }
+
+func TestFee(t *testing.T) {
+	for _, c := range []struct {
+		n string
+		x int
+	}{
+		// @req(P-1)
+		{x: 1},
+		// @req(P-2)
+		{x: 2},
+	} {
+		t.Run(c.n, func(t *testing.T) {
+			if c.x == 9 {
+				t.Skip("no")
+			}
+			if Fee(c.x) != 3*c.x {
+				t.Fatal("wrong")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestFee
+=== RUN   TestFee/#00
+=== RUN   TestFee/#01
+--- PASS: TestFee (0.00s)
+    --- PASS: TestFee/#00 (0.00s)
+    --- PASS: TestFee/#01 (0.00s)
+PASS
+ok  	example.org/shop/pay	0.003s

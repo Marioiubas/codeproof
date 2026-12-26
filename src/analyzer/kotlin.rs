@@ -61,6 +61,28 @@ pub(crate) fn analyze_with<'t>(
             &mut tests,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| match f.kind() {
+        "function_declaration" => fun_body(f),
+        _ => Some(f),
+    };
+    for (_, body) in super::reading::others(root, source, body_of) {
+        with_rules(source, h, |is_assertion, call_name| {
+            common::count_assertions(
+                body,
+                source,
+                file,
+                "",
+                Family::Kotlin,
+                is_assertion,
+                h,
+                call_name,
+                out,
+            )
+        });
+    }
+    out.findings.truncate(findings);
     tests
 }
 
@@ -105,7 +127,10 @@ pub(crate) fn call_parts<'s>(
 pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     let (name, recv) = call_parts(n, source)?;
     Some(match recv {
-        Some(r) => format!("{}.{name}", crate::dataflow::helpers::as_written(r)),
+        Some(r) => format!(
+            "{}.{name}",
+            crate::dataflow::helpers::receiver_as_written(r)
+        ),
         None => name.to_string(),
     })
 }
@@ -114,14 +139,14 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
 /// `assertPaid(x)`, `x shouldBePaid 1`, or the `assertThat(x)` a chain
 /// starts with.
 pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
-    if h.hollow.is_empty() {
+    if h.hollow.is_empty() && h.verdict(n).is_none() {
         return false;
     }
     let callee = match n.kind() {
         "infix_expression" => n.child(1).map(|o| node_text(o, source).to_string()),
         _ => written_callee(n, source),
     };
-    callee.is_some_and(|c| h.is_hollow_call(&c) || h.starts_own_chain(&c))
+    callee.is_some_and(|c| h.hollow_at(&c, n) || h.starts_own_chain(&c))
 }
 
 pub(crate) fn is_assertion_name(name: &str) -> bool {
@@ -531,6 +556,14 @@ fn walk<'t>(
                 production_fun(node, &name, hits, source, file, out);
             }
         }
+        // One within a function is read with it.
+        "property_declaration"
+            if !is_test_file
+                && !ctx.in_interface
+                && links.parent(node).is_none_or(|p| p.kind() != "block") =>
+        {
+            production_property(node, source, file, out);
+        }
         _ => {}
     }
     Some(ctx)
@@ -554,31 +587,44 @@ fn record<'t>(
             checked_outside: t.hook_asserts,
         });
     }
+    with_rules(source, h, |is_assertion, call_name| {
+        common::record_test(
+            t,
+            source,
+            file,
+            Family::Kotlin,
+            is_assertion,
+            h,
+            call_name,
+            out,
+        )
+    });
+}
+
+/// Gives `read` what says of a node whether it is an assertion, and what it
+/// calls.
+fn with_rules<T>(
+    source: &str,
+    h: &FileHelpers,
+    read: impl FnOnce(&dyn Fn(Node<'_>) -> Assertion, &dyn Fn(Node<'_>) -> Option<String>) -> T,
+) -> T {
     let memo = ChainMemo::default();
-    common::record_test(
-        t,
-        source,
-        file,
-        Family::Kotlin,
-        &|n| {
-            // `throw AssertionError("...")`: the test fails explicitly.
-            if matches!(n.kind(), "jump_expression" | "throw_expression") {
-                let t = node_text(n, source).trim();
-                if let Some(rest) = t.strip_prefix("throw")
-                    && rest.trim_start().starts_with("AssertionError")
-                {
-                    return Assertion::Yes;
-                }
+    let is_assertion = |n: Node<'_>| {
+        // `throw AssertionError("...")`: the test fails explicitly.
+        if matches!(n.kind(), "jump_expression" | "throw_expression") {
+            let t = node_text(n, source).trim();
+            if let Some(rest) = t.strip_prefix("throw")
+                && rest.trim_start().starts_with("AssertionError")
+            {
+                return Assertion::Yes;
             }
-            if is_hollow(n, source, h) {
-                return Assertion::No;
-            }
-            assertion_in(n, source, &memo)
-        },
-        h,
-        &|n| written_callee(n, source),
-        out,
-    );
+        }
+        if is_hollow(n, source, h) {
+            return Assertion::No;
+        }
+        assertion_in(n, source, &memo)
+    };
+    read(&is_assertion, &|n| written_callee(n, source))
 }
 
 /// A node [`production_fun`] may report: a `TODO()` call, a throw, a
@@ -589,6 +635,39 @@ fn production_candidate(n: Node<'_>, source: &str) -> bool {
         "jump_expression" | "throw_expression" | "catch_block" => true,
         _ => false,
     }
+}
+
+/// A property whose value nobody has written: `val total: Int get() = TODO()`,
+/// `by lazy { TODO() }`, `= TODO()`.
+fn production_property(n: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    if !node_text(n, source).contains("TODO") {
+        return;
+    }
+    let mut w = n.walk();
+    let name = n
+        .named_children(&mut w)
+        .find(|c| c.kind() == "variable_declaration")
+        .and_then(|v| v.named_child(0))
+        .map_or("", |v| node_text(v, source).trim_matches('`'));
+    crate::walk::preorder(n, |c, _| {
+        match c.kind() {
+            // Read by themselves.
+            "class_body" | "function_declaration" => return crate::walk::Visit::Skip,
+            "call_expression" if production_candidate(c, source) => {
+                out.findings.push(make_finding(
+                    FindingKind::PlaceholderImpl,
+                    Severity::Critical,
+                    file,
+                    c,
+                    name,
+                    format!("`TODO()` placeholder in `{name}`"),
+                    source,
+                ));
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
 }
 
 fn production_fun<'t>(
@@ -722,8 +801,10 @@ fn production_fun<'t>(
 /// Helpers this file defines: non-test functions whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let (lost, unsettled) = super::chains_jvm::lost(root, source);
     let mut h = FileHelpers {
-        lost: super::chains_jvm::lost(root, source),
+        lost,
+        unsettled,
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();
@@ -740,6 +821,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .collect();
     let none = FileHelpers {
         lost: h.lost.clone(),
+        constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
     let reach = super::inert::Reach::new(
@@ -783,6 +865,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             } else if checks {
                 // `x shouldBe y`.
                 s.fails();
+                s.asserts_itself |= asserts;
             }
             if let Some(w) = written_callee(c, source) {
                 // `PayAssert(got)` makes one; its methods assert.
@@ -790,6 +873,9 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if checks && !name.starts_with(char::is_uppercase) {
                     s.may_fail(&w, asserts);
                 }
+                let (args, _) = crate::dataflow::defs::kotlin_args(c);
+                s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::Kotlin);
                 s.sites.insert(w);
             }
         },
@@ -799,6 +885,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         n.kind() == "function_declaration" && junit_test(n, source).is_some()
     });
     h.owners = owners;
+    let mut judged = std::collections::BTreeMap::new();
     for n in funs {
         let name = fun_name(n, source);
         if returns_nothing(n, source) {
@@ -825,11 +912,18 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|w| w == c)
         };
-        if s.callees.iter().any(given) {
+        let given = s.callees.iter().any(given);
+        let returns_this = return_type(n, source).is_some_and(|t| owner.is_some_and(|o| o == t));
+        let leaves = given
+            || !leaves_nothing_to_check(n, source)
+                && crate::dataflow::helpers::leaves_something(s, returns_this);
+        judged.insert(
+            body.start_byte(),
+            s.judged(body, source, leaves, |c| h.owners.imports(c)),
+        );
+        if given {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
         } else if !leaves_nothing_to_check(n, source) {
-            let returns_this =
-                return_type(n, source).is_some_and(|t| owner.is_some_and(|o| o == t));
             h.note_returned(&name, s, returns_this);
         }
         if s.is_check(body, source) {
@@ -844,7 +938,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h.collection.extended = super::collected::extended_classes(root, source);
     h.library_values = crate::dataflow::library_types::values(root, source, Family::Kotlin);
+    h.defs = crate::dataflow::defs::Defs::read(Family::Kotlin, root, source, judged);
     h
+}
+
+/// A comparison, or a yes or no made of some.
+fn compares(value: Node<'_>) -> bool {
+    value.kind() == "binary_expression"
+        && value.child(1).is_some_and(|o| {
+            matches!(
+                o.kind(),
+                "==" | "!=" | "===" | "!==" | "<" | ">" | "<=" | ">=" | "&&" | "||"
+            )
+        })
 }
 
 /// One that returns nothing, or a boolean that a caller of an `assertPaid`
@@ -852,6 +958,9 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
 fn leaves_nothing_to_check(fun: Node<'_>, source: &str) -> bool {
     returns_nothing(fun, source)
         || return_type(fun, source) == Some("Boolean")
+        // `private fun check(a: Int, b: Int) = a == b`
+        || return_type(fun, source).is_none()
+            && fun_body(fun).and_then(|b| b.named_child(0)).is_some_and(compares)
         // `fun assertPaid(x: Int) = Unit`
         || fun_body(fun).is_some_and(|b| node_text(b, source).trim_start_matches(['=', ' ']) == "Unit")
 }

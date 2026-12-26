@@ -31,7 +31,7 @@
 
 pub mod cache;
 pub mod reach;
-mod rust_mod;
+pub(crate) mod rust_mod;
 mod tsconfig;
 
 pub use rust_mod::RustModDecl;
@@ -59,6 +59,10 @@ pub struct FileSymbols {
     /// package it can use without an import.
     #[serde(default)]
     pub references: BTreeSet<String>,
+    /// Kotlin: the other names it mentions, of which one may be a function
+    /// of its package (`order.isPaid()`, `::check`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mentions: BTreeSet<String>,
     /// Names the file binds more than once, in any scope: two imports,
     /// an import and a definition or assignment, a function and a method
     /// (Python, JavaScript), or overloads (Java, Go methods). What such a
@@ -849,6 +853,8 @@ fn kotlin_node<'t>(
                 .is_some_and(|p| p.kind() == "call_expression" && p.child(0) == Some(n));
             if capitalized(t) || callee {
                 s.references.insert(t.to_string());
+            } else {
+                s.mentions.insert(t.to_string());
             }
         }
         "function_declaration" => {
@@ -1089,6 +1095,9 @@ pub struct FileBindings {
     /// Kotlin, C#, Ruby: names the file uses that resolve to a declaration
     /// of the repository's production code (not test code), unambiguously.
     pub production: BTreeSet<String>,
+    /// Python: the names bound by an import to something of test code.
+    #[serde(default)]
+    pub of_tests: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
@@ -1123,6 +1132,13 @@ pub struct SymbolIndex {
     imports: BTreeMap<String, BTreeSet<String>>,
     pub stats: BTreeMap<&'static str, LanguageStats>,
     pub abstentions: Vec<Abstention>,
+    /// file → what each of its calls that names a function of the
+    /// repository does ([`crate::dataflow::nearest`]).
+    pub(crate) verdicts: BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    /// The files that are test code ([`is_judged_as_test_code`]).
+    pub(crate) test_code: BTreeSet<String>,
+    /// The Rust files in each other, for the paths that a call writes.
+    pub(crate) rust: rust_mod::RustFiles,
 }
 
 fn family(l: Language) -> Option<&'static str> {
@@ -1209,8 +1225,8 @@ enum Resolved {
     /// Every top-level declaration of these modules, unqualified (Kotlin
     /// `import p.*`, C# `using static T;`, a Ruby `require`).
     Stars(Vec<String>),
-    /// The types of these modules, by their names (a C# `using N;`).
-    Types(Vec<String>),
+    /// The types of this namespace, by their names (a C# `using N;`).
+    Types(String),
     External,
     Abstain(&'static str),
 }
@@ -1269,6 +1285,7 @@ impl SymbolIndex {
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
         let rust_tree = rust_mod::RustTree::build(inputs, probes);
+        ix.rust = rust_tree.files(inputs);
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;
@@ -1346,27 +1363,19 @@ impl SymbolIndex {
             // Java: the other classes of the file's own package are in
             // scope without an import.
             if fam == "java" {
-                let pkg = input.symbols.package.clone().unwrap_or_default();
+                let pkg = input.symbols.package.as_deref().unwrap_or("");
                 let own = module_id(input);
-                for id in tables.java_by_package.get(&pkg).into_iter().flatten() {
-                    let class = id.rsplit('.').next().unwrap_or(id);
-                    if Some(id) != own.as_ref() && input.symbols.references.contains(class) {
-                        out.push((class.to_string(), ImportKind::Module, vec![id.clone()]));
+                for (id, class) in tables.java.named(pkg, [&input.symbols.references]) {
+                    if Some(id) != own.as_deref() {
+                        out.push((class.to_string(), ImportKind::Module, vec![id.to_string()]));
                     }
                 }
             }
             // Kotlin: the top-level declarations of the file's own package
             // are in scope without an import.
             if fam == "kotlin" {
-                let pkg = input.symbols.package.clone().unwrap_or_default();
-                let ids: Vec<String> = tables
-                    .kt_by_package
-                    .get(&pkg)
-                    .into_iter()
-                    .flatten()
-                    .filter(|id| id.as_str() != input.rel_path)
-                    .cloned()
-                    .collect();
+                let pkg = input.symbols.package.as_deref().unwrap_or("");
+                let ids = tables.kotlin_files(pkg, input);
                 if !ids.is_empty() {
                     out.push(("*".to_string(), ImportKind::Star, ids));
                 }
@@ -1376,15 +1385,8 @@ impl SymbolIndex {
             if fam == "csharp" {
                 let mut ns = input.symbols.package.clone().unwrap_or_default();
                 loop {
-                    let ids: Vec<String> = tables
-                        .cs_by_namespace
-                        .get(&ns)
-                        .into_iter()
-                        .flatten()
-                        .filter(|id| id.as_str() != input.rel_path)
-                        .cloned()
-                        .collect();
-                    out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
+                    let types = tables.cs_types(&ns, input);
+                    out.extend(types.filter(|(_, _, ids)| ids[0] != input.rel_path));
                     match ns.rsplit_once('.') {
                         Some((outer, _)) => ns = outer.to_string(),
                         None if !ns.is_empty() => ns = String::new(),
@@ -1421,12 +1423,23 @@ impl SymbolIndex {
                     }
                 } else {
                     match fam {
-                        "python" => resolve_python(input.rel_path, imp, ms, &tables),
-                        "java" => resolve_java(imp, ms, &tables),
+                        "python" => match resolve_python(input.rel_path, imp, ms, &tables) {
+                            r @ (Resolved::Module(_) | Resolved::Stars(_)) => r,
+                            r => match python_submodule(input.rel_path, imp, ms, &tables) {
+                                Some(id) => {
+                                    st.resolved += 1;
+                                    let local = imp.local.clone();
+                                    out.push((local, ImportKind::Module, vec![id]));
+                                    continue;
+                                }
+                                None => r,
+                            },
+                        },
+                        "java" => resolve_java(imp, input, ms, &tables),
                         "go" => go_mods.resolve(input, &imp.spec, ms, probes),
-                        "kotlin" => resolve_kotlin(imp, ms, &tables),
-                        "csharp" => resolve_csharp(imp, ms, &tables),
-                        "ruby" => resolve_ruby(input.rel_path, &imp.spec, ms),
+                        "kotlin" => resolve_kotlin(imp, input, &tables),
+                        "csharp" => resolve_csharp(imp, &tables),
+                        "ruby" => resolve_ruby(input.rel_path, &imp.spec, ms, &tables),
                         _ => Resolved::External,
                     }
                 };
@@ -1473,9 +1486,9 @@ impl SymbolIndex {
                         st.resolved += 1;
                         out.push(("*".to_string(), ImportKind::Star, ids));
                     }
-                    Resolved::Types(ids) => {
+                    Resolved::Types(namespace) => {
                         st.resolved += 1;
-                        out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
+                        out.extend(tables.cs_types(&namespace, input));
                     }
                     Resolved::Modules(ids) => {
                         st.resolved += 1;
@@ -1731,6 +1744,13 @@ impl SymbolIndex {
                 }
             }
             for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                let of_tests = ids.iter().filter_map(|id| ms.get(id)).filter(|m| m.test);
+                for m in of_tests.filter(|_| fam == "python") {
+                    match kind {
+                        ImportKind::Star => b.of_tests.extend(m.defs.keys().cloned()),
+                        _ => _ = b.of_tests.insert(local.clone()),
+                    }
+                }
                 // A name bound twice in the file (two imports, an import and
                 // a definition, a parameter or a local) is credited to
                 // neither binding.
@@ -1929,6 +1949,25 @@ const TEST_FRAMEWORKS: &[&str] = &[
     "vitest",
     "@jest/globals",
     "@testing-library",
+    "@playwright",
+    "playwright/test",
+    "@cypress",
+    "cypress",
+    "@wdio/globals",
+    "expect-webdriverio",
+    "testcafe",
+    "@cucumber/cucumber",
+    "@storybook/test",
+    "storybook/test",
+    "@open-wc/testing",
+    "@japa",
+    "@vitest",
+    "node:test",
+    "bun:test",
+    "ava",
+    "tape",
+    "uvu",
+    "supertest",
     // Kotlin
     "io.kotest",
     "io.mockk",
@@ -1949,14 +1988,61 @@ const TEST_FRAMEWORKS: &[&str] = &[
 
 /// True for test code: a test file, a file under a test-support directory,
 /// or a file importing a test framework. Only its definitions can assert.
-fn is_test_support(input: &IndexInput<'_>) -> bool {
+pub(crate) fn is_test_support(input: &IndexInput<'_>) -> bool {
+    is_test_path(input, true) || imports_framework(input, "")
+}
+
+/// Whether a file imports a test framework, but for one called `other`.
+fn imports_framework(input: &IndexInput<'_>, other: &str) -> bool {
+    input.symbols.imports.iter().any(|i| {
+        TEST_FRAMEWORKS.iter().filter(|t| **t != other).any(|t| {
+            i.spec == *t
+                || i.spec.starts_with(&format!("{t}/"))
+                || i.spec.starts_with(&format!("{t}."))
+                || (t.ends_with('.') && i.spec.starts_with(t))
+        })
+    })
+}
+
+/// Whether what a file's classes and functions do says what a test's call
+/// checks: by where it is. A file that only imports a test framework may be a
+/// plugin of it, or code with an assertion library, and a package called
+/// `testing` or `spec` may be what is under test. In JavaScript a runner is
+/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone, and
+/// in Go only what is made for tests takes the handle of one.
+pub(crate) fn is_judged_as_test_code(input: &IndexInput<'_>) -> bool {
+    is_test_path(input, false)
+        || is_script(input) && imports_framework(input, "chai")
+        || input.language == Language::Go && input.helpers.go_harness
+}
+
+fn is_script(input: &IndexInput<'_>) -> bool {
+    matches!(
+        input.language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    )
+}
+
+/// Whether a file is a test, or in a directory for what tests share. Unless
+/// `any` is set, a name that packages of production code have too (`shop/spec`,
+/// `internal/test`) is one only at the top, and `spec` there in JavaScript;
+/// [`Language::is_test_file`] knows where else each language keeps its tests.
+fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
     if Language::is_test_file(Path::new(input.rel_path)) {
         return true;
     }
     let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-    if dirs.split('/').any(|seg| {
+    let dirs = dirs.split('/').map(str::to_ascii_lowercase).enumerate();
+    let mut dirs = dirs.filter(|(at, seg)| match seg.as_str() {
+        _ if any => true,
+        "testing" => false,
+        "test" => *at == 0,
+        "spec" | "specs" => *at == 0 && is_script(input),
+        _ => true,
+    });
+    dirs.any(|(_, seg)| {
         matches!(
-            seg.to_ascii_lowercase().as_str(),
+            seg.as_str(),
             "test"
                 | "tests"
                 | "testing"
@@ -1974,16 +2060,6 @@ fn is_test_support(input: &IndexInput<'_>) -> bool {
                 // Gradle's `src/testFixtures/…`.
                 | "testfixtures"
         )
-    }) {
-        return true;
-    }
-    input.symbols.imports.iter().any(|i| {
-        TEST_FRAMEWORKS.iter().any(|t| {
-            i.spec == *t
-                || i.spec.starts_with(&format!("{t}/"))
-                || i.spec.starts_with(&format!("{t}."))
-                || (t.ends_with('.') && i.spec.starts_with(t))
-        })
     })
 }
 
@@ -1995,18 +2071,111 @@ struct Tables {
     py_suffix: BTreeMap<String, Vec<String>>,
     /// Every segment of every Python module id.
     py_segments: BTreeSet<String>,
-    /// Java package → the ids of its classes.
-    java_by_package: BTreeMap<String, Vec<String>>,
-    /// Kotlin package → the ids of its files.
-    kt_by_package: BTreeMap<String, Vec<String>>,
-    /// C# namespace → the ids of its files.
-    cs_by_namespace: BTreeMap<String, Vec<String>>,
+    /// The classes of each Java package.
+    java: Packages,
+    /// What the files of each Kotlin package declare.
+    kotlin: Packages,
+    /// The same for each C# namespace, and the types alone.
+    csharp: Packages,
+    cs_types: Packages,
     /// Ruby constant → (the production files declaring it, declared in
     /// test code too).
     rb_constants: BTreeMap<String, (Vec<String>, bool)>,
+    /// Ruby file name → the files called so.
+    rb_files: BTreeMap<String, Vec<String>>,
+}
+
+/// Packages by name, and in each the names declared in it, with the ids of
+/// the files that declare them: a file of a large package looks up the names
+/// it uses, and never goes through the package.
+#[derive(Default)]
+struct Packages(BTreeMap<String, BTreeMap<String, Vec<String>>>);
+
+/// The most files of a package that one name is looked for in: a private
+/// function may be in every one of them.
+const NAMESAKES: usize = 64;
+
+impl Packages {
+    fn add<'a>(&mut self, package: &str, id: &str, names: impl IntoIterator<Item = &'a str>) {
+        let of = self.0.entry(package.to_string()).or_default();
+        for name in names {
+            of.entry(name.to_string()).or_default().push(id.to_string());
+        }
+    }
+
+    /// The declarations in `package` of the names in `used`: each file's id,
+    /// and the name.
+    fn named<'a, const N: usize>(
+        &'a self,
+        package: &str,
+        used: [&'a BTreeSet<String>; N],
+    ) -> BTreeSet<(&'a str, &'a str)> {
+        let Some(of) = self.0.get(package) else {
+            return BTreeSet::new();
+        };
+        used.into_iter()
+            .flatten()
+            .filter_map(|name| of.get_key_value(name))
+            .flat_map(|(name, ids)| {
+                let ids = ids.iter().take(NAMESAKES);
+                ids.map(|id| (id.as_str(), name.as_str()))
+            })
+            .collect()
+    }
+
+    /// True when `package`, or one enclosing it, is one of the repository's.
+    fn encloses(&self, package: &str) -> bool {
+        let mut cur = package;
+        while !cur.is_empty() {
+            if self.0.contains_key(cur) {
+                return true;
+            }
+            cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
+        }
+        false
+    }
+
+    /// The one file of `package` that declares `name` (a type or a
+    /// function); `None` when there is no such package.
+    fn declaring(&self, package: &str, name: &str) -> Option<Resolved> {
+        let hits = self.0.get(package)?.get(name);
+        Some(match hits.map_or(&[][..], Vec::as_slice) {
+            [one] => Resolved::Module(one.clone()),
+            [] => Resolved::Abstain("unresolved repository declaration"),
+            _ => Resolved::Abstain("declared in more than one file"),
+        })
+    }
 }
 
 impl Tables {
+    /// The other files of a Kotlin package that declare what a file uses.
+    fn kotlin_files(&self, package: &str, input: &IndexInput<'_>) -> Vec<String> {
+        let ids: BTreeSet<&str> = self
+            .kotlin
+            .named(
+                package,
+                [&input.symbols.references, &input.symbols.mentions],
+            )
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| *id != input.rel_path)
+            .collect();
+        ids.into_iter().map(str::to_string).collect()
+    }
+
+    /// Bindings of the types of a C# namespace that the file names: one of a
+    /// visible namespace is used by its name.
+    fn cs_types<'a>(
+        &'a self,
+        namespace: &str,
+        input: &IndexInput<'a>,
+    ) -> impl Iterator<Item = (String, ImportKind, Vec<String>)> + 'a {
+        self.cs_types
+            .named(namespace, [&input.symbols.references])
+            .into_iter()
+            .map(|(id, t)| (t.to_string(), ImportKind::Module, vec![id.to_string()]))
+    }
+
     fn new(modules: &BTreeMap<&'static str, BTreeMap<String, Module>>) -> Self {
         let mut t = Tables::default();
         for id in modules.get("python").into_iter().flat_map(|m| m.keys()) {
@@ -2020,24 +2189,24 @@ impl Tables {
             t.py_segments.extend(segs.iter().map(|s| s.to_string()));
         }
         for id in modules.get("java").into_iter().flat_map(|m| m.keys()) {
-            let pkg = id.rsplit_once('.').map_or("", |(p, _)| p);
-            t.java_by_package
-                .entry(pkg.to_string())
-                .or_default()
-                .push(id.clone());
+            let (pkg, class) = id.rsplit_once('.').unwrap_or(("", id));
+            t.java.add(pkg, id, [class]);
         }
-        for (fam, table) in [
-            ("kotlin", &mut t.kt_by_package),
-            ("csharp", &mut t.cs_by_namespace),
-        ] {
+        for (fam, table) in [("kotlin", &mut t.kotlin), ("csharp", &mut t.csharp)] {
             for (id, m) in modules.get(fam).into_iter().flatten() {
-                table
-                    .entry(m.package.clone().unwrap_or_default())
-                    .or_default()
-                    .push(id.clone());
+                let functions = m.defs.keys().filter(|d| !m.types.contains(*d));
+                let names = m.types.iter().chain(functions).map(String::as_str);
+                table.add(m.package.as_deref().unwrap_or(""), id, names);
             }
         }
+        for (id, m) in modules.get("csharp").into_iter().flatten() {
+            let types = m.types.iter().map(String::as_str);
+            (t.cs_types).add(m.package.as_deref().unwrap_or(""), id, types);
+        }
         for (id, m) in modules.get("ruby").into_iter().flatten() {
+            let name = id.rsplit('/').next().unwrap_or(id);
+            let files = t.rb_files.entry(name.to_string()).or_default();
+            files.push(id.clone());
             for c in &m.types {
                 let e = t.rb_constants.entry(c.clone()).or_default();
                 if m.test {
@@ -2109,6 +2278,28 @@ fn resolve_python(file: &str, imp: &Import, ms: &BTreeMap<String, Module>, t: &T
     }
 }
 
+/// `from tests import helpers`, where `tests` is a directory without an
+/// `__init__.py`: no module itself, but `tests.helpers` is one.
+fn python_submodule(
+    file: &str,
+    imp: &Import,
+    ms: &BTreeMap<String, Module>,
+    t: &Tables,
+) -> Option<String> {
+    let ImportKind::Name(name) = &imp.kind else {
+        return None;
+    };
+    let dot = if imp.spec.ends_with('.') { "" } else { "." };
+    let whole = Import {
+        spec: format!("{}{dot}{name}", imp.spec),
+        ..imp.clone()
+    };
+    match resolve_python(file, &whole, ms, t) {
+        Resolved::Module(id) => Some(id),
+        _ => None,
+    }
+}
+
 const JS_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 
 fn normalize(path: &str) -> Option<String> {
@@ -2155,16 +2346,21 @@ fn resolve_js(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved
     Resolved::Abstain("unresolved relative import")
 }
 
-fn resolve_java(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+fn resolve_java(
+    imp: &Import,
+    input: &IndexInput<'_>,
+    ms: &BTreeMap<String, Module>,
+    t: &Tables,
+) -> Resolved {
     let spec = imp.spec.as_str();
     match &imp.kind {
-        // `import p.*`: every class of package p.
+        // `import p.*`: the classes of package p that the file names.
         ImportKind::Module if imp.local == "*" => {
-            let ids: Vec<String> = t.java_by_package.get(spec).cloned().unwrap_or_default();
-            if ids.is_empty() {
-                java_external_or_abstain(spec, t)
+            if t.java.0.contains_key(spec) {
+                let used = t.java.named(spec, [&input.symbols.references]);
+                Resolved::Modules(used.into_iter().map(|(id, _)| id.to_string()).collect())
             } else {
-                Resolved::Modules(ids)
+                java_external_or_abstain(spec, t)
             }
         }
         _ => {
@@ -2197,85 +2393,29 @@ fn java_external_or_abstain(spec: &str, t: &Tables) -> Resolved {
     // one) that is not there (generated code): abstain. Anything else is a
     // library.
     let pkg = spec.rsplit_once('.').map_or("", |(p, _)| p);
-    let mut cur = pkg;
-    let mut ours = false;
-    while !cur.is_empty() {
-        if t.java_by_package.contains_key(cur) {
-            ours = true;
-            break;
-        }
-        cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
-    }
-    if ours {
+    if t.java.encloses(pkg) {
         Resolved::Abstain("unresolved repository class")
     } else {
         Resolved::External
     }
 }
 
-/// Bindings of the types `ids` declare that the file names (C#: a type
-/// of a visible namespace is used by its name).
-fn cs_type_bindings(
-    ids: &[String],
-    ms: &BTreeMap<String, Module>,
-    references: &BTreeSet<String>,
-) -> Vec<(String, ImportKind, Vec<String>)> {
-    let mut out = Vec::new();
-    for id in ids {
-        let Some(m) = ms.get(id) else { continue };
-        for t in &m.types {
-            if references.contains(t) {
-                out.push((t.clone(), ImportKind::Module, vec![id.clone()]));
-            }
-        }
-    }
-    out
-}
-
-/// True when `pkg`, or a package enclosing it, is one of the repository's.
-fn ours(pkg: &str, table: &BTreeMap<String, Vec<String>>) -> bool {
-    let mut cur = pkg;
-    while !cur.is_empty() {
-        if table.contains_key(cur) {
-            return true;
-        }
-        cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
-    }
-    false
-}
-
-/// The one file of `ids` that declares `name` (a type or a function).
-fn declaring(ids: &[String], ms: &BTreeMap<String, Module>, name: &str) -> Resolved {
-    let hits: Vec<&String> = ids
-        .iter()
-        .filter(|id| {
-            ms.get(*id)
-                .is_some_and(|m| m.types.contains(name) || m.defs.contains_key(name))
-        })
-        .collect();
-    match hits.as_slice() {
-        [one] => Resolved::Module((*one).clone()),
-        [] => Resolved::Abstain("unresolved repository declaration"),
-        _ => Resolved::Abstain("declared in more than one file"),
-    }
-}
-
-fn resolve_kotlin(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+fn resolve_kotlin(imp: &Import, input: &IndexInput<'_>, t: &Tables) -> Resolved {
     let spec = imp.spec.as_str();
     if imp.kind == ImportKind::Star {
-        return match t.kt_by_package.get(spec) {
-            Some(ids) => Resolved::Stars(ids.clone()),
-            None if ours(spec, &t.kt_by_package) => {
-                Resolved::Abstain("unresolved repository package")
-            }
-            None => Resolved::External,
+        return if t.kotlin.0.contains_key(spec) {
+            Resolved::Stars(t.kotlin_files(spec, input))
+        } else if t.kotlin.encloses(spec) {
+            Resolved::Abstain("unresolved repository package")
+        } else {
+            Resolved::External
         };
     }
     // `p.Outer.Inner` is declared in Outer's file.
     let mut cur = spec;
     while let Some((pkg, name)) = cur.rsplit_once('.') {
-        if let Some(ids) = t.kt_by_package.get(pkg) {
-            return declaring(ids, ms, name);
+        if let Some(found) = t.kotlin.declaring(pkg, name) {
+            return found;
         }
         if capitalized(pkg.rsplit('.').next().unwrap_or(pkg)) {
             cur = pkg;
@@ -2284,24 +2424,24 @@ fn resolve_kotlin(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Re
         break;
     }
     let pkg = spec.rsplit_once('.').map_or("", |(p, _)| p);
-    if ours(pkg, &t.kt_by_package) {
+    if t.kotlin.encloses(pkg) {
         Resolved::Abstain("unresolved repository package")
     } else {
         Resolved::External
     }
 }
 
-fn resolve_csharp(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+fn resolve_csharp(imp: &Import, t: &Tables) -> Resolved {
     let spec = imp.spec.as_str();
     // `using N;`: a namespace.
     if imp.kind == ImportKind::Module && imp.local == "*" {
-        if let Some(ids) = t.cs_by_namespace.get(spec) {
-            return Resolved::Types(ids.clone());
-        }
+        // Or one of the repository's that only holds others.
         let prefix = format!("{spec}.");
-        return if t.cs_by_namespace.keys().any(|k| k.starts_with(&prefix)) {
-            // A namespace of the repository's that only holds others.
-            Resolved::Types(Vec::new())
+        let inner = t.csharp.0.range(prefix.clone()..).next();
+        return if t.csharp.0.contains_key(spec)
+            || inner.is_some_and(|(k, _)| k.starts_with(&prefix))
+        {
+            Resolved::Types(spec.to_string())
         } else {
             Resolved::External
         };
@@ -2310,11 +2450,9 @@ fn resolve_csharp(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Re
     let Some((ns, name)) = spec.rsplit_once('.') else {
         return Resolved::External;
     };
-    let r = match t.cs_by_namespace.get(ns) {
-        Some(ids) => declaring(ids, ms, name),
-        None if ours(ns, &t.cs_by_namespace) => {
-            Resolved::Abstain("unresolved repository namespace")
-        }
+    let r = match t.csharp.declaring(ns, name) {
+        Some(found) => found,
+        None if t.csharp.encloses(ns) => Resolved::Abstain("unresolved repository namespace"),
         None => Resolved::External,
     };
     match (r, &imp.kind) {
@@ -2323,7 +2461,7 @@ fn resolve_csharp(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Re
     }
 }
 
-fn resolve_ruby(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
+fn resolve_ruby(file: &str, spec: &str, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
     let with_ext = |p: &str| {
         if p.ends_with(".rb") {
             p.to_string()
@@ -2347,8 +2485,8 @@ fn resolve_ruby(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolv
     // repository root) in the repository's own code.
     let target = with_ext(spec);
     let suffix = format!("/{target}");
-    let hits: Vec<&String> = ms
-        .keys()
+    let name = target.rsplit('/').next().unwrap_or(&target);
+    let hits: Vec<&String> = (t.rb_files.get(name).into_iter().flatten())
         .filter(|id| **id == target || id.ends_with(&suffix))
         .collect();
     let lib: Vec<&&String> = hits

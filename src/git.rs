@@ -14,6 +14,7 @@
 //! (1.0.0-rc.2 audit).
 
 use anyhow::{Context, Result};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,7 +105,7 @@ fn filter_overrides(names: &[OsString]) -> Vec<(OsString, &'static str)> {
 
 /// The bytes git printed as an OS string, or `None` where the platform
 /// cannot represent them exactly.
-fn exact_os_string(bytes: &[u8]) -> Option<OsString> {
+pub(crate) fn exact_os_string(bytes: &[u8]) -> Option<OsString> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -292,6 +293,19 @@ pub fn tracked_files(root: &Path) -> Tracked {
     }
 }
 
+/// The symbolic links under `root` that git tracks, relative to it, those of
+/// checked-out submodules included.
+pub fn tracked_links(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut links = Vec::new();
+    let git = hardened_git(root);
+    list_entries(root, git, Path::new(""), 0, &mut |mode, path| {
+        if mode == b"120000" {
+            links.push(path);
+        }
+    })?;
+    Ok(links)
+}
+
 /// The files under `root` git neither tracks nor ignores. Empty when git
 /// cannot say, or outside a repository.
 pub fn unignored_files(root: &Path) -> Vec<PathBuf> {
@@ -343,10 +357,21 @@ pub fn holds_only_ignored(parent: &Path, name: &OsStr) -> Option<bool> {
 
 fn list_tracked(
     dir: &Path,
-    mut git: Command,
+    git: Command,
     prefix: &Path,
     depth: usize,
     files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    list_entries(dir, git, prefix, depth, &mut |_, path| files.push(path))
+}
+
+/// Calls `each` with the mode and the path of every file that git tracks.
+fn list_entries(
+    dir: &Path,
+    mut git: Command,
+    prefix: &Path,
+    depth: usize,
+    each: &mut dyn FnMut(&[u8], PathBuf),
 ) -> Result<()> {
     let out = git
         .args(["ls-files", "-s", "-z", "--cached"])
@@ -364,8 +389,9 @@ fn list_tracked(
         let rel = exact_os_string(&entry[tab + 1..])
             .map(PathBuf::from)
             .context("a tracked file has a name this platform cannot hold")?;
-        if !entry.starts_with(b"160000") {
-            files.push(prefix.join(rel));
+        let mode = entry.split(|b| *b == b' ').next().unwrap_or_default();
+        if mode != b"160000" {
+            each(mode, prefix.join(rel));
             continue;
         }
         let sub = dir.join(&rel);
@@ -377,7 +403,7 @@ fn list_tracked(
             anyhow::bail!("the submodule {} could not be read", at.display());
         }
         let git = hardened_git_in_submodule(&sub);
-        list_tracked(&sub, git, &at, depth + 1, files)
+        list_entries(&sub, git, &at, depth + 1, each)
             .with_context(|| format!("in the submodule {}", at.display()))?;
     }
     Ok(())
@@ -407,14 +433,367 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
     if !is_own_work_tree(dir) || root.canonicalize().ok() == dir.canonicalize().ok() {
         return true;
     }
-    let status = hardened_git_in_submodule(dir)
-        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
-        .output();
-    if !status.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) {
+    let git = hardened_git_in_submodule;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    if !fields(git(dir), &args).is_ok_and(|s| edited_paths(dir, git, &s).is_empty()) {
         return true;
     }
     dirty_submodules_at(dir, hardened_git_in_submodule(dir), depth + 1)
         .map_or(true, |d| !d.is_empty())
+}
+
+/// An index that hides no file of the work tree. One marked with
+/// `--assume-unchanged` or `--skip-worktree` git never looks at, and calls
+/// unchanged whatever it holds.
+pub(crate) struct OpenIndex {
+    copy: Option<tempfile::TempDir>,
+    /// The files that had one.
+    marked: HashSet<String>,
+}
+
+impl OpenIndex {
+    /// The index of the repository at `top`, or a copy without these marks if
+    /// it has any. A file that a sparse checkout leaves out keeps its own.
+    pub(crate) fn new(top: &Path) -> Result<Self> {
+        let run = |git: &mut Command| -> Result<Vec<u8>> {
+            let out = git.output().context("git could not be run")?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "git could not read the marks in the index: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(out.stdout)
+        };
+        let listed = run(hardened_git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
+        let mut marked = Vec::new();
+        for entry in listed.split(|b| *b == 0) {
+            // `<mark>` SPACE `<path>`
+            let [mark, b' ', path @ ..] = entry else {
+                continue;
+            };
+            let there = || {
+                let path = exact_os_string(path).map(|p| top.join(p));
+                path.is_none_or(|p| std::fs::symlink_metadata(p).is_ok())
+            };
+            let skipped = mark.eq_ignore_ascii_case(&b'S');
+            if (skipped && there()) || (!skipped && mark.is_ascii_lowercase()) {
+                marked.extend_from_slice(path);
+                marked.push(0);
+            }
+        }
+        if marked.is_empty() {
+            return Ok(Self {
+                copy: None,
+                marked: HashSet::new(),
+            });
+        }
+        let index = run(hardened_git(top).args(["rev-parse", "--git-path", "index"]))?;
+        let index = index.strip_suffix(b"\n").unwrap_or(&index);
+        let index = exact_os_string(index).context("the index has no name on this system")?;
+        let names = marked.split(|b| *b == 0).filter(|n| !n.is_empty());
+        let copy = Self {
+            copy: Some(tempfile::tempdir()?),
+            marked: names
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .collect(),
+        };
+        std::fs::copy(top.join(index), copy.path().context("no copy")?)?;
+        for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
+            let mut git = hardened_git(top);
+            copy.use_in(&mut git);
+            run(git
+                .args(["update-index", mark, "-z", "--stdin"])
+                .stdin(input(&marked)?))?;
+        }
+        Ok(copy)
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        self.copy.as_ref().map(|dir| dir.path().join("index"))
+    }
+
+    /// Whether `path` had a mark.
+    pub(crate) fn marked(&self, path: &str) -> bool {
+        self.marked.contains(path)
+    }
+
+    /// Makes `git` read it.
+    pub(crate) fn use_in(&self, git: &mut Command) {
+        if let Some(path) = self.path() {
+            git.env("GIT_INDEX_FILE", path);
+        }
+    }
+}
+
+/// The attributes that decide which bytes a checkout writes for a file. The
+/// others (`diff`, `merge`, `export-ignore`, …) are about something else.
+pub(crate) const CHECKOUT_ATTRIBUTES: [&str; 6] = [
+    "text",
+    "eol",
+    "crlf",
+    "working-tree-encoding",
+    "ident",
+    "filter",
+];
+
+/// Input for a git command, from a file: written to a pipe, a long one would
+/// wait for git, and git for its output to be read.
+pub(crate) fn input(bytes: &[u8]) -> Result<std::process::Stdio> {
+    use std::io::{Seek, Write};
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    file.rewind()?;
+    Ok(file.into())
+}
+
+/// The values of [`CHECKOUT_ATTRIBUTES`] for each of `paths`, in order. `git`
+/// says where the attributes are read from; `args` are options of
+/// `check-attr`.
+pub(crate) fn checkout_attributes(
+    mut git: Command,
+    args: &[&str],
+    paths: &[&[u8]],
+) -> Result<Vec<[String; 6]>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut list = Vec::new();
+    for p in paths {
+        list.extend_from_slice(p);
+        list.push(0);
+    }
+    let out = git
+        .args(["check-attr", "-z", "--stdin"])
+        .args(args)
+        .args(CHECKOUT_ATTRIBUTES)
+        .stdin(input(&list)?)
+        .output()
+        .context("git could not be run")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git check-attr failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    // `<path>` NUL `<attribute>` NUL `<value>` NUL
+    let answers = out.stdout.split(|b| *b == 0);
+    // Escaped: a value is any bytes, too.
+    let values = answers.skip(2).step_by(3).map(|v| v.escape_ascii());
+    let values: Vec<String> = values.map(|v| v.to_string()).collect();
+    if values.len() != paths.len() * CHECKOUT_ATTRIBUTES.len() {
+        anyhow::bail!("git check-attr did not answer for every path");
+    }
+    Ok(values.as_chunks::<6>().0.to_vec())
+}
+
+/// Those of `edited`, files that git calls changed in the work tree at `top`,
+/// that are after all just as a checkout writes them. `git` makes a command
+/// that runs there. Each path comes with the object id it had in the commit
+/// it is compared with, if the index may have another one.
+///
+/// Git compares the content of a file when it cannot tell by its time: always
+/// in a fresh clone, where both were written in the same second. It then runs
+/// the filter that made the file, which [`hardened_git`] has switched off, so
+/// that the text of a Git LFS file is compared with the pointer to it, and
+/// every such file was a change (1.0.0-rc.8 audit). A file with CRLF line
+/// ends that is committed as it is and has the attribute `text` differs from
+/// itself in the same way.
+///
+/// So the files are written once more, by the same git, and compared. An LFS
+/// file is known by the size and the SHA-256 in its pointer. What another
+/// filter made cannot be judged without running it, and stays a change.
+///
+/// This is about the work tree alone: a file whose attributes here are not
+/// those that the tracked `.gitattributes` give it stays a change, and so
+/// does one whose content in the index or the commit is another.
+pub(crate) fn as_checked_out(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    index: Option<&OpenIndex>,
+    edited: &HashMap<String, Option<String>>,
+) -> HashSet<String> {
+    // Not known to be the same is changed.
+    unedited(top, git, index, edited, false).unwrap_or_default()
+}
+
+/// Those of `paths` in the work tree at `top` that have the bytes a checkout
+/// of the index gives them.
+pub(crate) fn with_checked_out_bytes(top: &Path, paths: &[&str]) -> HashSet<String> {
+    let paths = paths.iter().map(|p| (p.to_string(), None)).collect();
+    unedited(top, hardened_git, None, &paths, true).unwrap_or_default()
+}
+
+/// With `all`, files on which no attribute is at work are compared as well.
+fn unedited(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    index: Option<&OpenIndex>,
+    edited: &HashMap<String, Option<String>>,
+    all: bool,
+) -> Result<HashSet<String>> {
+    // Nearly every edited file is just that: only where attributes are at
+    // work can git and the file differ over nothing.
+    let mut paths: Vec<&str> = edited
+        .keys()
+        .map(String::as_str)
+        .filter(|p| !p.contains(char::REPLACEMENT_CHARACTER))
+        .collect();
+    paths.sort_unstable();
+    let names: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+    let attributes = checkout_attributes(git(top), &[], &names)?;
+    let converted = |v: &[String; 6]| {
+        let absent = ["unspecified", "unset"];
+        v[0] == "set" || v[1..].iter().any(|v| !absent.contains(&v.as_str()))
+    };
+    let of: HashMap<&str, &[String; 6]> = paths
+        .iter()
+        .copied()
+        .zip(&attributes)
+        .filter(|(_, v)| all || converted(v))
+        .collect();
+    let mut same = HashSet::new();
+    if of.is_empty() {
+        return Ok(same);
+    }
+    let staged = git(top)
+        .args(["ls-files", "-s", "-z", "--full-name"])
+        .output()?;
+    let staged = String::from_utf8_lossy(&staged.stdout).into_owned();
+    let trusted = git(top)
+        .args(["config", "--bool", "core.fileMode"])
+        .output()?;
+    let trusted = trusted.stdout.trim_ascii() != b"false";
+    let mut files = Vec::new();
+    for entry in staged.split('\0') {
+        // `<mode> <object> <stage>` TAB `<path>`
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let [mode, id, "0"] = meta.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let known = edited.get(path);
+        if of.contains_key(path)
+            && known.is_some_and(|was| was.as_ref().is_none_or(|was| was == id))
+            && std::fs::symlink_metadata(top.join(path))
+                .is_ok_and(|m| m.is_file() && has_mode(&m, mode, trusted))
+        {
+            files.push(path);
+        }
+    }
+    if files.is_empty() {
+        return Ok(same);
+    }
+    // An ignored `.gitattributes` could say that any pointer is Git LFS's.
+    let names: Vec<&[u8]> = files.iter().map(|p| p.as_bytes()).collect();
+    let tracked = crate::accept::checkout::tracked_attributes(top, git, &names)?;
+    let mut tracked = files.iter().zip(&tracked);
+    let files: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|_| tracked.next().is_some_and(|(p, t)| t.contains(of[p])))
+        .collect();
+    if files.is_empty() {
+        return Ok(same);
+    }
+    let dir = tempfile::tempdir()?;
+    let mut prefix = OsString::from("--prefix=");
+    prefix.push(dir.path());
+    prefix.push("/");
+    let list: Vec<u8> = files
+        .iter()
+        .flat_map(|p| [p, "\0"].concat().into_bytes())
+        .collect();
+    let mut write = git(top);
+    // It writes no file that is marked to be skipped, and then fails.
+    if let Some(index) = index {
+        index.use_in(&mut write);
+    }
+    let written = write
+        .args(["checkout-index", "-z", "--stdin"])
+        .arg(prefix)
+        .stdin(input(&list)?)
+        .output()?;
+    if !written.status.success() {
+        anyhow::bail!("git checkout-index failed");
+    }
+    for path in files {
+        let (now, clean) = (top.join(path), dir.path().join(path));
+        let lfs = of[path][5] == "lfs";
+        if same_file(&now, &clean)? || (lfs && is_lfs_content(&now, &clean)?) {
+            same.insert(path.to_string());
+        }
+    }
+    Ok(same)
+}
+
+/// Whether a file can be executed if and only if git records that. Without
+/// `trusted` (`core.fileMode`) git does not look at the file's own bit, as on
+/// a file system that has none.
+fn has_mode(file: &std::fs::Metadata, mode: &str, trusted: bool) -> bool {
+    #[cfg(unix)]
+    if trusted {
+        use std::os::unix::fs::PermissionsExt;
+        return (file.permissions().mode() & 0o100 != 0) == (mode == "100755");
+    }
+    let _ = (file, trusted);
+    mode.starts_with("100")
+}
+
+fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    Ok(std::fs::metadata(a)?.len() == std::fs::metadata(b)?.len()
+        && std::fs::read(a)? == std::fs::read(b)?)
+}
+
+/// Whether `file` is the content that the Git LFS pointer in `pointer` names.
+fn is_lfs_content(file: &Path, pointer: &Path) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    // As git-lfs writes one; longer ones it does not read either.
+    if std::fs::metadata(pointer)?.len() > 1024 {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(pointer)?;
+    let [version, oid, size] = text.lines().collect::<Vec<_>>()[..] else {
+        return Ok(false);
+    };
+    let (Some(oid), Some(size)) = (oid.strip_prefix("oid sha256:"), size.strip_prefix("size "))
+    else {
+        return Ok(false);
+    };
+    if version != "version https://git-lfs.github.com/spec/v1"
+        || size.parse::<u64>().ok() != Some(std::fs::metadata(file)?.len())
+    {
+        return Ok(false);
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+    Ok(hex::encode(hash.finalize()) == oid)
+}
+
+/// The paths in the output of `git status --porcelain=v1 -z` that differ from
+/// `HEAD`, without those that are [`as_checked_out`].
+fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut maybe = HashMap::new();
+    let mut entries = status.iter();
+    while let Some(e) = entries.next() {
+        let Some((status, path)) = e.split_at_checked(3) else {
+            continue;
+        };
+        if status.contains(['R', 'C']) {
+            entries.next(); // the rename's source
+        }
+        if status == " M " {
+            maybe.insert(path.to_string(), None);
+        }
+        out.push(path.to_string());
+    }
+    if !maybe.is_empty() {
+        let same = as_checked_out(top, git, None, &maybe);
+        out.retain(|p| !same.contains(p));
+    }
+    out
 }
 
 /// The files of the work tree at `top` that git tracks and that differ from
@@ -483,16 +862,8 @@ fn edits_at(
         "--untracked-files=no",
         IGNORE_SUBMODULE_TREES,
     ];
-    let mut entries = fields(git(dir), &args)?.into_iter();
-    while let Some(e) = entries.next() {
-        let Some((status, path)) = e.split_at_checked(3) else {
-            continue;
-        };
-        if status.contains(['R', 'C']) {
-            entries.next(); // the rename's source
-        }
-        out.push(format!("{prefix}{path}"));
-    }
+    let edited = edited_paths(dir, git, &fields(git(dir), &args)?);
+    out.extend(edited.iter().map(|path| format!("{prefix}{path}")));
     for rel in submodules_in(dir, git)? {
         let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
         if depth >= MAX_SUBMODULE_DEPTH || !is_own_work_tree(&sub) {
@@ -543,19 +914,14 @@ fn untracked_at(
 /// Whether the work tree containing `root` has uncommitted changes,
 /// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {
-    let output = hardened_git(root)
-        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    if !output.stdout.is_empty() {
+    let (top, _) = top_and_prefix(root)?;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    let status = fields(hardened_git(&top), &args).ok()?;
+    if !edited_paths(&top, hardened_git, &status).is_empty() {
         return Some(true);
     }
     // `git status` answered for the whole work tree; the submodules must be
     // those of the whole work tree too, not only the ones below `root`.
-    let (top, _) = top_and_prefix(root)?;
     dirty_submodules(&top).ok().map(|d| !d.is_empty())
 }
 
@@ -582,7 +948,9 @@ pub fn top_and_prefix(root: &Path) -> Option<(PathBuf, String)> {
 /// Resolves a user- or agent-supplied ref to a full commit id.
 ///
 /// Refuses anything git could read as an option, so a value such as
-/// `--output=/path` can never reach `git diff` as a flag.
+/// `--output=/path` can never reach `git diff` as a flag, and a name that can
+/// mean refs at different commits, or that a tag or branch only borrows (a
+/// tag called `origin/main`): see `src/revision.rs`.
 pub fn resolve_commit(root: &Path, reference: &str) -> Result<String> {
     let reference = reference.trim();
     if reference.is_empty()
@@ -595,19 +963,7 @@ pub fn resolve_commit(root: &Path, reference: &str) -> Result<String> {
             "Invalid git ref {reference:?}: refs must not be empty, contain whitespace, or start with '-'"
         );
     }
-    let output = hardened_git(root)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-        .arg(format!("{reference}^{{commit}}"))
-        .output()
-        .with_context(|| format!("Failed to invoke `git rev-parse {reference}`"))?;
-    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || id.is_empty() {
-        anyhow::bail!("Git ref {reference:?} does not name a commit in this repository");
-    }
-    if !id.chars().all(|c| c.is_ascii_hexdigit()) {
-        anyhow::bail!("Unexpected output resolving git ref {reference:?}");
-    }
-    Ok(id)
+    crate::revision::resolve(root, reference)
 }
 
 /// What a change is compared with: the commit that `reference` names, or,

@@ -4,21 +4,22 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_java_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::java_file_helpers(root, source).with_package(None);
+    analyze_java_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_java_dataflow`] with the helpers of the file's package (see
+/// [`analyze_java_dataflow`] with the helpers the file sees, its
+/// own and those of its package (see
 /// [`helpers::package_scope`]): assertion helpers from sibling test
 /// classes, and the repository's `void` methods, whose calls discard
 /// nothing.
-pub fn analyze_java_dataflow_with_package(
+pub fn analyze_java_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    resolved: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let resolved = helpers::java_file_helpers(root, source).with_package(package);
     let mut asserting = resolved.clone();
     collect_java_assertion_helpers(root, source, &mut asserting.asserting);
     let void_methods: BTreeSet<String> = resolved
@@ -85,14 +86,16 @@ pub(super) fn is_java_assertion_call(
                 Some(o) if o.kind() == "method_invocation" => true,
                 Some(o) => is_java_assertion_library(node_text(o, source).trim(), source),
             };
-            // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`.
-            let on_checker = (name.starts_with("verify") || name.starts_with("expect"))
-                && c.child_by_field_name("object").is_some_and(|o| {
-                    let o = node_text(o, source).trim();
-                    helpers
-                        .checkers
-                        .contains(o.strip_prefix("this.").unwrap_or(o))
-                });
+            // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`,
+            // `collector.checkThat(x, is(3))`.
+            let on_checker = c.child_by_field_name("object").is_some_and(|o| {
+                let o = node_text(o, source).trim();
+                let o = o.strip_prefix("this.").unwrap_or(o);
+                o.len() <= super::owners::LONGEST
+                    && ((name.starts_with("verify") || name.starts_with("expect"))
+                        && helpers.checkers.contains(o)
+                        || helpers.checkers.contains(&format!("{o}.{name}")))
+            });
             // BDDMockito's `then(mock).should().call()` and AssertJ's
             // `then(x).isEqualTo(y)`: not `then(x)` alone.
             let bdd = c.id() != call.id()
@@ -109,7 +112,8 @@ pub(super) fn is_java_assertion_call(
             // The project's own, with nothing in its body that checks; and
             // what starts a chain of only such.
             let receiver = c.child_by_field_name("object");
-            if helpers.may_be_own(name)
+            let verdict = helpers.verdict(c);
+            if (verdict.is_some() || helpers.may_be_own(name))
                 && receiver.is_none_or(|o| o.byte_range().len() <= super::owners::LONGEST)
             {
                 let written = match receiver {
@@ -118,8 +122,7 @@ pub(super) fn is_java_assertion_call(
                     }
                     None => name.to_string(),
                 };
-                if helpers.is_hollow_call(&written) || !linked && helpers.starts_own_chain(&written)
-                {
+                if helpers.hollow_at(&written, c) || !linked && helpers.starts_own_chain(&written) {
                     cur = receiver;
                     continue;
                 }
@@ -133,7 +136,9 @@ pub(super) fn is_java_assertion_call(
                 || name == "fail"
                 || ((name.starts_with("verify") || name.starts_with("expect"))
                     && receiver_is_library)
-                || (helpers.asserting.contains(name)
+                || verdict.is_some_and(|v| v.asserts)
+                || (verdict.is_none()
+                    && helpers.asserting.contains(name)
                     && c.child_by_field_name("object").is_none_or(|o| {
                         helpers.reaches(&format!("{}.{name}", node_text(o, source).trim()))
                     }))
@@ -257,6 +262,17 @@ fn is_java_assertion_library(receiver: &str, source: &str) -> bool {
         )
 }
 
+/// The local that `a`, an argument, hands over: by itself, or as the object
+/// of a method (`bus.subscribe(seen::add)`), which its receiver can then call.
+fn handed_local<'s>(a: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let of = match a.kind() {
+        "identifier" => Some(a),
+        "method_reference" => a.named_child(0).filter(|o| o.kind() == "identifier"),
+        _ => None,
+    };
+    of.map(|n| node_text(n, source).trim())
+}
+
 /// Collects identifiers that escape or are mutated within a test body.
 pub(super) fn collect_java_escaped_locals(
     node: Node<'_>,
@@ -313,9 +329,7 @@ pub(super) fn collect_java_escaped_locals(
                 if let Some(args) = node.child_by_field_name("arguments") {
                     let mut w = args.walk();
                     for a in args.named_children(&mut w) {
-                        if a.kind() == "identifier" {
-                            out.insert(node_text(a, source).trim().to_string());
-                        }
+                        out.extend(handed_local(a, source).map(str::to_string));
                     }
                 }
             }
@@ -323,9 +337,7 @@ pub(super) fn collect_java_escaped_locals(
                 if let Some(args) = node.child_by_field_name("arguments") {
                     let mut w = args.walk();
                     for a in args.named_children(&mut w) {
-                        if a.kind() == "identifier" {
-                            out.insert(node_text(a, source).trim().to_string());
-                        }
+                        out.extend(handed_local(a, source).map(str::to_string));
                     }
                 }
             }
@@ -501,9 +513,13 @@ pub(super) fn analyze_java_test_body<'a>(
         return;
     }
     // A `void` method returns nothing to discard.
-    state.ignored_calls.retain(|(_, sym, _)| {
+    state.ignored_calls.retain(|(call, sym, _)| {
         let base = sym.rsplit('.').next().unwrap_or(sym);
-        !void_methods.contains(base)
+        let call = call.named_child(0).unwrap_or(*call);
+        match helpers.verdict(call) {
+            Some(_) => !helpers.nothing_at(base, call),
+            None => !void_methods.contains(base),
+        }
     });
 
     let mut emitted_disconnected = false;

@@ -87,6 +87,7 @@ impl ContractAdapter for SqliteContractAdapter {
             .arg(format!("\n{query}"))
             .current_dir(&cfg.root)
             .env_clear()
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Ok(path_env) = std::env::var("PATH") {
@@ -180,6 +181,19 @@ impl ContractAdapter for SqliteContractAdapter {
                 }
             }
         };
+
+        // It would pass whatever is in the database (1.0.0-rc.8 audit).
+        if spec.expect_row_count.is_none() && spec.expect_json_fields.is_empty() {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the contract says nothing about the rows it expects, so any answer would satisfy it (this one had {}): add `expect_row_count` or `expect_json_fields`",
+                    rows.len()
+                ),
+            );
+        }
 
         if let Some(expected_rows) = spec.expect_row_count
             && rows.len() != expected_rows

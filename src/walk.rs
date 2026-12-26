@@ -217,6 +217,8 @@ pub mod fact {
     pub const THROW_SCOPE: u8 = 13;
     /// Java, Kotlin, C#: the nearest function or lambda.
     pub const RETURN_SCOPE: u8 = 14;
+    /// Python: the nearest class.
+    pub const PY_CLASS: u8 = 15;
 }
 
 impl<'t> Links<'t> {

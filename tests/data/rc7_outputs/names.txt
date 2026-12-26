@@ -1,0 +1,673 @@
+=== go: a string of the row is the name of another subtest
+ran @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"fmt"
+	"os"
+)
+
+func TestPay(t *testing.T) {
+	t.Run("postgres", func(t *testing.T) {
+		if os.Getenv("PG") == "" { t.Skip("no database") }
+		if Twice(1) != 2 { t.Fatal("bad") }
+	})
+	for i, c := range []struct{ driver string; n int }{
+		{"sqlite", 1},
+		// @req(R-1)
+		{"postgres", 2},
+	} {
+		t.Run(fmt.Sprintf("dsn %d", i), func(t *testing.T) {
+			if Twice(c.n) != 2*c.n { t.Fatal("bad", c.driver) }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/postgres
+    pay_test.go:11: no database
+=== RUN   TestPay/dsn_0
+=== RUN   TestPay/dsn_1
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/postgres (0.00s)
+    --- PASS: TestPay/dsn_0 (0.00s)
+    --- PASS: TestPay/dsn_1 (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a string of the row is the name of one from another table
+ran @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"fmt"
+	"os"
+)
+
+func TestPay(t *testing.T) {
+	for _, db := range []struct{ name string }{{"postgres"}} {
+		t.Run(db.name, func(t *testing.T) {
+			if os.Getenv("PG") == "" { t.Skip("no database") }
+		})
+	}
+	for i, c := range []struct{ driver string; n int }{
+		{"sqlite", 1},
+		// @req(R-1)
+		{"postgres", 2},
+	} {
+		t.Run(fmt.Sprintf("dsn %d", i), func(t *testing.T) {
+			if Twice(c.n) != 2*c.n { t.Fatal("bad", c.driver) }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/postgres
+    pay_test.go:12: no database
+=== RUN   TestPay/dsn_0
+=== RUN   TestPay/dsn_1
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/postgres (0.00s)
+    --- PASS: TestPay/dsn_0 (0.00s)
+    --- PASS: TestPay/dsn_1 (0.00s)
+PASS
+ok  	ex.com/pay	0.00s
+=== go: a row that names a constant
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+const (
+	chargeName = "charge"
+	refundName = "refund"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{chargeName, 1, false},
+		// @req(R-1)
+		{refundName, 2, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:20: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: control: a row that names a constant ran
+ran @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+const (
+	chargeName = "charge"
+	refundName = "refund"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{chargeName, 1, false},
+		// @req(R-1)
+		{refundName, 2, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a name with a text before it
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, true},
+	}
+	for _, c := range cases {
+		t.Run("pay: "+c.name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/pay:_charge
+=== RUN   TestPay/pay:_refund
+    pay_test.go:15: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/pay:_charge (0.00s)
+    --- SKIP: TestPay/pay:_refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: control: a name with a text before it ran
+ran @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, false},
+	}
+	for _, c := range cases {
+		t.Run("pay: "+c.name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/pay:_charge
+=== RUN   TestPay/pay:_refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/pay:_charge (0.00s)
+    --- PASS: TestPay/pay:_refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a name that is put into a variable first
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, true},
+	}
+	for _, c := range cases {
+		name := c.name
+		t.Run(name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:16: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a row that is taken by its number
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	cases := []struct{ name string; n int; skip bool }{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, true},
+	}
+	for i := range cases {
+		c := cases[i]
+		t.Run(cases[i].name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:16: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a name that a method gives
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+type kase struct{ name string; n int; skip bool }
+func (k kase) String() string { return k.name }
+
+func TestPay(t *testing.T) {
+	cases := []kase{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, true},
+	}
+	for _, c := range cases {
+		t.Run(c.String(), func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:18: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: control: a name that a method gives ran
+ran @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+type kase struct{ name string; n int; skip bool }
+func (k kase) String() string { return k.name }
+
+func TestPay(t *testing.T) {
+	cases := []kase{
+		{"charge", 1, false},
+		// @req(R-1)
+		{"refund", 2, false},
+	}
+	for _, c := range cases {
+		t.Run(c.String(), func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== go: a name in an embedded struct
+no @R-1
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+type Store interface { Save(n int) error; Load() int }
+
+func Twice(a int) int { return 2 * a }
+
+type Svc struct{ S Store }
+
+func (s Svc) Charge(n int) error { return s.S.Save(2 * n) }
+
+type App struct{ bal int }
+
+func (a *App) Pay(n int) { a.bal += n }
+func (a *App) Balance() int { return a.bal }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+type base struct{ name string }
+type kase struct{ base; n int; skip bool }
+
+func TestPay(t *testing.T) {
+	cases := []kase{
+		{base{"charge"}, 1, false},
+		// @req(R-1)
+		{base{"refund"}, 2, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("needs a database") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:18: needs a database
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+=== js: a name in a template
+ran @R-1
+no @R-2
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+const REFUND = "refund";
+
+test("pay", async (t) => {
+  const cases = [
+    // @req(R-1)
+    { name: "charge", n: 1 },
+    // @req(R-2)
+    { name: REFUND, n: 2, skip: true },
+  ];
+  for (const { name, n, skip } of cases) {
+    await t.test(`pays a ${name} back`, { skip }, () => { assert.equal(twice(n), 2 * n); });
+  }
+});
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: pays a charge back
+    ok 1 - pays a charge back
+    # Subtest: pays a refund back
+    ok 2 - pays a refund back # SKIP
+    1..2
+ok 1 - pay
+1..1
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== python: a name in an f-string
+ran @R-1
+no @R-2
+@@@ file store.py
+def twice(a):
+    if a is None:
+        raise ValueError('none')
+    return 2 * a
+@@@ file test_a.py
+import pytest
+
+from store import twice
+
+REFUND = "refund"
+
+
+def test_pay(subtests):
+    cases = [
+        # @req(R-1)
+        ("charge", 1),
+        # @req(R-2)
+        (REFUND, 2),
+    ]
+    for name, n in cases:
+        with subtests.test(f"pays a {name} back"):
+            if n == 2:
+                pytest.skip("no database")
+            assert twice(n) == 2 * n
+@@@ console
+============================= test session starts ==============================
+rootdir: /p
+collecting ... collected 1 item
+
+test_a.py::test_pay SUBPASSED[pays a charge back]                        [100%]
+test_a.py::test_pay SUBSKIPPED[pays a refund back] (no database)         [100%]
+test_a.py::test_pay PASSED                                               [100%]
+
+=============== 1 passed, 1 skipped, 1 subtests passed in 0.00s ================

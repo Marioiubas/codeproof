@@ -222,6 +222,45 @@ impl Check {
 pub struct SourceRef {
     pub kind: String,
     pub path: String,
+    // Identifies the source as evidence; `digest_of` says by what. (A doc
+    // comment would change the published schemas.)
+    pub digest: String,
+}
+
+/// What the digest of a source is of. Only one of the file's bytes can be
+/// compared with the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestOf {
+    /// The bytes of the file.
+    Bytes,
+    /// A report's canonical JSON, so that the same report re-indented is the
+    /// same evidence (v0.23).
+    Report,
+    /// A decision's content: its `decision_digest`.
+    Decision,
+}
+
+impl SourceRef {
+    pub fn digest_of(&self) -> DigestOf {
+        match self.kind.as_str() {
+            "report" => DigestOf::Report,
+            "original-decision" | "fresh-decision" => DigestOf::Decision,
+            _ => DigestOf::Bytes,
+        }
+    }
+}
+
+/// Digest of a report's canonical JSON (sorted keys, no whitespace).
+pub(crate) fn canonical_digest(report: &serde_json::Value) -> Result<String> {
+    let text = serde_json::to_string(report)?;
+    Ok(format!("sha256:{}", sha256_hex(text.as_bytes())))
+}
+
+/// The file a report was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadFrom {
+    pub path: String,
+    /// SHA-256 of the bytes that were read.
     pub digest: String,
 }
 
@@ -249,6 +288,10 @@ pub struct AcceptanceReport {
     /// (`codeproof seal`). Reports without one are unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<ReportSeal>,
+    /// The file this report was read from, by its bytes: `sources` names it
+    /// by its canonical digest. Known to the reader only, never written.
+    #[serde(skip)]
+    pub read_from: Option<ReadFrom>,
 }
 
 /// What a verification report records of the tree it scanned.
@@ -318,11 +361,37 @@ pub struct EvidenceIntegrity {
     pub integrity: Integrity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// Whether the signature verified as one of `key_id`. When it did not,
+    /// the report only claims that key (decision schema 1.2.0; older records
+    /// say `signed` in `integrity` when it did).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_verified: Option<bool>,
+    /// The report was made on a work tree with changes that are in no commit
+    /// and bear on its result (decision schema 1.2.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
+impl EvidenceIntegrity {
+    /// The key the report names but was not shown to be signed with.
+    pub fn claimed_key(&self) -> Option<&str> {
+        let verified = self
+            .key_verified
+            .unwrap_or(self.integrity != Integrity::Sealed);
+        self.key_id.as_deref().filter(|_| !verified)
+    }
+}
+
 impl AcceptanceReport {
+    /// Whether the tree it was made on had changes that bear on the result
+    /// and that the commit it names does not hold.
+    pub fn has_uncommitted(&self) -> bool {
+        let scanned = self.scanned.as_ref();
+        scanned.is_some_and(|s| s.uncommitted.as_ref().is_some_and(|u| !u.is_empty()))
+    }
+
     pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
         let verdict = overall_verdict(&checks);
         Self {
@@ -336,6 +405,7 @@ impl AcceptanceReport {
             limitations: Vec::new(),
             scanned: None,
             seal: None,
+            read_from: None,
         }
     }
 
@@ -834,15 +904,14 @@ pub fn report_from_str(
     // Digest of the canonical JSON (sorted keys, no whitespace), so the
     // same report re-indented or re-ordered is recognisably the same
     // evidence (v0.23).
-    let digest = format!(
-        "sha256:{}",
-        sha256_hex(serde_json::to_string(&value)?.as_bytes())
-    );
+    let digest = canonical_digest(&value)?;
     let mut integrity = EvidenceIntegrity {
         path: path.display().to_string(),
         digest: digest.clone(),
         integrity: Integrity::Unverified,
         key_id: None,
+        key_verified: None,
+        uncommitted: false,
         note: None,
     };
     let acceptance = value.get("checks").is_some() && value.get("subject").is_some();
@@ -962,6 +1031,10 @@ pub fn report_from_str(
         }
         r
     };
+    integrity.uncommitted = report.has_uncommitted();
+    if integrity.key_id.is_some() {
+        integrity.key_verified = Some(integrity.integrity == Integrity::Signed);
+    }
     // What each check may claim follows from its evidence kind, whatever
     // the file says (v0.39).
     enforce_evidence_kinds(&mut report);
@@ -969,6 +1042,11 @@ pub fn report_from_str(
         kind: "report".into(),
         path: path.display().to_string(),
         digest,
+    });
+    // Of the text that was parsed, not of the file as it is by now.
+    report.read_from = Some(ReadFrom {
+        path: path.display().to_string(),
+        digest: format!("sha256:{}", sha256_hex(raw.as_bytes())),
     });
     Ok((report, integrity))
 }

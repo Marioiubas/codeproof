@@ -1,0 +1,439 @@
+=== js: a subtest with subtests of its own has the name of the test
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+// @req(I-1)
+test("refund", async (t) => {
+  await t.test("small amount", () => { assert.equal(twice(3), 6); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: the same for a test that computes the names of its subtests
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+const cases = [{ name: "visa", n: 1 }, { name: "sepa", n: 2 }];
+
+// @req(I-1)
+test("refund", async (t) => {
+  for (const c of cases) await t.test(c.name, () => { assert.equal(twice(c.n), 2 * c.n); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: the same in a describe
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+describe("orders", () => {
+test("by card", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+const cases = [{ name: "visa", n: 1 }, { name: "sepa", n: 2 }];
+
+// @req(I-1)
+test("refund", async (t) => {
+  for (const c of cases) await t.test(c.name, () => { assert.equal(twice(c.n), 2 * c.n); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="by card" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+				<testcase name="small amount" time="0" classname="test"/>
+			</testsuite>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 1 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: the same in one file, by a name pattern
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+
+const cases = [{ name: "visa", n: 1 }, { name: "sepa", n: 2 }];
+
+// @req(I-1)
+test("refund", async (t) => {
+  for (const c of cases) await t.test(c.name, () => { assert.equal(twice(c.n), 2 * c.n); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: a test with that subtest in a describe of its own
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("payments", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+describe("orders", () => {
+// @req(I-1)
+test("refund", async (t) => {
+  await t.test("small amount", () => { assert.equal(twice(3), 6); });
+});
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="payments" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: the names of the subtests come from elsewhere
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("orders", async (t) => {
+  await t.test("refund", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+import { cases } from "./cases.js";
+
+// @req(I-1)
+test("refund", async (t) => {
+  for (const c of cases) await t.test(c.name, () => { assert.equal(twice(c.n), 2 * c.n); });
+});
+@@@ file int/cases.js
+export const cases = [{ name: "small amount", n: 1 }];
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: the test ran
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+test("orders", async (t) => {
+  await t.test("charge", async (t) => {
+    await t.test("small amount", () => { assert.equal(twice(2), 4); });
+  });
+});
+@@@ file int/refund.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "../pay.js";
+
+// @req(I-1)
+test("refund", async (t) => {
+  await t.test("small amount", () => { assert.equal(twice(3), 6); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="small amount" time="0" classname="test"/>
+	</testsuite>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="charge" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 5 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: the test ran in its describe
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+describe("orders", () => {
+// @req(I-1)
+test("refund", async (t) => {
+  await t.test("small amount", () => { assert.equal(twice(3), 6); });
+});
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testsuite name="refund" time="0" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+			<testcase name="small amount" time="0" classname="test"/>
+		</testsuite>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: names from a list in the test
+no @I-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file unit.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(I-1)
+test("refund", async (t) => {
+  for (const { name, n } of [{ name: "visa", n: 1 }, { name: "sepa", n: 2 }]) {
+    await t.test(`by ${name}`, () => { assert.equal(twice(n), 2 * n); });
+  }
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="refund" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="0">
+		<testcase name="by visa" time="0" classname="test"/>
+		<testcase name="by sepa" time="0" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: node escapes a quote in a title twice
+ran @Q-1
+no @Q-2
+no @Q-3
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file a.test.js
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+
+// @req(Q-1)
+test('says "no" & <b>', () => { assert.equal(twice(1), 2); });
+test('the "x"', async (t) => {
+  // @req(Q-2)
+  await t.test('says "yes"', () => { assert.equal(twice(1), 2); });
+  // @req(Q-3)
+  await t.test('says "later"', { skip: true }, () => { assert.equal(twice(1), 2); });
+});
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="says &amp;quot;no&amp;quot; &amp; &lt;b>" time="0" classname="test"/>
+	<testsuite name="the &amp;quot;x&amp;quot;" time="0" disabled="0" errors="0" tests="2" failures="0" skipped="1">
+		<testcase name="says &amp;quot;yes&amp;quot;" time="0" classname="test"/>
+		<testcase name="says &amp;quot;later&amp;quot;" time="0" classname="test">
+			<skipped type="skipped" message="true"/>
+		</testcase>
+	</testsuite>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0 -->
+</testsuites>
+=== js: control: another reporter escapes it once
+ran @Q-1
+@@@ file package.json
+{"private": true, "jest": {"reporters": ["default", ["jest-junit", {}]]}}
+@@@ file pay.js
+exports.twice = (a) => 2 * a;
+@@@ file a.test.js
+const { twice } = require("./pay.js");
+
+test.skip('escapes "', () => { expect(twice(1)).toBe(2); });
+// @req(Q-1)
+test('escapes &quot;', () => { expect(twice(1)).toBe(2); });
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="undefined" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname=" escapes &quot;" name=" escapes &quot;" time="0">
+      <skipped/>
+    </testcase>
+    <testcase classname=" escapes &amp;quot;" name=" escapes &amp;quot;" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>

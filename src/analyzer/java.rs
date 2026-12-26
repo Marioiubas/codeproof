@@ -4,21 +4,9 @@ use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder, preorder_with};
 use tree_sitter::Node;
 
-pub fn analyze(
-    root: Node<'_>,
-    source: &str,
-    file: &str,
-    is_test_file: bool,
-    package: Option<&FileHelpers>,
-    out: &mut FileAnalysis,
-) {
-    let h = &crate::dataflow::helpers::java_file_helpers(root, source).with_package(package);
-    analyze_with(root, source, file, is_test_file, h, out);
-}
-
-/// The syntax rules over `root` with the file's helpers already built.
-pub(crate) fn analyze_with(
-    root: Node<'_>,
+/// The syntax rules over `root`, with `h`, the helpers the file sees.
+pub(crate) fn analyze<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -38,6 +26,13 @@ pub(crate) fn analyze_with(
             out,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (_, body) in super::reading::others(root, source, body_of) {
+        count_java_assertions(body, source, file, "", h, out);
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; returns whether its children are in an interface, or
@@ -340,6 +335,9 @@ fn java_assertions_at(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    if h.runs_check(node) {
+        return 1;
+    }
 
     let is_chain_inner = parent.is_some_and(|p| {
         p.kind() == "method_invocation"
@@ -424,7 +422,7 @@ fn java_calls_imported_asserting(call: Node<'_>, source: &str, h: &FileHelpers) 
                 ),
                 None => name.to_string(),
             };
-            if h.is_asserting_call(&callee) && h.imported_asserting.contains(&callee) {
+            if h.asserts_at(&callee, c) && h.imported_asserting.contains(&callee) {
                 return true;
             }
         }

@@ -1,0 +1,129 @@
+=== js: two packages with the same file and title
+ran @A-1
+ran @B-1
+@@@ file package.json
+{"type":"module"}
+@@@ file packages/a/package.json
+{"type":"module"}
+@@@ file packages/b/package.json
+{"type":"module"}
+@@@ file packages/a/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(A-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ file packages/b/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(B-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ report packages/a/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+@@@ report packages/b/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+=== js: with titles of their own
+ran @A-1
+ran @B-1
+@@@ file package.json
+{"type":"module"}
+@@@ file packages/a/package.json
+{"type":"module"}
+@@@ file packages/b/package.json
+{"type":"module"}
+@@@ file packages/a/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(A-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ file packages/b/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(B-1)
+test("loads", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ report packages/a/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+@@@ report packages/b/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="loads" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+=== js: only one of them ran
+ran @A-1
+no @B-1
+@@@ file package.json
+{"type":"module"}
+@@@ file packages/a/package.json
+{"type":"module"}
+@@@ file packages/b/package.json
+{"type":"module"}
+@@@ file packages/a/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(A-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ file packages/b/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(B-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ report packages/a/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+=== js: the root has a file of that path too
+no @A-1
+no @R-1
+@@@ file package.json
+{"type":"module"}
+@@@ file packages/a/package.json
+{"type":"module"}
+@@@ file packages/b/package.json
+{"type":"module"}
+@@@ file packages/a/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(A-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ file packages/b/src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(B-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ file src/s.test.js
+import { test, expect } from "vitest";
+
+// @req(R-1)
+test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+@@@ report packages/a/junit.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0">
+    <testsuite name="src/s.test.js" tests="1" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="src/s.test.js" name="saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>

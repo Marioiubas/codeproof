@@ -721,6 +721,311 @@ fn an_older_policy_layer_is_refused_once_a_newer_one_is_logged() {
     assert!(d["policy"]["layers"][0].get("serial").is_none(), "{d}");
 }
 
+// The gate read the log, another one logged a newer layer or a revocation,
+// and the gate logged its decision after that. It reads its policy from a
+// pipe here, which happens in between.
+// @req(CP-61)
+#[cfg(unix)]
+#[test]
+fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let v1 = layer(f.dir.path(), "org1.toml", "org", Some(1), &f.org.0);
+    let v2 = layer(f.dir.path(), "org2.toml", "org", Some(2), &f.org.0);
+    let (log, out) = (f.p("audit.jsonl"), f.p("d.json"));
+    let content = std::fs::read(&f.repo_policy).unwrap();
+    let args = |l: &Path| -> Vec<String> {
+        [
+            "--base-policy",
+            s(l),
+            "--layer-key",
+            s(&f.org.1),
+            "--log",
+            s(&log),
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    let gate = |l: &Path, extra: &[&str]| {
+        let all = args(l);
+        f.gate(&[&all.iter().map(String::as_str).collect::<Vec<_>>(), extra].concat())
+    };
+    let revoke = f.p("rev.json");
+    std::fs::write(
+        &revoke,
+        json!({"revoked_key_ids": [id(&f.team.1)]}).to_string(),
+    )
+    .unwrap();
+    // What the second gate is given, what happens meanwhile, and why the
+    // second gate is refused, if it is.
+    type Meanwhile<'a> = &'a dyn Fn();
+    let newer: Meanwhile = &|| assert_eq!(gate(&v2, &[]).0, Some(0));
+    let revoked: Meanwhile = &|| {
+        let (code, _, e) = run(&[
+            "audit",
+            "append",
+            s(&log),
+            "--kind",
+            "revocation",
+            s(&revoke),
+        ]);
+        assert_eq!(code, Some(0), "{e}");
+    };
+    let removed: Meanwhile = &|| std::fs::remove_file(&log).unwrap();
+    let exchanged: Meanwhile = &|| {
+        std::fs::remove_file(&log).unwrap();
+        for _ in 0..3 {
+            assert_eq!(gate(&v2, &[]).0, Some(0));
+        }
+    };
+    let team = ["--approver-key", s(&f.team.1)];
+    for (l, extra, meanwhile, why) in [
+        (&v2, &[][..], removed, "cut or exchanged"),
+        (&v2, &[], exchanged, "cut or exchanged"),
+        (&v1, &[], newer, "serial 1, older than 2"),
+        (&v2, &[], newer, ""),
+        (&v2, &team, revoked, "was revoked at entry"),
+    ] {
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(gate(&v1, &["--decision-out", s(&out)]).0, Some(0));
+        let pipe = f.p("pipe.toml");
+        let _ = std::fs::remove_file(&pipe);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let second = Command::new(bin())
+            .args(["gate", "--policy", s(&pipe), "--repo"])
+            .arg(f.dir.path())
+            .args(["--report", s(&f.report)])
+            .args(["--decision-out", s(&out)])
+            .args(args(l))
+            .args(extra)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Opens once the gate opens it to read.
+        let mut w = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+        meanwhile();
+        let held = std::fs::read(&log).unwrap_or_default();
+        std::io::Write::write_all(&mut w, &content).unwrap();
+        drop(w);
+        let o = second.wait_with_output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        let now = std::fs::read(&log).unwrap_or_default();
+        if why.is_empty() {
+            assert_eq!(o.status.code(), Some(0), "{e}");
+            let written = std::fs::read_to_string(&out).unwrap();
+            let last = translog::read(&log).unwrap().pop().unwrap();
+            assert_eq!(last.record.trim(), written.trim());
+            assert!(now.len() > held.len());
+        } else {
+            assert_eq!(o.status.code(), Some(2), "{e}");
+            assert!(now == held, "{e}");
+            assert!(e.contains(why), "{e}");
+            // Neither this decision, which is not in the log, nor the one
+            // that an earlier run had written there: what it leaves is empty.
+            assert_eq!(std::fs::read(&out).unwrap_or_default(), b"");
+            assert!(o.stdout.is_empty());
+        }
+    }
+}
+
+// @req(CP-61)
+#[test]
+fn a_decision_that_cannot_be_written_is_not_logged_and_replaces_no_log() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let log = f.p("audit.jsonl");
+    let gate = |out: &Path| f.gate(&["--log", s(&log), "--decision-out", s(out)]);
+    // One that is not there yet, in a directory that is not, and the lock.
+    let new = f.p("new/a.jsonl");
+    for out in [&new, &f.p("new/a.jsonl.lock")] {
+        let (code, _, e) = f.gate(&["--log", s(&new), "--decision-out", s(out)]);
+        assert_eq!(code, Some(2), "{e}");
+        assert!(!new.exists() && e.contains("would be replaced"), "{e}");
+    }
+    #[cfg(unix)]
+    {
+        let link = f.p("link.jsonl");
+        std::os::unix::fs::symlink("nothing.jsonl", &link).unwrap();
+        for (log, out) in [
+            (&link, f.p("nothing.jsonl")),
+            (&f.p("nothing.jsonl"), link.clone()),
+        ] {
+            let (code, _, e) = f.gate(&["--log", s(log), "--decision-out", s(&out)]);
+            assert_eq!(code, Some(2), "{e}");
+            assert!(e.contains("would be replaced"), "{e}");
+        }
+    }
+    // Neither the log nor any lock is touched when only a directory that the
+    // gate has to make shows that they are one.
+    let old = f.p("old.jsonl");
+    assert_eq!(f.gate(&["--log", s(&old)]).0, Some(0));
+    let kept = std::fs::read(&old).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("old.jsonl", f.p("to-old")).unwrap();
+    for (n, (log, out)) in [
+        ("old.jsonl", "x0/../old.jsonl"),
+        ("x1/../old.jsonl", "old.jsonl"),
+        ("old.jsonl", "x2/../old.jsonl.lock"),
+        #[cfg(unix)]
+        ("x3/../to-old", "x3/../old.jsonl.lock"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lock = f.p("old.jsonl.lock");
+        std::fs::write(&lock, "1 elsewhere\n").unwrap();
+        // Joined as text: these paths must reach the gate as they are.
+        let at = |p: &str| format!("{}/{p}", s(f.dir.path()));
+        let (code, _, e) = f.gate(&["--log", &at(log), "--decision-out", &at(out)]);
+        assert_eq!(code, Some(2), "{n}: {e}");
+        assert!(std::fs::read(&old).unwrap() == kept, "{n}: {e}");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "1 elsewhere\n");
+        std::fs::remove_file(&lock).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        // The lock of the name behind a link, and a link to a lock.
+        std::fs::create_dir(f.p("ln")).unwrap();
+        std::os::unix::fs::symlink("../old.jsonl", f.p("ln/a.jsonl")).unwrap();
+        std::os::unix::fs::symlink("old.jsonl.lock", f.p("to-lock")).unwrap();
+        // And a directory by two names, with a log that is not there yet.
+        std::os::unix::fs::symlink(".", f.p("ln/same")).unwrap();
+        for (log, out) in [
+            ("ln/a.jsonl", "old.jsonl.lock"),
+            ("old.jsonl", "to-lock"),
+            ("ln/new.jsonl", "ln/same/new.jsonl"),
+            ("ln/new.jsonl", "ln/same/new.jsonl.lock"),
+            ("ln/new.jsonl", "ln/same/new.jsonl.lock/d.json"),
+        ] {
+            let (code, _, e) = f.gate(&["--log", s(&f.p(log)), "--decision-out", s(&f.p(out))]);
+            assert_eq!(code, Some(2), "{e}");
+            assert!(e.contains("would be replaced"), "{e}");
+            assert!(!f.p("old.jsonl.lock").exists());
+        }
+        assert_eq!(std::fs::read_dir(f.p("ln")).unwrap().count(), 2);
+    }
+    // The log itself, before and after there is one, by another spelling.
+    std::fs::create_dir(f.p("sub")).unwrap();
+    let same = f.p("sub/../audit.jsonl");
+    let (code, _, e) = gate(&same);
+    assert_eq!(code, Some(2), "{e}");
+    assert!(!log.exists() && e.contains("would be replaced"), "{e}");
+    assert_eq!(gate(&f.p("d.json")).0, Some(0));
+    let before = std::fs::read(&log).unwrap();
+    assert_eq!(gate(&same).0, Some(2));
+    assert!(std::fs::read(&log).unwrap() == before);
+    // Below a file, where nothing can be made, and a directory.
+    for out in ["d.json/x.json", "sub"] {
+        let (code, _, e) = gate(&f.p(out));
+        assert_eq!(code, Some(2), "{e}");
+        assert!(std::fs::read(&log).unwrap() == before, "{out}");
+    }
+}
+
+// @req(CP-61)
+#[test]
+fn gates_that_make_one_directory_at_once_all_decide() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    for round in 0..6 {
+        std::thread::scope(|s_| {
+            for n in 0..6 {
+                let (log, f) = (f.p("audit.jsonl"), &f);
+                let out = f.p(&format!("art{round}/a/b/c/d{n}.json"));
+                s_.spawn(move || {
+                    let (code, _, e) = f.gate(&["--log", s(&log), "--decision-out", s(&out)]);
+                    assert_eq!(code, Some(0), "{e}");
+                    assert!(std::fs::metadata(&out).unwrap().len() > 0);
+                });
+            }
+        });
+    }
+    assert_eq!(translog::read(&f.p("audit.jsonl")).unwrap().len(), 36);
+}
+
+// Every signature in the log was checked, by a program started for each.
+// @req(CP-61)
+#[test]
+fn a_signature_is_checked_only_where_it_can_raise_a_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    for serial in [1, 1, 1, 3, 2, 3, 3, 4] {
+        let d = json!({"policy": {"layers": [{"name": "org", "key_id": "AB", "serial": serial}]}});
+        translog::append(&log, "decision", d.to_string().as_bytes()).unwrap();
+    }
+    translog::append(&log, "decision", b"{}").unwrap();
+    let entries = translog::read(&log).unwrap();
+    let checked = std::cell::RefCell::new(Vec::new());
+    let floors = translog::layer_serials(&entries, |record| {
+        let v: Value = serde_json::from_str(record).unwrap();
+        let serial = v["policy"]["layers"][0]["serial"].as_u64().unwrap();
+        checked.borrow_mut().push(serial);
+        serial != 4
+    });
+    assert_eq!(floors[&("org".to_string(), "ab".to_string())], 3);
+    assert_eq!(*checked.borrow(), [1, 3, 4]);
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn an_interrupted_gate_stops_its_signer() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(f) = fixture() else {
+        return;
+    };
+    let (signer, pid) = (f.p("slow.sh"), f.p("pid"));
+    std::fs::write(
+        &signer,
+        format!(
+            "#!/bin/sh\nsleep 50 &\necho $! > {0}.tmp\nmv {0}.tmp {0}\nwait\n",
+            s(&pid)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut gate = Command::new(bin())
+        .args(["gate", "--policy", s(&f.repo_policy), "--report"])
+        .args([s(&f.report), "--repo", s(f.dir.path()), "--sign-key"])
+        .arg(format!("command:{}", s(&signer)))
+        .spawn()
+        .unwrap();
+    let gone = |pid: i32| {
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        !there
+            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.contains(") Z "))
+    };
+    let start = std::time::Instant::now();
+    while !pid.exists() {
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sleeper: i32 = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: a signal to the process this test started.
+    unsafe { libc::kill(gate.id() as i32, libc::SIGTERM) };
+    gate.wait().unwrap();
+    while !gone(sleeper) {
+        assert!(start.elapsed().as_secs() < 40, "the signer goes on");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 // ---------------------------------------------------------------- revocation
 
 // @req(CP-61)

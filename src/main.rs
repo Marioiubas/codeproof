@@ -30,6 +30,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+// These take the place of the standard macros in the whole program, which
+// panic when nobody reads the output any more: that hid the verdict behind
+// exit 2 (1.0.0-rc.8 audit). See `codeproof::term::print`.
+macro_rules! print {
+    ($($arg:tt)*) => { codeproof::term::print(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { codeproof::term::tell(format_args!($($arg)*)) };
+}
+
 /// Prints one message on one line of standard output. Names in it come from
 /// the change under review: their line breaks and control characters are
 /// shown, not obeyed.
@@ -576,7 +589,7 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },
-    /// Convert a verification report into a unified acceptance report (schema 1.0)
+    /// Convert a verification report into a unified acceptance report (schema 1.1)
     Evidence(accept_cli::EvidenceArgs),
     /// Evaluate evidence against a release policy: accept (0), block (1) or escalate (3)
     Gate(accept_cli::GateArgs),
@@ -692,6 +705,10 @@ fn main() -> ExitCode {
     // Interrupted: an error caused by the cleanup (a removed copy) is not
     // reported; the cleanup ends the process with the signal.
     codeproof::interrupt::park_if_interrupted();
+    let outcome = outcome.and_then(|code| match term::stdout_error() {
+        Some(e) => Err(anyhow::anyhow!("cannot write to standard output: {e}")),
+        None => Ok(code),
+    });
     match outcome {
         Ok(code) => code,
         Err(err) => {
@@ -739,6 +756,16 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
     }
 }
 
+/// Says which commit a name stands for, so a comparison with the wrong one
+/// can be seen. What cannot be resolved is an error where it is used.
+fn note_base(root: &Path, base: &str) {
+    if let Ok(commit) = codeproof::git::resolve_commit(root, base)
+        && commit != base
+    {
+        note!("note: comparing with {base}, which is commit {commit}");
+    }
+}
+
 /// Sets how repositories are analysed for this process: `jobs` workers
 /// (0 = one per core) and the per-file cache in the user's cache directory,
 /// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
@@ -755,9 +782,63 @@ fn set_analysis_options(jobs: usize, no_cache: bool) {
     ));
 }
 
+/// Refuses to write over a file that the command was given to read, before it
+/// is run.
+///
+/// The gate refuses every one. Other commands write only once they have read
+/// everything, so a report can be replaced by one made from it; they refuse
+/// what says whom or what to trust: keys, policies, revocation lists, logs.
+fn refuse_inputs_as_output(command: &clap::Command, matches: &clap::ArgMatches) -> Result<()> {
+    let (mut command, mut matches) = (command, matches);
+    while let Some((name, inner)) = matches.subcommand() {
+        let Some(sub) = command.find_subcommand(name) else {
+            break;
+        };
+        (command, matches) = (sub, inner);
+    }
+    let gate = command.get_name() == "gate";
+    let option = |arg: &clap::Arg| match arg.get_long() {
+        Some(long) => format!("--{long}"),
+        None => format!("<{}>", arg.get_id().as_str().to_uppercase()),
+    };
+    // (what it is given as, the file, whether it is written)
+    let mut files: Vec<(String, PathBuf, bool)> = Vec::new();
+    for arg in command.get_arguments() {
+        let id = arg.get_id().as_str();
+        let written = matches!(id, "output" | "decision_out" | "queue");
+        let trusted = id.contains("key")
+            || id.contains("polic")
+            || id.contains("layer")
+            || matches!(
+                id,
+                "revoked" | "log" | "config" | "approval" | "attestation"
+            );
+        // The gate knows the names of its log better.
+        if !written && !trusted && !gate || gate && id == "log" {
+            continue;
+        }
+        if let Ok(Some(paths)) = matches.try_get_many::<PathBuf>(id) {
+            files.extend(paths.map(|p| (option(arg), p.clone(), written)));
+        }
+        if let Ok(Some(named)) = matches.try_get_many::<(String, PathBuf)>(id) {
+            files.extend(named.map(|(_, p)| (option(arg), p.clone(), written)));
+        }
+    }
+    for (to, out, _) in files.iter().filter(|(_, _, written)| *written) {
+        for (what, input, _) in files.iter().filter(|(_, _, written)| !*written) {
+            // `command:/path/to/signer`
+            let program = input.to_str().and_then(|s| s.strip_prefix("command:"));
+            let input = program.map_or(input.as_path(), Path::new);
+            codeproof::output::refuse_input(to, out, what, input)?;
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<ExitCode> {
     use clap::{CommandFactory, FromArgMatches};
-    let matches = Cli::command().get_matches();
+    let mut command = Cli::command();
+    let matches = command.get_matches_mut();
     let name = format!(
         "codeproof {}",
         matches.subcommand_name().unwrap_or_default()
@@ -774,7 +855,8 @@ fn run() -> Result<ExitCode> {
     }
     let outcome = {
         let mut span = codeproof::telemetry::span(&name);
-        let outcome = run_command(cli.command);
+        let outcome =
+            refuse_inputs_as_output(&command, &matches).and_then(|()| run_command(cli.command));
         match &outcome {
             Ok(code) => span.attr("codeproof.exit_code", format!("{code:?}")),
             Err(e) => span.error(&format!("{e:#}")),
@@ -845,6 +927,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 baseline_report: baseline,
             };
             let ws_root = codeproof::verifier::resolve_project_root(&opts.root)?;
+            for base in opts.diff_ref.iter().chain(&affected) {
+                note_base(&ws_root, base);
+            }
             let (ws_config, ws_path) =
                 codeproof::config::CodeProofConfig::load(&ws_root, opts.config_path.as_deref())?;
             if let Some(ws) = &ws_config.workspace {
@@ -883,6 +968,11 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 OutputFormat::Html => render_html(&report),
             };
             emit_output(rendered, output.as_deref())?;
+            let idle =
+                codeproof::analyzer::idle_markers(&ws_root, &report.findings, &report.suppressing);
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
+                note!("note: {note}");
+            }
             // A requirement without a test may have lost its tag.
             let untested: Vec<&str> = report
                 .requirements
@@ -915,6 +1005,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let mut scan = scan_only(&path, config.as_deref())?;
             if let Some(ref base) = diff {
                 let root = codeproof::verifier::resolve_project_root(&path)?;
+                note_base(&root, base);
                 let scope = codeproof::git_diff::compute_diff_scope(&root, base)?;
                 let (mut shown, elsewhere): (Vec<_>, Vec<_>) = scan
                     .findings
@@ -922,6 +1013,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     .partition(|f| scope.touches_file(&f.file));
                 let caused = codeproof::analyzer::findings_caused_elsewhere(
                     &root,
+                    config.as_deref(),
                     &scan.config,
                     &scan.files,
                     &elsewhere,
@@ -935,6 +1027,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 for path in &caused.absent {
                     note!(
                         "note: this change moves the submodule {path}, which is not checked out, so what it does to the tests here is not known; run `git submodule update --init` to compare"
+                    );
+                }
+                if let Some(why) = &caused.not_judged {
+                    note!(
+                        "note: the base could not be judged by its own configuration ({}), so findings in files this change does not touch are shown whether they are new or not",
+                        term::sanitize(why)
                     );
                 }
                 let caused = caused.findings;
@@ -954,6 +1052,8 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 scan.findings = shown;
             }
             let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let idle = codeproof::analyzer::idle_markers(&root, &scan.findings, &scan.suppressing);
             let rendered = match format {
                 ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",
@@ -990,6 +1090,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         "suppressed_findings": scan.suppressed_findings,
                         "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
                         "unbound_tags": unbound,
+                        "idle_suppressions": idle,
                         "findings": scan.findings
                     }))?
                 ),
@@ -1031,11 +1132,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 }
             };
             emit_output(rendered, output.as_deref())?;
-            let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
                 note!("note: {}", term::sanitize(&note));
             }
             for note in codeproof::analyzer::unbound_tags_notes(&unbound) {
+                note!("note: {note}");
+            }
+            for note in codeproof::analyzer::idle_markers_notes(&idle) {
                 note!("note: {note}");
             }
             let blocking = scan.findings.iter().filter(|f| fail_on.blocks(f.severity));
@@ -1078,7 +1181,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
             let scan = scan_only(&root, config.as_deref())?;
             let diff_scope = match diff {
-                Some(ref base) => Some(compute_diff_scope(&root, base)?),
+                Some(ref base) => {
+                    note_base(&root, base);
+                    Some(compute_diff_scope(&root, base)?)
+                }
                 None => None,
             };
             let mode: ExecutionMode = exec_mode.into();
@@ -1301,7 +1407,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             // A report edited after it was written must not be diffed as if
             // it were evidence: `check-proof` refuses it, so does `compare`
             // (1.0.0-rc.1 audit).
-            for (rep, path) in [(&base_rep, &baseline), (&curr_rep, &current)] {
+            for (rep, raw, path) in [
+                (&base_rep, &base_raw, &baseline),
+                (&curr_rep, &curr_raw, &current),
+            ] {
+                if let Some(why) = codeproof::schemas::unsigned_part("verification-report", raw)? {
+                    anyhow::bail!("{}: {why}", path.display());
+                }
                 let actual = codeproof::artifact::compute_canonical_proof_hash(rep)?;
                 if actual != rep.proof_hash {
                     anyhow::bail!(
@@ -1424,7 +1536,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     last_verdict = report.verdict;
                     print!("{}", term::paint(&render_terminal(&report)));
 
-                    if max_cycles > 0 && cycle >= max_cycles {
+                    if max_cycles > 0 && cycle >= max_cycles || term::stdout_gone() {
                         break;
                     }
                 }
@@ -1457,6 +1569,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             }
             let report: VerificationReport = serde_json::from_str(&raw)
                 .with_context(|| format!("{} is not a CodeProof report", from.display()))?;
+            if let Some(why) = codeproof::schemas::unsigned_part("verification-report", &raw)? {
+                anyhow::bail!("{}: {why}", from.display());
+            }
             if codeproof::artifact::compute_canonical_proof_hash(&report)? != report.proof_hash {
                 anyhow::bail!(
                     "{} does not match its own digest: it was edited after it was written, or CodeProof {} wrote it in another form (this is {}); verify again rather than show it",

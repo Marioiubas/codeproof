@@ -1,0 +1,256 @@
+=== python: an abstract base that a fixture skips
+ran @B-1
+ran @B-2
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+import pytest
+from store import twice
+
+class TestStore:
+    n = None
+
+    @pytest.fixture
+    def item(self):
+        if self.n is None:
+            pytest.skip("abstract")
+        return self.n
+
+    # @req(B-1)
+    def test_saves(self, item):
+        assert twice(item) == 2 * item
+
+    # @req(B-2)
+    def test_loads(self, item):
+        assert twice(item) != item
+
+
+class TestRedis(TestStore):
+    n = 2
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 4 items
+
+test_x.py::TestStore::test_saves SKIPPED (abstract)                      [ 25%]
+test_x.py::TestStore::test_loads SKIPPED (abstract)                      [ 50%]
+test_x.py::TestRedis::test_saves PASSED                                  [ 75%]
+test_x.py::TestRedis::test_loads PASSED                                  [100%]
+
+========================= 2 passed, 2 skipped in 0.00s =========================
+=== python: an abstract base that setUp skips
+ran @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+import unittest
+from store import twice
+
+
+class StoreBase(unittest.TestCase):
+    make = None
+
+    def setUp(self):
+        if self.make is None:
+            self.skipTest("abstract")
+
+    # @req(B-1)
+    def test_saves(self):
+        self.assertEqual(twice(self.make()), 4)
+
+
+class RedisTest(StoreBase):
+    def make(self):
+        return 2
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_x.py::StoreBase::test_saves SKIPPED (abstract)                      [ 50%]
+test_x.py::RedisTest::test_saves PASSED                                  [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: an abstract base that nothing inherits
+no @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+import unittest
+from store import twice
+
+
+class StoreBase(unittest.TestCase):
+    make = None
+
+    def setUp(self):
+        if self.make is None:
+            self.skipTest("abstract")
+
+    # @req(B-1)
+    def test_saves(self):
+        self.assertEqual(twice(self.make()), 4)
+
+
+class RedisTest(unittest.TestCase):
+    def make(self):
+        return 2
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_x.py::StoreBase::test_saves SKIPPED (abstract)                      [100%]
+
+============================== 1 skipped in 0.00s ==============================
+=== python: a mixin that overrides the test
+no @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+from store import twice
+
+
+class NoSaves:
+    def test_saves(self):
+        pass
+
+
+class TestBase:
+    __test__ = False
+    n = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert twice(self.n) == 2 * self.n
+
+
+class TestRedis(NoSaves, TestBase):
+    __test__ = True
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_x.py::TestRedis::test_saves PASSED                                  [100%]
+
+============================== 1 passed in 0.00s ===============================
+=== python: control: a mixin after the base
+ran @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+from store import twice
+
+
+class NoSaves:
+    def test_saves(self):
+        pass
+
+
+class TestBase:
+    __test__ = False
+    n = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert twice(self.n) == 2 * self.n
+
+
+class TestRedis(TestBase, NoSaves):
+    __test__ = True
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_x.py::TestRedis::test_saves PASSED                                  [100%]
+
+============================== 1 passed in 0.00s ===============================
+=== python: control: another class inherits it alone
+ran @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_x.py
+from store import twice
+
+
+class NoSaves:
+    def test_saves(self):
+        pass
+
+
+class TestBase:
+    __test__ = False
+    n = 1
+
+    # @req(B-1)
+    def test_saves(self):
+        assert twice(self.n) == 2 * self.n
+
+
+class TestRedis(NoSaves, TestBase):
+    __test__ = True
+
+
+class TestMongo(TestBase):
+    __test__ = True
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_x.py::TestRedis::test_saves PASSED                                  [ 50%]
+test_x.py::TestMongo::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================
+=== python: control: classes that a decorator makes
+ran @B-1
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_r.py
+import pytest
+from store import twice
+
+def expand(rows):
+    def deco(cls):
+        g = __import__('sys').modules[cls.__module__].__dict__
+        for i, r in enumerate(rows):
+            g[f'{cls.__name__}_{i}'] = type(f'{cls.__name__}_{i}', (cls,), dict(r, __module__=cls.__module__))
+        for m in list(vars(cls)):
+            if m.startswith('test'):
+                delattr(cls, m) if False else None
+        cls.__test__ = False
+        for i in range(len(rows)):
+            g[f'{cls.__name__}_{i}'].__test__ = True
+        return cls
+    return deco
+
+@expand([{'n': 1}, {'n': 2}])
+class TestPay:
+    # @req(B-1)
+    def test_saves(self):
+        assert twice(self.n) == 2 * self.n
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 2 items
+
+test_r.py::TestPay_0::test_saves PASSED                                  [ 50%]
+test_r.py::TestPay_1::test_saves PASSED                                  [100%]
+
+============================== 2 passed in 0.00s ===============================

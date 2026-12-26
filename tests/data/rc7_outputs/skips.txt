@@ -1,0 +1,995 @@
+=== python: unittest -v names a test that setUp skipped
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+test_charge (test_pay.TestCharge.test_charge) ... ok
+test_refund (test_pay.TestRefund.test_refund) ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: unittest -v names a class that was skipped
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if "DB" not in os.environ:
+            raise unittest.SkipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+test_charge (test_pay.TestCharge.test_charge) ... ok
+setUpClass (test_pay.TestRefund) ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: unittest -v with a docstring
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        """Money goes back."""
+        self.assertEqual(refund(5), 5)
+@@@ console
+test_charge (test_pay.TestCharge.test_charge) ... ok
+test_refund (test_pay.TestRefund.test_refund)
+Money goes back. ... skipped 'no db'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: control: unittest -v, all ran
+traced @PAY-1
+traced @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "HOME" not in os.environ:
+            self.skipTest("no home")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+test_charge (test_pay.TestCharge.test_charge) ... ok
+test_refund (test_pay.TestRefund.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK
+=== python: unittest counts every test that can be skipped
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: unittest counts a class that was skipped
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if "DB" not in os.environ:
+            raise unittest.SkipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 1 test in 0.00s
+
+OK (skipped=1)
+=== python: pytest counts every test that can be skipped
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 2 items
+
+test_pay.py .s                                                           [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: pytest -q
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s                                                                       [100%]
+1 passed, 1 skipped in 0.00s
+=== python: an autouse fixture
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_charge():
+    assert charge(5) == 5
+
+
+class TestRefund:
+    @pytest.fixture(autouse=True)
+    def _db(self):
+        if not os.environ.get("DB"):
+            pytest.skip("later")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 2 items
+
+test_pay.py .s                                                           [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: an autouse fixture, always
+traced @PAY-1
+failed @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import pytest
+
+from pay import charge, refund
+
+
+# @req(PAY-1)
+def test_charge():
+    assert charge(5) == 5
+
+
+class TestRefund:
+    @pytest.fixture(autouse=True)
+    def _db(self):
+        pytest.skip("later")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        assert refund(5) == 5
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 2 items
+
+test_pay.py .s                                                           [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: a base class that skips
+traced @PAY-1
+no @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class DbCase(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(DbCase):
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: control: another test was skipped
+traced @PAY-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: control: another test was skipped, and pytest counts it
+traced @PAY-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /ci/work
+collected 2 items
+
+test_pay.py .s                                                           [100%]
+
+========================= 1 passed, 1 skipped in 0.00s =========================
+=== python: control: one of two that can skip was skipped
+traced @PAY-1
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import charge, refund
+
+
+class TestCharge(unittest.TestCase):
+    def setUp(self):
+        if "HOME" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-1)
+    def test_charge(self):
+        self.assertEqual(charge(5), 5)
+
+
+class TestRefund(unittest.TestCase):
+    def setUp(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(5), 5)
+@@@ console
+.s
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== python: control: a base that skips only itself
+traced @PAY-2
+@@@ file conftest.py
+import os
+import sys
+
+sys.path[:0] = [os.path.dirname(__file__)]
+@@@ file pay.py
+def charge(n):
+    return n
+
+
+def refund(n):
+    return n
+@@@ file test_pay.py
+import unittest
+
+from pay import refund
+
+
+class TestBase(unittest.TestCase):
+    n = 0
+
+    def setUp(self):
+        if type(self) is TestBase:
+            self.skipTest("only the base")
+
+    # @req(PAY-2)
+    def test_refund(self):
+        self.assertEqual(refund(self.n), self.n)
+
+
+class TestFive(TestBase):
+    n = 5
+@@@ console
+test_refund (test_pay.TestBase.test_refund) ... skipped 'only the base'
+test_refund (test_pay.TestFive.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.00s
+
+OK (skipped=1)
+=== ruby: Minitest counts every test that can be skipped
+traced @PAY-1
+no @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["DATABASE_URL"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+.S
+
+
+2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.
+=== ruby: Minitest --verbose names it
+traced @PAY-1
+no @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["DATABASE_URL"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+RefundTest#test_refund = 0.00 s = S
+ChargeTest#test_charge = 0.00 s = .
+
+
+  1) Skipped:
+RefundTest#test_refund [test/pay_test.rb:13]:
+no db
+
+2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
+=== ruby: control: Minitest --verbose, all ran
+traced @PAY-1
+traced @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["HOME"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+ChargeTest#test_charge = 0.00 s = .
+RefundTest#test_refund = 0.00 s = .
+
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+=== ruby: control: Minitest, all ran
+traced @PAY-1
+traced @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["HOME"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+..
+
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+=== ruby: control: another test was skipped
+traced @PAY-1
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["DATABASE_URL"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+.S
+
+
+2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.
+=== ruby: control: one of two that can skip was skipped
+traced @PAY-1
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file test/pay_test.rb
+require "minitest/autorun"
+require "pay"
+
+class ChargeTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["HOME"]
+  end
+
+  # @req(PAY-1)
+  def test_charge
+    assert_equal 5, charge(5)
+  end
+end
+
+class RefundTest < Minitest::Test
+  def setup
+    skip "no db" unless ENV["DATABASE_URL"]
+  end
+
+  # @req(PAY-2)
+  def test_refund
+    assert_equal 5, refund(5)
+  end
+end
+@@@ console
+# Running:
+
+S.
+
+
+2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.
+=== ruby: RSpec lists what is pending (as it comes)
+traced @PAY-1
+no @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file spec/pay_spec.rb
+require "pay"
+
+RSpec.describe "Charge" do
+  # @req(PAY-1)
+  it("charges") { expect(charge(5)).to eq(5) }
+end
+
+RSpec.describe "Refund" do
+  before { skip "no db" unless ENV["DATABASE_URL"] }
+
+  # @req(PAY-2)
+  it "refunds" do
+    expect(refund(5)).to eq(5)
+  end
+end
+@@@ console
+.*
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) Refund refunds
+     # no db
+     # ./spec/pay_spec.rb:12
+
+2 examples, 0 failures, 1 pending
+=== ruby: control: RSpec, all ran (as it comes)
+traced @PAY-1
+traced @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file spec/pay_spec.rb
+require "pay"
+
+RSpec.describe "Charge" do
+  # @req(PAY-1)
+  it("charges") { expect(charge(5)).to eq(5) }
+end
+
+RSpec.describe "Refund" do
+  before { skip "no db" unless ENV["HOME"] }
+
+  # @req(PAY-2)
+  it "refunds" do
+    expect(refund(5)).to eq(5)
+  end
+end
+@@@ console
+..
+
+2 examples, 0 failures
+=== ruby: RSpec lists what is pending (-fd)
+traced @PAY-1
+no @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file spec/pay_spec.rb
+require "pay"
+
+RSpec.describe "Charge" do
+  # @req(PAY-1)
+  it("charges") { expect(charge(5)).to eq(5) }
+end
+
+RSpec.describe "Refund" do
+  before { skip "no db" unless ENV["DATABASE_URL"] }
+
+  # @req(PAY-2)
+  it "refunds" do
+    expect(refund(5)).to eq(5)
+  end
+end
+@@@ console
+Charge
+  charges
+
+Refund
+  refunds (PENDING: no db)
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) Refund refunds
+     # no db
+     # ./spec/pay_spec.rb:12
+
+2 examples, 0 failures, 1 pending
+=== ruby: control: RSpec, all ran (-fd)
+traced @PAY-1
+traced @PAY-2
+@@@ file lib/pay.rb
+def charge(n) = n
+def refund(n) = n
+@@@ file spec/pay_spec.rb
+require "pay"
+
+RSpec.describe "Charge" do
+  # @req(PAY-1)
+  it("charges") { expect(charge(5)).to eq(5) }
+end
+
+RSpec.describe "Refund" do
+  before { skip "no db" unless ENV["HOME"] }
+
+  # @req(PAY-2)
+  it "refunds" do
+    expect(refund(5)).to eq(5)
+  end
+end
+@@@ console
+Charge
+  charges
+
+Refund
+  refunds
+
+2 examples, 0 failures

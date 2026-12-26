@@ -1,0 +1,681 @@
+{
+ "T2": {
+  "one row skips": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestOk_rows(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"adds\", func(t *testing.T) {\n\t\t\tif got := Add(1, 2); got != 3 {\n\t\t\t\tt.Fatalf(\"Add = %d\", got)\n\t\t\t}\n\t\t}},\n\t\t{\"currency\", func(t *testing.T) {\n\t\t\tt.Skip(\"needs the rates service\")\n\t\t}},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc TestOk_named_fields(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{name: \"currency\", run: func(t *testing.T) { t.Skip(\"later\") }},\n\t\t{name: \"adds\", run: func(t *testing.T) {\n\t\t\tif got := Add(1, 2); got != 3 {\n\t\t\t\tt.Fatalf(\"Add = %d\", got)\n\t\t\t}\n\t\t}},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { tt.run(t) })\n\t}\n}\n\nfunc TestOk_map(t *testing.T) {\n\ttests := map[string]func(t *testing.T){\n\t\t\"currency\": func(t *testing.T) { t.Skipf(\"needs %s\", \"rates\") },\n\t\t\"adds\": func(t *testing.T) {\n\t\t\tif got := Add(1, 2); got != 3 {\n\t\t\t\tt.Fatalf(\"Add = %d\", got)\n\t\t\t}\n\t\t},\n\t}\n\tfor name, run := range tests {\n\t\tt.Run(name, run)\n\t}\n}\n\nfunc TestOk_variable(t *testing.T) {\n\tlater := func(t *testing.T) { t.SkipNow() }\n\tt.Run(\"currency\", later)\n\tif got := Add(1, 2); got != 3 {\n\t\tt.Fatalf(\"Add = %d\", got)\n\t}\n}\n"
+   },
+   "findings": [
+    "skipped_test:pay_test.go:24",
+    "skipped_test:pay_test.go:41",
+    "skipped_test:pay_test.go:5",
+    "skipped_test:pay_test.go:55"
+   ],
+   "says": [
+    "Go test `TestOk_map` has 1 subtest(s) that always invoke t.Skip",
+    "Go test `TestOk_named_fields` has 1 subtest(s) that always invoke t.Skip",
+    "Go test `TestOk_rows` has 1 subtest(s) that always invoke t.Skip",
+    "Go test `TestOk_variable` has 1 subtest(s) that always invoke t.Skip"
+   ],
+   "tests": 4,
+   "exit": 1
+  },
+  "all rows skip": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nfunc TestBad_rows(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\trun  func(t *testing.T)\n\t}{\n\t\t{\"part\", func(t *testing.T) { t.Skip(\"later\") }},\n\t\t{\"currency\", func(t *testing.T) { t.Skip(\"needs the rates service\") }},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc TestBad_map(t *testing.T) {\n\ttests := map[string]func(t *testing.T){\n\t\t\"part\":     func(t *testing.T) { t.Skip(\"later\") },\n\t\t\"currency\": func(t *testing.T) { t.Skip(\"needs the rates service\") },\n\t}\n\tfor name, run := range tests {\n\t\tt.Run(name, run)\n\t}\n}\n\nfunc TestBad_one(t *testing.T) {\n\tt.Run(\"part\", func(t *testing.T) { t.Skip(\"later\") })\n}\n\nfunc TestBad_itself(t *testing.T) {\n\tt.Skip(\"later\")\n\tif got := Add(1, 2); got != 3 {\n\t\tt.Fatalf(\"Add = %d\", got)\n\t}\n}\n\nfunc TestBad_called_by_name(t *testing.T) {\n\tlater := func() { t.Skip(\"later\") }\n\tlater()\n\tif got := Add(1, 2); got != 3 {\n\t\tt.Fatalf(\"Add = %d\", got)\n\t}\n}\n\nfunc TestBad_called(t *testing.T) {\n\tfunc() { t.Skip(\"later\") }()\n\tif got := Add(1, 2); got != 3 {\n\t\tt.Fatalf(\"Add = %d\", got)\n\t}\n}\n"
+   },
+   "findings": [
+    "skipped_test:pay_test.go:18",
+    "skipped_test:pay_test.go:28",
+    "skipped_test:pay_test.go:32",
+    "skipped_test:pay_test.go:39",
+    "skipped_test:pay_test.go:47",
+    "skipped_test:pay_test.go:5"
+   ],
+   "says": [
+    "Go test `TestBad_map` has 2 subtest(s) that always invoke t.Skip",
+    "Go test `TestBad_one` has 1 subtest(s) that always invoke t.Skip",
+    "Go test `TestBad_rows` has 2 subtest(s) that always invoke t.Skip"
+   ],
+   "tests": 6,
+   "exit": 1
+  }
+ },
+ "T3": {
+  "a case that is ignored": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use rstest::rstest;\n\n    #[rstest]\n    #[case(1, 2)]\n    #[case(2, 3)]\n    #[ignore = \"needs i64\"]\n    #[case::overflow(i32::MAX, 0)]\n    fn ok_one_case(#[case] a: i32, #[case] want: i32) {\n        assert_eq!(add(a, 1), want);\n    }\n\n    #[rstest]\n    #[ignore]\n    #[case(1, 2)]\n    #[case(2, 3)]\n    fn ok_first_ignored(#[case] a: i32, #[case] want: i32) {\n        assert_eq!(add(a, 1), want);\n    }\n\n    #[rstest]\n    #[case(1, 2)]\n    #[case(2, 3)]\n    #[ignore]\n    fn bad_all_after(#[case] a: i32, #[case] want: i32) {\n        assert_eq!(add(a, 1), want);\n    }\n\n    #[rstest]\n    #[case(1, 2)]\n    #[ignore = \"needs i64\"]\n    // The largest there is.\n    #[case::overflow(i32::MAX, 0)]\n    #[tokio::test]\n    async fn ok_async(#[case] a: i32, #[case] want: i32) {\n        assert_eq!(add(a, 1), want);\n    }\n\n    #[test]\n    #[ignore]\n    fn bad_plain() {\n        assert_eq!(add(1, 1), 2);\n    }\n}\n"
+   },
+   "findings": [
+    "skipped_test:src/lib.rs:15",
+    "skipped_test:src/lib.rs:23",
+    "skipped_test:src/lib.rs:31",
+    "skipped_test:src/lib.rs:41",
+    "skipped_test:src/lib.rs:47"
+   ],
+   "says": [
+    "Test `ok_async` has 1 case(s) marked #[ignore] and skipped during normal runs",
+    "Test `ok_first_ignored` has 1 case(s) marked #[ignore] and skipped during normal runs",
+    "Test `ok_one_case` has 1 case(s) marked #[ignore] and skipped during normal runs"
+   ],
+   "tests": 5,
+   "exit": 1
+  },
+  "every case is ignored": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use rstest::rstest;\n\n    #[rstest]\n    #[ignore]\n    #[case(1, 2)]\n    #[ignore = \"later\"]\n    #[rstest::case(2, 3)]\n    fn bad_each_ignored(#[case] a: i32, #[case] want: i32) {\n        assert_eq!(add(a, 1), want);\n    }\n}\n"
+   },
+   "findings": [
+    "skipped_test:src/lib.rs:15"
+   ],
+   "tests": 1,
+   "exit": 1
+  }
+ },
+ "T4": {
+  "fails under a condition": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n\nrequire github.com/stretchr/testify v1.9.0\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/require\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\nfunc TestOk_fail(t *testing.T) {\n\tif got := Add(1, 2); got != 3 {\n\t\tassert.Fail(t, \"wrong sum\")\n\t}\n}\n\nfunc TestOk_failf(t *testing.T) {\n\tgot := Add(1, 2)\n\tif got != 3 {\n\t\tassert.Failf(t, \"wrong sum\", \"got %d\", got)\n\t}\n}\n\nfunc TestOk_fail_now(t *testing.T) {\n\tgot := Add(1, 2)\n\tif got != 3 {\n\t\trequire.FailNow(t, \"wrong sum\", \"got %d\", got)\n\t}\n}\n\nfunc TestOk_object(t *testing.T) {\n\tis := assert.New(t)\n\tif got := Add(1, 2); got != 3 {\n\t\tis.Fail(\"wrong sum\")\n\t}\n}\n\nfunc TestOk_switch(t *testing.T) {\n\tswitch Add(1, 2) {\n\tcase 3:\n\tdefault:\n\t\tassert.Fail(t, \"wrong sum\")\n\t}\n}\n\nfunc TestOk_loop(t *testing.T) {\n\tfor i := 0; i < 3; i++ {\n\t\tif Add(i, 1) != i+1 {\n\t\t\trequire.Failf(t, \"wrong sum\", \"of %d\", i)\n\t\t}\n\t}\n}\n\nfunc TestBad_never(t *testing.T) {\n\tAdd(1, 2)\n\tif 1 > 2 {\n\t\tassert.Fail(t, \"never\")\n\t}\n}\n\ntype PaySuite struct{ suite.Suite }\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestOk_suite() {\n\tif got := Add(1, 2); got != 3 {\n\t\ts.Fail(\"wrong sum\")\n\t}\n}\n\nfunc (s *PaySuite) TestOk_suite_now() {\n\tif got := Add(1, 2); got != 3 {\n\t\ts.FailNow(\"wrong sum\", \"got %d\", got)\n\t}\n}\n\nfunc (s *PaySuite) TestOk_suite_require() {\n\tif got := Add(1, 2); got != 3 {\n\t\ts.Require().Fail(\"wrong sum\")\n\t}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:54",
+    "disconnected_assertion:pay_test.go:56",
+    "ignored_production_return:pay_test.go:55"
+   ],
+   "tests": 11,
+   "exit": 1
+  }
+ },
+ "T5": {
+  "fails by what it returns": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n",
+    "tests/pay.rs": "use anyhow::{anyhow, bail, ensure, Result};\nuse shop::refund;\n\ntype Res = Result<(), Box<dyn std::error::Error>>;\n\n#[test]\nfn ok_return_err() -> Res {\n    if refund(500, 900).is_ok() {\n        return Err(\"refund of more than was paid\".into());\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_if_else() -> Res {\n    if refund(500, 900).is_ok() {\n        Err(\"refunded\".into())\n    } else {\n        Ok(())\n    }\n}\n\n#[test]\nfn ok_match() -> Result<(), String> {\n    match refund(500, 900) {\n        Err(_) => Ok(()),\n        Ok(left) => Err(format!(\"refunded, {left} left\")),\n    }\n}\n\n#[test]\nfn ok_match_block() -> Result<(), String> {\n    match refund(500, 200) {\n        Ok(300) => Ok(()),\n        other => {\n            let said = format!(\"{other:?}\");\n            Err(said)\n        }\n    }\n}\n\n#[test]\nfn ok_bail() -> Result<()> {\n    if refund(500, 900).is_ok() {\n        bail!(\"refund of more than was paid\");\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_bail_path() -> anyhow::Result<()> {\n    if refund(500, 900).is_ok() {\n        anyhow::bail!(\"refund of more than was paid\");\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_ensure() -> Result<()> {\n    ensure!(refund(500, 900).is_err(), \"refunded\");\n    Ok(())\n}\n\n#[test]\nfn ok_anyhow_tail() -> Result<()> {\n    if refund(500, 900).is_ok() {\n        Err(anyhow!(\"refunded\"))\n    } else {\n        Ok(())\n    }\n}\n\n#[test]\nfn ok_err_question_mark() -> Res {\n    if refund(500, 900).is_ok() {\n        Err(\"refunded\")?;\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_return_match() -> Result<(), String> {\n    return match refund(500, 900) {\n        Err(_) => Ok(()),\n        Ok(_) => Err(\"refunded\".into()),\n    };\n}\n\n#[test]\nfn ok_nested() -> Result<(), String> {\n    match refund(500, 200) {\n        Ok(left) => {\n            if left == 300 {\n                Ok(())\n            } else {\n                Err(format!(\"{left} left\"))\n            }\n        }\n        Err(e) => Err(e),\n    }\n}\n\n#[test]\nfn ok_kept_in_a_variable() -> Result<(), String> {\n    let result = match refund(500, 900) {\n        Err(_) => Ok(()),\n        Ok(_) => Err(\"refunded\".to_string()),\n    };\n    result\n}\n\n#[test]\nfn ok_demands_an_error() {\n    refund(500, 900).unwrap_err();\n}\n\n#[test]\nfn ok_expects_an_error() {\n    refund(500, 900).expect_err(\"refund of more than was paid\");\n}\n\n#[tokio::test]\nasync fn ok_async() -> Result<()> {\n    if refund(500, 900).is_ok() {\n        bail!(\"refund of more than was paid\");\n    }\n    Ok(())\n}\n"
+   },
+   "findings": [],
+   "tests": 15,
+   "exit": 0
+  },
+  "an error that nobody sees": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n",
+    "tests/pay.rs": "use anyhow::{bail, Result};\nuse shop::refund;\n\n#[test]\nfn bad_only_succeeds() -> Result<(), String> {\n    refund(500, 200)?;\n    Ok(())\n}\n\n#[test]\nfn bad_only_hands_on() -> Result<(), String> {\n    match refund(500, 200) {\n        Ok(_) => Ok(()),\n        Err(e) => Err(e),\n    }\n}\n\n#[test]\nfn bad_only_unwraps() {\n    refund(500, 200).unwrap();\n}\n\n#[test]\nfn bad_error_of_a_literal() {\n    let e = \"x\".parse::<i64>().unwrap_err();\n    println!(\"{e}\");\n}\n\n#[test]\nfn bad_never_called() {\n    let _check = || refund(500, 900).unwrap_err();\n}\n\n#[test]\nfn bad_dropped() -> Result<()> {\n    let _ = refund(500, 900);\n    Ok(())\n}\n\n#[test]\nfn bad_closure() -> Result<()> {\n    let check = || -> Result<()> {\n        if refund(500, 900).is_ok() {\n            return Err(anyhow::anyhow!(\"refunded\"));\n        }\n        Ok(())\n    };\n    let _ = check();\n    Ok(())\n}\n\n#[test]\nfn bad_closure_bail() -> Result<()> {\n    let _ = (|| -> Result<()> {\n        if refund(500, 900).is_ok() {\n            bail!(\"refunded\");\n        }\n        Ok(())\n    })();\n    Ok(())\n}\n\n#[test]\nfn bad_only_ok() -> Result<(), String> {\n    match refund(500, 900) {\n        Err(_) => Ok(()),\n        Ok(_) => Ok(()),\n    }\n}\n\n#[test]\nfn bad_never() -> Result<(), String> {\n    let _ = refund(500, 900);\n    if 1 > 2 {\n        return Err(\"never\".into());\n    }\n    Ok(())\n}\n\n#[test]\nfn bad_match_that_is_dropped() -> Result<(), String> {\n    let _: Result<(), String> = match refund(500, 900) {\n        Err(_) => Ok(()),\n        Ok(_) => Err(\"refunded\".into()),\n    };\n    Ok(())\n}\n\n#[test]\nfn bad_block_that_is_dropped() -> Result<()> {\n    let _ = async {\n        if refund(500, 900).is_ok() {\n            bail!(\"refunded\");\n        }\n        Ok(())\n    };\n    Ok(())\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/pay.rs:11",
+    "assertionless_test:tests/pay.rs:19",
+    "assertionless_test:tests/pay.rs:24",
+    "assertionless_test:tests/pay.rs:30",
+    "assertionless_test:tests/pay.rs:35",
+    "assertionless_test:tests/pay.rs:41",
+    "assertionless_test:tests/pay.rs:5",
+    "assertionless_test:tests/pay.rs:53",
+    "assertionless_test:tests/pay.rs:64",
+    "assertionless_test:tests/pay.rs:72",
+    "assertionless_test:tests/pay.rs:81",
+    "assertionless_test:tests/pay.rs:90",
+    "ignored_production_return:tests/pay.rs:36",
+    "ignored_production_return:tests/pay.rs:48",
+    "ignored_production_return:tests/pay.rs:54",
+    "ignored_production_return:tests/pay.rs:6",
+    "ignored_production_return:tests/pay.rs:73"
+   ],
+   "tests": 12,
+   "exit": 1
+  }
+ },
+ "T7": {
+  "a harness of another package": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "p/p.go": "package p\n\nfunc Add(a, b int) int { return a + b }\n",
+    "internal/testutil/harness.go": "package testutil\n\nimport \"testing\"\n\ntype H struct{ t *testing.T }\n\nfunc New(t *testing.T) *H {\n\tt.Helper()\n\treturn &H{t: t}\n}\n\nfunc (h *H) Check(got, want int) {\n\th.t.Helper()\n\tif got != want {\n\t\th.t.Fatalf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc (h *H) Sum(got, want int) { h.Check(got, want) }\n\nfunc (h *H) Note(got, want int) { h.t.Logf(\"got %d, want %d\", got, want) }\n\ntype Env struct {\n\tT *testing.T\n\tH *H\n}\n\nfunc (e Env) Sum(got, want int) {\n\tif got != want {\n\t\te.T.Error(\"wrong sum\")\n\t}\n}\n\nfunc Open(t testing.TB) (*Env, error) { return &Env{T: t.(*testing.T), H: &H{t: t.(*testing.T)}}, nil }\n",
+    "p/p_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/internal/testutil\"\n)\n\nfunc TestOk_variable(t *testing.T) {\n\th := testutil.New(t)\n\th.Check(Add(1, 2), 3)\n}\n\nfunc TestOk_chain(t *testing.T) {\n\ttestutil.New(t).Check(Add(1, 2), 3)\n}\n\nfunc TestOk_through_another(t *testing.T) {\n\th := testutil.New(t)\n\th.Sum(Add(1, 2), 3)\n}\n\nfunc TestOk_declared(t *testing.T) {\n\tvar h *testutil.H = testutil.New(t)\n\th.Check(Add(1, 2), 3)\n}\n\nfunc TestOk_literal(t *testing.T) {\n\te := testutil.Env{T: t}\n\te.Sum(Add(1, 2), 3)\n}\n\nfunc TestOk_pointer(t *testing.T) {\n\te := &testutil.Env{T: t}\n\te.Sum(Add(1, 2), 3)\n}\n\nfunc TestOk_two_results(t *testing.T) {\n\te, err := testutil.Open(t)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\te.Sum(Add(1, 2), 3)\n}\n\nfunc TestOk_subtest(t *testing.T) {\n\tt.Run(\"adds\", func(t *testing.T) {\n\t\th := testutil.New(t)\n\t\th.Check(Add(1, 2), 3)\n\t})\n}\n\nfunc TestBad_note(t *testing.T) {\n\th := testutil.New(t)\n\th.Note(Add(1, 2), 3)\n}\n\nfunc TestBad_note_chain(t *testing.T) {\n\ttestutil.New(t).Note(Add(1, 2), 3)\n}\n\nfunc TestBad_made(t *testing.T) {\n\ttestutil.New(t)\n\tAdd(1, 2)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:p/p_test.go:53",
+    "assertionless_test:p/p_test.go:58",
+    "assertionless_test:p/p_test.go:62",
+    "ignored_production_return:p/p_test.go:63",
+    "ignored_production_return:p/p_test.go:64"
+   ],
+   "tests": 11,
+   "exit": 1
+  },
+  "a renamed import": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "p/p.go": "package p\n\nfunc Add(a, b int) int { return a + b }\n",
+    "internal/testutil/harness.go": "package testutil\n\nimport \"testing\"\n\ntype H struct{ t *testing.T }\n\nfunc New(t *testing.T) *H {\n\tt.Helper()\n\treturn &H{t: t}\n}\n\nfunc (h *H) Check(got, want int) {\n\th.t.Helper()\n\tif got != want {\n\t\th.t.Fatalf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc (h *H) Sum(got, want int) { h.Check(got, want) }\n\nfunc (h *H) Note(got, want int) { h.t.Logf(\"got %d, want %d\", got, want) }\n\ntype Env struct {\n\tT *testing.T\n\tH *H\n}\n\nfunc (e Env) Sum(got, want int) {\n\tif got != want {\n\t\te.T.Error(\"wrong sum\")\n\t}\n}\n\nfunc Open(t testing.TB) (*Env, error) { return &Env{T: t.(*testing.T), H: &H{t: t.(*testing.T)}}, nil }\n",
+    "p/p_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/p\"\n\ttu \"example.com/pay/internal/testutil\"\n)\n\nfunc TestOk_renamed(t *testing.T) {\n\th := tu.New(t)\n\th.Check(p.Add(1, 2), 3)\n}\n\nfunc TestBad_renamed(t *testing.T) {\n\th := tu.New(t)\n\th.Note(p.Add(1, 2), 3)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:p/p_test.go:15"
+   ],
+   "tests": 2,
+   "exit": 1
+  },
+  "a harness of the package under test": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "p/p.go": "package p\n\nfunc Add(a, b int) int { return a + b }\n",
+    "internal/testutil/harness.go": "package testutil\n\nimport \"testing\"\n\ntype H struct{ t *testing.T }\n\nfunc New(t *testing.T) *H {\n\tt.Helper()\n\treturn &H{t: t}\n}\n\nfunc (h *H) Check(got, want int) {\n\th.t.Helper()\n\tif got != want {\n\t\th.t.Fatalf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc (h *H) Sum(got, want int) { h.Check(got, want) }\n\nfunc (h *H) Note(got, want int) { h.t.Logf(\"got %d, want %d\", got, want) }\n\ntype Env struct {\n\tT *testing.T\n\tH *H\n}\n\nfunc (e Env) Sum(got, want int) {\n\tif got != want {\n\t\te.T.Error(\"wrong sum\")\n\t}\n}\n\nfunc Open(t testing.TB) (*Env, error) { return &Env{T: t.(*testing.T), H: &H{t: t.(*testing.T)}}, nil }\n",
+    "p/h_test.go": "package p_test\n\nimport \"testing\"\n\ntype server struct{ t *testing.T }\n\nfunc newServer(t *testing.T) *server { return &server{t} }\n\nfunc (s *server) sum(got, want int) {\n\tif got != want {\n\t\ts.t.Fatal(\"wrong sum\")\n\t}\n}\n\nfunc (s *server) note(got, want int) { s.t.Log(got, want) }\n",
+    "p/p_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/p\"\n)\n\nfunc TestOk_same(t *testing.T) {\n\ts := newServer(t)\n\ts.sum(p.Add(1, 2), 3)\n}\n\nfunc TestBad_same(t *testing.T) {\n\ts := newServer(t)\n\ts.note(p.Add(1, 2), 3)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:p/p_test.go:14"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
+ },
+ "T9": {
+  "the whole path": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> i64 {\n    paid - cents\n}\n",
+    "tests/support/mod.rs": "pub mod charges;\npub mod refunds;\npub use charges as strict;\npub use refunds::verify as loosely;\n",
+    "tests/support/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        assert_eq!(got, want);\n    }\n}\n",
+    "tests/support/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        let _ = (got, want);\n    }\n}\n",
+    "tests/pay.rs": "mod support;\n\n#[test]\nfn bad_path() {\n    support::refunds::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_path() {\n    support::charges::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn bad_crate() {\n    crate::support::refunds::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_crate() {\n    crate::support::charges::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn bad_self() {\n    self::support::refunds::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_self() {\n    self::support::charges::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn ok_renamed_module() {\n    support::strict::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn bad_renamed_function() {\n    support::loosely(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn bad_type() {\n    support::refunds::Checker::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_type() {\n    support::charges::Checker::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn bad_handed_on() {\n    [(5, 9)].iter().for_each(|(p, c)| support::refunds::verify(pay::refund(*p, *c), 0));\n}\n\nmod inner {\n    #[test]\n    fn bad_super() {\n        super::support::refunds::verify(pay::refund(5, 9), 0);\n    }\n\n    #[test]\n    fn ok_super() {\n        super::support::charges::verify(pay::refund(5, 9), -4);\n    }\n\n    mod deeper {\n        #[test]\n        fn bad_super_super() {\n            super::super::support::refunds::verify(pay::refund(5, 9), 0);\n        }\n    }\n}\n\nmod globbed {\n    use super::*;\n\n    #[test]\n    fn bad_globbed() {\n        support::refunds::verify(pay::refund(5, 9), 0);\n    }\n\n    #[test]\n    fn ok_globbed() {\n        support::charges::verify(pay::refund(5, 9), -4);\n    }\n}\n",
+    "tests/more.rs": "mod support;\nuse support::refunds as back;\nuse support::{charges, refunds::{self, Checker}};\n\n#[test]\nfn bad_renamed() {\n    back::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn bad_group() {\n    refunds::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_group() {\n    charges::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn bad_type_imported() {\n    Checker::verify(pay::refund(5, 9), 0);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/more.rs:11",
+    "assertionless_test:tests/more.rs:21",
+    "assertionless_test:tests/more.rs:6",
+    "assertionless_test:tests/pay.rs:14",
+    "assertionless_test:tests/pay.rs:24",
+    "assertionless_test:tests/pay.rs:39",
+    "assertionless_test:tests/pay.rs:4",
+    "assertionless_test:tests/pay.rs:44",
+    "assertionless_test:tests/pay.rs:54",
+    "assertionless_test:tests/pay.rs:60",
+    "assertionless_test:tests/pay.rs:71",
+    "assertionless_test:tests/pay.rs:81",
+    "ignored_production_return:tests/pay.rs:40",
+    "ignored_production_return:tests/pay.rs:55"
+   ],
+   "tests": 20,
+   "exit": 1
+  },
+  "modules in the crate": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> i64 {\n    paid - cents\n}\n\n#[cfg(test)]\nmod testutil;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn bad_crate() {\n        crate::testutil::refunds::verify(refund(5, 9), 0);\n    }\n\n    #[test]\n    fn ok_crate() {\n        crate::testutil::charges::verify(refund(5, 9), -4);\n    }\n\n    #[test]\n    fn ok_passed_on() {\n        crate::testutil::verify(refund(5, 9), -4);\n    }\n\n    #[test]\n    fn bad_passed_on() {\n        crate::testutil::loose::verify(refund(5, 9), 0);\n    }\n\n    #[test]\n    fn bad_super() {\n        super::testutil::refunds::verify(refund(5, 9), 0);\n    }\n}\n",
+    "tests/support/mod.rs": "pub mod charges;\npub mod refunds;\npub use charges as strict;\npub use refunds::verify as loosely;\n",
+    "tests/support/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        assert_eq!(got, want);\n    }\n}\n",
+    "tests/support/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        let _ = (got, want);\n    }\n}\n",
+    "src/testutil/mod.rs": "pub mod charges;\npub mod refunds;\npub mod loose;\npub use charges::*;\n",
+    "src/testutil/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n",
+    "src/testutil/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n",
+    "src/testutil/loose.rs": "pub use super::refunds::verify;\n"
+   },
+   "findings": [
+    "assertionless_test:src/lib.rs:13",
+    "assertionless_test:src/lib.rs:28",
+    "assertionless_test:src/lib.rs:33"
+   ],
+   "tests": 5,
+   "exit": 1
+  },
+  "modules that are placed elsewhere or chosen by a condition": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> i64 {\n    paid - cents\n}\n",
+    "tests/support/mod.rs": "pub mod charges;\npub mod refunds;\npub use charges as strict;\npub use refunds::verify as loosely;\n",
+    "tests/support/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        assert_eq!(got, want);\n    }\n}\n",
+    "tests/support/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        let _ = (got, want);\n    }\n}\n",
+    "tests/pay.rs": "#[path = \"helpers/deep.rs\"]\nmod support;\n\n#[cfg(unix)]\n#[path = \"helpers/unix.rs\"]\nmod platform;\n#[cfg(not(unix))]\n#[path = \"helpers/other.rs\"]\nmod platform;\n\n#[test]\nfn bad_placed() {\n    support::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_placed() {\n    support::strict::verify(pay::refund(5, 9), -4);\n}\n\n#[test]\nfn ok_by_condition() {\n    platform::verify(pay::refund(5, 9), -4);\n}\n",
+    "tests/helpers/deep.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n\npub mod strict {\n    pub fn verify(got: i64, want: i64) {\n        assert_eq!(got, want);\n    }\n}\n",
+    "tests/helpers/unix.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n",
+    "tests/helpers/other.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/pay.rs:12"
+   ],
+   "tests": 3,
+   "exit": 1
+  },
+  "another crate of the workspace": {
+   "files": {
+    "Cargo.toml": "[workspace]\nmembers = [\"pay\", \"testutil\"]\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> i64 {\n    paid - cents\n}\n",
+    "tests/support/mod.rs": "pub mod charges;\npub mod refunds;\npub use charges as strict;\npub use refunds::verify as loosely;\n",
+    "tests/support/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        assert_eq!(got, want);\n    }\n}\n",
+    "tests/support/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n\npub struct Checker;\n\nimpl Checker {\n    pub fn verify(got: i64, want: i64) {\n        let _ = (got, want);\n    }\n}\n",
+    "pay/Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nchecks = { path = \"../testutil\" }\n",
+    "pay/src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> i64 {\n    paid - cents\n}\n",
+    "pay/tests/pay.rs": "#[test]\nfn bad_crate_path() {\n    checks::refunds::verify(pay::refund(5, 9), 0);\n}\n\n#[test]\nfn ok_crate_path() {\n    checks::charges::verify(pay::refund(5, 9), -4);\n}\n",
+    "testutil/Cargo.toml": "[package]\nname = \"checks\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "testutil/src/lib.rs": "pub mod charges;\npub mod refunds;\n",
+    "testutil/src/charges.rs": "pub fn verify(got: i64, want: i64) {\n    assert_eq!(got, want);\n}\n",
+    "testutil/src/refunds.rs": "pub fn verify(got: i64, want: i64) {\n    let _ = (got, want);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pay/tests/pay.rs:2"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
+ },
+ "T10 C#": {
+  "the members of another class": {
+   "files": {
+    "src/Price.cs": "namespace Shop;\n\npublic static class Price\n{\n    public static int Total(int a, int b) { return a + b; }\n}\n",
+    "tests/Strict.cs": "using NUnit.Framework;\n\nnamespace Shop.Tests;\n\npublic static class Strict\n{\n    public static void Verify(int got, int want) { Assert.That(got, Is.EqualTo(want)); }\n}\n",
+    "tests/Loose.cs": "namespace Shop.Tests;\n\npublic static class Loose\n{\n    public static void Verify(int got, int want) { System.Console.WriteLine(got); }\n}\n",
+    "tests/LooseTests.cs": "using NUnit.Framework;\nusing static Shop.Tests.Loose;\n\nnamespace Shop.Tests;\n\npublic class LooseTests\n{\n    [Test]\n    public void Bad_static() { Verify(Price.Total(1, 2), 3); }\n}\n",
+    "tests/StrictTests.cs": "using NUnit.Framework;\nusing static Shop.Tests.Strict;\n\nnamespace Shop.Tests;\n\npublic class StrictTests\n{\n    [Test]\n    public void Ok_static() { Verify(Price.Total(1, 2), 3); }\n}\n",
+    "tests/BothTests.cs": "using NUnit.Framework;\nusing static Shop.Tests.Loose;\nusing static Shop.Other.Checks;\n\nnamespace Shop.Tests;\n\npublic class BothTests\n{\n    [Test]\n    public void Ok_one_is_not_known() { Verify(Price.Total(1, 2), 3); }\n}\n",
+    "tests/SnapshotTests.cs": "using NUnit.Framework;\n\nnamespace Shop.Tests;\n\npublic class SnapshotTests\n{\n    [Test]\n    public void Ok_library() { Verify(Price.Total(1, 2)); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/LooseTests.cs:8"
+   ],
+   "tests": 4,
+   "exit": 1
+  },
+  "results that NUnit compares": {
+   "files": {
+    "src/Price.cs": "namespace Shop;\n\npublic static class Price\n{\n    public static int Total(int a, int b) { return a + b; }\n}\n",
+    "tests/Strict.cs": "using NUnit.Framework;\n\nnamespace Shop.Tests;\n\npublic static class Strict\n{\n    public static void Verify(int got, int want) { Assert.That(got, Is.EqualTo(want)); }\n}\n",
+    "tests/Loose.cs": "namespace Shop.Tests;\n\npublic static class Loose\n{\n    public static void Verify(int got, int want) { System.Console.WriteLine(got); }\n}\n",
+    "tests/PriceTests.cs": "using System.Collections.Generic;\nusing System.Threading.Tasks;\nusing NUnit.Framework;\n\nnamespace Shop.Tests;\n\npublic class PriceTests\n{\n    private static IEnumerable<TestCaseData> Cases()\n    {\n        yield return new TestCaseData(1, 2).Returns(3);\n    }\n\n    [TestCaseSource(nameof(Cases))]\n    public int Ok_source(int a, int b) { return Price.Total(a, b); }\n\n    [TestCaseSource(nameof(Cases))]\n    public async Task<int> Ok_async_source(int a, int b)\n    {\n        await Task.Yield();\n        return Price.Total(a, b);\n    }\n\n    [TestCase(1, 2, ExpectedResult = 3)]\n    public int Ok_attribute(int a, int b) { return Price.Total(a, b); }\n\n    [TestCaseSource(nameof(Cases))]\n    public void Bad_returns_nothing(int a, int b) { Price.Total(a, b); }\n\n    [TestCaseSource(nameof(Cases))]\n    public async Task Bad_returns_a_task(int a, int b)\n    {\n        await Task.Yield();\n        Price.Total(a, b);\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/PriceTests.cs:27",
+    "assertionless_test:tests/PriceTests.cs:30",
+    "ignored_production_return:tests/PriceTests.cs:28",
+    "ignored_production_return:tests/PriceTests.cs:34"
+   ],
+   "tests": 5,
+   "exit": 1
+  },
+  "failures under other names": {
+   "files": {
+    "src/Price.cs": "namespace Shop;\n\npublic static class Price\n{\n    public static int Total(int a, int b) { return a + b; }\n}\n",
+    "tests/Strict.cs": "using NUnit.Framework;\n\nnamespace Shop.Tests;\n\npublic static class Strict\n{\n    public static void Verify(int got, int want) { Assert.That(got, Is.EqualTo(want)); }\n}\n",
+    "tests/Loose.cs": "namespace Shop.Tests;\n\npublic static class Loose\n{\n    public static void Verify(int got, int want) { System.Console.WriteLine(got); }\n}\n",
+    "tests/PriceTests.cs": "using System;\nusing FsCheck;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PriceTests\n{\n    [Fact]\n    public void Ok_throws()\n    {\n        var sum = Price.Total(1, 2);\n        if (sum != 3) throw new XunitException(\"wrong sum\");\n    }\n\n    [Fact]\n    public void Ok_property()\n    {\n        Prop.ForAll<int>(a => Price.Total(a, 0) == a).QuickCheckThrowOnFailure();\n    }\n\n    [Fact]\n    public void Bad_property()\n    {\n        Prop.ForAll<int>(a => Price.Total(a, 0) == a).QuickCheck();\n    }\n\n    [Fact]\n    public void Bad_passed_on()\n    {\n        try { Price.Total(1, 2); }\n        catch (Exception e) { throw new XunitException(e.Message); }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/PriceTests.cs:23",
+    "assertionless_test:tests/PriceTests.cs:29"
+   ],
+   "tests": 4,
+   "exit": 1
+  }
+ },
+ "T10 other": {
+  "a switch that only skips": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n)\n\nfunc TestBad_default(t *testing.T) {\n\tswitch {\n\tdefault:\n\t\tt.Skip(\"later\")\n\t}\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n\nfunc TestOk_case(t *testing.T) {\n\tswitch runtime.GOOS {\n\tcase \"windows\":\n\t\tt.Skip(\"no windows\")\n\tdefault:\n\t}\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n\nfunc TestOk_default(t *testing.T) {\n\tswitch runtime.GOOS {\n\tcase \"linux\":\n\tdefault:\n\t\tt.Skip(\"only linux\")\n\t}\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n"
+   },
+   "findings": [
+    "skipped_test:pay_test.go:8"
+   ],
+   "tests": 3,
+   "exit": 1
+  },
+  "a macro under another name": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn bad_price() -> i32 {\n    unreachable!(\"not implemented yet\")\n}\n\npub fn ok_price(kind: u8) -> i32 {\n    match kind {\n        0 => 1,\n        _ => unreachable!(\"no other kind is stored\"),\n    }\n}\n",
+    "tests/add.rs": "use pretty_assertions::assert_eq as same;\nuse shop::add as total;\n\n#[test]\nfn ok_renamed() {\n    same!(total(1, 2), 3);\n}\n\n#[test]\nfn bad_renamed() {\n    total(1, 2);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/add.rs:10",
+    "ignored_production_return:tests/add.rs:11",
+    "placeholder_impl:src/lib.rs:6"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
+ },
+ "H1": {
+  "an error that is only handed on": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n",
+    "tests/pay.rs": "use shop::refund;\n\ntype Res = Result<(), Box<dyn std::error::Error>>;\n\n#[test]\nfn bad_match_into() -> Res {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        Err(e) => Err(e.into()),\n    }\n}\n\n#[test]\nfn bad_match_format() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        Err(e) => Err(format!(\"refund: {e}\")),\n    }\n}\n\n#[test]\nfn bad_tail_if_let() -> Result<(), String> {\n    if let Err(e) = refund(10, 4) {\n        Err(format!(\"refund: {}\", e))\n    } else {\n        Ok(())\n    }\n}\n\n#[test]\nfn bad_return_in_arm() -> Res {\n    let _left = match refund(10, 4) {\n        Ok(left) => left,\n        Err(e) => return Err(e.into()),\n    };\n    Ok(())\n}\n\n#[test]\nfn bad_return_if_let() -> Result<(), String> {\n    if let Err(e) = refund(10, 4) {\n        return Err(e.to_uppercase());\n    }\n    Ok(())\n}\n\n#[test]\nfn bad_mapped() -> Result<(), String> {\n    refund(10, 4).map(|_| ()).map_err(|e| format!(\"refund: {e}\"))\n}\n\n#[test]\nfn ok_match_ok_is_wrong() -> Result<(), String> {\n    match refund(500, 900) {\n        Ok(left) => Err(format!(\"refunded, {left} left\")),\n        Err(_) => Ok(()),\n    }\n}\n\n#[test]\nfn ok_match_guard() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(6) => Ok(()),\n        Ok(left) => Err(format!(\"{left} left\")),\n        Err(e) => Err(e),\n    }\n}\n\n#[test]\nfn ok_which_error() -> Result<(), String> {\n    match refund(500, 900) {\n        Err(e) if e == \"too much\" => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/pay.rs:14",
+    "assertionless_test:tests/pay.rs:22",
+    "assertionless_test:tests/pay.rs:31",
+    "assertionless_test:tests/pay.rs:40",
+    "assertionless_test:tests/pay.rs:48",
+    "assertionless_test:tests/pay.rs:6"
+   ],
+   "tests": 9,
+   "exit": 1
+  },
+  "errors made up in the test": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n",
+    "tests/pay.rs": "use shop::refund;\n\nmacro_rules! bail {\n    ($($t:tt)*) => {\n        println!($($t)*)\n    };\n}\n\n#[test]\nfn bad_literal() {\n    let _ = refund(10, 4);\n    Err::<i64, _>(\"no\").unwrap_err();\n}\n\n#[test]\nfn bad_literal_in_a_variable() {\n    let _ = refund(10, 4);\n    let r: Result<i64, i64> = Err(3);\n    r.unwrap_err();\n}\n\n#[test]\nfn bad_own_bail() -> Result<(), String> {\n    if refund(10, 4) != Ok(6) {\n        bail!(\"wrong\");\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_demands_an_error() {\n    let _why = refund(500, 900).unwrap_err();\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/pay.rs:10",
+    "assertionless_test:tests/pay.rs:16",
+    "assertionless_test:tests/pay.rs:23",
+    "ignored_production_return:tests/pay.rs:11",
+    "ignored_production_return:tests/pay.rs:12",
+    "ignored_production_return:tests/pay.rs:17",
+    "ignored_production_return:tests/pay.rs:19"
+   ],
+   "tests": 4,
+   "exit": 1
+  },
+  "a macro that returns": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n",
+    "tests/pay.rs": "use shop::refund;\n\nmacro_rules! bail {\n    ($t:expr) => {\n        return Err($t.into())\n    };\n}\n\n#[test]\nfn ok_own_bail() -> Result<(), String> {\n    if refund(10, 4) != Ok(6) {\n        bail!(\"wrong\");\n    }\n    Ok(())\n}\n"
+   },
+   "findings": [],
+   "tests": 1,
+   "exit": 0
+  }
+ },
+ "M6": {
+  "a helper that gives an error": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n\npub fn settle(paid: i64) -> Result<(), String> {\n    if paid < 0 {\n        return Err(\"negative\".into());\n    }\n    Ok(())\n}\n",
+    "tests/common/mod.rs": "use shop::refund;\n\npub fn left(want: i64) -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(got) if got == want => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\npub fn passes() -> Result<(), String> {\n    refund(10, 4)?;\n    Ok(())\n}\n",
+    "tests/pay.rs": "mod common;\n\nuse shop::{refund, settle};\n\nfn is_left(want: i64) -> Result<(), String> {\n    if refund(10, 4)? != want {\n        return Err(\"wrong\".into());\n    }\n    Ok(())\n}\n\n#[test]\nfn ok_question() -> Result<(), String> {\n    is_left(6)?;\n    Ok(())\n}\n\n#[test]\nfn ok_tail() -> Result<(), String> {\n    is_left(6)\n}\n\n#[test]\nfn ok_unwrap() {\n    is_left(6).unwrap();\n}\n\n#[test]\nfn ok_of_another_file() -> Result<(), String> {\n    common::left(6)?;\n    Ok(())\n}\n\n#[test]\nfn ok_or_an_error() -> Result<(), &'static str> {\n    (refund(10, 4) == Ok(6)).then_some(()).ok_or(\"wrong\")\n}\n\n#[test]\nfn ok_map_or_else() -> Result<(), String> {\n    refund(10, 4).map_or_else(Err, |n| if n == 6 { Ok(()) } else { Err(\"wrong\".into()) })\n}\n\n#[test]\nfn bad_dropped() {\n    let _ = is_left(6);\n}\n\n#[test]\nfn bad_passes() -> Result<(), String> {\n    common::passes()?;\n    Ok(())\n}\n\n#[test]\nfn bad_product() -> Result<(), String> {\n    settle(5)?;\n    Ok(())\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/pay.rs:45",
+    "assertionless_test:tests/pay.rs:50",
+    "assertionless_test:tests/pay.rs:56",
+    "ignored_production_return:tests/pay.rs:46",
+    "ignored_production_return:tests/pay.rs:51",
+    "ignored_production_return:tests/pay.rs:57"
+   ],
+   "tests": 9,
+   "exit": 1
+  },
+  "left out under miri only": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(paid: i64, cents: i64) -> Result<i64, String> {\n    if cents > paid {\n        Err(\"too much\".into())\n    } else {\n        Ok(paid - cents)\n    }\n}\n\npub fn settle(paid: i64) -> Result<(), String> {\n    if paid < 0 {\n        return Err(\"negative\".into());\n    }\n    Ok(())\n}\n",
+    "tests/pay.rs": "use shop::refund;\n\n#[test]\n#[cfg_attr(miri, ignore)]\nfn ok_miri() {\n    assert_eq!(refund(10, 4), Ok(6));\n}\n\n#[test]\n#[cfg_attr(windows, ignore)]\nfn bad_windows() {\n    assert_eq!(refund(10, 4), Ok(6));\n}\n"
+   },
+   "findings": [
+    "skipped_test:tests/pay.rs:11"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
+ },
+ "M5": {
+  "a harness whose directory is not named for tests": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "tk/tk.go": "package tk\n\nimport \"testing\"\n\ntype Env struct {\n\tt    *testing.T\n\tLeft int\n}\n\nfunc New(t *testing.T) *Env { return &Env{t: t, Left: 10} }\n\nfunc (e *Env) Take(n int) *Env { e.Left -= n; return e }\n\nfunc (e *Env) Holds(want int) {\n\tif e.Left != want {\n\t\te.t.Fatalf(\"%d left, want %d\", e.Left, want)\n\t}\n}\n\nfunc (e *Env) Idle(want int) { e.Left = want }\n",
+    "need/need.go": "package need\n\ntype T interface {\n\tHelper()\n\tErrorf(format string, args ...any)\n}\n\ntype Printer interface{ Logf(format string, args ...any) }\n\nfunc Same(t T, got, want int) {\n\tt.Helper()\n\tif got != want {\n\t\tt.Errorf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc Show(p Printer, got, want int) { p.Logf(\"%d %d\", got, want) }\n",
+    "pay_test.go": "package pay_test\n\nimport (\n\t\"testing\"\n\n\tpay \"example.com/pay\"\n\t\"example.com/pay/need\"\n\t\"example.com/pay/tk\"\n)\n\nfunc TestOk_harness(t *testing.T) {\n\te := tk.New(t)\n\te.Take(4)\n\te.Holds(6)\n}\n\nfunc TestOk_chain(t *testing.T) { tk.New(t).Take(pay.Add(1, 3)).Holds(6) }\n\nfunc TestOk_small_interface(t *testing.T) { need.Same(t, pay.Add(1, 2), 3) }\n\nfunc TestBad_harness(t *testing.T) { tk.New(t).Take(pay.Add(1, 3)).Idle(6) }\n\nfunc TestBad_shown(t *testing.T) { need.Show(t, pay.Add(1, 2), 3) }\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:21",
+    "assertionless_test:pay_test.go:23"
+   ],
+   "tests": 5,
+   "exit": 1
+  },
+  "a helper beside the tests, in a file that is not named for them": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "tk/tk.go": "package tk\n\nimport \"testing\"\n\ntype Env struct {\n\tt    *testing.T\n\tLeft int\n}\n\nfunc New(t *testing.T) *Env { return &Env{t: t, Left: 10} }\n\nfunc (e *Env) Take(n int) *Env { e.Left -= n; return e }\n\nfunc (e *Env) Holds(want int) {\n\tif e.Left != want {\n\t\te.t.Fatalf(\"%d left, want %d\", e.Left, want)\n\t}\n}\n\nfunc (e *Env) Idle(want int) { e.Left = want }\n",
+    "need/need.go": "package need\n\ntype T interface {\n\tHelper()\n\tErrorf(format string, args ...any)\n}\n\ntype Printer interface{ Logf(format string, args ...any) }\n\nfunc Same(t T, got, want int) {\n\tt.Helper()\n\tif got != want {\n\t\tt.Errorf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc Show(p Printer, got, want int) { p.Logf(\"%d %d\", got, want) }\n",
+    "checks.go": "package pay\n\nimport \"testing\"\n\ntype Logger interface {\n\tInfof(format string, args ...any)\n\tErrorf(format string, args ...any)\n}\n\nfunc same(t *testing.T, got, want int) {\n\tt.Helper()\n\tif got != want {\n\t\tt.Fatalf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc warn(l Logger, got, want int) {\n\tif got != want {\n\t\tl.Errorf(\"got %d, want %d\", got, want)\n\t}\n}\n",
+    "checks_test.go": "package pay\n\nimport \"testing\"\n\ntype quiet struct{}\n\nfunc (quiet) Infof(string, ...any) {}\n\nfunc (quiet) Errorf(string, ...any) {}\n\nfunc TestOk_same(t *testing.T) { same(t, Add(1, 2), 3) }\n\nfunc TestBad_warn(t *testing.T) { warn(quiet{}, Add(1, 2), 3) }\n"
+   },
+   "findings": [
+    "assertionless_test:checks_test.go:13"
+   ],
+   "tests": 2,
+   "exit": 1
+  },
+  "an interface that has no more than a logger's method": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "tk/tk.go": "package tk\n\nimport \"testing\"\n\ntype Env struct {\n\tt    *testing.T\n\tLeft int\n}\n\nfunc New(t *testing.T) *Env { return &Env{t: t, Left: 10} }\n\nfunc (e *Env) Take(n int) *Env { e.Left -= n; return e }\n\nfunc (e *Env) Holds(want int) {\n\tif e.Left != want {\n\t\te.t.Fatalf(\"%d left, want %d\", e.Left, want)\n\t}\n}\n\nfunc (e *Env) Idle(want int) { e.Left = want }\n",
+    "need/need.go": "package need\n\ntype T interface {\n\tHelper()\n\tErrorf(format string, args ...any)\n}\n\ntype Printer interface{ Logf(format string, args ...any) }\n\nfunc Same(t T, got, want int) {\n\tt.Helper()\n\tif got != want {\n\t\tt.Errorf(\"got %d, want %d\", got, want)\n\t}\n}\n\nfunc Show(p Printer, got, want int) { p.Logf(\"%d %d\", got, want) }\n",
+    "kit/kit.go": "package kit\n\ntype Reporter interface{ Errorf(string, ...any) }\n\nfunc Same(r Reporter, want, got int) {\n\tif want != got {\n\t\tr.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc Both(r Reporter, want, got int) { Same(r, want, got) }\n",
+    "log.go": "package pay\n\ntype Logger interface{ Errorf(string, ...any) }\n\nfunc beside(l Logger, want, got int) {\n\tif want != got {\n\t\tl.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n",
+    "log_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/suite\"\n\n\t\"example.com/pay/kit\"\n)\n\ntype T interface{ Errorf(string, ...any) }\n\ntype quiet struct{}\n\nfunc (quiet) Errorf(string, ...any) {}\n\ntype wrap struct{ *testing.T }\n\nfunc same(t T, want, got int) {\n\tif want != got {\n\t\tt.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc inline(l interface{ Errorf(string, ...any) }, want, got int) {\n\tif want != got {\n\t\tl.Errorf(\"want %d, got %d\", want, got)\n\t}\n}\n\nfunc library(l T, want, got int) { assert.Equal(l, want, got) }\n\ntype cents int\n\nfunc own(t *testing.T, want, got cents) {\n\tassert := assert.New(t)\n\tassert.Equal(want, got)\n}\n\ntype PaySuite struct{ suite.Suite }\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestOk_suite() { same(s.T(), 3, Add(1, 2)) }\n\nfunc (s *PaySuite) TestBad_suite() { same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestOk_same(t *testing.T) { same(t, 3, Add(1, 2)) }\n\nfunc TestOk_inline(t *testing.T) { inline(t, 3, Add(1, 2)) }\n\nfunc TestOk_library(t *testing.T) { library(t, 3, Add(1, 2)) }\n\nfunc TestOk_own_assert(t *testing.T) { own(t, 3, cents(Add(1, 2))) }\n\nfunc TestOk_beside(t *testing.T) { beside(t, 3, Add(1, 2)) }\n\nfunc TestOk_package(t *testing.T) { kit.Same(t, 3, Add(1, 2)) }\n\nfunc TestOk_given_on(t *testing.T) { kit.Both(t, 3, Add(1, 2)) }\n\nfunc TestOk_wrapped(t *testing.T) {\n\tw := &wrap{t}\n\tkit.Same(w, 3, Add(1, 2))\n}\n\nfunc TestOk_subtest(t *testing.T) {\n\tt.Run(\"sum\", func(t *testing.T) { kit.Same(t, 3, Add(1, 2)) })\n}\n\nfunc TestBad_same(t *testing.T) { same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_inline(t *testing.T) { inline(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_library(t *testing.T) { library(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_beside(t *testing.T) { beside(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_package(t *testing.T) { kit.Same(quiet{}, 3, Add(1, 2)) }\n\nfunc TestBad_given_on(t *testing.T) { kit.Both(quiet{}, 3, Add(1, 2)) }\n"
+   },
+   "findings": [
+    "assertionless_test:log_test.go:47",
+    "assertionless_test:log_test.go:72",
+    "assertionless_test:log_test.go:74",
+    "assertionless_test:log_test.go:76",
+    "assertionless_test:log_test.go:78",
+    "assertionless_test:log_test.go:80",
+    "assertionless_test:log_test.go:82"
+   ],
+   "tests": 18,
+   "exit": 1
+  }
+ },
+ "M7": {
+  "a table of the package": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport \"testing\"\n\nvar adds = []struct {\n\tname string\n\trun  func(t *testing.T)\n}{\n\t{\"one\", addsOne},\n\t{\"two\", addsTwo},\n}\n\nfunc addsOne(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n\nfunc addsTwo(t *testing.T) { Add(2, 2) }\n\nvar idle = map[string]func(*testing.T){\"two\": addsTwo}\n\nfunc TestOk_table(t *testing.T) {\n\tfor _, tt := range adds {\n\t\tt.Run(tt.name, tt.run)\n\t}\n}\n\nfunc TestBad_table(t *testing.T) {\n\tfor name, run := range idle {\n\t\tt.Run(name, run)\n\t}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:29"
+   ],
+   "tests": 2,
+   "exit": 1
+  },
+  "a failure behind a decision": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestOk_continue(t *testing.T) {\n\tfor i := 0; i < 3; i++ {\n\t\tif Add(i, 1) == i+1 {\n\t\t\tcontinue\n\t\t}\n\t\tassert.Fail(t, \"wrong sum\")\n\t}\n}\n\nfunc TestOk_return(t *testing.T) {\n\tif Add(1, 2) == 3 {\n\t\treturn\n\t}\n\tassert.Fail(t, \"wrong sum\")\n}\n\nfunc TestBad_constant(t *testing.T) {\n\tAdd(1, 2)\n\tif 1 < 2 {\n\t\treturn\n\t}\n\tassert.Fail(t, \"never\")\n}\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:25",
+    "disconnected_assertion:pay_test.go:30",
+    "ignored_production_return:pay_test.go:26"
+   ],
+   "tests": 3,
+   "exit": 1
+  },
+  "a closure that skips": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestOk_skips_at_times(t *testing.T) {\n\tskip := func(t *testing.T) { t.Skip(\"no rates\") }\n\tt.Run(\"sum\", func(t *testing.T) {\n\t\tif os.Getenv(\"RATES\") == \"\" {\n\t\t\tskip(t)\n\t\t}\n\t\tif Add(1, 2) != 3 {\n\t\t\tt.Fatal(\"wrong\")\n\t\t}\n\t})\n}\n\nfunc TestBad_skips(t *testing.T) {\n\tskip := func(t *testing.T) { t.Skip(\"no rates\") }\n\tt.Run(\"sum\", skip)\n}\n"
+   },
+   "findings": [
+    "skipped_test:pay_test.go:20"
+   ],
+   "says": [
+    "Go test `TestBad_skips` has 1 subtest(s) that always invoke t.Skip"
+   ],
+   "tests": 2,
+   "exit": 1
+  },
+  "a suite that is handed over": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "pay.go": "package pay\n\nfunc Add(a, b int) int { return a + b }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype PaySuite struct{ suite.Suite }\n\nfunc TestPaySuite(t *testing.T) { suite.Run(t, new(PaySuite)) }\n\nfunc (s *PaySuite) TestOk_given() { sums(s, 3) }\n\nfunc (s *PaySuite) TestOk_beside() { s.sums(3) }\n\nfunc (s *PaySuite) TestBad_given() { idles(s, 3) }\n",
+    "sums_test.go": "package pay\n\nfunc sums(s *PaySuite, want int) { s.Equal(want, Add(1, 2)) }\n\nfunc idles(s *PaySuite, want int) { Add(1, want) }\n\nfunc (s *PaySuite) sums(want int) { s.Equal(want, Add(1, 2)) }\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:17"
+   ],
+   "tests": 4,
+   "exit": 1
+  }
+ },
+ "L1": {
+  "a match that only asks whether it went well": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "#[derive(Debug, PartialEq)]\npub enum Error {\n    Exceeds,\n}\n\npub fn refund(paid: i64, cents: i64) -> Result<i64, Error> {\n    if cents > paid {\n        return Err(Error::Exceeds);\n    }\n    Ok(paid - cents)\n}\n",
+    "tests/refund.rs": "use shop::{Error, refund};\n\n#[test]\nfn bad_01() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn bad_02() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_left) => Ok(()),\n        Err(Error::Exceeds) => Err(\"exceeds\".into()),\n    }\n}\n\n#[test]\nfn bad_03() -> Result<(), String> {\n    match (refund(10, 4), refund(10, 5)) {\n        (Ok(_), Ok(_)) => Ok(()),\n        (Err(e), _) | (_, Err(e)) => Err(format!(\"{e:?}\")),\n    }\n}\n\n#[test]\nfn bad_04() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(_) => Ok(()),\n        Err(e) => match e {\n            Error::Exceeds => Err(\"exceeds\".into()),\n        },\n    }\n}\n\n#[test]\nfn ok_05() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(6) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_06() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(left) if left == 6 => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_07() -> Result<(), String> {\n    match refund(1, 4) {\n        Err(Error::Exceeds) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_08() -> Result<(), String> {\n    match refund(1, 4) {\n        Ok(left) => Err(format!(\"left {left}\")),\n        Err(_) => Ok(()),\n    }\n}\n\n#[test]\nfn ok_09() -> Result<(), String> {\n    match refund(10, 4) {\n        Ok(left) => if left == 6 { Ok(()) } else { Err(format!(\"left {left}\")) },\n        Err(e) => Err(format!(\"{e:?}\")),\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/refund.rs:12",
+    "assertionless_test:tests/refund.rs:20",
+    "assertionless_test:tests/refund.rs:28",
+    "assertionless_test:tests/refund.rs:4"
+   ],
+   "tests": 9,
+   "exit": 1
+  },
+  "what a test needs before it can start": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "#[derive(Debug, PartialEq)]\npub enum Error {\n    Exceeds,\n}\n\npub fn refund(paid: i64, cents: i64) -> Result<i64, Error> {\n    if cents > paid {\n        return Err(Error::Exceeds);\n    }\n    Ok(paid - cents)\n}\n",
+    "tests/refund.rs": "use shop::{Error, refund};\n\nfn guard() -> Result<(), String> {\n    if std::env::var(\"HOME\").is_err() {\n        return Err(\"no home\".into());\n    }\n    Ok(())\n}\n\nfn built() -> Result<(), String> {\n    let dir = std::path::Path::new(\"target\");\n    if !dir.exists() { Err(\"build first\".into()) } else { Ok(()) }\n}\n\nfn left(want: i64) -> Result<(), String> {\n    let left = refund(10, 4).map_err(|e| format!(\"{e:?}\"))?;\n    if left != want {\n        return Err(format!(\"left {left}\"));\n    }\n    Ok(())\n}\n\n#[test]\nfn bad_01() -> Result<(), String> {\n    guard()?;\n    refund(10, 4).map_err(|e| format!(\"{e:?}\"))?;\n    Ok(())\n}\n\n#[test]\nfn bad_02() {\n    built().unwrap();\n    refund(10, 4).unwrap();\n}\n\n#[test]\nfn bad_03() {\n    let e = Err::<i64, i64>(3);\n    refund(10, 4).unwrap();\n    e.unwrap_err();\n}\n\n#[test]\nfn ok_04() -> Result<(), String> {\n    guard()?;\n    left(6)\n}\n\n#[test]\nfn ok_05() -> Result<(), String> {\n    left(6).map_err(|e| format!(\"case 1: {e}\"))\n}\n\n#[test]\nfn ok_06() -> Result<(), String> {\n    [4].iter().try_for_each(|n| if refund(10, *n) == Ok(6) { Ok(()) } else { Err(format!(\"{n}\")) })\n}\n\n#[test]\nfn bad_07() -> Result<(), String> {\n    [4].iter().try_for_each(|n| refund(10, *n).map(|_| ()).map_err(|e| format!(\"{e:?}\")))\n}\n\n#[test]\nfn ok_08() {\n    assert_eq!(refund(1, 4).unwrap_err(), Error::Exceeds);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/refund.rs:24",
+    "assertionless_test:tests/refund.rs:31",
+    "assertionless_test:tests/refund.rs:37",
+    "assertionless_test:tests/refund.rs:60",
+    "ignored_production_return:tests/refund.rs:25",
+    "ignored_production_return:tests/refund.rs:26",
+    "ignored_production_return:tests/refund.rs:40"
+   ],
+   "tests": 8,
+   "exit": 1
+  }
+ },
+ "L3": {
+  "words that a product has as well": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "worker/worker.go": "package worker\n\nimport \"errors\"\n\ntype Job interface {\n\tFail(error)\n\tName() string\n}\n\ntype Scope interface {\n\tCleanup(func())\n\tError(...any)\n\tHelper() string\n}\n\ntype Pool struct{ job Job }\n\nfunc New(job Job) *Pool { return &Pool{job: job} }\n\nfunc (p *Pool) Run(n int) error {\n\tif n > 3 {\n\t\tp.job.Fail(errors.New(\"many\"))\n\t\treturn errors.New(\"many\")\n\t}\n\treturn nil\n}\n\nfunc Open(s Scope, n int) int {\n\tif n > 3 {\n\t\ts.Error(\"many\")\n\t}\n\treturn n\n}\n",
+    "worker/worker_test.go": "package worker_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/worker\"\n)\n\ntype job struct{}\n\nfunc (job) Fail(error)     {}\nfunc (job) Name() string   { return \"job\" }\nfunc (job) Cleanup(func()) {}\nfunc (job) Error(...any)   {}\nfunc (job) Helper() string { return \"\" }\n\nfunc TestBad_01(t *testing.T) { worker.New(job{}).Run(4) }\n\nfunc TestBad_02(t *testing.T) { worker.Open(job{}, 4) }\n\nfunc TestOk_03(t *testing.T) {\n\tif worker.New(job{}).Run(4) == nil {\n\t\tt.Fatal(\"no error\")\n\t}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:worker/worker_test.go:17",
+    "assertionless_test:worker/worker_test.go:19",
+    "ignored_production_return:worker/worker_test.go:17",
+    "ignored_production_return:worker/worker_test.go:19"
+   ],
+   "tests": 3,
+   "exit": 1
+  },
+  "the methods of a test": {
+   "files": {
+    "go.mod": "module example.com/pay\n\ngo 1.24\n",
+    "check/check.go": "package check\n\ntype T interface {\n\tHelper()\n\tFatalf(format string, args ...interface{})\n}\n\ntype Kit struct{ t T }\n\nfunc New(t T) *Kit { return &Kit{t: t} }\n\nfunc (k *Kit) Left(want, got int) {\n\tk.t.Helper()\n\tif want != got {\n\t\tk.t.Fatalf(\"want %d, got %d\", want, got)\n\t}\n}\n",
+    "pay.go": "package pay\n\nfunc Refund(paid, cents int) int { return paid - cents }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\n\t\"example.com/pay/check\"\n)\n\nfunc TestOk_01(t *testing.T) { check.New(t).Left(6, Refund(10, 4)) }\n\nfunc TestBad_02(t *testing.T) { Refund(10, 4) }\n"
+   },
+   "findings": [
+    "assertionless_test:pay_test.go:11",
+    "ignored_production_return:pay_test.go:11"
+   ],
+   "tests": 2,
+   "exit": 1
+  }
+ },
+ "L2b": {
+  "a check in onSuccess": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.fail\n\nclass PayTest {\n    @Test\n    fun ok_fails() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { fail(\"refunded\") }\n    }\n\n    @Test\n    fun ok_asserts() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }\n    }\n\n    @Test\n    fun ok_both() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }.onFailure { fail(\"refused\") }\n    }\n\n    @Test\n    fun bad_prints() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { println(it) }\n    }\n\n    @Test\n    fun bad_caught() {\n        runCatching { assertEquals(7, Pay.refund(10, 4)) }.onSuccess { println(it) }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:23",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:28"
+   ],
+   "tests": 5,
+   "exit": 1
+  },
+  "a check that runCatching keeps before an onSuccess": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport kotlin.test.*\n\nclass PayTest {\n    @Test\n    fun bad_both() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }\n    }\n\n    @Test\n    fun bad_print() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { println(\"no failures\") }\n    }\n\n    @Test\n    fun ok_handler() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertEquals(6, it) }\n    }\n\n    @Test\n    fun bad_failure() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(\"no failures\") }\n    }\n\n    @Test\n    fun ok_throw() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { throw it }\n    }\n\n    @Test\n    fun ok_chain() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }.onFailure { throw it }\n    }\n\n    @Test\n    fun bad_chain() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(it) }.onSuccess { assertNotNull(it) }\n    }\n\n    @Test\n    fun bad_null() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.getOrNull()\n    }\n\n    @Test\n    fun ok_throw() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }.getOrThrow()\n    }\n\n    @Test\n    fun ok_val() {\n        val r = runCatching { assertEquals(6, Pay.refund(10, 4)) }.onSuccess { assertNotNull(it) }\n        assertTrue(r.isSuccess)\n    }\n\n    @Test\n    fun bad_bare() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }\n    }\n\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:11",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:21",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:36",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:41",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:57",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:6"
+   ],
+   "tests": 11,
+   "exit": 1
+  },
+  "a failure that a helper or a typed call lets through": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport kotlin.test.*\nimport org.junit.jupiter.api.Assertions\nimport org.junit.jupiter.api.fail\n\nclass PayTest {\n    private val failures = mutableListOf<Throwable>()\n\n    @Test\n    fun ok_typed() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { fail<Unit>(it) }\n    }\n\n    @Test\n    fun ok_named() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { Assertions.fail<Unit>(\"wrong\") }\n    }\n\n    @Test\n    fun ok_with() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { failWith(it.message) }\n    }\n\n    @Test\n    fun ok_reference() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure(::failWithCause)\n    }\n\n    @Test\n    fun ok_rethrow() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.getOrElse { rethrow(it) }\n    }\n\n    @Test\n    fun ok_type() {\n        runCatching { Pay.refund(10, 4) }.onSuccess { assertIs<Int>(it) }\n    }\n\n    @Test\n    fun bad_added() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { failures.add(it) }\n    }\n\n    @Test\n    fun bad_text() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(\"fail<Unit>(it)\") }\n    }\n\n    @Test\n    fun bad_compared() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(fail < 3) }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:40",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:45",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:50"
+   ],
+   "tests": 9,
+   "exit": 1
+  },
+  "a failure that only a logger is told": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nobject Pay {\n    fun refund(paid: Int, cents: Int) = paid - cents\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport kotlin.test.*\nimport org.junit.jupiter.api.fail\n\nclass PayTest {\n    @Test\n    fun ok_block() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { fail<Unit> { \"wrong\" } }\n    }\n\n    @Test\n    fun ok_labelled() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { this@PayTest.fail<Unit>(it) }\n    }\n\n    @Test\n    fun ok_elvis() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { it.message ?: fail<Unit>(\"wrong\") }\n    }\n\n    @Test\n    fun ok_error() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { error(\"wrong\") }\n    }\n\n    @Test\n    fun ok_reported() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { reporter.error(it) }\n    }\n\n    @Test\n    fun bad_logged() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { logger.error { \"refund: ${it.message}\" } }\n    }\n\n    @Test\n    fun bad_logged_with() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { e -> log.error(\"refund\", e) }\n    }\n\n    @Test\n    fun bad_warned() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { logger.warn { \"x\" } }\n    }\n\n    @Test\n    fun bad_joined() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { println(\"fail<Unit>(it)\" + it) }\n    }\n\n    @Test\n    fun ok_dialog() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { dialog.error(it) }\n    }\n\n    @Test\n    fun bad_audit() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { auditLog.error(\"refund\", it) }\n    }\n\n    @Test\n    fun bad_made() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { LoggerFactory.getLogger(\"pay\").error(\"refund\", it) }\n    }\n\n    @Test\n    fun ok_spaced() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { fail <Unit>(it) }\n    }\n\n    @Test\n    fun ok_text() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { texts[\"b\"] ?: fail<Unit>(\"wrong\") }\n    }\n\n    @Test\n    fun bad_capitals() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { HTTPLogger.error { \"x\" } }\n    }\n\n    @Test\n    fun bad_number() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { logger2.error { \"x\" } }\n    }\n\n    @Test\n    fun ok_blogger() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { blogger.error { \"x\" } }\n    }\n\n    @Test\n    fun ok_door() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { logIn.error { \"x\" } }\n    }\n\n    @Test\n    fun bad_db() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { DBLogger.error { \"x\" } }\n    }\n\n    @Test\n    fun bad_job() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { jobLogger.error { \"x\" } }\n    }\n\n    @Test\n    fun ok_big_blogger() {\n        runCatching { assertEquals(6, Pay.refund(10, 4)) }.onFailure { myBlogger.error { \"x\" } }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:102",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:32",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:37",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:42",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:47",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:57",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:62",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:77",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:82",
+    "assertionless_test:src/test/kotlin/shop/PayTest.kt:97"
+   ],
+   "tests": 21,
+   "exit": 1
+  }
+ },
+ "L1b": {
+  "a match on true and false": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub fn is_paid(paid: i64, cents: i64) -> Result<bool, String> {\n    if paid < 0 {\n        return Err(\"negative\".into());\n    }\n    Ok(paid >= cents)\n}\n",
+    "tests/paid.rs": "use shop::is_paid;\n\n#[test]\nfn ok_true() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(true) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn ok_false() -> Result<(), String> {\n    match is_paid(3, 4) {\n        Ok(false) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n\n#[test]\nfn bad_bound() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(paid) => {\n            let _ = paid;\n            Ok(())\n        }\n        Err(e) => Err(e),\n    }\n}\n\n#[test]\nfn bad_any() -> Result<(), String> {\n    match is_paid(10, 4) {\n        Ok(_) => Ok(()),\n        other => Err(format!(\"{other:?}\")),\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:tests/paid.rs:20",
+    "assertionless_test:tests/paid.rs:31"
+   ],
+   "tests": 4,
+   "exit": 1
+  }
+ }
+}

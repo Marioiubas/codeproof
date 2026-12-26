@@ -173,10 +173,6 @@ fn default_http_method() -> String {
     "GET".to_string()
 }
 
-fn default_expected_status() -> u16 {
-    200
-}
-
 fn default_contract_timeout_ms() -> u64 {
     5000
 }
@@ -239,7 +235,8 @@ pub struct ContractSpec {
     pub body: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default = "default_expected_status")]
+    /// 0 if it is not given: see [`ContractSpec::status`].
+    #[serde(default)]
     pub expected_status: u16,
     #[serde(default)]
     pub expect_body_contains: Option<String>,
@@ -261,6 +258,17 @@ pub struct ContractSpec {
     pub query: Option<String>,
     #[serde(default)]
     pub expect_row_count: Option<usize>,
+}
+
+impl ContractSpec {
+    /// The status that an HTTP contract expects: 200 if it names none.
+    pub fn status(&self) -> u16 {
+        if self.expected_status == 0 {
+            200
+        } else {
+            self.expected_status
+        }
+    }
 }
 
 /// A requirement declared in `codeproof.toml` and mapped to code & tests.
@@ -312,14 +320,44 @@ impl CodeProofConfig {
             }
         };
 
-        let mut cfg = if let Some(ref path) = candidate {
+        let cfg = if let Some(ref path) = candidate {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
             Self::from_toml_str(&raw, path)?
         } else {
             CodeProofConfig::default()
         };
+        Ok((cfg.for_project(root), candidate))
+    }
 
+    /// The configuration that [`CodeProofConfig::load`] gave at the base of a
+    /// change, to be called within [`crate::earlier::scope`].
+    pub fn load_earlier(root: &Path, config_path: Option<&Path>) -> Result<Self> {
+        let path = match config_path {
+            None => root.join("codeproof.toml"),
+            // By the name that git has for it, if it is in the project.
+            Some(p) => {
+                let p = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let top = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                match p.strip_prefix(&top) {
+                    Ok(rel) => root.join(rel),
+                    Err(_) => p,
+                }
+            }
+        };
+        let cfg = if crate::earlier::is_file(&path) {
+            let raw = crate::earlier::read_text(&path, 4 << 20)
+                .with_context(|| format!("Failed to read config file {}", path.display()))?;
+            Self::from_toml_str(&raw, &path)?
+        } else {
+            CodeProofConfig::default()
+        };
+        Ok(cfg.for_project(root))
+    }
+
+    /// With what the project's directory says where the file is silent.
+    fn for_project(self, root: &Path) -> Self {
+        let mut cfg = self;
         if cfg.project.name == default_project_name()
             && let Some(dir_name) = root.file_name().and_then(|s| s.to_str())
         {
@@ -329,8 +367,7 @@ impl CodeProofConfig {
         if cfg.project.test_command.is_none() {
             cfg.project.test_command = detect_test_command(root);
         }
-
-        Ok((cfg, candidate))
+        cfg
     }
 
     /// Parses and checks the text of a `codeproof.toml` read from `path`
@@ -360,6 +397,29 @@ impl CodeProofConfig {
                 "{}: project.test_timeout_secs = {t} is out of range (1 to {MAX_TEST_TIMEOUT_SECS})",
                 path.display()
             );
+        }
+        let whole = [(
+            "thresholds.min_mutation_score".to_string(),
+            parsed.thresholds.min_mutation_score,
+        )];
+        let own = parsed.requirements.iter().flat_map(|r| {
+            let e = &r.evidence;
+            [
+                ("min_line_coverage", e.min_line_coverage),
+                ("min_branch_coverage", e.min_branch_coverage),
+                ("min_mutation_score", e.min_mutation_score),
+                ("min_conclusive_rate", e.min_conclusive_rate),
+            ]
+            .map(|(key, v)| (format!("requirement {}: evidence.{key}", r.id), v))
+        });
+        for (key, v) in whole.into_iter().chain(own) {
+            if let Some(Err(why)) = v.map(|v| crate::accept::limits::Limit::Percent.check(v)) {
+                anyhow::bail!(
+                    "{}: {}: {why}; for no threshold, leave the key out",
+                    path.display(),
+                    crate::term::sanitize(&key)
+                );
+            }
         }
         // Text from the repository is shown in reports and terminals: it
         // must not carry control characters (escape sequences, newlines).
@@ -406,8 +466,9 @@ pub fn unknown_keys(path: &Path) -> Result<Vec<String>> {
 /// Each command is chosen so its output names every executed test, which is
 /// what per-test execution evidence needs (`pytest -rA`, `go test -v`).
 pub fn detect_test_commands(root: &Path) -> Vec<String> {
+    let there = |f: &str| crate::earlier::is_file(&root.join(f));
     let mut cmds = Vec::new();
-    if root.join("Cargo.toml").exists() {
+    if there("Cargo.toml") {
         cmds.push("cargo test".to_string());
     }
     if package_json_has_test_script(root) {
@@ -415,23 +476,23 @@ pub fn detect_test_commands(root: &Path) -> Vec<String> {
     }
     if ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
         .iter()
-        .any(|f| root.join(f).exists())
+        .any(|f| there(f))
     {
         cmds.push("python -m pytest -rA".to_string());
     }
-    if root.join("go.mod").exists() {
+    if there("go.mod") {
         cmds.push("go test -v ./...".to_string());
     }
-    if root.join("pom.xml").exists() {
+    if there("pom.xml") {
         cmds.push("mvn -q test".to_string());
-    } else if root.join("build.gradle").exists() || root.join("build.gradle.kts").exists() {
+    } else if there("build.gradle") || there("build.gradle.kts") {
         cmds.push("./gradlew test".to_string());
     }
     cmds
 }
 
 fn package_json_has_test_script(root: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(root.join("package.json")) else {
+    let Some(raw) = crate::earlier::read_text(&root.join("package.json"), 1 << 24) else {
         return false;
     };
     serde_json::from_str::<serde_json::Value>(&raw)

@@ -9,9 +9,9 @@
 //! Kubernetes: every workload (Pod, Deployment, StatefulSet, DaemonSet,
 //! ReplicaSet, ReplicationController, Job, CronJob) gets one check per rule,
 //! `k8s.<Kind>.<namespace>.<name>.<rule>`, which fails when any container or
-//! init container breaks the rule. The rules follow the Kubernetes Pod
-//! Security Standards "restricted" profile where it has an opinion, plus
-//! resource limits and image pinning.
+//! init container breaks the rule. The rules are those of `K8S_RULES`: some
+//! are in the Kubernetes Pod Security Standards ("restricted") as well, but
+//! that profile asks for more, and the report's limitations say what.
 //!
 //! Terraform: `terraform.changes` counts creates, updates, deletes and
 //! replacements as an `info` check that policy rules can bound (`metric =
@@ -86,6 +86,9 @@ pub struct ManifestOptions {
     pub require_digest: bool,
     /// Ports that may be open to the internet (e.g. 443 on a load balancer).
     pub allow_open_ports: BTreeSet<u16>,
+    /// ICMP, which has no ports, may be open to the internet: `ping` and
+    /// path MTU discovery use it.
+    pub allow_open_icmp: bool,
 }
 
 pub enum Manifest {
@@ -495,9 +498,59 @@ fn range_from_nums(from: Option<&Value>, to: Option<&Value>, protocol: Option<&V
     Some((u32::try_from(f).ok()?, u32::try_from(t).ok()?))
 }
 
+/// What the ports of a rule mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Traffic {
+    /// Of a protocol that has ports, or of one this check does not know.
+    Ports,
+    /// Everything, ICMP too.
+    All,
+    /// None: what AWS writes in their place is a message type and a code.
+    /// Read as a range, `8` to `0` was one without a single port, and so
+    /// open "on allowed ports" (1.0.0-rc.6 audit).
+    Icmp { kind: Option<i64> },
+    /// None either, such as IPsec (ESP). A range beside it narrows nothing:
+    /// port 443 of protocol 50 was open "on allowed ports" (1.0.0-rc.7
+    /// review).
+    Portless,
+}
+
+impl Traffic {
+    fn of(protocol: Option<&Value>) -> Self {
+        let name = match protocol {
+            Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Traffic::Ports,
+        };
+        match name.as_str() {
+            "-1" | "all" | "*" => Traffic::All,
+            "icmp" | "icmpv6" | "icmp6" | "1" | "58" => Traffic::Icmp { kind: None },
+            "esp" | "50" | "ah" | "51" | "gre" | "47" | "ipip" | "4" => Traffic::Portless,
+            _ => Traffic::Ports,
+        }
+    }
+
+    /// AWS reads a range for TCP and UDP only, and lets in all of any other
+    /// protocol.
+    fn of_aws(protocol: Option<&Value>) -> Self {
+        let named = match protocol {
+            Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Traffic::Ports,
+        };
+        match Self::of(protocol) {
+            Traffic::Ports if !["", "tcp", "6", "udp", "17"].contains(&&*named) => {
+                Traffic::Portless
+            }
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct OpenRule {
     source: String,
+    traffic: Traffic,
     ports: Ports,
 }
 
@@ -511,12 +564,31 @@ const NOT_JUDGED: &[&str] = &[
 
 impl OpenRule {
     fn blocked(&self, opts: &ManifestOptions) -> bool {
+        if matches!(self.traffic, Traffic::Icmp { .. }) {
+            return !opts.allow_open_icmp;
+        }
         self.ports.is_none_or(|(a, b)| {
-            !(a..=b).all(|p| u16::try_from(p).is_ok_and(|p| opts.allow_open_ports.contains(&p)))
+            // Without a port between them, nothing says what is meant.
+            a > b
+                || !(a..=b)
+                    .all(|p| u16::try_from(p).is_ok_and(|p| opts.allow_open_ports.contains(&p)))
         })
     }
 
     fn describe(&self) -> String {
+        if let Traffic::Icmp { kind } = self.traffic {
+            let kind = kind.map(|k| format!(" type {k}")).unwrap_or_default();
+            return format!(
+                "ICMP{kind} is open to {} (--allow-open-icmp accepts that, as `ping` needs it)",
+                self.source
+            );
+        }
+        if self.traffic == Traffic::Portless {
+            return format!(
+                "a protocol that has no ports is open to {}, whatever ports stand beside it",
+                self.source
+            );
+        }
         match self.ports {
             Some((a, b)) if a == b => format!("port {a} is open to {}", self.source),
             Some((a, b)) => format!("ports {a}-{b} are open to {}", self.source),
@@ -528,9 +600,27 @@ impl OpenRule {
 /// What the ranges of narrow rules admit together, as rules: one for each
 /// span of ports they open to a good part of the internet.
 fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
-    let all = |r: &OpenRule| r.ports.unwrap_or((0, 65535));
+    let is_icmp = |r: &OpenRule| matches!(r.traffic, Traffic::Icmp { .. });
+    let mut out = joined_ports(rules.iter().filter(|r| !is_icmp(r)));
+    if rules.iter().any(is_icmp) {
+        let icmp = rules
+            .iter()
+            .filter(|r| is_icmp(r) || r.traffic == Traffic::All);
+        out.extend(joined_ports(icmp).into_iter().map(|r| OpenRule {
+            traffic: Traffic::Icmp { kind: None },
+            ports: None,
+            ..r
+        }));
+    }
+    out
+}
+
+fn joined_ports<'a>(rules: impl Iterator<Item = &'a OpenRule>) -> Vec<OpenRule> {
+    let all = |r: &OpenRule| match r.ports {
+        Some((a, b)) => (a.min(b), a.max(b)),
+        None => (0, 65535),
+    };
     let nets: Vec<((u32, u32), Net)> = rules
-        .iter()
         .filter_map(|r| Some((all(r), parse_net(&r.source)?.0)))
         .collect();
     // Nothing changes between two of these ports.
@@ -560,6 +650,7 @@ fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
     out.into_iter()
         .map(|(a, b, n)| OpenRule {
             source: format!("{n} ranges that together cover much of the internet"),
+            traffic: Traffic::Ports,
             ports: ((a, b) != (0, 65535)).then_some((a, b)),
         })
         .collect()
@@ -848,22 +939,25 @@ struct Ingress {
 fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingress> {
     let mut out = Vec::new();
     let mut undecided = Vec::new();
-    let mut add = |sources: Vec<String>, ports: &[Ports]| {
+    let mut add = |sources: Vec<String>, ports: &[(Traffic, Ports)]| {
         for source in sources {
-            out.extend(ports.iter().map(|p| OpenRule {
+            out.extend(ports.iter().map(|(traffic, ports)| OpenRule {
                 source: source.clone(),
-                ports: *p,
+                traffic: *traffic,
+                ports: *ports,
             }));
         }
     };
     let many = |v: &Value, keys: &[&str]| -> Vec<String> {
         keys.iter().flat_map(|k| strings(v.get(*k))).collect()
     };
-    let ranges = |ports: Vec<String>| -> Vec<Ports> {
-        if ports.is_empty() {
-            return vec![None];
+    let ranges = |ports: Vec<String>, protocol: Option<&Value>| -> Vec<(Traffic, Ports)> {
+        let traffic = Traffic::of(protocol);
+        if ports.is_empty() || matches!(traffic, Traffic::Icmp { .. } | Traffic::Portless) {
+            return vec![(traffic, None)];
         }
-        ports.iter().map(|p| range_from_str(p)).collect()
+        let ports = ports.iter();
+        ports.map(|p| (traffic, range_from_str(p))).collect()
     };
     match rtype {
         _ if is_disabled(rtype, after) => {}
@@ -872,11 +966,19 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
         | "aws_security_group_rule"
         | "aws_vpc_security_group_ingress_rule" => {
             for r in blocks(rtype, after) {
-                let port = range_from_nums(
-                    r.get("from_port"),
-                    r.get("to_port"),
-                    r.get("protocol").or_else(|| r.get("ip_protocol")),
-                );
+                let protocol = r.get("protocol").or_else(|| r.get("ip_protocol"));
+                let port = match Traffic::of_aws(protocol) {
+                    Traffic::Portless => (Traffic::Portless, None),
+                    Traffic::Icmp { .. } => {
+                        let kind = r.get("from_port").and_then(Value::as_i64);
+                        let kind = kind.filter(|k| *k >= 0);
+                        (Traffic::Icmp { kind }, None)
+                    }
+                    other => (
+                        other,
+                        range_from_nums(r.get("from_port"), r.get("to_port"), protocol),
+                    ),
+                };
                 let mut sources = many(r, source_keys(rtype));
                 match lists.ranges(r) {
                     Ok(more) => sources.extend(more),
@@ -893,7 +995,7 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
             if dir.eq_ignore_ascii_case("INGRESS") {
                 let mut ports = Vec::new();
                 for a in items(after, "allow") {
-                    ports.extend(ranges(strings(a.get("ports"))));
+                    ports.extend(ranges(strings(a.get("ports")), a.get("protocol")));
                 }
                 let mut sources = strings(after.get("source_ranges"));
                 // Google reads a rule without any source as one for all.
@@ -919,10 +1021,10 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                 for m in blocks(rtype, after) {
                     let mut ports = Vec::new();
                     for l4 in items(m, "layer4_configs") {
-                        ports.extend(ranges(strings(l4.get("ports"))));
+                        ports.extend(ranges(strings(l4.get("ports")), l4.get("ip_protocol")));
                     }
                     if ports.is_empty() {
-                        ports.push(None);
+                        ports.push((Traffic::All, None));
                     }
                     let mut sources = many(m, source_keys(rtype));
                     let given = |v: &Value| match v {
@@ -978,7 +1080,10 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                 if is(r, "direction", "Inbound") && is(r, "access", "Allow") {
                     let ports = many(r, &["destination_port_range", "destination_port_ranges"]);
                     let ports = ports.into_iter().filter(|p| !p.is_empty()).collect();
-                    add(many(r, source_keys(rtype)), &ranges(ports));
+                    add(
+                        many(r, source_keys(rtype)),
+                        &ranges(ports, r.get("protocol")),
+                    );
                 }
             }
         }
@@ -986,10 +1091,13 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
             for r in blocks(rtype, after) {
                 let port = r.get("port_range").and_then(Value::as_str).unwrap_or("");
                 let port = match port {
-                    "" | "all" | "0" => None,
-                    p => range_from_str(p),
+                    "" | "all" | "0" => Vec::new(),
+                    p => vec![p.to_string()],
                 };
-                add(many(r, source_keys(rtype)), &[port]);
+                add(
+                    many(r, source_keys(rtype)),
+                    &ranges(port, r.get("protocol")),
+                );
             }
         }
         _ => return None,
@@ -1441,7 +1549,7 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             c = c.verdict(CheckVerdict::Pass);
             if !open.is_empty() {
                 c = c.reason(format!(
-                    "{} rule(s) open to the internet, all on allowed ports",
+                    "{} rule(s) open to the internet, all as allowed",
                     open.len()
                 ));
             }
@@ -1736,8 +1844,7 @@ pub fn check_with_live(
     name: Option<&str>,
     opts: &ManifestOptions,
 ) -> Result<AcceptanceReport> {
-    let mut report = check(path, name, opts)?;
-    let (m, _) = load(path)?;
+    let (m, mut report) = load_and_check(path, name, opts)?;
     let Manifest::Kubernetes(planned) = m else {
         bail!(
             "--live compares Kubernetes objects; a Terraform plan carries its own drift (`resource_drift`)"
@@ -1761,6 +1868,14 @@ pub fn check_with_live(
 
 /// Checks one manifest file and returns an acceptance report about it.
 pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<AcceptanceReport> {
+    Ok(load_and_check(path, name, opts)?.1)
+}
+
+fn load_and_check(
+    path: &Path,
+    name: Option<&str>,
+    opts: &ManifestOptions,
+) -> Result<(Manifest, AcceptanceReport)> {
     for s in &opts.skip {
         if !K8S_RULES.contains(&s.as_str()) {
             bail!("unknown rule {s:?}; rules are {}", K8S_RULES.join(", "));
@@ -1777,7 +1892,7 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
             if is_live_dump(v) { LIVE } else { "kubernetes" },
             vec![
                 "Checks the manifest as written; admission controllers, mutating webhooks and namespace defaults can change what runs".to_string(),
-                "Covers the listed rules only; seccomp, AppArmor, volume types and network policies are not checked".to_string(),
+                "Covers the listed rules only; volume types (hostPath), hostPort, seccomp, AppArmor, SELinux, procMount, sysctls and network policies are not checked, so this is not the \"restricted\" Pod Security Standard".to_string(),
             ],
         ),
         Manifest::TerraformPlan(v) => (
@@ -1805,5 +1920,5 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
     });
     report.limitations = limitations;
     report.refresh_verdict();
-    Ok(report)
+    Ok((m, report))
 }

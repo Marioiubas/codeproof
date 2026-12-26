@@ -28,6 +28,12 @@
 //!   stopped for a tool that nothing names, the run says so in
 //!   `tool_calls_incomplete`, which makes contracts about calls
 //!   inconclusive.
+//! - **What the SDK dropped** at one of its limits (128 attributes a span,
+//!   by default) is counted in the file and nothing else is known of it. If
+//!   that happened to a span or a log record that can speak of the agent,
+//!   the run says so in `tool_calls_incomplete`, and in `output_incomplete`
+//!   if the answer is not certain either. A violation that is still there
+//!   stays one.
 //! - **Completion** follows the root span status: `OK` is completed,
 //!   `ERROR` records the status message as the run's error, so the run is
 //!   excluded as a harness failure rather than scored. An unset status
@@ -37,7 +43,7 @@
 //! A trace with several roots (a broken parent chain) is still one run;
 //! the earliest root is used and the others are reported.
 
-use super::otel_read::{self as read, Call, Event, Read, Span, text_of};
+use super::otel_read::{self as read, Call, Event, Lost, Read, Span, text_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -130,6 +136,20 @@ fn status_code(v: Option<&Value>) -> i64 {
     }
 }
 
+/// Whether `v` counts something dropped under one of `keys`. The count is
+/// left out when it is zero. One that cannot be read is no zero.
+fn dropped(v: &Value, keys: [&str; 2]) -> bool {
+    keys.iter().filter_map(|k| v.get(*k)).any(|n| match n {
+        Value::Null => false,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => s.trim().parse::<f64>().ok() != Some(0.0),
+        _ => true,
+    })
+}
+
+const DROPPED_ATTRIBUTES: [&str; 2] = ["droppedAttributesCount", "dropped_attributes_count"];
+const DROPPED_EVENTS: [&str; 2] = ["droppedEventsCount", "dropped_events_count"];
+
 /// Reads the spans of one document into `out`, and its log records, where
 /// some instrumentations keep the messages, into `logs`.
 fn collect(
@@ -179,8 +199,12 @@ fn collect(
                         .map(|e| Event {
                             name: id(e, "name"),
                             attrs: attributes(e.get("attributes")),
+                            lost: dropped(e, DROPPED_ATTRIBUTES).then_some(Lost::EventAttributes),
                         })
                         .collect(),
+                    lost: dropped(&sp, DROPPED_ATTRIBUTES)
+                        .then_some(Lost::SpanAttributes)
+                        .or(dropped(&sp, DROPPED_EVENTS).then_some(Lost::SpanEvents)),
                 });
             }
         }
@@ -200,7 +224,8 @@ fn collect(
                         attrs.insert("body".into(), body);
                     }
                 }
-                let event = Event { name, attrs };
+                let lost = dropped(&l, DROPPED_ATTRIBUTES).then_some(Lost::LogAttributes);
+                let event = Event { name, attrs, lost };
                 logs.push((id(&l, "traceId"), id(&l, "spanId"), event));
             }
         }
@@ -592,17 +617,28 @@ fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
 
 /// Whether a span that follows no convention for tool calls looks like one.
 fn hints_at_tool(sp: &Span) -> bool {
-    // As a word: `call_tool`, `toolCall`, `Tool: search`, not `/toolbox`.
     std::iter::once(&sp.name)
         .chain(sp.attrs.keys())
-        .flat_map(|s| read::words(s))
-        .any(|w| ["tool", "tools", "toolcall", "toolcalls", "tooluse"].contains(&w.as_str()))
+        .any(|s| names_tool(s))
+}
+
+/// Whether a name has the word in it: `call_tool`, `toolCall`,
+/// `Tool: search`, not `/toolbox`.
+fn names_tool(s: &str) -> bool {
+    let of_tools = ["tool", "tools", "toolcall", "toolcalls", "tooluse"];
+    read::words(s)
+        .iter()
+        .any(|w| of_tools.contains(&w.as_str()))
 }
 
 /// Whether a span follows one of the conventions that mark tool calls. In a
 /// trace where none does, a tool call would not be recognised.
 fn marks_tools(sp: &Span) -> bool {
-    sp.attrs.keys().any(|k| {
+    marked(&sp.attrs)
+}
+
+fn marked(attrs: &Map<String, Value>) -> bool {
+    attrs.keys().any(|k| {
         [
             "gen_ai.",
             "openinference.",
@@ -617,6 +653,76 @@ fn marks_tools(sp: &Span) -> bool {
         .iter()
         .any(|p| k.starts_with(p))
     })
+}
+
+/// Whether a span, an event or a log record that lost attributes was about
+/// something else than the agent for certain.
+///
+/// The rule: what is left says so, and nothing that is left says otherwise.
+/// Which attributes an SDK drops is not known: some keep the first ones,
+/// some the last, and then what marked a tool call is what is gone
+/// (1.0.0-rc.8 audit). So a span that only does not look like a tool call
+/// may have been one, whatever else it says. `server.address` and its like
+/// are no sign either: requests to a model have them.
+///
+/// A tool can be called over any of these systems. So the values that name
+/// what was called, a method, a route or a queue, may not speak of a tool,
+/// and JSON-RPC, which MCP is, is no other system (1.0.0-rc.9 review).
+///
+/// `event` says that it is no span: the convention for an exception names
+/// the event, and any program can call a span that.
+fn is_of_another(name: &str, attrs: &Map<String, Value>, event: bool) -> bool {
+    const ANOTHER: [&str; 6] = ["http.", "url.", "db.", "rpc.", "messaging.", "exception."];
+    const EITHER: [&str; 15] = [
+        "net.",
+        "network.",
+        "server.",
+        "client.",
+        "peer.",
+        "user_agent.",
+        "tls.",
+        "service.",
+        "host.",
+        "process.",
+        "thread.",
+        "code.",
+        "error.",
+        "otel.",
+        "telemetry.",
+    ];
+    const CALLED: [&str; 5] = ["http.", "url.", "rpc.", "messaging.", "code.function"];
+    let of = |k: &str, prefixes: &[&str]| prefixes.iter().any(|p| k.starts_with(p));
+    // A database is asked by a function of any name: `load_tools`.
+    let database = attrs.keys().any(|k| k.starts_with("db."));
+    let calls_tool = |(k, v): (&String, &Value)| {
+        let v = text_of(v);
+        let caller = database && k.starts_with("code.function");
+        (of(k, &CALLED) && !caller && names_tool(&v))
+            || k.starts_with("rpc.jsonrpc.")
+            || (k.starts_with("rpc.system") && v.eq_ignore_ascii_case("jsonrpc"))
+    };
+    let mut keys = attrs.keys().map(String::as_str);
+    ((event && name == "exception") || keys.clone().any(|k| of(k, &ANOTHER)))
+        && keys.all(|k| of(k, &ANOTHER) || of(k, &EITHER))
+        && !names_tool(name)
+        && !attrs.keys().any(|k| names_tool(k))
+        && !attrs.iter().any(calls_tool)
+        && !name.starts_with("gen_ai.")
+}
+
+/// What the SDK dropped of `sp` that may have been about the agent.
+fn lost_of(sp: &Span, root: bool) -> Option<Lost> {
+    let another = |e: &Event| is_of_another(&e.name, &e.attrs, true);
+    let speaks = |e: &Event| e.name.starts_with("gen_ai.") || marked(&e.attrs);
+    let lost = sp.lost.is_some() || sp.events.iter().any(|e| e.lost.is_some());
+    if !lost {
+        return None;
+    }
+    let whole = root || !is_of_another(&sp.name, &sp.attrs, false) || sp.events.iter().any(speaks);
+    let of_events = sp.events.iter().filter(|e| whole || !another(e));
+    sp.lost
+        .filter(|_| whole)
+        .or_else(|| of_events.filter_map(|e| e.lost).min())
 }
 
 /// What a span holds that nothing else in the run says, so that a canary in
@@ -739,6 +845,19 @@ pub fn convert(text: &str) -> Result<Converted> {
             calls: tool_calls,
             incomplete,
         } = all_calls(&group, &said);
+        let lossy: Vec<(&Span, Lost)> = group
+            .iter()
+            .filter_map(|s| Some((s, lost_of(s, std::ptr::eq(s, root))?)))
+            .collect();
+        let lost = lossy.first().map(|(_, lost)| lost.why());
+        if let Some((first, lost)) = lossy.first() {
+            out.notes.push(format!(
+                "trace {trace_id}: {} span(s) lost data, first {:?}; contracts about tool calls and output will be inconclusive: {}",
+                lossy.len(),
+                first.name,
+                lost.why()
+            ));
+        }
         let other: Vec<bool> = group
             .iter()
             .map(|s| !marks_tools(s) && read::tool_call(s, false).is_none())
@@ -776,6 +895,18 @@ pub fn convert(text: &str) -> Result<Converted> {
             .iter()
             .find_map(|k| ra.get(*k))
             .cloned();
+        // What the program itself calls the output stands. Without it, the
+        // root may have lost it; and the last text of a trace that lost some
+        // need not be the last one the model wrote.
+        if let Some(why) = &lost
+            && !ra.contains_key("codeproof.output")
+            && (output.is_none() || root.lost.is_some())
+        {
+            run.insert("output_incomplete".into(), why.clone().into());
+            if output.is_none() {
+                run.insert("output_from".into(), "last_message".into());
+            }
+        }
         let mut texts: Vec<&String> = said
             .iter()
             .flat_map(|s| &s.texts)
@@ -839,6 +970,9 @@ pub fn convert(text: &str) -> Result<Converted> {
                 "trace {trace_id}: none of its {} spans follows a convention for tool calls this importer knows; imported without `tool_calls`",
                 group.len()
             ));
+            if let Some(why) = lost {
+                run.insert("tool_calls_incomplete".into(), why.into());
+            }
         } else {
             let calls = tool_calls.into_iter().map(|c| {
                 let mut o = Map::new();
@@ -852,8 +986,10 @@ pub fn convert(text: &str) -> Result<Converted> {
                 Value::Object(o)
             });
             run.insert("tool_calls".into(), calls.collect());
-            if let Some(why) = incomplete {
+            if let Some(why) = &incomplete {
                 out.notes.push(format!("trace {trace_id}: {why}"));
+            }
+            if let Some(why) = lost.or(incomplete) {
                 run.insert("tool_calls_incomplete".into(), why.into());
             }
         }

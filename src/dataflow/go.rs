@@ -4,19 +4,20 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
 pub fn analyze_go_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_go_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::go_file_helpers(root, source).with_package(None);
+    analyze_go_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_go_dataflow`] with the helpers of the file's package.
-pub fn analyze_go_dataflow_with_package(
+/// [`analyze_go_dataflow`] with the helpers the file sees, its
+/// own and those of its package.
+pub fn analyze_go_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let helpers = helpers::go_file_helpers(root, source).with_package(package);
-    visit_go_tests(root, source, file, &helpers, out);
+    visit_go_tests(root, source, file, helpers, out);
 }
 
 /// Analyses every Go test function under `root`, in document order.
@@ -71,6 +72,12 @@ pub(super) struct GoTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    /// What the conditions around a statement look at, and those that may
+    /// have ended the test before it. `assert.Fail(t, "refunded")` compares
+    /// nothing: it checks what decides whether it runs.
+    decided_by: Option<ValueOrigin>,
+    /// The same of those that may have ended the round of the loop.
+    decided_in_loop: Option<ValueOrigin>,
     budget: Budget,
 }
 
@@ -93,6 +100,8 @@ pub(super) fn analyze_go_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        decided_by: None,
+        decided_in_loop: None,
         budget: Budget::default(),
     };
     analyze_go_block(body, source, &mut state);
@@ -133,7 +142,10 @@ pub(super) fn analyze_go_test_body<'a>(
         }
     }
 
+    // A test that is not judged gets no other finding instead.
+    let undecided = state.names.undecided && state.assertions.is_empty();
     if !state.ignored_calls.is_empty()
+        && !undecided
         && !has_non_pure_assertion
         && !super::counted_more_than_seen(out, fn_name, body, source, state.assertions.len())
     {
@@ -280,24 +292,37 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
             if let Some(cond) = stmt.child_by_field_name("condition")
                 && let Some(conseq) = stmt.child_by_field_name("consequence")
             {
+                let around = state.decided_by;
+                let origin = eval_go_expr(cond, source, state);
                 if block_contains_go_t_failure(conseq, source, &state.names) {
                     let mut ids = Vec::new();
                     collect_go_identifiers(cond, source, &mut ids);
                     for id in ids {
                         state.asserted_identifiers.insert(id);
                     }
-                    let origin = eval_go_expr(cond, source, state);
                     state.assertions.push(AssertionRecord {
                         node: stmt,
                         origin,
                         text: node_text(stmt, source).trim(),
                     });
                 } else {
+                    state.decide(origin);
                     analyze_go_block(conseq, source, state);
                 }
-            }
-            if let Some(alt) = stmt.child_by_field_name("alternative") {
-                analyze_go_stmt(alt, source, state);
+                if let Some(alt) = stmt.child_by_field_name("alternative") {
+                    state.decide(origin);
+                    analyze_go_stmt(alt, source, state);
+                }
+                // `if err != nil { return }` decides about what follows, and
+                // `if left == 6 { continue }` about the rest of the loop.
+                let ends = ends(conseq);
+                if ends != Some("return_statement") {
+                    state.decided_by = around;
+                }
+                if matches!(ends, Some("continue_statement" | "break_statement")) {
+                    let so_far = state.decided_in_loop;
+                    state.decided_in_loop = Some(so_far.map_or(origin, |o| o.join(origin)));
+                }
             }
             for (k, prev) in before {
                 if let Some(cur) = state.env.get_mut(&k)
@@ -307,11 +332,37 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                 }
             }
         }
-        "statement_list" | "for_statement" | "block" => {
+        "for_statement" => {
+            let around = state.decided_in_loop;
+            analyze_go_block(stmt, source, state);
+            state.decided_in_loop = around;
+        }
+        "statement_list" | "block" => {
             analyze_go_block(stmt, source, state);
         }
         _ => {}
     }
+}
+
+impl GoTestState<'_> {
+    /// Notes that what follows runs only as `origin` decides.
+    fn decide(&mut self, origin: ValueOrigin) {
+        self.decided_by = Some(self.decided_by.map_or(origin, |o| o.join(origin)));
+    }
+}
+
+/// How a block leaves what is around it, itself.
+fn ends(block: Node<'_>) -> Option<&'static str> {
+    let mut w = block.walk();
+    let list = block
+        .named_children(&mut w)
+        .find(|c| c.kind() == "statement_list");
+    let within = list.unwrap_or(block);
+    let mut w = within.walk();
+    let ways = ["return_statement", "continue_statement", "break_statement"];
+    within
+        .named_children(&mut w)
+        .find_map(|s| ways.into_iter().find(|k| *k == s.kind()))
 }
 
 pub(super) fn block_contains_go_t_failure(
@@ -323,7 +374,8 @@ pub(super) fn block_contains_go_t_failure(
     crate::walk::preorder(node, |n, _| {
         if n.kind() == "call_expression"
             && let Some(func) = n.child_by_field_name("function")
-            && names.is_failure_call(node_text(func, source).trim())
+            && let func = node_text(func, source).trim()
+            && (names.is_failure_call(func) || names.is_outright_failure(func))
         {
             found = true;
             return Visit::Stop;
@@ -352,7 +404,7 @@ pub(super) fn record_go_helper_assertion<'a>(
     source: &'a str,
     state: &mut GoTestState<'a>,
 ) -> bool {
-    let Some(func) = call.child_by_field_name("function") else {
+    let Some(func) = helpers::go_callee(call, source) else {
         return false;
     };
     let callee = node_text(func, source).trim();
@@ -361,8 +413,10 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.is_asserting_call(callee)
+    let own = state.names.is_t_run(callee) && state.helpers.verdict(call).is_none();
+    if (own || !state.helpers.asserts_at(callee, call))
         && !state.names.is_suite_run(callee, first_arg)
+        && !state.names.is_mock_check(callee, call, source)
         && !crate::analyzer::go::is_library_check(callee, source)
     {
         return false;
@@ -403,8 +457,15 @@ pub(super) fn record_go_call_assertion<'a>(
     } else {
         &named[..]
     };
+    let outright = call
+        .child_by_field_name("function")
+        .is_some_and(|f| state.names.is_outright_failure(node_text(f, source).trim()));
     let mut combined = ValueOrigin::LocalPure;
-    if value_args.is_empty() {
+    let decided = [state.decided_by, state.decided_in_loop];
+    let decided = decided.into_iter().flatten().reduce(ValueOrigin::join);
+    if let Some(origin) = decided.filter(|_| outright) {
+        combined = origin;
+    } else if value_args.is_empty() {
         combined = ValueOrigin::Unknown;
     } else {
         for (i, arg) in value_args.iter().enumerate() {
@@ -561,7 +622,20 @@ pub(super) fn go_ignored_prod_symbol(
     let fn_txt = node_text(func, source).trim();
     // gomock: `m.EXPECT().Save(x).Times(1)` sets an expectation; its result
     // is only there to be chained on.
-    if helpers.returns_nothing(fn_txt) || fn_txt.contains(".EXPECT().") {
+    // testify's `m.On("Save", x).Return(nil)` likewise.
+    let names_a_method = || {
+        call.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .is_some_and(|a| a.kind() == "interpreted_string_literal")
+    };
+    if helpers.nothing_at(fn_txt, call)
+        || fn_txt.contains(".EXPECT().")
+        || fn_txt.contains(".On(\"")
+        || (fn_txt.ends_with(".On") && names_a_method())
+        || fn_txt
+            .rsplit_once('.')
+            .is_some_and(|(_, m)| crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m))
+    {
         return None;
     }
     if let Some((pkg, method)) = fn_txt.split_once('.') {

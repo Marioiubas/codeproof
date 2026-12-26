@@ -17,6 +17,8 @@ export interface FleetPoint {
   digest?: string;
   anchor?: Anchor;
   log_seq?: number;
+  /** What the report is about. Absent before 1.0.0-rc.7. */
+  subject?: { kind: string; name: string; version?: string; digest?: string };
 }
 
 export interface FleetRepository {
@@ -30,6 +32,8 @@ export interface FleetRepository {
   /** What decided `latest`: only `log` and `signed` are anchored. */
   latest_basis?: Anchor;
   unanchored?: number;
+  /** The subjects, when reports of one kind are about more than one. */
+  other_subjects?: string[];
 }
 
 export interface FleetReport {

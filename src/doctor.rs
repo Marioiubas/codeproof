@@ -347,7 +347,7 @@ fn format_rule(r: &crate::rules::Rule) -> String {
     );
     if r.suppressible() {
         out.push_str(&format!(
-            "  Suppress   : // codeproof:ignore[{}] (on the line or the line above)\n",
+            "  Suppress   : // codeproof:ignore[{}] (behind the line, or on a line of its own above)\n",
             r.slug
         ));
     }

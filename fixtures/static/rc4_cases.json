@@ -1760,8 +1760,10 @@
     "app.py": "# do not use codeproof:ignore here\nKEY = \"{{KEY}}\"\n"
    },
    "tests": 0,
-   "exit": 0,
-   "findings": []
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:app.py:2"
+   ]
   }
  },
  "S9": {
@@ -1963,8 +1965,11 @@
     "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
    },
    "tests": 1,
-   "exit": 0,
-   "findings": []
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:4",
+    "ignored_production_return:o.rs:6"
+   ]
   },
   "s10_helper_used_properly": {
    "files": {
@@ -2423,7 +2428,8 @@
    "tests": 2,
    "exit": 1,
    "findings": [
-    "skipped_test:a.spec.ts:2"
+    "skipped_test:a.spec.ts:2",
+    "skipped_test:a.spec.ts:3"
    ]
   },
   "pw_fixme_decl_ctl": {
@@ -2905,8 +2911,10 @@
    "files": {
     "tests/a.rs": "#[test]\nfn a() -> Result<(), String> {\n    if let Err(e) = run() {\n        return Err(format!(\"run failed: {e}\"));\n    }\n    Ok(())\n}\n"
    },
-   "findings": [],
-   "exit": 0,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ],
+   "exit": 1,
    "tests": 1
   },
   "more_java_latch": {
@@ -3360,8 +3368,10 @@
    "files": {
     "tests/a.rs": "#[test]\nfn a() -> Result<(), E> { if let Err(e) = run() { return Err(e); } Ok(()) }\n"
    },
-   "findings": [],
-   "exit": 0,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ],
+   "exit": 1,
    "tests": 1
   },
   "cs_catch_flag_throw": {

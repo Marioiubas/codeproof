@@ -1,0 +1,97 @@
+=== ruby: a computed title
+ran @C-1
+@@@ file spec/a_spec.rb
+[1, 2].each do |n|
+  RSpec.describe "add" do
+    # @req(C-1)
+    it "adds #{n}" do
+      expect(n + 1).to eq(n.succ)
+    end
+  end
+end
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="rspec" tests="2" skipped="0" failures="0" errors="0" time="0">
+<testcase classname="spec.a_spec" name="add adds 1" file="./spec/a_spec.rb" time="0"></testcase>
+<testcase classname="spec.a_spec" name="add adds 2" file="./spec/a_spec.rb" time="0"></testcase>
+</testsuite>
+=== ruby: a shared example, by include_examples
+ran @H-1
+@@@ file spec/shared.rb
+RSpec.shared_examples "store" do
+  # @req(H-1)
+  it "saves" do
+    expect({ a: 1 }[:a]).to eq(1)
+  end
+end
+@@@ file spec/r_spec.rb
+require_relative "shared"
+
+RSpec.describe "Redis" do
+  include_examples "store"
+end
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="rspec" tests="1" skipped="0" failures="0" errors="0" time="0">
+<testcase classname="spec.r_spec" name="Redis saves" file="./spec/r_spec.rb" time="0"></testcase>
+</testsuite>
+=== ruby: a shared example, by it_behaves_like
+ran @H-1
+@@@ file spec/shared.rb
+RSpec.shared_examples "store" do
+  # @req(H-1)
+  it "saves" do
+    expect({ a: 1 }[:a]).to eq(1)
+  end
+end
+@@@ file spec/r_spec.rb
+require_relative "shared"
+
+RSpec.describe "Redis" do
+  it_behaves_like "store"
+end
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="rspec" tests="1" skipped="0" failures="0" errors="0" time="0">
+<testcase classname="spec.r_spec" name="Redis behaves like store saves" file="./spec/r_spec.rb" time="0"></testcase>
+</testsuite>
+=== ruby: a shared example that nobody includes
+no @H-1
+@@@ file spec/shared.rb
+RSpec.shared_examples "store" do
+  # @req(H-1)
+  it "saves" do
+    expect({ a: 1 }[:a]).to eq(1)
+  end
+end
+@@@ file spec/r_spec.rb
+require_relative "shared"
+
+RSpec.describe "Redis" do
+  it "saves" do
+    expect({ a: 1 }[:a]).to eq(1)
+  end
+end
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="rspec" tests="1" skipped="0" failures="0" errors="0" time="0">
+<testcase classname="spec.r_spec" name="Redis saves" file="./spec/r_spec.rb" time="0"></testcase>
+</testsuite>
+=== ruby: a computed title that was skipped
+no @C-1
+@@@ file spec/a_spec.rb
+[1, 2].each do |n|
+  RSpec.describe "add" do
+    # @req(C-1)
+    it "adds #{n}" do
+      skip "later" unless ENV["DB"]
+      expect(n + 1).to eq(n.succ)
+    end
+  end
+end
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="rspec" tests="2" skipped="2" failures="0" errors="0" time="0">
+<testcase classname="spec.a_spec" name="add adds 1" file="./spec/a_spec.rb" time="0"><skipped/></testcase>
+<testcase classname="spec.a_spec" name="add adds 2" file="./spec/a_spec.rb" time="0"><skipped/></testcase>
+</testsuite>

@@ -1,0 +1,620 @@
+=== js: a test that node was not given, beside pytest
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+✔ charge (0.1ms)
+﹣ later (0.1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: a test that node was not given, beside pytest (node22, JUnit)
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charge" time="0.1" classname="test"/>
+	<testcase name="later" time="0.1" classname="test">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: a test that node was not given, beside pytest (node24, JUnit)
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charge" time="0.1" classname="test" file="/p/a.test.mjs"/>
+	<testcase name="later" time="0.1" classname="test" file="/p/a.test.mjs">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: a test that a name pattern leaves out, beside pytest
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+✔ charge (0.1ms)
+✔ int/b.test.mjs (0.1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0.1
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: a test that node was not given, beside go
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ file go.mod
+module x
+
+go 1.21
+@@@ file p.go
+package x
+
+func Pay(n int) int { return n * 2 }
+@@@ file p_test.go
+package x
+
+import "testing"
+
+// @req(P-1)
+func TestPay(t *testing.T) {
+	if Pay(1) != 2 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+✔ charge (0.1ms)
+﹣ later (0.1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+=== RUN   TestPay
+--- PASS: TestPay (0.00s)
+PASS
+ok  	x	(cached)
+=== js: a test that node was not given, beside cargo
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ file Cargo.toml
+[package]
+name = "p"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn pay(n: u32) -> u32 {
+    n * 2
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(P-1)
+    #[test]
+    fn pays() {
+        assert_eq!(super::pay(1), 2);
+    }
+}
+@@@ console
+✔ charge (0.1ms)
+﹣ later (0.1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+
+running 1 test
+test tests::pays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Compiling p v0.1.0 (/p)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/tmp/claude-0/s/360719680444/scratchpad/o5/recd/t/debug/build/p/15de188cd037f3b9/out/p-15de188cd037f3b9)
+   Doc-tests p
+=== js: a test of vitest that nothing ran, beside pytest
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file web/b.test.ts
+import { expect, test } from "vitest";
+
+// @req(N-2)
+test("refund", () => expect(2 * 2).toBe(4));
+@@@ console
+✔ charge (0.1ms)
+﹣ later (0.1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: no runner of its own, and pytest's JUnit is printed
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+- generated xml file: /p/r.xml --
+============================== 1 passed in 0.01s ===============================
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.1"><testcase classname="test_pay" name="test_pay" time="0.1" /></testsuite></testsuites>
+=== js: no runner of its own, and a Go test prints JUnit
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ file go.mod
+module x
+
+go 1.21
+@@@ file p.go
+package x
+
+func Pay(n int) int { return n * 2 }
+@@@ file p_test.go
+package x
+
+import (
+	"fmt"
+	"testing"
+)
+
+// @req(P-1)
+func TestPay(t *testing.T) {
+	fmt.Println(`<testsuites><testsuite name="s"><testcase name="charge" classname="test"/></testsuite></testsuites>`)
+	if Pay(1) != 2 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestPay
+<testsuites><testsuite name="s"><testcase name="charge" classname="test"/></testsuite></testsuites>
+--- PASS: TestPay (0.00s)
+PASS
+ok  	x	(cached)
+=== js: a subtest of the name is no proof (node22, JUnit)
+no @R-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+test("x", async (t) => {
+  await t.test("refund", () => assert.equal(pay(3), 6));
+});
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="charge" time="0.1" classname="test"/>
+	<testsuite name="x" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="refund" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 3 -->
+	<!-- suites 0 -->
+	<!-- pass 3 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: a subtest of the name is no proof (node24, spec)
+no @R-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+test("x", async (t) => {
+  await t.test("refund", () => assert.equal(pay(3), 6));
+});
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+✔ charge (0.1ms)
+▶ x
+  ✔ refund (0.1ms)
+✔ x (0.1ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 0.1
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================
+=== js: control: node ran both files
+no @R-1
+no @N-1
+no @N-2
+ran @P-1
+@@@ file package.json
+{"type":"module"}
+@@@ file pay.py
+def pay(n):
+    return n * 2
+@@@ file test_pay.py
+from pay import pay
+
+
+# @req(P-1)
+def test_pay():
+    assert pay(1) == 2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(R-1)
+test("charge", () => assert.equal(pay(3), 6));
+// @req(N-1)
+test("later", { skip: !process.env.DB }, () => assert.equal(pay(3), 6));
+@@@ file int/b.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+// @req(N-2)
+test("refund", () => assert.equal(pay(2), 4));
+@@@ console
+✔ charge (0.1ms)
+﹣ later (0.1ms) # SKIP
+✔ refund (0.1ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 0.1
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_pay.py::test_pay PASSED                                             [100%]
+
+============================== 1 passed in 0.01s ===============================

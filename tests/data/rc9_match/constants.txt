@@ -1,0 +1,997 @@
+=== spec: skipped: literal
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("refunds", { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: a constant
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(LOCAL, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: an imported constant
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(REFUNDS, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: a member of an object
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(T.r, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: a template of a constant
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${WHAT} a card`, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds a card (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: a template of an object
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${T.r} now`, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds now (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: a sum
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("re" + "funds", { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: skipped: the default of a module
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(plain, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds twice (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== tap: skipped: literal
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("refunds", { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: literal
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("refunds", () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: a constant
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(LOCAL, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: a constant
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(LOCAL, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: an imported constant
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(REFUNDS, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: an imported constant
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(REFUNDS, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: a member of an object
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(T.r, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: a member of an object
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(T.r, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: a template of a constant
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${WHAT} a card`, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds a card
+ok 1 - refunds a card # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: a template of a constant
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${WHAT} a card`, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds a card
+ok 1 - refunds a card
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: a template of an object
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${T.r} now`, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds now
+ok 1 - refunds now # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: a template of an object
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(`${T.r} now`, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds now
+ok 1 - refunds now
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: a sum
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("re" + "funds", { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: a sum
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test("re" + "funds", () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds
+ok 1 - refunds
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== tap: skipped: the default of a module
+no @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(plain, { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds twice
+ok 1 - refunds twice # SKIP
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== tap: control: the default of a module
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(plain, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+TAP version 13
+# Subtest: refunds twice
+ok 1 - refunds twice
+# Subtest: other
+ok 2 - other
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== spec: skipped: a title that is worked out
+no @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+const make = (n) => ["re", "funds", n].join("");
+// @req(P-1)
+test(make(1), { skip: !process.env.PAY_DB }, () => { assert.equal(refund(2), -2); });
+test("other", () => { assert.ok(refund(1) <= 0); });
+@@@ console
+﹣ refunds1 (1ms) # SKIP
+✔ other (1ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: control: another test was skipped
+traced @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+import plain, { REFUNDS, T, WHAT } from "./names.mjs";
+const LOCAL = "refunds";
+// @req(P-1)
+test(REFUNDS, () => { assert.equal(refund(2), -2); });
+test("other", { skip: true }, () => { assert.ok(refund(1) <= 0); });
+@@@ file test/names.mjs
+export const REFUNDS = "refunds";
+export const WHAT = "refunds";
+export const T = { r: "refunds", c: "charges" };
+export default "refunds twice";
+@@@ console
+✔ refunds (1ms)
+﹣ other (1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+
+=== spec: control: a title that is worked out, and another test was skipped
+traced @P-1
+command node --test --test-reporter=spec test/*.test.mjs
+@@@ file pay.mjs
+export const refund = (n) => 0 - n;
+export const fee = (n) => n * 3;
+@@@ file package.json
+{"type":"module"}
+@@@ file test/pay.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import { refund } from "../pay.mjs";
+const make = (n) => ["re", "funds", n].join("");
+// @req(P-1)
+test(make(1), () => { assert.equal(refund(2), -2); });
+test("other", { skip: true }, () => { assert.ok(refund(1) <= 0); });
+@@@ console
+✔ refunds1 (1ms)
+﹣ other (1ms) # SKIP
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1
+

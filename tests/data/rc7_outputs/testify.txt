@@ -1,0 +1,589 @@
+=== go: a method of a testify suite
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: the suite is run by pointer
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, &RedisSuite{}) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	(cached)
+=== go: an entry with another name
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestStore(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ console
+=== RUN   TestStore
+=== RUN   TestStore/TestSaves
+--- PASS: TestStore (0.00s)
+    --- PASS: TestStore/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: two suites with the same method
+ran @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+
+type MongoSuite struct{ suite.Suite }
+
+func TestMongoSuite(t *testing.T) { suite.Run(t, new(MongoSuite)) }
+
+// @req(Y-1)
+func (s *MongoSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+=== RUN   TestMongoSuite
+=== RUN   TestMongoSuite/TestSaves
+--- PASS: TestMongoSuite (0.00s)
+    --- PASS: TestMongoSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: the suite and its entry in two files
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ file store/run_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: a suite in another suite
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type BaseSuite struct{ suite.Suite }
+
+// @req(X-1)
+func (s *BaseSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+
+type RedisSuite struct{ BaseSuite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: a suite and a plain test with one name
+ran @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+
+// @req(Y-1)
+func TestSaves(t *testing.T) {
+	if Twice(3) != 6 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+=== RUN   TestSaves
+--- PASS: TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: a method that was skipped does not have the pass of the entry
+no @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	if testing.Verbose() {
+		s.T().Skip("no redis")
+	}
+	s.Equal(4, Twice(2))
+}
+
+// @req(Y-1)
+func (s *RedisSuite) TestLoads() { s.Equal(6, Twice(3)) }
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestLoads
+=== RUN   TestRedisSuite/TestSaves
+    s_test.go:16: no redis
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestLoads (0.00s)
+    --- SKIP: TestRedisSuite/TestSaves (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: a subtest of a suite that was skipped
+no @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+func (s *RedisSuite) TestSaves() {
+	s.Run("charge", func() { s.Equal(4, Twice(2)) })
+
+	// @req(X-1)
+	s.Run("refund", func() {
+		if testing.Verbose() {
+			s.T().Skip("later")
+		}
+		s.Equal(6, Twice(3))
+	})
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+=== RUN   TestRedisSuite/TestSaves/charge
+=== RUN   TestRedisSuite/TestSaves/refund
+    s_test.go:19: later
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+        --- PASS: TestRedisSuite/TestSaves/charge (0.00s)
+        --- SKIP: TestRedisSuite/TestSaves/refund (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: control: a subtest of a suite
+ran @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+func (s *RedisSuite) TestSaves() {
+	s.Run("charge", func() { s.Equal(4, Twice(2)) })
+
+	// @req(X-1)
+	s.Run("refund", func() {
+		s.Equal(6, Twice(3))
+	})
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+=== RUN   TestRedisSuite/TestSaves/charge
+=== RUN   TestRedisSuite/TestSaves/refund
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+        --- PASS: TestRedisSuite/TestSaves/charge (0.00s)
+        --- PASS: TestRedisSuite/TestSaves/refund (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: a subtest of a suite that checks nothing
+no @X-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+func (s *RedisSuite) TestSaves() {
+	s.Run("charge", func() { s.Equal(4, Twice(2)) })
+
+	// @req(X-1)
+	s.Run("refund", func() {
+		s.T().Log(Twice(3))
+	})
+}
+@@@ console
+=== RUN   TestRedisSuite
+=== RUN   TestRedisSuite/TestSaves
+=== RUN   TestRedisSuite/TestSaves/charge
+=== RUN   TestRedisSuite/TestSaves/refund
+    s_test.go:18: 6
+--- PASS: TestRedisSuite (0.00s)
+    --- PASS: TestRedisSuite/TestSaves (0.00s)
+        --- PASS: TestRedisSuite/TestSaves/charge (0.00s)
+        --- PASS: TestRedisSuite/TestSaves/refund (0.00s)
+PASS
+ok  	ex.com/p/store	0.00s
+=== go: go-junit-report: a method that was skipped
+no @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	if testing.Verbose() {
+		s.T().Skip("no redis")
+	}
+	s.Equal(4, Twice(2))
+}
+
+// @req(Y-1)
+func (s *RedisSuite) TestLoads() { s.Equal(6, Twice(3)) }
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3" skipped="1">
+	<testsuite name="ex.com/p/store" tests="3" failures="0" errors="0" skipped="1" time="0">
+		<testcase name="TestRedisSuite" classname="ex.com/p/store" time="0"></testcase>
+		<testcase name="TestRedisSuite/TestLoads" classname="ex.com/p/store" time="0"></testcase>
+		<testcase name="TestRedisSuite/TestSaves" classname="ex.com/p/store" time="0">
+			<skipped message="Skipped"><![CDATA[    s_test.go:16: no redis]]></skipped>
+		</testcase>
+	</testsuite>
+</testsuites>
+=== go: go-junit-report: two suites with the same method
+ran @X-1
+ran @Y-1
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+
+require github.com/stretchr/testify v1.12.1
+
+require go.yaml.in/yaml/v3 v3.0.5 // indirect
+@@@ file store/store.go
+package store
+
+func Twice(a int) int { return 2 * a }
+@@@ file store/s_test.go
+package store
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedisSuite struct{ suite.Suite }
+
+func TestRedisSuite(t *testing.T) { suite.Run(t, new(RedisSuite)) }
+
+// @req(X-1)
+func (s *RedisSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+
+type MongoSuite struct{ suite.Suite }
+
+func TestMongoSuite(t *testing.T) { suite.Run(t, new(MongoSuite)) }
+
+// @req(Y-1)
+func (s *MongoSuite) TestSaves() {
+	s.Equal(4, Twice(2))
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="4">
+	<testsuite name="ex.com/p/store" tests="4" failures="0" errors="0" time="0">
+		<testcase name="TestRedisSuite" classname="ex.com/p/store" time="0"></testcase>
+		<testcase name="TestRedisSuite/TestSaves" classname="ex.com/p/store" time="0"></testcase>
+		<testcase name="TestMongoSuite" classname="ex.com/p/store" time="0"></testcase>
+		<testcase name="TestMongoSuite/TestSaves" classname="ex.com/p/store" time="0"></testcase>
+	</testsuite>
+</testsuites>

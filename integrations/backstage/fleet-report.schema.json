@@ -29,7 +29,17 @@
         "integrity": {"type": "string", "enum": ["signed", "sealed", "unverified", "broken"]},
         "digest": {"type": "string"},
         "anchor": {"type": "string", "enum": ["log", "signed", "self-reported"]},
-        "log_seq": {"type": "integer", "minimum": 0}
+        "log_seq": {"type": "integer", "minimum": 0},
+        "subject": {
+          "type": "object",
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": {"type": "string"},
+            "name": {"type": "string"},
+            "version": {"type": "string"},
+            "digest": {"type": "string"}
+          }
+        }
       }
     },
     "repository": {
@@ -44,7 +54,8 @@
         "history": {"type": "array", "items": {"$ref": "#/$defs/point"}},
         "skipped": {"type": "array", "items": {"type": "string"}},
         "latest_basis": {"type": "string", "enum": ["log", "signed", "self-reported"]},
-        "unanchored": {"type": "integer", "minimum": 0}
+        "unanchored": {"type": "integer", "minimum": 0},
+        "other_subjects": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

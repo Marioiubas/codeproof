@@ -14,7 +14,7 @@
 //! results = ["build/test-results/test/*.xml"]
 //! ```
 
-use crate::model::{LocatedResult, ObservedTests};
+use crate::model::{LocatedResult, ObservedTests, ResultHints};
 use crate::results_xml::{self, Event, attr};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +33,9 @@ pub struct Imported {
     /// Files that matched but predate the run, or could not be read or
     /// parsed, each with the reason.
     pub refused: Vec<String>,
+    /// A file says that a test passed which it does not list
+    /// ([`Parsed::says_some_passed`]).
+    pub says_some_passed: bool,
 }
 
 /// The results files that were there before a run, so that the ones it left
@@ -128,6 +131,7 @@ pub fn import_new(
     let (mut passed, mut failed, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
     let mut located: BTreeMap<LocatedResult, u32> = BTreeMap::new();
     let mut formats = BTreeSet::new();
+    let mut hints = ResultHints::default();
     let mut complete = true;
     let mut read = 0usize;
     for (path, rel_s) in matching(root, &set) {
@@ -194,6 +198,7 @@ pub fn import_new(
         match parse(&text) {
             Some(parsed) => {
                 formats.insert(parsed.format);
+                out.says_some_passed |= parsed.says_some_passed && parsed.contradiction.is_none();
                 if let Some(why) = &parsed.contradiction {
                     out.refused
                         .push(format!("{rel_s}: only its failures were read: {why}"));
@@ -204,8 +209,26 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
+                // By class and place in this report.
+                let mut first: BTreeMap<(String, Vec<String>, usize), u32> = BTreeMap::new();
+                let paths = parsed.results.iter().map(|r| r.place.file.clone());
+                let paths: BTreeSet<String> = paths.collect();
+                let of_one_run =
+                    parsed.of_one_run && parsed.contradiction.is_none() && !paths.contains("");
+                if of_one_run {
+                    hints.sessions.push(paths.clone());
+                }
                 for mut r in parsed.results {
+                    if !of_one_run {
+                        hints.other_paths.insert(r.place.file.clone());
+                    }
                     settle(root, &rel_s, &mut r.place);
+                    if !paths.contains(&r.place.file) {
+                        hints.other_paths.insert(r.place.file.clone());
+                    }
+                    let around = r.place.class.iter().chain(&r.place.suites);
+                    let scripts = around.filter(|n| crate::observed_match::is_js_file(n));
+                    hints.other_paths.extend(scripts.cloned());
                     if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
                         continue;
                     }
@@ -219,6 +242,12 @@ pub fn import_new(
                     if r.place.file.is_empty() {
                         list.push(r.name.clone());
                     }
+                    if outcome == "passed" && crate::observed_match::case_number(&r.name) == Some(1)
+                    {
+                        let class = r.place.class.iter().cloned().collect();
+                        let key = (r.place.file.clone(), class, r.block);
+                        *first.entry(key).or_default() += 1;
+                    }
                     if r.place != Place::default() {
                         let key = LocatedResult {
                             name: r.name,
@@ -231,6 +260,10 @@ pub fn import_new(
                         };
                         *located.entry(key).or_default() += 1;
                     }
+                }
+                for ((file, class, _), n) in first {
+                    let most = hints.first_cases.entry((file, class)).or_default();
+                    *most = n.max(*most);
                 }
             }
             None => {
@@ -254,6 +287,7 @@ pub fn import_new(
                 .into_iter()
                 .map(|(r, times)| LocatedResult { times, ..r })
                 .collect(),
+            hints,
         });
     }
     out
@@ -264,10 +298,19 @@ pub fn import_new(
 /// is the one.
 fn settle(root: &Path, results: &str, place: &mut Place) {
     let is = |p: &str| root.join(p).is_file();
+    // Vitest and Jest may write the file as the class or the suite.
+    let script = place
+        .class
+        .iter()
+        .chain(&place.suites)
+        .find(|n| crate::observed_match::is_js_file(n))
+        .filter(|_| place.file.is_empty());
     // pytest's class name: `tests.test_m.TestA` is in `tests/test_m.py`.
     let mut names: Vec<String> = Vec::new();
     if !place.file.is_empty() {
         names.push(place.file.replace('\\', "/"));
+    } else if let Some(file) = script {
+        names.push(file.replace('\\', "/"));
     } else if let Some(class) = place.class.as_deref().filter(|c| c.contains('.')) {
         let parts: Vec<&str> = class.split('.').collect();
         if parts.iter().all(|p| !p.is_empty() && !p.contains('/')) {
@@ -275,6 +318,9 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
         }
     }
     if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+        // Where the report is in a package that has a file of that path too,
+        // the command says whose it is, or nothing does: see
+        // `crate::observed_match`.
         return;
     }
     // Two modules of a build may each have a class of this name, and each
@@ -370,9 +416,17 @@ fn is_future(modified: SystemTime, until: SystemTime) -> bool {
         .is_ok_and(|d| d > std::time::Duration::from_secs(1))
 }
 
+/// How far a file's time can lie behind the clock that gave the start: the
+/// system stamps files with the time of its last tick, which is up to 10 ms
+/// old on Linux and up to 16 ms on Windows.
+const TICK: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Written at or after `since`, to the second: file systems with coarse
-/// timestamps round down, so the start is compared at the same precision.
+/// timestamps round down, so the start is compared at the same precision,
+/// less a [`TICK`]. Without it a file written right after a full second
+/// began could count as written in the second before the run.
 fn is_fresh(modified: SystemTime, since: SystemTime) -> bool {
+    let since = since.checked_sub(TICK).unwrap_or(since);
     let secs = |t: SystemTime| {
         t.duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -410,6 +464,15 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 let have = located.entry(LocatedResult { times: 1, ..r }).or_default();
                 *have = times.max(*have);
             }
+            let mut hints = a.hints;
+            hints.without_suites |= b.hints.without_suites;
+            hints.moved_ids |= b.hints.moved_ids;
+            hints.sessions.extend(b.hints.sessions);
+            hints.other_paths.extend(b.hints.other_paths);
+            for (key, n) in b.hints.first_cases {
+                let most = hints.first_cases.entry(key).or_default();
+                *most = n.max(*most);
+            }
             Some(ObservedTests {
                 formats: join(a.formats, b.formats),
                 // Either source alone lists every test it saw.
@@ -421,6 +484,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                     .into_iter()
                     .map(|(r, times)| LocatedResult { times, ..r })
                     .collect(),
+                hints,
             })
         }
     }
@@ -438,6 +502,9 @@ struct Reported {
     name: String,
     outcome: Outcome,
     place: Place,
+    /// Which of the file's suites it is in: a merged file has those of
+    /// several runs one after the other.
+    block: usize,
 }
 
 /// Where the format says that a test is.
@@ -460,6 +527,14 @@ struct Parsed {
     contradiction: Option<String>,
     /// How many tests it lists and how many it counts, when it counts more.
     short: Option<(u64, u64)>,
+    /// Node.js writes a test that has subtests as a suite and lists only the
+    /// subtests. When all of those were skipped, only its own sum at the end,
+    /// `<!-- pass 1 -->`, says that the test itself ran.
+    says_some_passed: bool,
+    /// Node wrote it: how long the run took is a comment at its end.
+    by_node: bool,
+    /// One run of one runner wrote it as a whole: see [`OneRun`].
+    of_one_run: bool,
 }
 
 impl Parsed {
@@ -479,8 +554,63 @@ impl Parsed {
             contradiction: (failed > listed_failed)
                 .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
             short: (total > listed).then_some((listed, total)),
+            says_some_passed: false,
+            by_node: false,
+            of_one_run: false,
         }
     }
+}
+
+/// The JUnit reports in what a run printed (`--test-reporter=junit`): those
+/// that node wrote, and those of others.
+pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
+    let mut all = [None, None];
+    let mut rest = text;
+    while let Some(from) = rest.find("<testsuite") {
+        let several = rest[from..].starts_with("<testsuites");
+        let end = if several {
+            rest[from..].find("</testsuites>").map(|i| i + 13)
+        } else {
+            rest[from..].rfind("</testsuite>").map(|i| i + 12)
+        };
+        // One that is cut off still says what it lists.
+        let end = end.map_or(rest.len(), |i| from + i);
+        let p = parse_junit(&rest[from..end]);
+        rest = &rest[end..];
+        let out: &mut Option<ObservedTests> = &mut all[usize::from(!p.by_node)];
+        let out = out.get_or_insert_with(|| ObservedTests {
+            formats: vec![p.format.to_string()],
+            complete: true,
+            passed: Vec::new(),
+            failed: Vec::new(),
+            ignored: Vec::new(),
+            located: Vec::new(),
+            hints: ResultHints::default(),
+        });
+        out.complete &= p.contradiction.is_none() && p.short.is_none();
+        for r in p.results {
+            let (list, outcome) = match r.outcome {
+                Outcome::Passed => (&mut out.passed, "passed"),
+                Outcome::Failed => (&mut out.failed, "failed"),
+                Outcome::Ignored => (&mut out.ignored, "ignored"),
+            };
+            if r.place.file.is_empty() {
+                list.push(r.name.clone());
+            }
+            if r.place != Place::default() {
+                out.located.push(LocatedResult {
+                    name: r.name,
+                    file: r.place.file,
+                    within: r.place.class.into_iter().collect(),
+                    suites: r.place.suites,
+                    line: r.place.line,
+                    outcome: outcome.to_string(),
+                    times: 1,
+                });
+            }
+        }
+    }
+    all
 }
 
 /// Recognises the format by content and reads it.
@@ -577,6 +707,7 @@ fn json_results(
                         .collect(),
                     line: line.map(|n| n as usize),
                 },
+                block: 0,
             });
         }
     }
@@ -669,6 +800,7 @@ fn parse_trx(text: &str) -> Parsed {
                 class: class.filter(|c| !c.is_empty()),
                 ..Place::default()
             },
+            block: 0,
         });
     }
     let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
@@ -684,12 +816,153 @@ fn parse_trx(text: &str) -> Parsed {
     p
 }
 
+/// The name of a test or a suite. node's reporter escapes a double quote in
+/// it twice, before Node 24.
+fn title_of(tag: &str, by_node: bool) -> String {
+    let name = attr(tag, "name").unwrap_or_default();
+    let name = name.trim();
+    if by_node {
+        name.replace("&quot;", "\"")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Whether one run of a runner wrote a JUnit report as a whole.
+///
+/// Reports can be merged, and then the paths in one start in several
+/// directories. The writers known here give the elements the same attributes
+/// in the same order each time, count what they list, and have each test file
+/// in one place. What merges reports writes a root of its own, or none of its
+/// counts fits. A report of any other writer is not certain.
+#[derive(Default)]
+struct OneRun {
+    root: Vec<String>,
+    /// What the root counts, and what each suite does.
+    total: u64,
+    suites: Vec<Listed>,
+    /// Something is not as any of these writers has it.
+    other: bool,
+}
+
+/// A suite in [`OneRun`].
+#[derive(Default)]
+struct Listed {
+    name: String,
+    keys: Vec<String>,
+    file: Option<String>,
+    total: u64,
+    cases: Vec<(Vec<String>, String, String, String)>,
+}
+
+impl OneRun {
+    fn open(&mut self, depth: usize, name: &str, tag: &str) {
+        let of = |key: &str| attr(tag, key).unwrap_or_default();
+        match (depth, name) {
+            (0, "testsuites") if self.suites.is_empty() && self.root.is_empty() => {
+                self.root = keys(tag);
+                self.total = count_attr(tag, "tests");
+            }
+            (1, "testsuite") => self.suites.push(Listed {
+                name: of("name"),
+                keys: keys(tag),
+                file: attr(tag, "file"),
+                total: count_attr(tag, "tests"),
+                cases: Vec::new(),
+            }),
+            (2, "testcase") if !self.suites.is_empty() => {
+                let case = (keys(tag), of("file"), of("classname"), of("name"));
+                self.suites.last_mut().unwrap().cases.push(case);
+            }
+            (_, "testsuites" | "testsuite" | "testcase") => self.other = true,
+            _ => {}
+        }
+    }
+
+    fn is_sure(&self) -> bool {
+        let listed: usize = self.suites.iter().map(|s| s.cases.len()).sum();
+        let is = |keys: &[String], want: &str| keys.iter().eq(want.split(' '));
+        let counted = self.suites.iter().all(|s| s.total == s.cases.len() as u64);
+        let each = |keys: &str, case: &str| {
+            let is_case = |c: &(Vec<String>, String, String, String)| is(&c.0, case);
+            let mut all = self.suites.iter();
+            all.all(|s| is(&s.keys, keys) && s.cases.iter().all(is_case))
+        };
+        if self.other || !counted || listed == 0 {
+            return false;
+        }
+        // pytest, `junit_family=xunit1`: one suite, and no test twice.
+        if let ([suite], [] | [_]) = (&self.suites[..], &self.root[..]) {
+            let mut seen = BTreeSet::new();
+            return self.root.iter().all(|k| k == "name")
+                && each(
+                    "name errors failures skipped tests time timestamp hostname",
+                    "classname name file line time",
+                )
+                && suite.cases.iter().all(|c| seen.insert((&c.1, &c.2, &c.3)));
+        }
+        if self.total != listed as u64 {
+            return false;
+        }
+        // jest-junit: one suite for each file.
+        if is(&self.root, "name tests failures errors time") {
+            let mut seen = BTreeSet::new();
+            return each(
+                "name errors failures skipped timestamp time tests",
+                "classname name time file",
+            ) && self.suites.iter().all(|s| {
+                let mut files = s.cases.iter().map(|c| &c.1);
+                files
+                    .next()
+                    .is_none_or(|first| files.all(|f| f == first) && seen.insert(first))
+            });
+        }
+        // mocha-junit-reporter: the suites of a file one after another, below
+        // one for all of them.
+        let is_mocha = is(&self.root, "name time tests failures")
+            || is(&self.root, "name time tests failures skipped");
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut last = "";
+        is_mocha
+            && self.suites[0].file.is_none()
+            && self.suites.iter().enumerate().all(|(i, s)| {
+                let left = s
+                    .keys
+                    .iter()
+                    .filter(|k| !["file", "skipped"].contains(&&***k));
+                let file = s.file.as_deref().unwrap_or(last);
+                let goes_on = file == last || seen.insert(file);
+                last = file;
+                left.eq("name timestamp tests time failures".split(' '))
+                    && s.cases.iter().all(|c| is(&c.0, "name time classname"))
+                    && goes_on
+                    && (i == 0 || s.file.is_some() || s.name != self.suites[0].name)
+            })
+    }
+}
+
+/// The names of a tag's attributes, in their order.
+fn keys(tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    while let Some((key, value)) = rest.split_once('=') {
+        let value = value.trim_start();
+        let Some(quote) = value.chars().next().filter(|q| matches!(q, '"' | '\'')) else {
+            break;
+        };
+        out.push(key.trim().to_string());
+        rest = value[1..].split_once(quote).map_or("", |(_, rest)| rest);
+    }
+    out
+}
+
 /// `<testcase name="adds()" classname="CalcTest">` with a `<failure>`,
 /// `<error>` or `<skipped>` child, or none (passed). A suite's own counts
 /// and errors must agree with the cases below it.
 fn parse_junit(text: &str) -> Parsed {
     struct Suite {
         name: String,
+        by_node: bool,
         file: Option<String>,
         failed: u64,
         total: u64,
@@ -701,27 +974,47 @@ fn parse_junit(text: &str) -> Parsed {
         place: Place,
         outcome: Outcome,
         failures: u64,
+        /// Marked as still to be done: that it fails is expected.
+        todo: bool,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
     let mut case: Option<Case> = None;
     let mut path: Vec<&str> = Vec::new();
     let (mut cases, mut failures) = (0u64, 0u64);
+    let mut block = 0;
     let mut contradiction = None;
     let mut short = None;
+    let mut says_some_passed = false;
+    let mut by_node = false;
+    let mut one_run = OneRun::default();
     let read = results_xml::read(text, &mut |e| match e {
+        Event::Comment(says) => {
+            let passed = says.trim().strip_prefix("pass ");
+            let at_the_end = path.as_slice() == ["testsuites"];
+            says_some_passed |=
+                at_the_end && passed.is_some_and(|n| n.parse().is_ok_and(|n: u64| n > 0));
+            by_node |= at_the_end && says.trim().starts_with("duration_ms ");
+        }
         Event::Open(name, tag) => {
+            one_run.open(path.len(), name, tag);
             let parent = path.last().copied();
             path.push(name);
             match name {
-                "testsuite" | "testsuites" => suites.push(Suite {
-                    name: attr(tag, "name").unwrap_or_default().trim().to_string(),
-                    file: attr(tag, "file"),
-                    failed: count_attr(tag, "failures").saturating_add(count_attr(tag, "errors")),
-                    total: count_attr(tag, "tests"),
-                    cases_before: cases,
-                    failures_before: failures,
-                }),
+                "testsuite" | "testsuites" => {
+                    block += 1;
+                    let by_node = attr(tag, "disabled").is_some();
+                    suites.push(Suite {
+                        name: title_of(tag, by_node),
+                        by_node,
+                        file: attr(tag, "file"),
+                        failed: count_attr(tag, "failures")
+                            .saturating_add(count_attr(tag, "errors")),
+                        total: count_attr(tag, "tests"),
+                        cases_before: cases,
+                        failures_before: failures,
+                    });
+                }
                 "testcase" if case.is_none() => {
                     cases += 1;
                     // bazel and absl write both: `run` and `skipped`.
@@ -768,18 +1061,25 @@ fn parse_junit(text: &str) -> Parsed {
                         // word that does not say it passed.
                         Outcome::Ignored
                     };
-                    let class = attr(tag, "classname")
+                    let mut class = attr(tag, "classname")
                         .map(|c| c.trim().to_string())
                         .filter(|c| !c.is_empty());
+                    // Node 24 names the file, and in the class the suites
+                    // around the test, which was `test` before.
+                    let file = attr(tag, "file");
+                    if said.is_empty() && file.is_some() && suites.last().is_some_and(|s| s.by_node)
+                    {
+                        let around = suites.iter().map(|s| s.name.as_str());
+                        let around: Vec<&str> = around.filter(|s| !s.is_empty()).collect();
+                        if class.as_deref() == Some(around.join(".").as_str()) {
+                            class = Some("test".to_string());
+                        }
+                    }
                     let near = suites.last().and_then(|s| s.file.clone());
                     case = Some(Case {
-                        name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                        name: title_of(tag, file.is_none() && class.as_deref() == Some("test")),
                         place: Place {
-                            file: attr(tag, "file")
-                                .or(near)
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
+                            file: file.or(near).unwrap_or_default().trim().to_string(),
                             suites: suites
                                 .iter()
                                 .map(|s| s.name.clone())
@@ -790,6 +1090,7 @@ fn parse_junit(text: &str) -> Parsed {
                         },
                         outcome,
                         failures: 0,
+                        todo: false,
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -802,10 +1103,11 @@ fn parse_junit(text: &str) -> Parsed {
                     contradiction = Some("a suite reports an error outside its tests".to_string());
                 }
                 "skipped" if parent == Some("testcase") => {
-                    if let Some(c) = &mut case
-                        && c.outcome == Outcome::Passed
-                    {
-                        c.outcome = Outcome::Ignored;
+                    if let Some(c) = &mut case {
+                        c.todo |= attr(tag, "type").is_some_and(|t| t.eq_ignore_ascii_case("todo"));
+                        if c.outcome == Outcome::Passed {
+                            c.outcome = Outcome::Ignored;
+                        }
                     }
                 }
                 _ => {}
@@ -819,11 +1121,13 @@ fn parse_junit(text: &str) -> Parsed {
                     if c.outcome == Outcome::Failed {
                         failures += c.failures.max(1);
                     }
+                    let outcome = if c.todo { Outcome::Ignored } else { c.outcome };
                     if !c.name.is_empty() {
                         results.push(Reported {
                             name: c.name,
-                            outcome: c.outcome,
+                            outcome,
                             place: c.place,
+                            block,
                         });
                     }
                 }
@@ -845,10 +1149,13 @@ fn parse_junit(text: &str) -> Parsed {
         }
     });
     Parsed {
+        by_node,
+        of_one_run: one_run.is_sure(),
         format: "junit-xml",
         results,
         contradiction: read.err().or(contradiction),
         short,
+        says_some_passed,
     }
 }
 
@@ -856,6 +1163,18 @@ fn parse_junit(text: &str) -> Parsed {
 mod tests {
     use super::*;
     use crate::observed::Observation;
+
+    #[test]
+    fn a_file_stamped_with_the_tick_before_a_full_second_is_fresh() {
+        let at = |ms| SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        // The run started at 44.001; its file carries the tick at 43.998.
+        assert!(is_fresh(at(43_998), at(44_001)));
+        // A file system that keeps whole seconds.
+        assert!(is_fresh(at(44_000), at(44_900)));
+        // Written in an earlier second.
+        assert!(!is_fresh(at(43_998), at(44_020)));
+        assert!(!is_fresh(at(43_000), at(44_500)));
+    }
 
     fn observed(text: &str) -> (&'static str, ObservedTests) {
         let p = parse(text).expect("recognised");
@@ -868,6 +1187,7 @@ mod tests {
             failed: vec![],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         for r in r {
             match r.outcome {
@@ -969,6 +1289,7 @@ mod tests {
             failed: vec![],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         let b = ObservedTests {
             formats: vec!["junit-xml".into()],
@@ -977,6 +1298,7 @@ mod tests {
             failed: vec!["c".into()],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         let m = merge(Some(a), Some(b)).unwrap();
         assert_eq!(m.formats, vec!["junit-xml", "libtest"]);

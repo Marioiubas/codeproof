@@ -10,7 +10,8 @@
 //! * `changed_paths`: the files the change touches. Touching the policy file
 //!   or any `[protect].paths` glob (golden data, gate configuration) is a
 //!   block unless an approval signed by a separate key covers exactly those
-//!   changes.
+//!   changes. So is anything else in the repository that decides which bytes
+//!   a checkout gives such a file ([`super::checkout`]).
 //!
 //! Leaving either out is a warning, unless acceptance is strict (`strict` in
 //! the policy or [`GateOptions::strict`], 1.0.0-rc.3): then it is a block,
@@ -21,15 +22,17 @@ use super::evidence::{
     sha256_hex,
 };
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
+use crate::git::OpenIndex;
+use crate::matcher::{Folded, FoldedSet};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
-use globset::{Glob, GlobBuilder, GlobSetBuilder};
+use globset::Glob;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// 1.1.0 (1.0.0-rc.3) adds `protection.strict`.
-pub const DECISION_SCHEMA_VERSION: &str = "1.1.0";
+pub const DECISION_SCHEMA_VERSION: &str = "1.2.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -143,6 +146,191 @@ pub fn changes_digest(paths: &[String]) -> String {
 /// under `root` after the change (`deleted` when it no longer exists; a
 /// symlink is bound by its target, never followed).
 pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
+    let changes = ProtectedChanges {
+        paths: paths.to_vec(),
+        ..ProtectedChanges::default()
+    };
+    changes.digest(root)
+}
+
+/// The protected paths that a change touches, and those that are checked out
+/// in another way because of it.
+#[derive(Debug, Clone, Default)]
+pub struct ProtectedChanges {
+    /// All of them.
+    pub paths: Vec<String>,
+    pub checkout: super::checkout::CheckoutChanges,
+    /// Those of `paths` that only `checkout` names.
+    only_checkout: std::collections::HashSet<String>,
+    /// Those that the commit or the index has with another content than the
+    /// work tree, changed there as well, and which.
+    apart: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl ProtectedChanges {
+    /// Looks for them in the repository at `root`. `base` is the commit that
+    /// the change is compared with; without it (a list of changed paths),
+    /// what an attributes file said before is not known.
+    pub fn find(
+        protect: &[String],
+        policy_repo_path: Option<&str>,
+        root: Option<&Path>,
+        changed: &[String],
+        submodules: &[String],
+        base: Option<&str>,
+    ) -> Result<Self> {
+        let mut paths = protected_hits(protect, policy_repo_path, root, changed, submodules)?;
+        let set = ProtectedSet::new(protect, policy_repo_path)?;
+        let here = || root.filter(|r| repo_toplevel(r).is_ok());
+        let checkout = match (base, root) {
+            (Some(base), Some(root)) => {
+                super::checkout::changes(root, Some(base), changed, &|p, m| set.covers(p, m))?
+            }
+            _ if !super::checkout::any_input(changed) => Default::default(),
+            _ => match here() {
+                Some(root) => {
+                    super::checkout::changes(root, None, changed, &|p, m| set.covers(p, m))?
+                }
+                // Which files there are is not known: the file that decides
+                // counts itself where a protected one can lie below it.
+                None => {
+                    let known: std::collections::HashSet<&String> = paths.iter().collect();
+                    let governs = |c: &&String| {
+                        let below = super::checkout::governed_directory(c);
+                        !known.contains(c) && below.is_some_and(|dir| set.reaches_below(&dir))
+                    };
+                    let more: Vec<String> = changed.iter().filter(governs).cloned().collect();
+                    paths.extend(more);
+                    Default::default()
+                }
+            },
+        };
+        let known: std::collections::HashSet<&String> = paths.iter().collect();
+        let only_checkout: std::collections::HashSet<String> = checkout
+            .files
+            .iter()
+            .filter(|f| !known.contains(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        paths.extend(
+            checkout
+                .files
+                .iter()
+                .filter(|f| only_checkout.contains(&f.path))
+                .map(|f| f.path.clone()),
+        );
+        let apart = match (base, here()) {
+            (Some(base), Some(root)) if !paths.is_empty() => {
+                beside_work_tree(root, &crate::git::resolve_commit(root, base)?)?
+            }
+            _ => Default::default(),
+        };
+        Ok(Self {
+            paths,
+            checkout,
+            only_checkout,
+            apart,
+        })
+    }
+
+    /// What an approver has to know of the approval: where it will not hold
+    /// for the same change in a clone.
+    pub fn approval_notes(&self, root: &Path) -> Vec<String> {
+        let mut out: Vec<String> = self.note().into_iter().collect();
+        let mut apart: Vec<&str> = self.paths.iter().map(String::as_str).collect();
+        apart.retain(|p| self.apart.contains_key(*p));
+        // What a filter makes of a file is never what is committed, and in a
+        // fresh clone git does not know yet that nobody edited it.
+        let names: Vec<&[u8]> = apart.iter().map(|p| p.as_bytes()).collect();
+        let git = crate::git::hardened_git(root);
+        let attributes = crate::git::checkout_attributes(git, &[], &names).unwrap_or_default();
+        let mut attributes = attributes.iter();
+        let (filtered, apart): (Vec<&str>, Vec<&str>) = apart.into_iter().partition(|_| {
+            let filter = attributes.next().map(|v| v[5].as_str());
+            filter.is_some_and(|f| !["unspecified", "unset", "lfs"].contains(&f))
+        });
+        if !filtered.is_empty() {
+            out.push(format!(
+                "{} is written by a filter, which is not run here, and git does not know whether it was edited since: the approval covers just this state. If all is committed, run `sleep 1; git update-index --refresh` and approve again, and run the same before the gate",
+                few(&filtered)
+            ));
+        }
+        if !apart.is_empty() {
+            out.push(format!(
+                "the commit or the index has another content of {} than the work tree: the approval covers just this state and holds for no other, so commit first and approve what is committed",
+                few(&apart)
+            ));
+        }
+        let both = self.checkout.files.iter().map(|f| f.path.as_str());
+        let mut old: Vec<&str> = both
+            .filter(|p| !self.only_checkout.contains(*p) && !self.apart.contains_key(*p))
+            .collect();
+        if !old.is_empty() {
+            let written = crate::git::with_checked_out_bytes(root, &old);
+            old.retain(|p| !written.contains(*p));
+        }
+        if !old.is_empty() {
+            out.push(format!(
+                "the content of {0} changes, and so does the way it is checked out. The approval binds the bytes that lie here, and those need not be the ones that a clone will have; the gate then refuses it. To be sure, commit the change and approve it in a fresh clone",
+                few(&old)
+            ));
+        }
+        out
+    }
+
+    /// Why files count that the change does not touch.
+    pub fn note(&self) -> Option<String> {
+        if self.only_checkout.is_empty() {
+            return None;
+        }
+        let mut files: Vec<&str> = self.only_checkout.iter().map(String::as_str).collect();
+        files.sort_unstable();
+        let inputs: Vec<&str> = self.checkout.inputs.iter().map(String::as_str).collect();
+        Some(format!(
+            "the content of {} is as it was, but {} decides which bytes a checkout gives it (`git check-attr -a -- PATH` shows the attributes)",
+            few(&files),
+            few(&inputs),
+        ))
+    }
+
+    /// What an approval of them binds ([`content_changes_digest`]). For a
+    /// file that is checked out in another way this includes how; if its
+    /// content is as it was, git's id stands for that: an existing work tree
+    /// still has the old bytes, and a fresh clone the new ones.
+    ///
+    /// The content is that of the work tree. Where the commit or the index
+    /// has another one that is not the base's either, it includes that.
+    pub fn digest(&self, root: &Path) -> Result<String> {
+        let states = self.checkout.files.iter();
+        let states: std::collections::HashMap<&str, &str> = states
+            .map(|f| (f.path.as_str(), f.state.as_str()))
+            .collect();
+        let checkout = |path: &str| {
+            let state = states.get(path)?;
+            Some((*state, self.only_checkout.contains(path)))
+        };
+        digest_of(root, &self.paths, &checkout, &self.apart)
+    }
+}
+
+/// The first few of `all`, and how many more there are.
+fn few(all: &[&str]) -> String {
+    let more = match all.len() {
+        0..=5 => String::new(),
+        n => format!(" and {} more", n - 5),
+    };
+    format!("{}{more}", all[..all.len().min(5)].join(", "))
+}
+
+/// `checkout` gives the state of a path that is checked out in another way,
+/// and whether that is all that changed; `apart` the contents that a path has
+/// beside that in the work tree.
+fn digest_of<'a>(
+    root: &Path,
+    paths: &[String],
+    checkout: &dyn Fn(&str) -> Option<(&'a str, bool)>,
+    apart: &std::collections::HashMap<String, Vec<String>>,
+) -> Result<String> {
     // Paths are hashed exactly as git names them: rewriting `\` to `/`
     // would hash a different (absent) file than the one changed.
     let mut sorted: Vec<String> = paths
@@ -174,6 +362,11 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
         {
             anyhow::bail!("changed path `{p}` is not inside the repository");
         }
+        let written = checkout(p);
+        if let Some((how, true)) = written {
+            lines.push(format!("{p}\tcheckout:{how}"));
+            continue;
+        }
         let full = root.join(rel);
         let state = match std::fs::symlink_metadata(&full) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "deleted".to_string(),
@@ -195,7 +388,14 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
                 format!("sha256:{}", sha256_hex(&bytes))
             }
         };
-        lines.push(format!("{p}\t{state}"));
+        let mut line = format!("{p}\t{state}");
+        if let Some((how, _)) = written {
+            line.push_str(&format!("\tcheckout:{how}"));
+        }
+        for other in apart.get(p).into_iter().flatten() {
+            line.push_str(&format!("\t{other}"));
+        }
+        lines.push(line);
     }
     Ok(format!(
         "sha256:{}",
@@ -308,6 +508,25 @@ pub fn repo_toplevel(dir: &Path) -> Result<PathBuf> {
     ))
 }
 
+/// The parents of `commit` when it is a merge, and none otherwise. Read from
+/// the commit itself: in a shallow clone `git log` knows of none.
+pub fn merge_parents(repo: &Path, commit: &str) -> Result<Vec<String>> {
+    let o = crate::git::hardened_git(repo)
+        .args(["cat-file", "commit", commit])
+        .output()
+        .context("Failed to run git")?;
+    if !o.status.success() {
+        anyhow::bail!("git cannot read commit {commit} in {}", repo.display());
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let header = text.lines().take_while(|l| !l.is_empty());
+    let parents: Vec<String> = header
+        .filter_map(|l| l.strip_prefix("parent "))
+        .map(str::to_string)
+        .collect();
+    Ok(if parents.len() > 1 { parents } else { vec![] })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
@@ -316,6 +535,17 @@ pub struct GateOptions {
     /// Where `changed_paths` came from: `diff:<base>` when the gate computed
     /// them from git, `list` when a caller supplied them (the default).
     pub changed_paths_from: Option<String>,
+    /// The commit that `<base>` named.
+    pub changed_paths_base: Option<String>,
+    /// With a list of changed paths, the commit that the change is compared
+    /// with, if the caller knows it: what decides how protected files are
+    /// checked out is then compared as well. Without it, a change of an
+    /// attributes file counts for every protected file below it.
+    pub checkout_base: Option<String>,
+    /// The commit that is checked out, when `changed_paths_base` is set.
+    pub changed_paths_head: Option<String>,
+    /// The parents of `changed_paths_head` when it is a merge, else none.
+    pub changed_paths_parents: Vec<String>,
     /// Those of `changed_paths` that are, or were, submodules
     /// ([`changed_submodules_since`]). A directory at a changed path is
     /// taken for one in any case.
@@ -357,6 +587,19 @@ pub struct Protection {
     /// `diff:<base>` or `list` (v0.23; absent in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_from: Option<String>,
+    /// The commit that `<base>` named then (schema 1.2.0; absent for a
+    /// list and in older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_base: Option<String>,
+    /// The commit that was checked out then, whose changes since the base
+    /// were looked at (schema 1.2.0; absent as the base is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_head: Option<String>,
+    /// The parents of that commit when it is a merge (schema 1.2.0). In a
+    /// pull request GitHub checks out a merge of its own, which no later
+    /// clone has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_paths_parents: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,10 +691,18 @@ impl Decision {
         Ok(())
     }
 
-    /// True when the digest matches the content and, if a key is given, the
-    /// signature verifies against it.
+    /// True when the digest matches the content, a signature is of the kind
+    /// this release makes and, if a key is given, verifies against it.
     pub fn verify(&self, key: Option<&Path>) -> Result<bool> {
         if self.compute_digest()? != self.decision_digest {
+            return Ok(false);
+        }
+        // Nothing covers the label, and there is one kind of signature: under
+        // another name this is not the record that was signed (1.0.0-rc.6
+        // audit).
+        if let Some(sig) = &self.signature
+            && sig.algorithm != "ed25519"
+        {
             return Ok(false);
         }
         match (key, &self.signature) {
@@ -478,6 +729,9 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 .clone()
                 .unwrap_or_else(|| "list".to_string())
         }),
+        changed_paths_base: opts.changed_paths_base.clone(),
+        changed_paths_head: opts.changed_paths_head.clone(),
+        changed_paths_parents: opts.changed_paths_parents.clone(),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,
@@ -520,16 +774,19 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         }
     }
     if let Some(changed) = &opts.changed_paths {
-        let hits = protected_hits(
+        let found = ProtectedChanges::find(
             &policy.policy.protect.paths,
             opts.policy_repo_path.as_deref(),
             opts.repo_root.as_deref(),
             changed,
             &opts.changed_submodules,
+            opts.changed_paths_base
+                .as_deref()
+                .or(opts.checkout_base.as_deref()),
         )?;
-        if !hits.is_empty() {
-            p.protected_changes = hits.clone();
-            match approval_status(policy, opts, &hits)? {
+        if !found.paths.is_empty() {
+            p.protected_changes = found.paths.clone();
+            match approval_status(policy, opts, &found)? {
                 Ok((by, key_id)) => {
                     p.approved_by = Some(by);
                     p.approver_key_id = Some(key_id);
@@ -538,8 +795,17 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                     p.outcome = RuleOutcome::Violated;
                     p.reasons.push(format!(
                         "the change modifies protected paths ({}) and {why}",
-                        hits.join(", ")
+                        found.paths.join(", ")
                     ));
+                    if let Some(note) = found.note() {
+                        p.reasons.push(if found.checkout.compared {
+                            format!("{note}; take that edit back, or have it approved")
+                        } else if opts.checkout_base.is_some() {
+                            format!("{note}; the list of changed files names one that is at the given base as it is now, so the list was not made against that base: give the commit it was made against")
+                        } else {
+                            format!("{note}; a list of changed files does not say whether it does so in another way than before: --diff compares the two")
+                        });
+                    }
                 }
             }
         }
@@ -557,9 +823,11 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
 /// changed paths that are or were submodules, so that one the change
 /// removed or replaced by a link is still seen as such.
 ///
-/// A path that differs from a protected one only in the case of its letters
-/// is protected too: Windows and macOS read `Golden/x` as `golden/x`
-/// (1.0.0-rc.5 audit).
+/// A path that differs from a protected one only in the case of its letters,
+/// or in whether accents are part of them, is protected too: Windows and
+/// macOS read `Golden/x` as `golden/x` (1.0.0-rc.5 audit). So is one that
+/// differs in what they leave out of a name: `golden./x`, or a code point
+/// that is not seen.
 pub fn protected_hits(
     protect: &[String],
     policy_repo_path: Option<&str>,
@@ -567,44 +835,171 @@ pub fn protected_hits(
     changed: &[String],
     submodules: &[String],
 ) -> Result<Vec<String>> {
-    let mut set = GlobSetBuilder::new();
-    let mut globs = Vec::new();
-    for pat in protect {
-        let glob = GlobBuilder::new(pat)
-            .case_insensitive(true)
-            .build()
-            .with_context(|| format!("invalid [protect] glob `{pat}`"))?;
-        set.add(glob.clone());
-        globs.push(glob);
-    }
-    let set = set.build()?;
-    // The text every match of a pattern starts with.
-    let literal = |pat: &str| -> String {
-        let end = pat.find(['*', '?', '[', '{', '\\']).unwrap_or(pat.len());
-        pat[..end].to_string()
-    };
-    let mut prefixes: Vec<String> = protect.iter().map(|p| literal(p).to_lowercase()).collect();
-    let policy_path = policy_repo_path.map(|p| normalise(p).to_lowercase());
-    prefixes.extend(policy_path.clone());
+    let set = ProtectedSet::new(protect, policy_repo_path)?;
+    let submodules: std::collections::HashSet<&str> = submodules
+        .iter()
+        .map(|s| s.trim_start_matches("./"))
+        .collect();
     let mut hits = Vec::new();
     for c in changed {
         let c = c.trim_start_matches("./").to_string();
         let slash = normalise(&c);
-        let below = format!("{slash}/");
-        let whole_tree = submodules.iter().any(|s| s.trim_start_matches("./") == c)
+        let whole_tree = submodules.contains(c.as_str())
             || repo_root
                 .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
-        if set.is_match(&c)
-            || set.is_match(&slash)
-            || policy_path.as_ref() == Some(&slash.to_lowercase())
-            // The protected files lie below `c`, whatever `c` is.
-            || prefixes.iter().any(|p| p.starts_with(&below.to_lowercase()))
-            || (whole_tree && globs.iter().any(|g| can_match_below(g, &below)))
+        let hit = |name: &str| {
+            let above = Folded::new(&format!("{name}/"));
+            set.names(&Folded::new(name))
+                // The protected files lie below `c`, whatever `c` is.
+                || set.starts_below(&above)
+                || (whole_tree && set.globs.any(&above, can_match_below))
+        };
+        let seen = super::checkout::as_seen(&slash, false);
+        if hit(&slash)
+            || (seen != slash.as_str() && hit(&seen))
+            || (c != slash && !set.globs.matches(&Folded::new(&c)).is_empty())
         {
             hits.push(c);
         }
     }
     Ok(hits)
+}
+
+/// What `[protect] paths` and the policy's own path stand for.
+struct ProtectedSet {
+    globs: FoldedSet,
+    policy: Option<Folded>,
+    /// What every match of a pattern starts with, and the policy's path.
+    prefixes: Vec<Folded>,
+}
+
+impl ProtectedSet {
+    fn new(protect: &[String], policy_repo_path: Option<&str>) -> Result<Self> {
+        let mut patterns = Vec::new();
+        for pat in protect {
+            patterns.extend(super::policy::protect_readings(pat)?);
+        }
+        let policy = || policy_repo_path.map(|p| Folded::new(&normalise(p)));
+        let starts = patterns.iter().map(|p| Folded::new(&literal_start(p)));
+        Ok(Self {
+            globs: FoldedSet::new(&patterns).context("invalid [protect] globs")?,
+            policy: policy(),
+            prefixes: starts.chain(policy()).collect(),
+        })
+    }
+
+    fn names(&self, name: &Folded) -> bool {
+        !self.globs.matches(name).is_empty() || self.policy.as_ref().is_some_and(|p| p.same(name))
+    }
+
+    /// Whether protected files lie below the directory `above`, by the text
+    /// that their pattern starts with.
+    fn starts_below(&self, above: &Folded) -> bool {
+        self.prefixes.iter().any(|p| p.starts_with(above))
+    }
+
+    /// Whether a file that git tracks, or a submodule, is protected.
+    fn covers(&self, path: &str, submodule: bool) -> bool {
+        let name = normalise(path);
+        let covers =
+            |name: &str| self.names(&Folded::new(name)) || (submodule && self.reaches_below(name));
+        let seen = super::checkout::as_seen(&name, false);
+        covers(&name) || (seen != name.as_str() && covers(&seen))
+    }
+
+    /// Whether there can be a protected file below the directory `dir`; it is
+    /// empty for the top of the repository.
+    fn reaches_below(&self, dir: &str) -> bool {
+        if dir.is_empty() {
+            return !self.prefixes.is_empty();
+        }
+        let above = Folded::new(&format!("{}/", normalise(dir)));
+        self.starts_below(&above) || self.globs.any(&above, can_match_below)
+    }
+}
+
+/// The text that every match of a pattern starts with.
+fn literal_start(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(c) = rest.chars().next() {
+        // `[[]` is how a pattern spells `[`.
+        let mut class = rest.strip_prefix('[').unwrap_or_default().chars();
+        let (c, long) = match (c, class.next(), class.next()) {
+            ('[', Some(only), Some(']')) if !matches!(only, '!' | '^') => {
+                (only, 2 + only.len_utf8())
+            }
+            ('*' | '?' | '[' | '{' | '\\', ..) => break,
+            _ => (c, c.len_utf8()),
+        };
+        out.push(c);
+        rest = &rest[long..];
+    }
+    out
+}
+
+/// A warning that names the paths of `[protect]` that match nothing.
+pub fn protects_nothing_note(
+    protect: &super::policy::Protect,
+    root: &Path,
+    changed: &[String],
+) -> Option<String> {
+    let unused = protects_nothing(protect, root, changed);
+    let more = match unused.len() {
+        0 => return None,
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    let first: Vec<String> = unused.iter().take(5).map(|p| format!("`{p}`")).collect();
+    Some(format!(
+        "[protect] path {}{more} matches no file of the repository and none that the change touches: check how it is written",
+        first.join(", ")
+    ))
+}
+
+/// The paths of `[protect]`, as the policy states them, that name no file of
+/// the repository at `root`, nor one that the change touches: spelled wrong,
+/// perhaps. Nothing when git does not list the files.
+///
+/// A path that can be read in several ways is looked for in all of them, and
+/// only one of them has to be there.
+fn protects_nothing<'a>(
+    protect: &'a super::policy::Protect,
+    root: &Path,
+    changed: &[String],
+) -> Vec<&'a str> {
+    let crate::git::Tracked::Files(files) = crate::git::tracked_files(root) else {
+        return Vec::new();
+    };
+    let (mut patterns, mut of) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
+    for (at, (_, forms)) in protect.stated.iter().enumerate() {
+        // Ignored, or a submodule that is not checked out.
+        found.push(forms.iter().any(|f| {
+            let name = f.strip_suffix("/**").unwrap_or(f);
+            std::fs::symlink_metadata(root.join(name)).is_ok()
+        }));
+        for form in forms {
+            for reading in super::policy::protect_readings(form).unwrap_or_default() {
+                patterns.push(reading);
+                of.push(at);
+            }
+        }
+    }
+    let Ok(set) = FoldedSet::new(&patterns) else {
+        return Vec::new();
+    };
+    let names = files.iter().map(|f| f.to_string_lossy());
+    for name in names.chain(changed.iter().map(|c| c.as_str().into())) {
+        for i in set.matches(&Folded::new(&normalise(&name))) {
+            found[of[i]] = true;
+        }
+    }
+    let stated = protect.stated.iter().zip(found);
+    stated
+        .filter(|(_, found)| !found)
+        .map(|((raw, _), _)| raw.trim())
+        .collect()
 }
 
 /// Whether `glob` matches some path that starts with `prefix`. When that
@@ -636,7 +1031,7 @@ fn can_match_below(glob: &Glob, prefix: &str) -> bool {
 fn approval_status(
     policy: &LoadedPolicy,
     opts: &GateOptions,
-    hits: &[String],
+    found: &ProtectedChanges,
 ) -> Result<std::result::Result<(String, String), String>> {
     let Some(a) = &opts.approval else {
         return Ok(Err("no approval was supplied".into()));
@@ -657,7 +1052,7 @@ fn approval_status(
             if !policy.policy.protect.accept_v1_approvals {
                 return Ok(Err("the approval is v1, which binds path names but not content, approver or expiry; re-approve with this version (or set [protect] accept_v1_approvals = true)".into()));
             }
-            changes_digest(hits)
+            changes_digest(&found.paths)
         }
         2 => {
             let Some(exp) = &a.expires_at else {
@@ -671,7 +1066,7 @@ fn approval_status(
                     "no repository root was supplied to bind the approval to file content".into(),
                 ));
             };
-            content_changes_digest(root, hits)?
+            found.digest(root)?
         }
         v => return Ok(Err(format!("approval format version {v} is not supported"))),
     };
@@ -804,6 +1199,15 @@ fn decide_inner(
             reasons.push(format!("strict acceptance: {why}"));
         }
     }
+    // A high enough bound is met by any figure if the interval is narrow
+    // enough, and its level is in the evidence, not in the policy.
+    let low = super::policy::confidence_levels(&policy.policy, reports).low;
+    let any_low = strict && !low.is_empty();
+    if strict {
+        reasons.extend(low.iter().map(|why| format!("strict acceptance: {why}")));
+    } else {
+        warnings.extend(low);
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -817,6 +1221,7 @@ fn decide_inner(
         || rules.iter().any(|r| r.outcome == RuleOutcome::Violated);
     let any_unresolved = reports.is_empty()
         || any_unbound
+        || any_low
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
@@ -1172,52 +1577,223 @@ fn tracked_edits(root: &Path, report: &Path, kept: &[String]) -> Vec<String> {
     out
 }
 
-/// Repository-relative paths changed since `base_ref`, including committed,
-/// staged, unstaged and untracked files.
+/// One record of `git diff --raw`: a file that differs between two states.
+struct Differs {
+    path: String,
+    modes: [String; 2],
+    /// The second is all zeros where git has no object for it: the file in
+    /// the work tree differs from the index.
+    objects: [String; 2],
+    status: String,
+}
+
+/// The files that differ between the states that `between` names, as options
+/// and arguments of `git diff`: two commits, `--cached` and one, one and the
+/// work tree, or, with none, the index and the work tree.
+fn differences(top: &Path, index: &OpenIndex, between: &[&str]) -> Result<Vec<Differs>> {
+    let options = ["diff", "--raw", "--no-abbrev", "-z", "--no-renames"];
+    let trees = [crate::git::IGNORE_SUBMODULE_TREES];
+    let raw = git_text(
+        top,
+        index,
+        &[&options[..], &trees, between, &["--"]].concat(),
+    )?;
+    let mut out = Vec::new();
+    // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL
+    let mut fields = raw.split('\0');
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        let meta: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [was, is, old, new, status] = meta[..] else {
+            anyhow::bail!("git diff --raw wrote a line that is none: {meta:?}");
+        };
+        out.push(Differs {
+            path: path.to_string(),
+            modes: [was.to_string(), is.to_string()],
+            objects: [old.to_string(), new.to_string()],
+            status: status.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Those of `found`, the differences of some state to the work tree, that are
+/// more than what a checkout makes of a file. Of a file that git was told not
+/// to look at, it cannot know that a checkout turned its line ends.
+fn really_different(top: &Path, index: &OpenIndex, mut found: Vec<Differs>) -> Vec<Differs> {
+    let marked = found.iter().filter(|d| {
+        let edited = d.status == "M" && d.modes[0] == d.modes[1] && d.modes[0].starts_with("100");
+        edited && index.marked(&d.path)
+    });
+    let marked: Vec<(&str, &str)> = marked
+        .map(|d| (d.path.as_str(), d.objects[0].as_str()))
+        .collect();
+    // Not known to be the same is changed.
+    let turned = only_line_ends(top, &marked).unwrap_or_default();
+    found.retain(|d| !turned.contains(&d.path));
+    let maybe: std::collections::HashMap<String, Option<String>> = found
+        .iter()
+        .filter(|d| {
+            d.status == "M" && d.modes[0] == d.modes[1] && d.objects[1].bytes().all(|b| b == b'0')
+        })
+        .map(|d| (d.path.clone(), Some(d.objects[0].clone())))
+        .collect();
+    if !maybe.is_empty() {
+        let same = crate::git::as_checked_out(top, crate::git::hardened_git, Some(index), &maybe);
+        found.retain(|d| !same.contains(&d.path));
+    }
+    found
+}
+
+/// Those of `files`, each a path and an object, that differ from the object
+/// in their line ends at most. One git process answers for all, and one
+/// answer at a time is held.
+fn only_line_ends(top: &Path, files: &[(&str, &str)]) -> Result<std::collections::HashSet<String>> {
+    use std::io::{BufRead, Read};
+    let mut same = std::collections::HashSet::new();
+    if files.is_empty() {
+        return Ok(same);
+    }
+    let list: String = files.iter().flat_map(|(_, id)| [*id, "\n"]).collect();
+    let mut git = crate::git::hardened_git(top)
+        .args(["cat-file", "--batch"])
+        .stdin(crate::git::input(list.as_bytes())?)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut answers = std::io::BufReader::new(git.stdout.take().context("no output")?);
+    let mut read = || -> Result<()> {
+        for (path, _) in files {
+            // `<id> blob <size>` LF `<content>` LF, or `<id> missing` LF
+            let mut head = String::new();
+            answers.read_line(&mut head)?;
+            let Some((_, size)) = head.trim_end().split_once(" blob ") else {
+                anyhow::ensure!(head.ends_with(" missing\n"), "git cat-file wrote {head:?}");
+                continue;
+            };
+            let size: usize = size.parse()?;
+            let mut content = Vec::new();
+            answers
+                .by_ref()
+                .take(size as u64 + 1)
+                .read_to_end(&mut content)?;
+            anyhow::ensure!(content.pop() == Some(b'\n') && content.len() == size);
+            let now = std::fs::read(top.join(path));
+            if now.is_ok_and(|now| super::trust::same(&now, &content)) {
+                same.insert(path.to_string());
+            }
+        }
+        Ok(())
+    };
+    let done = read();
+    drop(answers);
+    git.wait()?;
+    done.map(|()| same)
+}
+
+fn git_text(top: &Path, index: &OpenIndex, args: &[&str]) -> Result<String> {
+    let mut git = crate::git::hardened_git(top);
+    index.use_in(&mut git);
+    let o = git
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to run git {}", args.join(" ")))?;
+    if !o.status.success() {
+        anyhow::bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// What differs from the commit `base` in the commit that is checked out and
+/// in the index.
+fn committed_or_staged(top: &Path, index: &OpenIndex, base: &str) -> Result<[Vec<Differs>; 2]> {
+    let committed = match crate::git::resolve_commit(top, "HEAD") {
+        Ok(head) if head != base => differences(top, index, &[base, &head])?,
+        // None yet, or the base itself.
+        _ => Vec::new(),
+    };
+    Ok([committed, differences(top, index, &["--cached", base])?])
+}
+
+/// For the files whose state in the commit or in the index is neither that of
+/// the commit `base` nor that of the work tree: what it is.
+///
+/// To be deleted is a state like any other. Git compares no file with the
+/// work tree that the commit (or the index) does not have, so a file that a
+/// commit deletes, and that a step before the gate wrote again, passed with
+/// the approval of its content.
+fn beside_work_tree(
+    root: &Path,
+    base: &str,
+) -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let top = repo_toplevel(root)?;
+    let mut out = std::collections::HashMap::<String, Vec<String>>::new();
+    let index = OpenIndex::new(&top)?;
+    let changed = committed_or_staged(&top, &index, base)?;
+    for (what, state, changed) in [
+        ("commit", &["HEAD"][..], &changed[0]),
+        ("index", &[], &changed[1]),
+    ] {
+        if changed.is_empty() {
+            continue;
+        }
+        let here = really_different(&top, &index, differences(&top, &index, state)?);
+        let here: std::collections::HashSet<&str> = here.iter().map(|d| d.path.as_str()).collect();
+        let apart = |d: &&Differs| {
+            here.contains(d.path.as_str()) || (d.status == "D" && is_there(&top.join(&d.path)))
+        };
+        for d in changed.iter().filter(apart) {
+            let content = format!("{what}:{} {}", d.modes[1], d.objects[1]);
+            out.entry(d.path.clone()).or_default().push(content);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the work tree has a file, a link or a repository here. Another
+/// directory took the place of a file, and git names the files in it.
+fn is_there(path: &Path) -> bool {
+    let repository = || std::fs::symlink_metadata(path.join(".git")).is_ok();
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir() || repository())
+}
+
+/// Repository-relative paths changed since `base_ref`: those that differ from
+/// it in the commit that is checked out, in the index or in the work tree,
+/// and those that are new there.
+///
+/// Each of the three counts by itself. A build of the commit gets what is
+/// committed, whatever lies in the work tree: with a protected file put back
+/// there after the commit, the gate saw no change (1.0.0-rc.9 review). That a
+/// file only looks edited ([`crate::git::as_checked_out`]) is said of the
+/// work tree, and never of the other two.
 pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     // Run at the top level: from a subdirectory, `ls-files --others` only
     // lists that subdirectory and the policy could sit outside it.
     let top = repo_toplevel(root)?;
-    let root = top.as_path();
-    let base = crate::git::resolve_commit(root, base_ref)?;
-    let mut out = Vec::new();
-    for args in [
-        vec![
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            crate::git::IGNORE_SUBMODULE_TREES,
-            base.as_str(),
-            "--",
-        ],
-        vec![
+    let base = crate::git::resolve_commit(&top, base_ref)?;
+    let index = OpenIndex::new(&top)?;
+    let kept = committed_or_staged(&top, &index, &base)?
+        .into_iter()
+        .flatten();
+    let mut out: Vec<String> = kept.map(|d| d.path).collect();
+    let here = really_different(&top, &index, differences(&top, &index, &[&base])?);
+    out.extend(here.into_iter().map(|d| d.path));
+    let new = git_text(
+        &top,
+        &index,
+        &[
             "ls-files",
             "-z",
             "--full-name",
             "--others",
             "--exclude-standard",
         ],
-    ] {
-        let o = crate::git::hardened_git(root)
-            .args(&args)
-            .output()
-            .with_context(|| format!("failed to run git {}", args.join(" ")))?;
-        if !o.status.success() {
-            anyhow::bail!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-        }
-        for path in String::from_utf8_lossy(&o.stdout).split('\0') {
-            if path.is_empty() {
-                continue;
-            }
-            out.push(path.to_string());
-        }
-    }
-    out.extend(crate::git::dirty_submodules(root)?);
+    )?;
+    out.extend(new.split('\0').filter(|p| !p.is_empty()).map(String::from));
+    out.extend(crate::git::dirty_submodules(&top)?);
     out.sort();
     out.dedup();
     Ok(out)
@@ -1288,13 +1864,47 @@ pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
+
+/// Refuses an entry of a list of changed files that cannot be a path from
+/// the top of the repository, whatever is there.
+fn inside_repository(p: &str) -> Result<()> {
+    let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+    if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
+        anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
+    }
+    if p.split(['/', '\\']).any(|c| c == "..") {
+        anyhow::bail!(
+            "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
+        );
+    }
+    Ok(())
+}
+
+/// Whether an entry has the marks of another format than a list of paths.
+fn looks_like_another_format(p: &str) -> bool {
+    let words = p.split_whitespace().collect::<Vec<_>>();
+    p.trim_start().starts_with(['\'', '"', '{'])
+        || p.trim_start().starts_with("[\"")
+        || matches!(p.trim(), "[" | "]" | "[]")
+        || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
+            .iter()
+            .any(|m| p.trim_start().starts_with(m))
+        // `M path`, ` M path`, `?? path`, `R100 path`.
+        || (words.len() > 1
+            && words[0].len() <= 4
+            && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
+            && words[0][1..]
+                .chars()
+                .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()))
+}
+
 /// Refuses a list of changed files that is in another form than one path per
 /// line: read as paths, its lines name no protected file. A name that does
 /// not exist is not wrong by itself (the change may delete it), but one is
 /// when a file is named within it, or it has the marks of another format,
 /// or the history of the repository does not know it.
 pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
-    const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
     let there = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
     let file = |p: &str| {
         !p.is_empty()
@@ -1323,33 +1933,12 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
     };
     let mut missing = Vec::new();
     for p in listed {
-        let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
-        if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
-            anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
-        }
-        if p.split(['/', '\\']).any(|c| c == "..") {
-            anyhow::bail!(
-                "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
-            );
-        }
+        inside_repository(p)?;
         if there(p) {
             continue;
         }
         missing.push(p.as_str());
-        let words = p.split_whitespace().collect::<Vec<_>>();
-        let marked = p.trim_start().starts_with(['\'', '"', '{'])
-            || p.trim_start().starts_with("[\"")
-            || matches!(p.trim(), "[" | "]" | "[]")
-            || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
-                .iter()
-                .any(|m| p.trim_start().starts_with(m))
-            // `M path`, ` M path`, `?? path`, `R100 path`.
-            || (words.len() > 1
-                && words[0].len() <= 4
-                && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
-                && words[0][1..]
-                    .chars()
-                    .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()));
+        let marked = looks_like_another_format(p);
         let within = std::iter::once(p.replace('\\', "/"))
             .chain(
                 p.split([',', ';', '"', '\'', '[', ']', '|'])
@@ -1399,6 +1988,109 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The changed paths that a caller of the API passes, held to what `gate
+/// --changed-files` holds a list to: each may be a line as `git diff
+/// --name-only` prints it, quotes and all, and one that names no file as the
+/// policy would is refused. As the lines they are, `"golden/\303\251.json"`
+/// and `/repo/golden/x` were under no protected path (1.0.0-rc.6 audit).
+///
+/// What the entries then name is read by [`plain_changes`].
+pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Listed> {
+    // A name in full, as `git diff -z` gives it, may begin with a quote.
+    let there = |p: &str| {
+        root.is_some_and(|r| {
+            !Path::new(p).is_absolute() && std::fs::symlink_metadata(r.join(p)).is_ok()
+        })
+    };
+    let mut out = Vec::with_capacity(listed.len());
+    for p in listed {
+        if p.trim().is_empty() {
+            anyhow::bail!("changed_paths holds an empty path");
+        }
+        if p.contains('\0') {
+            anyhow::bail!("changed_paths holds {p:?}: pass each path on its own");
+        }
+        if there(p) {
+            out.push(p.clone());
+        } else if let Some(name) = unquote_path(p.trim().as_bytes()) {
+            out.push(String::from_utf8_lossy(&name).into_owned());
+        } else if p.contains(['\t', '\n', '\r']) {
+            anyhow::bail!(
+                "changed_paths must hold one path in each entry, as `git diff --name-only` writes it; this one holds more: {p:?}"
+            );
+        } else {
+            // As Windows spells it.
+            out.push(p.replace('\\', "/"));
+        }
+    }
+    plain_changes(root, out)
+}
+
+/// The changed paths in the list that `gate --changed-files` is given.
+pub fn changed_files(root: &Path, list: &[u8]) -> Result<Listed> {
+    plain_changes(Some(root), parse_changed_files(list)?)
+}
+
+/// The entries of a list of changed paths, as the gate reads them.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+    pub paths: Vec<String>,
+    /// Those written as directories. They stand for all that is or was below
+    /// them, whether or not anything is there now.
+    pub trees: Vec<String>,
+}
+
+/// Checks listed paths and puts them in the form that `[protect].paths`
+/// have: without empty and `.` segments and without a `/` at the end.
+/// `golden//x` and `golden/` were under no protected path, and `keys/./ci.pem`
+/// was no trust file (1.0.0-rc.7 review).
+fn plain_changes(root: Option<&Path>, listed: Vec<String>) -> Result<Listed> {
+    let plain = |p: &str| {
+        let segments = p.split('/').filter(|s| !matches!(*s, "" | "."));
+        let path = segments.collect::<Vec<_>>().join("/");
+        if path.is_empty() {
+            anyhow::bail!(
+                "the list of changed files holds {p:?}, which names the repository and no path in it; {HOW}"
+            );
+        }
+        Ok((path, p.ends_with('/') || p.ends_with("/.")))
+    };
+    let mut paths = Vec::with_capacity(listed.len());
+    let mut trees = Vec::new();
+    for p in &listed {
+        inside_repository(p)?;
+        let (path, tree) = plain(p)?;
+        if tree {
+            trees.push(path.clone());
+        }
+        paths.push(path);
+    }
+    match root {
+        Some(root) => check_changed_files(root, &paths)?,
+        // Nothing to look the names up in.
+        None => {
+            for p in &paths {
+                if p.trim() != p || looks_like_another_format(p) {
+                    anyhow::bail!(
+                        "changed_paths holds {p:?}, which is not how a path is written; {HOW} (a file of that name needs repo_root)"
+                    );
+                }
+            }
+        }
+    }
+    // As Windows spells it, unless a file has that very name.
+    for p in paths.iter_mut().filter(|p| p.contains('\\')) {
+        if !root.is_some_and(|r| std::fs::symlink_metadata(r.join(&*p)).is_ok()) {
+            let (path, tree) = plain(&p.replace('\\', "/"))?;
+            if tree {
+                trees.push(path.clone());
+            }
+            *p = path;
+        }
+    }
+    Ok(Listed { paths, trees })
 }
 
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
@@ -1481,39 +2173,21 @@ pub fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
         .map(|p| p.to_string_lossy().replace('\\', "/")))
 }
 
-/// The paths changed since `base_ref` that are a submodule now or were one
-/// in `base_ref`, relative to the repository's top level.
+/// The paths changed since `base_ref` that are a submodule in the commit that
+/// is checked out, in the index or in the work tree, or were one in
+/// `base_ref`, relative to the repository's top level.
 pub fn changed_submodules_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     let top = repo_toplevel(root)?;
     let base = crate::git::resolve_commit(&top, base_ref)?;
-    let o = crate::git::hardened_git(&top)
-        .args([
-            "diff",
-            "--raw",
-            "-z",
-            "--no-renames",
-            crate::git::IGNORE_SUBMODULE_TREES,
-            base.as_str(),
-            "--",
-        ])
-        .output()
-        .context("failed to run git diff --raw")?;
-    if !o.status.success() {
-        anyhow::bail!(
-            "git diff --raw failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        );
-    }
-    let raw = String::from_utf8_lossy(&o.stdout);
-    let mut out = Vec::new();
-    // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL
-    let mut fields = raw.split('\0');
-    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
-        let mut modes = meta.trim_start_matches(':').split(' ');
-        if modes.next() == Some("160000") || modes.next() == Some("160000") {
-            out.push(path.to_string());
-        }
-    }
+    let index = OpenIndex::new(&top)?;
+    let kept = committed_or_staged(&top, &index, &base)?
+        .into_iter()
+        .flatten();
+    let mut out: Vec<String> = kept
+        .chain(differences(&top, &index, &[&base])?)
+        .filter(|d| d.modes.iter().any(|m| m == "160000"))
+        .map(|d| d.path)
+        .collect();
     out.extend(crate::git::dirty_submodules(&top)?);
     out.sort();
     out.dedup();
@@ -1561,10 +2235,11 @@ pub fn render_decision(d: &Decision) -> String {
             "  evidence: {} [{}]{}",
             e.path,
             e.integrity.label(),
-            e.key_id
-                .as_deref()
-                .map(|k| format!(" key {k}"))
-                .unwrap_or_default()
+            match (e.key_id.as_deref(), e.claimed_key()) {
+                (_, Some(k)) => format!(" names key {k}, whose signature did not verify"),
+                (Some(k), None) => format!(" key {k}"),
+                (None, None) => String::new(),
+            }
         ));
     }
     for r in &d.rules {

@@ -8,20 +8,21 @@ use super::*;
 
 /// Runs conservative intraprocedural data-flow analysis on Rust `#[test]` functions.
 pub fn analyze_rust_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    analyze_rust_dataflow_with_package(root, source, file, None, out);
+    let h = helpers::rust_file_helpers(root, source).with_package(None);
+    analyze_rust_dataflow_with_helpers(root, source, file, &h, out);
 }
 
-/// [`analyze_rust_dataflow`] with the helpers of the file's package.
-pub fn analyze_rust_dataflow_with_package(
+/// [`analyze_rust_dataflow`] with the helpers the file sees, its
+/// own and those of its package.
+pub fn analyze_rust_dataflow_with_helpers(
     root: Node<'_>,
     source: &str,
     file: &str,
-    package: Option<&helpers::FileHelpers>,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     let has_prod_context = has_rust_prod_context(root, source);
-    let helpers = helpers::rust_file_helpers(root, source).with_package(package);
-    visit_rust_tests(root, source, file, has_prod_context, &helpers, out);
+    visit_rust_tests(root, source, file, has_prod_context, helpers, out);
 }
 
 pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
@@ -97,9 +98,8 @@ pub(super) fn visit_rust_tests(
         let is_test = attrs
             .iter()
             .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
-        let is_ignored = attrs
-            .iter()
-            .any(|a| crate::analyzer::decl::rust_ignore_attribute(a));
+        let is_ignored =
+            crate::analyzer::decl::rust_ignored(&attrs) == crate::analyzer::decl::RustIgnored::All;
         // A property returning its verdict is checked through the result.
         let should_panic = attrs.iter().any(|a| a.contains("should_panic")) || {
             let returns = node.child_by_field_name("return_type").is_some();
@@ -304,9 +304,9 @@ fn is_asserting_closure(value: Node<'_>, source: &str, state: &RustTestState<'_>
                 let m = name("macro");
                 m.starts_with("assert")
                     || m.starts_with("debug_assert")
-                    || state.helpers.asserting_macros.contains(m)
+                    || state.helpers.macro_asserts_at(m, n)
             }
-            "call_expression" => state.helpers.is_asserting_call(name("function")),
+            "call_expression" => state.helpers.asserts_at(name("function"), n),
             _ => false,
         };
         if found { Visit::Stop } else { Visit::Descend }
@@ -363,7 +363,7 @@ pub(super) fn handle_rust_expr_stmt<'a>(
     if expr.kind() == "call_expression"
         && let Some(func) = expr.child_by_field_name("function")
         && let name = node_text(func, source).trim()
-        && (state.checks.contains(name) || state.helpers.is_asserting_call(name))
+        && (state.checks.contains(name) || state.helpers.asserts_at(name, expr))
     {
         // A same-file helper that asserts (`assert_paths(&dir, ..)`), or a
         // closure of the test that does: an assertion whose relation to production values is unknown.
@@ -411,7 +411,7 @@ pub(super) fn collect_rust_assert_macro<'a>(
         return;
     };
     let name = node_text(macro_node, source).trim();
-    if state.helpers.asserting_macros.contains(name) {
+    if state.helpers.macro_asserts_at(name, node) {
         let mut ids = Vec::new();
         collect_rust_identifiers(node, source, &mut ids);
         state.asserted_identifiers.extend(ids);
@@ -639,7 +639,7 @@ pub(super) fn rust_ignored_call_symbol(
     }
     let func = cur.child_by_field_name("function")?;
     let fn_txt = node_text(func, source).trim();
-    if helpers.returns_nothing(fn_txt) {
+    if helpers.nothing_at(fn_txt, cur) {
         return None;
     }
     if fn_txt.starts_with("std::")

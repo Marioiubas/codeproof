@@ -12,6 +12,14 @@ Every command follows one convention, and this table is a contract (frozen in
 - `3`: the evidence was not enough to decide (INCONCLUSIVE, escalate). Treat it
   as a failure in CI unless you deliberately accept partial evidence.
 
+A reader that stops reading (`codeproof verify | head`) changes no exit code
+(1.0.0-rc.9). Output that cannot be written for another reason, such as a full
+disk, is an error: `2`. Two exceptions: `api`, `lsp` and `mcp` answer a client,
+and exit `2` when it has gone before its answer is written; `--help` and
+`--version` always exit `0`. For `gate --log` and `audit append` see
+[OPERATIONS.md](OPERATIONS.md#what-the-exit-code-says): a decision that was
+logged before the error is named in the message.
+
 No command uses any other code. The test suite reads the table below
 (`tests/v350_contracts_tests.rs`). It checks that every command has a row and
 exits `2` on a bad argument. It then runs a scenario for most of the listed
@@ -50,7 +58,7 @@ them.
 | `monitor` | `0` no regression · `1` a confirmed regression (an incident) · `3` inconclusive |
 | `golden` | `0` locked, or every file matches · `1` a file changed or is missing |
 | `infra` | `0` pass · `1` fail · `3` inconclusive or info |
-| `import` | `0` pass · `1` fail · `3` inconclusive or info (the imported report's verdict) |
+| `import` | `0` pass, an AegisQ inventory whose checks all only count (`info`), or converted traces (`otel`) · `1` fail · `3` inconclusive (the imported report's verdict) |
 | `remediation` | `0` the fix is accepted · `1` it is not · `3` inconclusive |
 | `pack` | `0` built, signed, indexed, searched, installed, or verified with every check passing · `1` `verify` found a failing check · `3` `verify` found an inconclusive check |
 | `attest` | `0` signed, or the attestation verifies · `1` it does not verify |

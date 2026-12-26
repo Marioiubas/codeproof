@@ -1,0 +1,253 @@
+=== jest: the file did not run, and has rows
+no @P-1
+command npx jest test/a.test.js
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+for (const c of cases) test(c.name, () => { expect(refund(c.in)).toBeLessThanOrEqual(0); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0.001">
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: control: other suites, and rows
+ran @P-1
+ran @P-2
+command npx jest
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("fees", () => {
+// @req(P-2)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("pay", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+for (const c of cases) test(c.name, () => { expect(refund(c.in)).toBeLessThanOrEqual(0); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.001">
+  <testsuite name="fees" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="fees refunds" name="fees refunds" time="0.001">
+    </testcase>
+  </testsuite>
+  <testsuite name="pay" errors="0" failures="0" skipped="0" time="0.001" tests="2">
+    <testcase classname="pay refunds" name="pay refunds" time="0.001">
+    </testcase>
+    <testcase classname="pay zero" name="pay zero" time="0.001">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: control: the report names the file, and rows
+ran @P-1
+ran @P-2
+command npx jest
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{"addFileAttribute":"true"}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-2)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.001">
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001" file="test/a.test.js">
+    </testcase>
+  </testsuite>
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001" file="test/b.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: the file did not run, and has each
+no @P-1
+command npx jest test/a.test.js
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+test.each(cases)("$name", (c) => { expect(refund(c.in)).toBeLessThanOrEqual(0); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0.001">
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: control: other suites, and each
+ran @P-1
+ran @P-2
+command npx jest
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("fees", () => {
+// @req(P-2)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("pay", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+test.each(cases)("$name", (c) => { expect(refund(c.in)).toBeLessThanOrEqual(0); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.001">
+  <testsuite name="fees" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="fees refunds" name="fees refunds" time="0.001">
+    </testcase>
+  </testsuite>
+  <testsuite name="pay" errors="0" failures="0" skipped="0" time="0.001" tests="2">
+    <testcase classname="pay refunds" name="pay refunds" time="0.001">
+    </testcase>
+    <testcase classname="pay zero" name="pay zero" time="0.001">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: control: the report names the file, and each
+ran @P-1
+ran @P-2
+command npx jest
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{"addFileAttribute":"true"}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/a.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-2)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ file test/b.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+describe("api", () => {
+// @req(P-1)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.001">
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001" file="test/a.test.js">
+    </testcase>
+  </testsuite>
+  <testsuite name="api" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname="api refunds" name="api refunds" time="0.001" file="test/b.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: a path that the root has too
+no @P-1
+no @P-2
+why do not tell which of them ran
+command npx jest --rootDir=. test/pay.test.js --testPathIgnorePatterns=svc
+@@@ file pay.js
+exports.refund = (n) => 0 - n;
+exports.fee = (n) => n * 3;
+@@@ file package.json
+{"name":"x","jest-junit":{"addFileAttribute":"true"}}
+@@@ file test/cases.json
+[{"name": "zero", "in": 0}]
+@@@ file test/pay.test.js
+const { refund, fee } = require("../pay");
+const cases = require("./cases.json");
+// @req(P-2)
+test("refunds", () => { expect(refund(2)).toBe(-2); });
+@@@ file svc/test/pay.test.js
+// @req(P-1)
+test("refunds", () => { expect(0 - 2).toBe(-2); });
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0.001">
+  <testsuite name="undefined" errors="0" failures="0" skipped="0" time="0.001" tests="1">
+    <testcase classname=" refunds" name=" refunds" time="0.001" file="test/pay.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+

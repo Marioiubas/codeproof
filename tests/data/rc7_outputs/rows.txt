@@ -1,0 +1,813 @@
+=== go: a row whose other string is a subtest too
+no @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ alias, name string; n int; skip bool }{
+		{"", "charge", 1, false},
+		// @req(R-1)
+		{"charge", "refund", 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:14: no refunds yet
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: control: the row ran
+ran @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ alias, name string; n int; skip bool }{
+		{"", "charge", 1, false},
+		// @req(R-1)
+		{"charge", "refund", 2, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: a row with keys
+no @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ alias, name string; n int; skip bool }{
+		{alias: "", name: "charge", n: 1},
+		// @req(R-1)
+		{alias: "charge", name: "refund", n: 2, skip: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:14: no refunds yet
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	example.com/pay	(cached)
+=== go: a row of a named type
+no @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for _, c := range []row{
+		{"", "charge", 1, false},
+		// @req(R-1)
+		{"charge", "refund", 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+
+type row struct {
+	alias, name string
+	n           int
+	skip        bool
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+    pay_test.go:14: no refunds yet
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: a row of a map
+no @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for name, c := range map[string]struct{ alias string; n int; skip bool }{
+		"charge": {"", 1, false},
+		// @req(R-1)
+		"refund": {"charge", 2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/refund
+    pay_test.go:14: no refunds yet
+=== RUN   TestPay/charge
+--- PASS: TestPay (0.00s)
+    --- SKIP: TestPay/refund (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: control: a row of a map ran
+ran @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for name, c := range map[string]struct{ alias string; n int; skip bool }{
+		"charge": {"", 1, false},
+		// @req(R-1)
+		"refund": {"charge", 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/charge
+=== RUN   TestPay/refund
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/charge (0.00s)
+    --- PASS: TestPay/refund (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: control: a name that is computed from the row
+ran @R-1
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "context"
+
+func Twice(a int) int { return 2 * a }
+
+type App struct{ out int }
+
+func (a *App) Run(ctx context.Context, args []string) error { a.out = len(args); return nil }
+
+type Pool struct{}
+
+func (Pool) Run(ctx context.Context, f func(context.Context) error) error { return f(ctx) }
+@@@ file pay_test.go
+package pay
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestPay(t *testing.T) {
+	for _, c := range []struct{ alias, name string; n int; skip bool }{
+		{"", "charge", 1, false},
+		// @req(R-1)
+		{"charge", "refund", 2, false},
+	} {
+		name := strings.ToUpper(c.name)
+		t.Run(name, func(t *testing.T) {
+			if c.skip { t.Skip("no refunds yet") }
+			if Twice(c.n) != 2*c.n { t.Fatal("bad") }
+		})
+	}
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/CHARGE
+=== RUN   TestPay/REFUND
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/CHARGE (0.00s)
+    --- PASS: TestPay/REFUND (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== js: a row that is taken apart
+no @R-1
+@@@ file a.test.js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+test("pay", async (t) => {
+  const rows = [
+    ["", "charge", 1, false],
+    // @req(R-1)
+    ["charge", "refund", 2, true],
+  ];
+  for (const [alias, name, n, skip] of rows) {
+    await t.test(name, { skip }, () => { assert.equal(twice(n), n + n, alias); });
+  }
+});
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund # SKIP
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - pay
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 0
+=== js: control: a row that is taken apart ran
+ran @R-1
+@@@ file a.test.js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { twice } from "./pay.js";
+test("pay", async (t) => {
+  const rows = [
+    ["", "charge", 1, false],
+    // @req(R-1)
+    ["charge", "refund", 2, false],
+  ];
+  for (const [alias, name, n, skip] of rows) {
+    await t.test(name, { skip }, () => { assert.equal(twice(n), n + n, alias); });
+  }
+});
+@@@ file pay.js
+export const twice = (a) => 2 * a;
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: charge
+    ok 1 - charge
+      ---
+      type: 'test'
+      ...
+    # Subtest: refund
+    ok 2 - refund
+      ---
+      type: 'test'
+      ...
+    1..2
+ok 1 - pay
+  ---
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0
+=== python: a row that is taken apart
+no @R-1
+@@@ file test_s.py
+from store import twice
+
+
+def test_all(subtests):
+    rows = [
+        ("", "charge", 1, False),
+        # @req(R-1)
+        ("charge", "refund", 2, True),
+    ]
+    for alias, name, n, skip in rows:
+        with subtests.test(name):
+            if skip:
+                import pytest
+                pytest.skip("no refunds yet")
+            assert twice(n) == n + n, alias
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[charge]                                    [100%]
+test_s.py::test_all SUBSKIPPED[refund] (no refunds yet)                  [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+=============== 1 passed, 1 skipped, 1 subtests passed in 0.00s ================
+=== python: control: a row that is taken apart ran
+ran @R-1
+@@@ file test_s.py
+from store import twice
+
+
+def test_all(subtests):
+    rows = [
+        ("", "charge", 1, False),
+        # @req(R-1)
+        ("charge", "refund", 2, False),
+    ]
+    for alias, name, n, skip in rows:
+        with subtests.test(name):
+            if skip:
+                import pytest
+                pytest.skip("no refunds yet")
+            assert twice(n) == n + n, alias
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[charge]                                    [100%]
+test_s.py::test_all SUBPASSED[refund]                                    [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+===================== 1 passed, 2 subtests passed in 0.00s =====================
+=== python: names that pytest writes in another way (subnames)
+ran @S-1
+ran @S-2
+ran @S-3
+ran @S-4
+ran @S-5
+ran @S-6
+ran @S-7
+ran @S-8
+ran @S-9
+ran @S-10
+ran @S-11
+ran @S-12
+ran @S-13
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_s.py
+from store import twice
+
+
+def test_all(subtests):
+    # @req(S-1)
+    with subtests.test("msg", i=1):
+        assert twice(1) == 2
+    # @req(S-2)
+    with subtests.test("a [b] c"):
+        assert twice(5) == 10
+    # @req(S-3)
+    with subtests.test("array[0]"):
+        assert twice(5) == 10
+    # @req(S-4)
+    with subtests.test(name="it's"):
+        assert twice(5) == 10
+    # @req(S-5)
+    with subtests.test(x=1.5, y=-1):
+        assert twice(5) == 10
+    # @req(S-6)
+    with subtests.test("two  spaces"):
+        assert twice(5) == 10
+    # @req(S-7)
+    with subtests.test("(paren)"):
+        assert twice(5) == 10
+    # @req(S-8)
+    with subtests.test("double") as st, open(__file__) as f:
+        assert twice(5) == 10
+    # @req(S-9)
+    with subtests.test("uni é \u00e9"):
+        assert twice(5) == 10
+    # @req(S-10)
+    with subtests.test(b"x"):
+        assert twice(5) == 10
+    # @req(S-11)
+    with subtests.test("a " "b"):
+        assert twice(5) == 10
+    # @req(S-12)
+    with subtests.test(" padded "):
+        assert twice(5) == 10
+    # @req(S-13)
+    with subtests.test("percent 50% done"):
+        assert twice(5) == 10
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::test_all SUBPASSED[msg] (i=1)                                 [100%]
+test_s.py::test_all SUBPASSED[a [b] c]                                   [100%]
+test_s.py::test_all SUBPASSED[array[0]]                                  [100%]
+test_s.py::test_all SUBPASSED(name="it's")                               [100%]
+test_s.py::test_all SUBPASSED(x=1.5, y=-1)                               [100%]
+test_s.py::test_all SUBPASSED[two  spaces]                               [100%]
+test_s.py::test_all SUBPASSED[(paren)]                                   [100%]
+test_s.py::test_all SUBPASSED[double]                                    [100%]
+test_s.py::test_all SUBPASSED[uni é é]                                   [100%]
+test_s.py::test_all SUBPASSED[b'x']                                      [100%]
+test_s.py::test_all SUBPASSED[a b]                                       [100%]
+test_s.py::test_all SUBPASSED[ padded ]                                  [100%]
+test_s.py::test_all SUBPASSED[percent 50% done]                          [100%]
+test_s.py::test_all PASSED                                               [100%]
+
+==================== 1 passed, 13 subtests passed in 0.00s =====================
+=== python: names that pytest writes in another way (subnames_ut)
+ran @S-1
+ran @S-2
+ran @S-3
+ran @S-4
+ran @S-5
+ran @S-6
+ran @S-7
+ran @S-8
+ran @S-9
+ran @S-10
+ran @S-11
+ran @S-12
+ran @S-13
+@@@ file store.py
+def twice(a):
+    return 2 * a
+@@@ file test_s.py
+from store import twice
+
+
+import unittest
+class TestA(unittest.TestCase):
+  def test_all(self):
+      # @req(S-1)
+      with self.subTest("msg", i=1):
+            assert twice(1) == 2
+      # @req(S-2)
+      with self.subTest("a [b] c"):
+            assert twice(5) == 10
+      # @req(S-3)
+      with self.subTest("array[0]"):
+            assert twice(5) == 10
+      # @req(S-4)
+      with self.subTest(name="it's"):
+            assert twice(5) == 10
+      # @req(S-5)
+      with self.subTest(x=1.5, y=-1):
+            assert twice(5) == 10
+      # @req(S-6)
+      with self.subTest("two  spaces"):
+            assert twice(5) == 10
+      # @req(S-7)
+      with self.subTest("(paren)"):
+            assert twice(5) == 10
+      # @req(S-8)
+      with self.subTest("double") as st, open(__file__) as f:
+            assert twice(5) == 10
+      # @req(S-9)
+      with self.subTest("uni é \u00e9"):
+            assert twice(5) == 10
+      # @req(S-10)
+      with self.subTest(b"x"):
+            assert twice(5) == 10
+      # @req(S-11)
+      with self.subTest("a " "b"):
+            assert twice(5) == 10
+      # @req(S-12)
+      with self.subTest(" padded "):
+            assert twice(5) == 10
+      # @req(S-13)
+      with self.subTest("percent 50% done"):
+            assert twice(5) == 10
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /ci/work
+collecting ... collected 1 item
+
+test_s.py::TestA::test_all
+test_s.py::TestA::test_all PASSED                                        [100%]
+
+==================== 1 passed, 13 subtests passed in 0.00s =====================
+=== go: names that Go writes in another way
+ran @Z-1
+ran @Z-2
+ran @Z-3
+ran @Z-5
+no @Z-4
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay_test.go
+package pay
+
+import "testing"
+
+func TestPay(t *testing.T) {
+	// @req(Z-1)
+	t.Run("a\u200bb", func(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } })
+	// @req(Z-2)
+	t.Run("tab\tand/slash", func(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } })
+	// @req(Z-3)
+	t.Run("é \x01", func(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } })
+	// @req(Z-4)
+	t.Run("skipped", func(t *testing.T) { if Twice(9) == 18 { t.Skip("no") }; if Twice(2) != 4 { t.Fatal("x") } })
+	// @req(Z-5)
+	t.Run("zero​width", func(t *testing.T) { if Twice(2) != 4 { t.Fatal("x") } })
+}
+@@@ console
+=== RUN   TestPay
+=== RUN   TestPay/a\u200bb
+=== RUN   TestPay/tab_and/slash
+=== RUN   TestPay/é_\x01
+=== RUN   TestPay/skipped
+    pay_test.go:13: no
+=== RUN   TestPay/zero\u200bwidth
+--- PASS: TestPay (0.00s)
+    --- PASS: TestPay/a\u200bb (0.00s)
+    --- PASS: TestPay/tab_and/slash (0.00s)
+    --- PASS: TestPay/é_\x01 (0.00s)
+    --- SKIP: TestPay/skipped (0.00s)
+    --- PASS: TestPay/zero\u200bwidth (0.00s)
+PASS
+ok  	example.com/pay	0.00s
+=== go: rows of many forms
+ran @A-1
+ran @A-2
+ran @A-3
+ran @A-4
+ran @A-5
+ran @A-6
+ran @A-7
+@@@ file go.mod
+module example.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+
+import "errors"
+
+func Twice(a int) int { return 2 * a }
+
+func Err() error { return errors.New("x") }
+@@@ file pay_test.go
+package pay
+
+import (
+	"testing"
+	"fmt"
+	"strconv"
+)
+
+func TestA(t *testing.T) {
+	type tc struct { name string; in, want int; check func(t *testing.T, got int) }
+	tests := []tc{
+		// @req(A-1)
+		{name: "one", in: 1, want: 2, check: func(t *testing.T, got int) { if got != 2 { t.Fatal("x") } }},
+		// @req(A-2)
+		{"two words here", 2, 4, eq(4)},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) { t.Parallel(); tt.check(t, Twice(tt.in)) })
+	}
+	for name, f := range map[string]func(*testing.T){
+		// @req(A-3)
+		"mapped": func(t *testing.T) { if Twice(1) != 2 { t.Fatal("x") } },
+		// @req(A-4)
+		"other": eqs,
+	} {
+		t.Run(name, f)
+	}
+	for _, n := range []int{
+		// @req(A-5)
+		5,
+		6,
+	} {
+		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) { if Twice(n) != n+n { t.Fatal("x") } })
+	}
+	for i, c := range [][2]int{
+		// @req(A-6)
+		{1, 2},
+		{2, 4},
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) { if Twice(c[0]) != c[1] { t.Fatal("x") } })
+	}
+	for _, c := range []struct{ desc string; n int }{
+		// @req(A-7)
+		{"same", 1},
+		{"same", 2},
+	} {
+		t.Run(c.desc, func(t *testing.T) { if Twice(c.n) != c.n+c.n { t.Fatal("x") } })
+	}
+}
+
+func eq(want int) func(*testing.T, int) { return func(t *testing.T, got int) { if got != want { t.Fatal("x") } } }
+
+func eqs(t *testing.T) { if Twice(1) != 2 { t.Fatal("x") } }
+@@@ console
+=== RUN   TestA
+=== RUN   TestA/one
+=== PAUSE TestA/one
+=== RUN   TestA/two_words_here
+=== PAUSE TestA/two_words_here
+=== RUN   TestA/other
+=== RUN   TestA/mapped
+=== RUN   TestA/n=5
+=== RUN   TestA/n=6
+=== RUN   TestA/0
+=== RUN   TestA/1
+=== RUN   TestA/same
+=== RUN   TestA/same#01
+=== CONT  TestA/one
+=== CONT  TestA/two_words_here
+--- PASS: TestA (0.00s)
+    --- PASS: TestA/other (0.00s)
+    --- PASS: TestA/mapped (0.00s)
+    --- PASS: TestA/n=5 (0.00s)
+    --- PASS: TestA/n=6 (0.00s)
+    --- PASS: TestA/0 (0.00s)
+    --- PASS: TestA/1 (0.00s)
+    --- PASS: TestA/same (0.00s)
+    --- PASS: TestA/same#01 (0.00s)
+    --- PASS: TestA/one (0.00s)
+    --- PASS: TestA/two_words_here (0.00s)
+PASS
+ok  	example.com/pay	0.00s

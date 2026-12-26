@@ -185,6 +185,25 @@ fn scope_notes(baseline: &VerificationReport, current: &VerificationReport) -> V
             ));
         }
     }
+    // No gate is about these: a test nobody mapped can go for a good reason.
+    let (was, is) = (baseline.test_cases_found, current.test_cases_found);
+    if is < was && is > 0 {
+        out.push(format!(
+            "{was} tests were found before and {is} now: look at what was removed when it was not meant to go"
+        ));
+    }
+    if let (Some(b), Some(c)) = (&baseline.runtime_evidence, &current.runtime_evidence)
+        && let (Some(was), Some(is)) = (b.line_coverage_pct, c.line_coverage_pct)
+        && is < was
+    {
+        out.push(format!(
+            "line coverage was {was:.1}% and is now {is:.1}% ({} of {} lines before, {} of {} now)",
+            b.total_lines_executed,
+            b.total_lines_instrumented,
+            c.total_lines_executed,
+            c.total_lines_instrumented
+        ));
+    }
     let (was, is) = (baseline.suppressed_findings, current.suppressed_findings);
     if is > was {
         out.push(format!(
@@ -284,7 +303,11 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         if let Some(&old_status) = base_reqs.get(req.id.as_str()) {
             let old_rank = requirement_rank(old_status);
             let new_rank = requirement_rank(req.status);
-            if new_rank < old_rank {
+            // A requirement that is known to fail now is no better off than
+            // one of which nothing was known, and the other way round.
+            let fails_now =
+                req.status == RequirementStatus::Failed && old_status != RequirementStatus::Failed;
+            if new_rank < old_rank || fails_now {
                 regressed_requirements.push(format!(
                     "{} ({} -> {})",
                     req.id,

@@ -74,15 +74,21 @@ pub fn analyze_csharp_tests(
         // `[ExpectedException(typeof(E))]`: the call is expected to throw.
         if t.checked_outside
             || has_unseen_assertion(t.body, &st.flow, &|d| {
-                cx.is_assertion(d)
-                    || written_callee(d, source).is_some_and(|c| h.is_asserting_call(&c))
+                cx.is_assertion(d) || written_callee(d, source).is_some_and(|c| h.asserts_at(&c, d))
             })
         {
             st.flow.ignored.clear();
         }
-        st.flow.ignored.retain(|(_, sym, _)| {
+        st.flow.ignored.retain(|(at, sym, _)| {
             let base = sym.rsplit('.').next().unwrap_or(sym);
-            !h.returns_nothing(base)
+            // `await Check(x);` is noted by its statement.
+            let mut call = *at;
+            while call.kind() != "invocation_expression"
+                && let Some(inner) = call.named_child(0)
+            {
+                call = inner;
+            }
+            !h.nothing_at(base, call)
         });
         report_flow(
             &st.flow,
@@ -1019,7 +1025,7 @@ impl<'a> Cs<'a> {
             return;
         }
         if let Some(callee) = written_callee(e, source)
-            && self.h.is_asserting_call(&callee)
+            && self.h.asserts_at(&callee, e)
         {
             self.record_unknown_assertion(e, st);
             return;
@@ -1073,7 +1079,7 @@ impl<'a> Cs<'a> {
             .into_iter()
             .any(|d| {
                 self.is_assertion(d)
-                    || written_callee(d, self.source).is_some_and(|c| self.h.is_asserting_call(&c))
+                    || written_callee(d, self.source).is_some_and(|c| self.h.asserts_at(&c, d))
             })
     }
 
@@ -1699,6 +1705,37 @@ fn collect_real<'t>(n: Node<'t>, links: &Links<'t>, source: &str, out: &mut BTre
     }
 }
 
+/// The local whose method is handed over, to be called by who gets it:
+/// `seen` of `seen.Add`. A property is written the same way, so only the
+/// methods that change a collection count.
+fn method_group(n: Node<'_>, source: &str) -> Option<String> {
+    const CHANGES: &[&str] = &[
+        "Add",
+        "AddFirst",
+        "AddLast",
+        "AddRange",
+        "Append",
+        "AppendLine",
+        "Clear",
+        "Enqueue",
+        "Insert",
+        "Push",
+        "Remove",
+        "SetResult",
+        "TryAdd",
+        "TryWrite",
+        "Write",
+        "WriteLine",
+    ];
+    if n.kind() != "member_access_expression" {
+        return None;
+    }
+    let name = n.child_by_field_name("name")?;
+    let of = n.child_by_field_name("expression")?;
+    (of.kind() == "identifier" && CHANGES.contains(&text(name, source)))
+        .then(|| text(of, source).to_string())
+}
+
 /// Locals mutated or handed to other code within the test: increments,
 /// compound assignments, assignments inside lambdas, `ref`/`out`
 /// arguments, call arguments and receivers of calls that are not
@@ -1742,6 +1779,9 @@ fn collect_escaped<'t>(cx: &Cs<'_>, body: Node<'t>, links: &Links<'t>, out: &mut
                 {
                     out.insert(r);
                 }
+                // `bus.Published += seen.Add`
+                let given = n.child_by_field_name("right");
+                out.extend(given.and_then(|r| method_group(r, source)));
             }
             "argument" => {
                 // `ref x`, `out x`: the callee writes it.
@@ -1763,6 +1803,7 @@ fn collect_escaped<'t>(cx: &Cs<'_>, body: Node<'t>, links: &Links<'t>, out: &mut
                     if a.kind() == "identifier" {
                         out.insert(text(a, source).to_string());
                     }
+                    out.extend(method_group(a, source));
                 }
                 if let Some((name, Some(r))) = inv_parts(n, source)
                     && !PURE_METHODS.contains(&name)

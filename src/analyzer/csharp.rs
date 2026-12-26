@@ -66,11 +66,18 @@ pub(crate) fn analyze_with<'t>(
                 )
             });
             // NUnit compares what the method returns with `ExpectedResult`.
-            let returns = n
-                .child_by_field_name("returns")
-                .is_some_and(|r| !matches!(node_text(r, source).trim(), "void" | "Task"));
-            let expects_result =
-                returns && attrs.iter().any(|a| named_argument(a, &["ExpectedResult"]));
+            let returns = n.child_by_field_name("returns").is_some_and(|r| {
+                let r = node_text(r, source).trim();
+                let last = r.rsplit('.').next().unwrap_or(r);
+                !matches!(last, "void" | "Task" | "ValueTask")
+            });
+            // Or with `new TestCaseData(1, 2).Returns(3)`: it does not run a
+            // case of a method that returns something, unless the case says
+            // what.
+            let expects_result = returns
+                && attrs.iter().any(|a| {
+                    named_argument(a, &["ExpectedResult"]) || attribute_name(a) == "TestCaseSource"
+                });
             let t = FoundTest {
                 name,
                 node: n,
@@ -99,6 +106,9 @@ pub(crate) fn analyze_with<'t>(
                 &|x| {
                     if unawaited(x, links, source, h.records_failures) || is_hollow(x, source, h) {
                         return Assertion::No;
+                    }
+                    if throws_failure(x, links, source) {
+                        return Assertion::Yes;
                     }
                     assertion_in(x, source, &memo)
                 },
@@ -241,6 +251,37 @@ fn every_row_skipped(attrs: &[String]) -> bool {
     rows > 0
 }
 
+/// `if (sum != 3) throw new XunitException("…")`: the error that a framework
+/// fails a test with, under a condition. In a `catch` it passes on another.
+fn throws_failure<'t>(throw: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
+    if !matches!(throw.kind(), "throw_statement" | "throw_expression") {
+        return false;
+    }
+    let ty = throw
+        .named_child(0)
+        .and_then(|e| e.child_by_field_name("type"))
+        .map_or("", |t| node_text(t, source).trim());
+    if !matches!(
+        ty.rsplit('.').next().unwrap_or(ty),
+        "XunitException" | "AssertionException" | "AssertFailedException"
+    ) {
+        return false;
+    }
+    let mut at = links.parent(throw);
+    for _ in 0..32 {
+        let Some(n) = at else { return false };
+        match n.kind() {
+            "if_statement"
+            | "switch_section"
+            | "switch_expression_arm"
+            | "conditional_expression" => return true,
+            "catch_clause" | "lambda_expression" | "method_declaration" => return false,
+            _ => at = links.parent(n),
+        }
+    }
+    false
+}
+
 /// An assertion that returns a task, as a statement of its own: the test
 /// ends before the task does. NUnit's `Assert.ThrowsAsync` waits by itself.
 fn unawaited<'t>(
@@ -377,7 +418,56 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     ) {
         return Link::Done(true);
     }
+    // Moq: `Verify(x => x.Save(), Times.AtLeast(0))` holds of any number.
+    if matches!(name, "Verify" | "VerifyLog")
+        && c.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?))
+            .is_some_and(|last| super::inert::tail(last, source).ends_with("Times.AtLeast(0)"))
+    {
+        return Link::Done(false);
+    }
+    // Playwright: `Expect(page).Not.ToHaveURLAsync(…)`.
+    if is_playwright_check(name) {
+        let on = recv.map(|r| match r.child_by_field_name("name") {
+            Some(n) if node_text(n, source) == "Not" => {
+                r.child_by_field_name("expression").unwrap_or(r)
+            }
+            _ => r,
+        });
+        return Link::Done(on.is_some_and(|r| {
+            r.kind() == "invocation_expression"
+                && r.child_by_field_name("function").is_some_and(|f| {
+                    super::inert::tail(f, source).rsplit('.').next() == Some("Expect")
+                })
+        }));
+    }
+    // Roslyn's `new VerifyCS.Test { … }.RunAsync()`.
+    if name == "RunAsync"
+        && recv.is_some_and(|r| {
+            r.kind() == "object_creation_expression"
+                && r.child_by_field_name("type").is_some_and(|t| {
+                    super::inert::short(t, source)
+                        .and_then(|ty| ty.split('<').next())
+                        .is_some_and(is_roslyn_test)
+                })
+        })
+    {
+        return Link::Done(true);
+    }
+    // Snapshooter: `Snapshot.Match(x)`.
+    if class_last == "Snapshot" && name == "Match" {
+        let given = c.child_by_field_name("arguments");
+        let given = given.and_then(|a| a.named_child(0)?.named_child(0));
+        return Link::Done(!given.is_some_and(|g| g.kind().ends_with("_literal")));
+    }
+    // Moq.ILogger: `log.VerifyLog(l => l.LogInformation("paid"))`.
+    let on_logger = |c: Node<'_>| {
+        c.child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0)?.named_child(0))
+            .is_some_and(|g| g.kind() == "lambda_expression")
+    };
     if name == "Should"
+        || (name == "VerifyLog" && on_logger(c))
         || (name.starts_with("Should") && recv.is_some())
         || matches!(
             name,
@@ -397,6 +487,21 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
                 | "EnsureSuccessStatusCode"
                 // bUnit: throws unless the markup is the expected one.
                 | "MarkupMatches"
+                // The same when it does not come to be so.
+                | "WaitForState"
+                | "WaitForElement"
+                | "WaitForElements"
+                // FsCheck: `Prop.ForAll<int>(…).QuickCheckThrowOnFailure()`.
+                | "QuickCheckThrowOnFailure"
+                | "VerboseCheckThrowOnFailure"
+                | "QuickThrowOnFailure"
+                | "VerboseThrowOnFailure"
+                // Snapshooter: `x.MatchSnapshot()`.
+                | "MatchSnapshot"
+                // Roslyn's analyzer tests.
+                | "VerifyAnalyzerAsync"
+                | "VerifyCodeFixAsync"
+                | "VerifyRefactoringAsync"
         )
         // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
         || name.starts_with("MustHaveHappened")
@@ -418,20 +523,100 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     }
 }
 
+/// The checks of Playwright's `Expect(…)`, which fail the test. Another
+/// library's `Expect(x).ToSettleAsync()` is not one.
+fn is_playwright_check(name: &str) -> bool {
+    let Some(check) = name.strip_suffix("Async") else {
+        return false;
+    };
+    matches!(
+        check,
+        "ToBeAttached"
+            | "ToBeChecked"
+            | "ToBeDisabled"
+            | "ToBeEditable"
+            | "ToBeEmpty"
+            | "ToBeEnabled"
+            | "ToBeFocused"
+            | "ToBeHidden"
+            | "ToBeInViewport"
+            | "ToBeOK"
+            | "ToBeVisible"
+            | "ToContainClass"
+            | "ToContainText"
+            | "ToHaveAccessibleDescription"
+            | "ToHaveAccessibleErrorMessage"
+            | "ToHaveAccessibleName"
+            | "ToHaveAttribute"
+            | "ToHaveClass"
+            | "ToHaveCount"
+            | "ToHaveCSS"
+            | "ToHaveId"
+            | "ToHaveJSProperty"
+            | "ToHaveRole"
+            | "ToHaveText"
+            | "ToHaveTitle"
+            | "ToHaveURL"
+            | "ToHaveValue"
+            | "ToHaveValues"
+            | "ToMatchAriaSnapshot"
+    )
+}
+
+/// Whether a type is one of Roslyn's test classes by its name:
+/// `CSharpAnalyzerTest`, or the `Test` of a verifier (`VerifyCS.Test`). A
+/// `LoadTest` runs something else.
+fn is_roslyn_test(ty: &str) -> bool {
+    let (on, last) = ty.trim().rsplit_once('.').unwrap_or(("", ty.trim()));
+    let kinds = ["Analyzer", "CodeFix", "CodeRefactoring", "SourceGenerator"];
+    match last.strip_suffix("Test") {
+        Some("") => on.contains("Verif"),
+        Some(kind) => kinds.iter().any(|k| kind.ends_with(k)),
+        None => false,
+    }
+}
+
 pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     if n.kind() != "invocation_expression" {
         return None;
     }
     let f = n.child_by_field_name("function")?;
     let text = node_text(f, source);
+    // A chain too long to be written out at each of its links.
+    if text.len() > crate::dataflow::owners::LONGEST {
+        let name = node_text(f.child_by_field_name("name")?, source);
+        return Some(format!("….{}", name.split('<').next().unwrap_or(name)));
+    }
     let text = text.split('<').next().unwrap_or(text);
     Some(crate::dataflow::helpers::as_written(text))
 }
 
 /// Whether `n` calls a method of the project that checks nothing.
 pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
-    !h.hollow.is_empty()
-        && written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c) || h.starts_own_chain(&c))
+    let Some(c) = written_callee(n, source) else {
+        return false;
+    };
+    is_own(&c, h)
+        || (!h.hollow.is_empty() || h.verdict(n).is_some())
+            && (h.hollow_at(&c, n) || h.starts_own_chain(&c))
+}
+
+/// Whether a check that is known by its library's name alone is a method of
+/// the project, which nothing shows to assert.
+fn is_own(callee: &str, h: &FileHelpers) -> bool {
+    let name = callee.rsplit('.').next().unwrap_or(callee);
+    match name {
+        "Match" => callee == "Snapshot.Match" && h.production.contains("Snapshot"),
+        "MatchSnapshot"
+        | "VerifyLog"
+        | "VerifyAnalyzerAsync"
+        | "VerifyCodeFixAsync"
+        | "VerifyRefactoringAsync" => {
+            (h.no_return.contains(name) || h.returns_value.contains(name))
+                && !h.asserting.contains(name)
+        }
+        _ => false,
+    }
 }
 
 fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {
@@ -583,12 +768,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .into_iter()
         .filter(|n| n.kind() == "method_declaration" && test_attribute(*n, source).is_none())
         .collect();
+    let locals: Vec<Node<'_>> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "local_function_statement")
+        .collect();
     let settings = FileHelpers {
         records_failures: h.records_failures,
+        constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
     let reach = super::inert::Reach::new(
-        methods.iter().filter_map(|n| method_body(*n)).collect(),
+        (methods.iter().chain(&locals))
+            .filter_map(|n| method_body(*n))
+            .collect(),
         source,
         Family::CSharp,
         &settings,
@@ -598,13 +790,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         n.kind() == "method_declaration" && test_attribute(n, source).is_some()
     });
     h.owners = owners;
+    let mut judged = std::collections::BTreeMap::new();
+    // Known to the scopes alone: no other method can call one.
+    let local = |n: &Node<'_>| n.kind() == "local_function_statement";
+    let methods: Vec<Node<'_>> = methods.into_iter().chain(locals).collect();
     for n in methods {
         let name = method_name(n, source);
         let returns = n
             .child_by_field_name("returns")
+            .or_else(|| n.child_by_field_name("type").filter(|_| local(&n)))
             .map(|r| node_text(r, source).trim())
             .unwrap_or("");
-        if matches!(returns, "void" | "Task" | "ValueTask") {
+        if local(&n) {
+        } else if matches!(returns, "void" | "Task" | "ValueTask") {
             h.no_return.insert(name.clone());
         } else {
             h.returns_value.insert(name.clone());
@@ -630,17 +828,21 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             let checks = matches!(assertion_in(c, source, &memo), Assertion::Yes)
                 && crate::dataflow::helpers::checks_something(c, source, Family::CSharp);
             asserts |= throws || (!stub && checks);
+            s.throws_failure |= throws;
             if let Some(w) = written_callee(c, source) {
                 // A tautology is no way to fail.
                 if checks || crate::dataflow::helpers::checks_something(c, source, Family::CSharp) {
                     s.may_fail(&w, checks);
                 }
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
+                let args = c.child_by_field_name("arguments");
+                let args = crate::dataflow::defs::count_args(args, false);
+                s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::CSharp);
                 s.sites.insert(w);
             }
         }
         let owner = within.get(&n.id());
-        h.note_calls(owner, &name, &s);
         // One that calls its parameter runs what the test passed.
         let params = n
             .child_by_field_name("parameters")
@@ -648,10 +850,22 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let given = params
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .any(|w| callees.contains(w));
+        let returns_this = owner.is_some_and(|o| o == returns);
+        let leaves = given
+            || !matches!(returns, "void" | "Task" | "ValueTask" | "bool")
+                && crate::dataflow::helpers::leaves_something(&s, returns_this);
+        judged.insert(
+            body.start_byte(),
+            s.judged(body, source, leaves, |c| h.owners.imports(c)),
+        );
+        if local(&n) {
+            continue;
+        }
+        h.note_calls(owner, &name, &s);
         if given {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
         } else if !matches!(returns, "void" | "Task" | "ValueTask" | "bool") {
-            h.note_returned(&name, &s, owner.is_some_and(|o| o == returns));
+            h.note_returned(&name, &s, returns_this);
         }
         if asserts {
             h.asserting.insert(name);
@@ -662,5 +876,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     }
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h.library_values = crate::dataflow::library_types::values(root, source, Family::CSharp);
+    h.defs = crate::dataflow::defs::Defs::read(Family::CSharp, root, source, judged);
     h
 }

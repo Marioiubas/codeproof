@@ -1,0 +1,464 @@
+=== js: a suite made by a shared function (tap)
+no @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe.skipIf(!process.env.MONGO_URL)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ console
+TAP version 13
+1..1
+ok 1 - s.test.js # time=4.31ms {
+    1..2
+    ok 1 - redis # time=2.45ms {
+        1..1
+        ok 1 - saves # time=1.85ms
+    }
+    ok 2 - mongo # SKIP {
+        1..1
+        ok 1 - saves # SKIP
+    }
+}
+=== js: control: the suite itself ran (tap)
+ran @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ console
+TAP version 13
+1..1
+ok 1 - s.test.js # time=4.32ms {
+    1..2
+    ok 1 - redis # time=2.09ms {
+        1..1
+        ok 1 - saves # time=1.37ms
+    }
+    ok 2 - mongo # time=0.27ms {
+        1..1
+        ok 1 - saves # time=0.24ms
+    }
+}
+=== js: a suite made by a shared function (tap-flat)
+no @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe.skipIf(!process.env.MONGO_URL)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ console
+TAP version 13
+1..2
+ok 1 - s.test.js > redis > saves # time=1.45ms
+ok 2 - s.test.js > mongo > saves # SKIP
+=== js: control: the suite itself ran (tap-flat)
+ran @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ console
+TAP version 13
+1..2
+ok 1 - s.test.js > redis > saves # time=5.63ms
+ok 2 - s.test.js > mongo > saves # time=0.29ms
+=== js: a suite made by a shared function (junit)
+no @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe.skipIf(!process.env.MONGO_URL)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="0" errors="0" time="0">
+    <testsuite name="s.test.js" tests="2" failures="0" errors="0" skipped="1" time="0">
+        <testcase classname="s.test.js" name="redis &gt; saves" time="0">
+        </testcase>
+        <testcase classname="s.test.js" name="mongo &gt; saves" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>
+=== js: control: the suite itself ran (junit)
+ran @M-1
+@@@ file package.json
+{"type":"module"}
+@@@ file contract.js
+import { test, expect, describe } from "vitest";
+
+export function storeContract(name, make) {
+  describe(name, () => {
+    test("saves", () => { expect(make().get("a")).toBe(1); });
+  });
+}
+@@@ file s.test.js
+import { test, expect, describe } from "vitest";
+import { storeContract } from "./contract.js";
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ report j.xml
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="0" errors="0" time="0">
+    <testsuite name="s.test.js" tests="2" failures="0" errors="0" skipped="0" time="0">
+        <testcase classname="s.test.js" name="redis &gt; saves" time="0">
+        </testcase>
+        <testcase classname="s.test.js" name="mongo &gt; saves" time="0">
+        </testcase>
+    </testsuite>
+</testsuites>
+=== js: jest-junit: control: two suites with one title
+ran @R-1
+ran @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}"}]]}}
+@@@ file s.test.js
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: control: two suites, with the file
+ran @R-1
+ran @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file s.test.js
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: control: two suites, as it comes
+ran @R-1
+ran @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {}]]}}
+@@@ file s.test.js
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+
+describe("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" time="0" tests="2">
+    <testcase classname="redis saves" name="redis saves" time="0">
+    </testcase>
+    <testcase classname="mongo saves" name="mongo saves" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: the second suite was skipped
+ran @R-1
+no @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file s.test.js
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+
+(process.env.MONGO_URL ? describe : describe.skip)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: a suite made by a shared function
+no @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file contract.js
+exports.storeContract = (n, make) => describe(n, () => {
+  test("saves", () => { expect(make().get("a")).toBe(1); });
+});
+@@@ file s.test.js
+const { storeContract } = require("./contract");
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+(process.env.MONGO_URL ? describe : describe.skip)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: a suite made by a shared function, without the file
+no @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}"}]]}}
+@@@ file contract.js
+exports.storeContract = (n, make) => describe(n, () => {
+  test("saves", () => { expect(make().get("a")).toBe(1); });
+});
+@@@ file s.test.js
+const { storeContract } = require("./contract");
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+(process.env.MONGO_URL ? describe : describe.skip)("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: control: one suite
+ran @R-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}"}]]}}
+@@@ file s.test.js
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" time="0" tests="1">
+    <testcase classname="redis" name="saves" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: control: a suite named by a constant
+ran @R-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}"}]]}}
+@@@ file s.test.js
+const NAME = "redis";
+
+describe(NAME, () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" time="0" tests="1">
+    <testcase classname="redis" name="saves" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: a suite with another name for describe
+ran @R-1
+no @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file s.test.js
+const withMongo = process.env.MONGO_URL ? describe : describe.skip;
+
+describe("redis", () => {
+  // @req(R-1)
+  test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+});
+
+withMongo("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: a shared function, and another name for describe
+no @M-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file contract.js
+exports.storeContract = (n, make) => describe(n, () => {
+  test("saves", () => { expect(make().get("a")).toBe(1); });
+});
+@@@ file s.test.js
+const { storeContract } = require("./contract");
+
+const withMongo = process.env.MONGO_URL ? describe : describe.skip;
+
+storeContract("redis", () => new Map([["a", 1]]));
+
+withMongo("mongo", () => {
+  // @req(M-1)
+  test("saves", () => { expect(new Map([["b", 2]]).get("b")).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+=== js: jest-junit: control: a loop of suites, one of them skipped
+ran @S-1
+@@@ file package.json
+{"jest": {"reporters": ["default", ["jest-junit", {"classNameTemplate": "{classname}", "titleTemplate": "{title}", "addFileAttribute": "true"}]]}}
+@@@ file s.test.js
+for (const name of ["redis", "mongo"]) {
+  (name === "mongo" ? describe.skip : describe)(name, () => {
+    // @req(S-1)
+    test("saves", () => { expect(new Map([["a", 1]]).get("a")).toBe(1); });
+  });
+}
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0">
+  <testsuite name="redis" errors="0" failures="0" skipped="1" time="0" tests="2">
+    <testcase classname="redis" name="saves" time="0" file="s.test.js">
+    </testcase>
+    <testcase classname="mongo" name="saves" time="0" file="s.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

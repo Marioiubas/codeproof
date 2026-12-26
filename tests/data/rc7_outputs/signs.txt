@@ -1,0 +1,432 @@
+=== js: titles with a line break or a tab (node24, tap)
+ran @R-1
+ran @R-2
+ran @R-3
+ran @R-4
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("pays\ntwice", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("pays\tonce", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test(`pays
+    late`, () => assert.equal(pay(3), 6));
+  // @req(R-4)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  // @req(N-1)
+  if (process.env.DB) await t.test("refund", () => assert.equal(pay(3), 6));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: pays\\ntwice
+    ok 1 - pays\\ntwice
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: pays\\tonce
+    ok 2 - pays\\tonce
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: pays\\n    late
+    ok 3 - pays\\n    late
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: full
+    ok 4 - full
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..4
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: titles with a line break or a tab (node24, ju)
+traced @R-1
+traced @R-2
+traced @R-3
+traced @R-4
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("pays\ntwice", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("pays\tonce", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test(`pays
+    late`, () => assert.equal(pay(3), 6));
+  // @req(R-4)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  // @req(N-1)
+  if (process.env.DB) await t.test("refund", () => assert.equal(pay(3), 6));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="4" failures="0" skipped="0">
+		<testcase name="pays&#10;twice" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="pays	once" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="pays&#10;    late" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+		<testcase name="full" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 5 -->
+	<!-- suites 0 -->
+	<!-- pass 5 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: titles with a line break or a tab (node22, tap)
+ran @R-1
+ran @R-2
+ran @R-3
+ran @R-4
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("pays\ntwice", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("pays\tonce", () => assert.equal(pay(3), 6));
+  // @req(R-3)
+  await t.test(`pays
+    late`, () => assert.equal(pay(3), 6));
+  // @req(R-4)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  // @req(N-1)
+  if (process.env.DB) await t.test("refund", () => assert.equal(pay(3), 6));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: pays\\ntwice
+    ok 1 - pays\\ntwice
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: pays\\tonce
+    ok 2 - pays\\tonce
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: pays\\n    late
+    ok 3 - pays\\n    late
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: full
+    ok 4 - full
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..4
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== py: a name with a line break (pytest)
+ran @R-1
+ran @R-2
+no @N-1
+@@@ file p.py
+def pay(n):
+    return n * 2
+@@@ file test_a.py
+import os
+
+from p import pay
+
+
+def test_orders(subtests):
+    # @req(R-1)
+    with subtests.test("pays\ntwice"):
+        assert pay(3) == 6
+    # @req(R-2)
+    with subtests.test("full"):
+        assert pay(3) == 6
+    if os.environ.get("DB"):
+        # @req(N-1)
+        with subtests.test("refund"):
+            assert pay(3) == 6
+@@@ console
+============================= test session starts ==============================
+platform linux
+collecting ... collected 1 item
+
+test_a.py::test_orders SUBPASSED[pays
+twice]                                                                   [100%]
+test_a.py::test_orders SUBPASSED[full]                                   [100%]
+test_a.py::test_orders PASSED                                            [100%]
+
+===================== 1 passed, 2 subtests passed in 0.01s =====================
+=== js: an empty title (node24, tap)
+ran @R-1
+ran @R-2
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("", () => assert.equal(pay(3), 6));
+  // @req(R-2)
+  await t.test("full", () => assert.equal(pay(3), 6));
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: <anonymous>
+    ok 1 - <anonymous>
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    # Subtest: full
+    ok 2 - full
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..2
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: a title of signs that did not run, where all others are written (node24, tap)
+ran @R-1
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("🚀", () => assert.equal(pay(3), 6));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ console
+TAP version 13
+# Subtest: orders
+    # Subtest: full
+    ok 1 - full
+      ---
+      duration_ms: 0.1
+      type: 'test'
+      ...
+    1..1
+ok 1 - orders
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+1..1
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 0.1
+=== js: a title of signs that did not run, where all others are written (node24, file)
+no @R-1
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("🚀", () => assert.equal(pay(3), 6));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: a title of signs that did not run, where all others are written (node22, file)
+no @R-1
+no @N-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("🚀", () => assert.equal(pay(3), 6));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: names that are not told, of a test that is only a suite (node24, file)
+no @N-1
+no @N-2
+no @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("pays\ntwice", () => assert.equal(pay(3), 6));
+    // @req(N-2)
+    await t.test("", () => assert.equal(pay(3), 6));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="orders" file="/p/a.test.mjs"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>
+=== js: names that are not told, of a test that is only a suite (node22, file)
+no @N-1
+no @N-2
+no @R-1
+@@@ file a.test.mjs
+import { test, it, describe } from "node:test";
+import assert from "node:assert/strict";
+const pay = (n) => n * 2;
+test("orders", async (t) => {
+  // @req(R-1)
+  await t.test("full", () => assert.equal(pay(3), 6));
+  if (process.env.DB) {
+    // @req(N-1)
+    await t.test("pays\ntwice", () => assert.equal(pay(3), 6));
+    // @req(N-2)
+    await t.test("", () => assert.equal(pay(3), 6));
+  }
+});
+@@@ file package.json
+{"type":"module"}
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="orders" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0">
+		<testcase name="full" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 0.1 -->
+</testsuites>

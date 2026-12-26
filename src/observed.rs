@@ -11,7 +11,7 @@
 //! Vitest default reporters), no per-test evidence is produced and the verifier
 //! reports that limitation instead of guessing.
 
-use crate::model::{LocatedResult, ObservedTests};
+use crate::model::{LocatedResult, ObservedTests, ResultHints};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -70,6 +70,9 @@ type Place = (String, Vec<String>);
 
 #[derive(Default)]
 struct Found {
+    /// How many results of TAP say that they are tests, and how many do not
+    /// say what they are.
+    typed: (usize, usize),
     formats: BTreeSet<&'static str>,
     passed: Vec<String>,
     failed: Vec<String>,
@@ -129,6 +132,75 @@ struct Pytest {
     /// Skips that are listed, and those that the last line counts.
     listed: usize,
     counted: usize,
+    /// How many tests are named, whether by lines that name each one, and
+    /// how many ran by the last line.
+    named: usize,
+    lists_all: bool,
+    ran: usize,
+    /// Results without a header before them that puts the `rootdir` at the
+    /// root of the project.
+    moved: bool,
+    /// See [`ResultHints::sessions`], and the paths of all others.
+    sessions: Vec<BTreeSet<String>>,
+    other_paths: BTreeSet<String>,
+}
+
+/// The runs of pytest in a text, each from its header to its last line.
+///
+/// Its ids start where it was started, and `rootdir` does not say where that
+/// was: with a configuration in the root, one that is started in a package has
+/// the root there, too. Only when that is the root are all ids where they say:
+/// see [`ResultHints::moved_ids`].
+#[derive(Default)]
+struct Sessions {
+    open: bool,
+    at_root: bool,
+    /// The files of its ids, and the ids that passed.
+    paths: BTreeSet<String>,
+    passed: BTreeSet<String>,
+    done: Vec<BTreeSet<String>>,
+    others: BTreeSet<String>,
+    /// Results outside a run, or a run in another: the lines of two can stand
+    /// among each other.
+    mixed: bool,
+}
+
+impl Sessions {
+    fn line(&mut self, line: &str) {
+        if line.starts_with('=') && line.contains(" test session starts ") {
+            self.mixed |= self.open;
+            self.open = true;
+            self.at_root = false;
+        } else if let Some(passed) = pytest_end(line) {
+            self.mixed |= !self.open;
+            self.open = false;
+            let paths = std::mem::take(&mut self.paths);
+            // It lists all that it counts, and no other one's.
+            let all = std::mem::take(&mut self.passed).len() == passed;
+            match self.at_root && all && !paths.is_empty() {
+                true => self.done.push(paths),
+                false => self.others.extend(paths),
+            }
+        }
+    }
+
+    fn id(&mut self, id: &str, passed: bool) {
+        let file = id.split("::").next().unwrap_or_default();
+        self.mixed |= !self.open;
+        self.paths.insert(file.to_string());
+        if passed {
+            self.passed.insert(id.to_string());
+        }
+    }
+
+    fn end(mut self, found: &mut Pytest) {
+        self.others.append(&mut self.paths);
+        match self.mixed || self.open {
+            true => self.others.extend(self.done.into_iter().flatten()),
+            false => found.sessions.append(&mut self.done),
+        }
+        found.other_paths.append(&mut self.others);
+    }
 }
 
 impl Found {
@@ -164,11 +236,28 @@ impl Found {
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
         let mut modules: Option<Vec<(String, String)>> = None;
-        // pytest: ids are relative to its `rootdir`.
+        // pytest: its `rootdir`, and whether it is that of the project.
         let mut prefix = String::new();
+        let mut at_root = false;
+        let mut sessions = Sessions::default();
         let mut nesting = Tap::default();
+        // Go tests that were seen to start, and what libtest has begun to say.
+        let mut started: BTreeSet<&str> = BTreeSet::new();
+        let mut open = OpenLibtest::default();
         for line in text.lines() {
             let line = line.trim_end();
+            sessions.line(line);
+            if let Some(name) = go_start(line) {
+                started.insert(name);
+            }
+            if let Some((name, outcome)) = open.next(line)
+                && (exe.is_empty()
+                    || self
+                        .ran
+                        .insert((exe.to_string(), name.to_string(), outcome)))
+            {
+                self.add("libtest", name, outcome, &binary);
+            }
             if let Some(b) = cargo_binary(line) {
                 binary = b.as_ref().map(place).unwrap_or_default();
                 exe = if b.is_some() { line } else { "" };
@@ -188,7 +277,9 @@ impl Found {
                 {
                     self.add("libtest", name, outcome, &binary);
                 }
-            } else if let Some((name, outcome)) = parse_go_test(line) {
+            } else if let Some((name, outcome)) =
+                parse_go_test(line).or_else(|| glued_go_test(line, &started))
+            {
                 of_package.push((name.to_string(), outcome));
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
@@ -205,24 +296,40 @@ impl Found {
                     .map(|(n, _)| n.clone())
                     .collect();
                 of_package.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
-                for (name, outcome) in of_package.drain(..) {
-                    if !self
-                        .ran
-                        .insert((package.to_string(), name.clone(), outcome))
-                    {
+                started.clear();
+                // A package that is tested again has the same tests again.
+                // Two lines of one run are two tests: of `package a` and of
+                // `package a_test`.
+                let before: Vec<bool> = of_package
+                    .iter()
+                    .map(|(n, o)| self.ran.contains(&(package.to_string(), n.clone(), *o)))
+                    .collect();
+                for ((name, outcome), again) in of_package.drain(..).zip(before) {
+                    if again {
                         continue;
                     }
                     self.add("go-test", &name, outcome, &place);
+                    self.ran.insert((package.to_string(), name, outcome));
                 }
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
                 prefix = root
                     .and_then(|r| below(r, Path::new(dir)))
                     .unwrap_or_default();
+                at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
+                sessions.at_root = at_root;
             } else if let Some(sub) = parse_subtest(line) {
-                self.pytest_subtest(&prefix, &sub);
+                let id = sub.id.map(|id| pytest_id(root, &prefix, id));
+                if let Some(id) = id {
+                    sessions.id(&id, false);
+                }
+                self.pytest_subtest(root, &prefix, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
-                let name = format!("{prefix}{name}");
+                let name = pytest_id(root, &prefix, name);
+                self.pytest.moved |= !at_root;
+                // It counts one that was to fail apart.
+                let as_expected = !line.split_whitespace().any(|w| w == "XPASS");
+                sessions.id(&name, outcome == Outcome::Passed && as_expected);
                 // pytest does not count an expected failure as a skip.
                 let expected = line.split_whitespace().any(|w| w == "XFAIL");
                 if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") && !expected {
@@ -231,13 +338,20 @@ impl Found {
                 if self.pytest.open.take().is_some_and(|id| id == name) {
                     self.pytest.with_subtests.push(name.clone());
                 }
+                // Without `-v`, `-ra` names what did not just pass.
+                const NAMED: [&str; 4] = ["XFAIL ", "XPASS ", "SKIPPED ", "FAILED "];
+                self.pytest.lists_all |= !NAMED.iter().any(|w| line.starts_with(w));
+                self.pytest.named += 1;
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
-                self.pytest.open = Some(format!("{prefix}{id}"));
+                let id = pytest_id(root, &prefix, id);
+                sessions.id(&id, false);
+                self.pytest.open = Some(id);
             } else if let Some(n) = pytest_skipped_modules(line) {
                 self.pytest.listed += n;
-            } else if let Some(n) = pytest_skips(line) {
-                self.pytest.counted += n;
+            } else if let Some((skips, others)) = pytest_sum(line) {
+                self.pytest.counted += skips;
+                self.pytest.ran += others;
             } else if tap {
                 nesting.line(line, self);
             }
@@ -245,21 +359,27 @@ impl Found {
         for (name, outcome) in of_package {
             self.add("go-test", &name, outcome, &nowhere);
         }
+        sessions.end(&mut self.pytest);
         nesting.flush(self);
+        self.typed.0 += nesting.typed;
+        self.typed.1 += nesting.untyped;
     }
 
-    fn pytest_subtest(&mut self, prefix: &str, sub: &Subtest<'_>) {
-        if sub.outcome == Outcome::Ignored {
+    fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
+        // The summary has those that failed as expected without the others.
+        self.pytest.lists_all |= sub.by_line || !sub.as_expected;
+        let known = sub.id.is_some() || sub.at.is_some() || sub.of_open;
+        if sub.outcome == Outcome::Ignored && !sub.as_expected && known {
             self.pytest.listed += sub.times;
         }
         let nowhere = Place::default();
         let id = match (sub.id, sub.at) {
-            (Some(id), _) => format!("{prefix}{id}"),
+            (Some(id), _) => pytest_id(root, prefix, id),
             (None, Some((file, line))) => {
                 self.formats.insert("pytest");
                 self.skipped_at.push(LocatedResult {
                     name: format!("[subtest {}]", sub.title),
-                    file: format!("{prefix}{file}"),
+                    file: pytest_id(root, prefix, file),
                     within: Vec::new(),
                     suites: Vec::new(),
                     outcome: sub.outcome.word().to_string(),
@@ -268,7 +388,7 @@ impl Found {
                 });
                 return;
             }
-            (None, None) => match &self.pytest.open {
+            (None, None) => match self.pytest.open.as_ref().filter(|_| sub.of_open) {
                 Some(id) => id.clone(),
                 None => return,
             },
@@ -284,7 +404,11 @@ impl Found {
                 self.ignored.push(format!("{id}[subtest?]"));
             }
         }
-        if self.formats.is_empty() {
+        let p = &self.pytest;
+        let names_some = !p.lists_all && (p.ran == 0 || p.named < p.ran);
+        // A list of some tests says nothing of the others: it is none.
+        let only_some = names_some && self.failed.is_empty() && self.formats.len() == 1;
+        if self.formats.is_empty() || only_some && self.formats.contains("pytest") {
             return None;
         }
         for list in [&mut self.passed, &mut self.failed, &mut self.ignored] {
@@ -320,8 +444,20 @@ impl Found {
                 })
                 .chain(self.skipped_at)
                 .collect(),
+            hints: ResultHints {
+                without_suites: self.typed.0 > 0 && self.typed.1 == 0,
+                moved_ids: self.pytest.moved,
+                sessions: self.pytest.sessions,
+                other_paths: self.pytest.other_paths,
+                ..ResultHints::default()
+            },
         })
     }
+}
+
+/// Whether two paths lead to one directory.
+fn is_same(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// `dir` relative to `root` as the start of a path, `None` when it is not
@@ -332,6 +468,28 @@ fn below(root: &Path, dir: &Path) -> Option<String> {
     let rel = dir.strip_prefix(&root).ok()?;
     let rel = rel.to_string_lossy().replace('\\', "/");
     (!rel.is_empty()).then(|| format!("{rel}/"))
+}
+
+/// An id that pytest prints, from the root of the project. `prefix` is its
+/// `rootdir`, and the id starts where pytest was started: there, or above it.
+fn pytest_id(root: Option<&Path>, prefix: &str, id: &str) -> String {
+    let file = |id: &str| id.split("::").next().unwrap_or_default().to_string();
+    let is_there = |id: &str| root.is_none_or(|r| r.join(file(id)).is_file());
+    // From a directory beside the `rootdir`.
+    if id.starts_with("../") {
+        return id.to_string();
+    }
+    let below = format!("{prefix}{id}");
+    if prefix.is_empty() || is_there(&below) {
+        return below;
+    }
+    let starts = prefix.match_indices('/').map(|(at, _)| at + 1);
+    let above = std::iter::once(0).chain(starts);
+    above
+        .filter_map(|at| id.strip_prefix(prefix.get(at..).filter(|p| !p.is_empty())?))
+        .map(|rest| format!("{prefix}{rest}"))
+        .next()
+        .unwrap_or(below)
 }
 
 /// `test path::to::name ... ok` (also `FAILED`, `ignored`, `ignored, reason`).
@@ -414,6 +572,64 @@ fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
     Some((name, outcome))
 }
 
+/// `=== RUN   TestName`, also behind what a test printed.
+fn go_start(line: &str) -> Option<&str> {
+    let (_, name) = line.rsplit_once("=== RUN   ")?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// The result of a test that has started, on a line that the test itself
+/// began: `fmt.Print("working")` leaves no line end before it.
+fn glued_go_test<'a>(line: &'a str, started: &BTreeSet<&str>) -> Option<(&'a str, Outcome)> {
+    let at = line.rfind("--- ").filter(|&i| i > 0)?;
+    let end = line.strip_suffix("s)")?;
+    let (_, seconds) = end.rsplit_once(" (")?;
+    seconds.parse::<f64>().ok()?;
+    parse_go_test(&line[at..]).filter(|(name, _)| started.contains(name))
+}
+
+/// A test that libtest has announced and not yet judged: with `--nocapture`
+/// and one thread, what the test prints comes between the two.
+#[derive(Default)]
+struct OpenLibtest<'a> {
+    name: Option<&'a str>,
+    last: &'a str,
+}
+
+impl<'a> OpenLibtest<'a> {
+    /// The test that is judged by the line before `line`: libtest writes the
+    /// outcome last, and then goes on to the next test or the summary.
+    fn next(&mut self, line: &'a str) -> Option<(&'a str, Outcome)> {
+        let begun = line
+            .strip_prefix("test ")
+            .and_then(|r| {
+                r.split_once(" ... ")
+                    .or(r.strip_suffix(" ...").map(|n| (n, "")))
+            })
+            .filter(|(n, _)| !n.strip_suffix(" - should panic").unwrap_or(n).contains(' '));
+        let ends = begun.is_some() || line.starts_with("test result: ") || line == "failures:";
+        let mut out = None;
+        if ends && let Some(name) = self.name.take() {
+            let outcome = if self.last.ends_with("ok") {
+                Some(Outcome::Passed)
+            } else if self.last.ends_with("FAILED") {
+                Some(Outcome::Failed)
+            } else {
+                None
+            };
+            out = outcome.map(|o| (name.strip_suffix(" - should panic").unwrap_or(name), o));
+        }
+        if let Some((name, said)) = begun
+            && parse_libtest(line).is_none()
+        {
+            (self.name, self.last) = (Some(name), said);
+        } else if self.name.is_some() && !line.is_empty() {
+            self.last = line;
+        }
+        out
+    }
+}
+
 /// `ok  \texample.com/pay\t0.003s`, `FAIL\texample.com/pay\t0.003s`: the end
 /// of a package's results.
 fn go_package(line: &str) -> Option<&str> {
@@ -491,6 +707,19 @@ pub(crate) fn package_dir(modules: &[(String, String)], package: &str) -> Option
 /// `PASSED tests/test_x.py::test_b` (`-rA` summary). Parameters, and so the
 /// id, may hold spaces.
 fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
+    pytest_word(line).map(|(id, _, outcome)| (id, outcome))
+}
+
+/// The id of a test, and whether pytest calls it `XPASS` or `XFAIL`, on the
+/// line that `-v` has for it.
+pub(crate) fn pytest_expected(line: &str) -> Option<(&str, bool)> {
+    let (rest, of_worker) = without_worker(line.trim());
+    let (id, word, _) = pytest_word(line)?;
+    let by_line = of_worker || !rest.starts_with(word);
+    (by_line && word.starts_with('X')).then_some((id, word == "XPASS"))
+}
+
+fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     const WORDS: [(&str, Outcome); 6] = [
         ("PASSED", Outcome::Passed),
         ("XPASS", Outcome::Passed),
@@ -503,13 +732,7 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
         return None;
     }
     let mut line = line.trim();
-    // pytest-xdist: `[gw0] [ 50%] PASSED tests/test_x.py::test_b`.
-    if line.starts_with("[gw") {
-        line = line.split_once(']')?.1.trim_start();
-        if line.starts_with('[') {
-            line = line.split_once(']')?.1.trim_start();
-        }
-    }
+    line = without_worker(line).0;
     let line = match line.rsplit_once('[') {
         Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
         _ => line,
@@ -523,16 +746,17 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
             let from = id.find("] - ").map_or(0, |i| i + 1);
             let id = id[from..].find(" - ").map_or(id, |i| &id[..from + i]);
             let file = id.split("::").next().unwrap_or(id);
-            return (id.contains("::") && !file.contains(' ')).then_some((id, outcome));
+            return (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome));
         }
     }
     let mut last: Option<(usize, &str, Outcome)> = None;
     for (word, outcome) in WORDS {
         // The word ends the line, or its reason in parentheses does.
         let at = line.strip_suffix(word).map(str::len).or_else(|| {
-            line.ends_with(')')
-                .then(|| line.find(&format!(" {word} (")))?
-                .map(|i| i + 1)
+            let i = line.find(&format!(" {word} ("))? + 1;
+            // `-vv` breaks a long reason over lines.
+            let opened = |c: char| line[i..].matches(c).count();
+            (line.ends_with(')') || opened('(') > opened(')')).then_some(i)
         });
         if let Some(i) = at.filter(|&i| line[..i].ends_with(' '))
             && last.is_none_or(|(j, ..)| i > j)
@@ -540,15 +764,51 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
             last = Some((i, word, outcome));
         }
     }
-    let (at, _, outcome) = last?;
+    let (at, word, outcome) = last?;
     let id = line[..at].trim_end();
     let file = id.split("::").next().unwrap_or(id);
-    (id.contains("::") && !file.contains(' ')).then_some((id, outcome))
+    (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome))
+}
+
+/// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED
+/// tests/test_x.py::test_b`, and whether it had one.
+fn without_worker(line: &str) -> (&str, bool) {
+    let after = |l: &'_ str| l.find(']').map(|i| i + 1);
+    let Some(i) = line.strip_prefix("[gw").and(after(line)) else {
+        return (line, false);
+    };
+    let rest = line[i..].trim_start();
+    match after(rest).filter(|_| rest.starts_with('[')) {
+        Some(i) => (rest[i..].trim_start(), true),
+        None => (rest, true),
+    }
+}
+
+/// What a line of pytest says of a subtest.
+pub(crate) struct SubtestLine<'a> {
+    pub(crate) id: Option<&'a str>,
+    /// It failed, as expected.
+    pub(crate) as_expected: bool,
+    /// The line of `-v` for it, and not one of the summary.
+    pub(crate) by_line: bool,
+}
+
+pub(crate) fn subtest_line(line: &str) -> Option<SubtestLine<'_>> {
+    parse_subtest(line).map(|s| SubtestLine {
+        id: s.id,
+        as_expected: s.as_expected,
+        by_line: s.by_line,
+    })
 }
 
 /// A subtest of a pytest test.
 struct Subtest<'a> {
     outcome: Outcome,
+    as_expected: bool,
+    /// The line of `-v` for it, and not one of the summary.
+    by_line: bool,
+    /// Without an id, it is of the test that has begun.
+    of_open: bool,
     title: String,
     id: Option<&'a str>,
     /// Where it was skipped, in the summary.
@@ -556,16 +816,33 @@ struct Subtest<'a> {
     times: usize,
 }
 
+/// Where the bracket that `text` starts with is closed: a title can have
+/// brackets too, `[array[0]]`.
+fn closes(text: &str, close: char) -> Option<usize> {
+    let open = text.chars().next()?;
+    let mut depth = 0usize;
+    text.char_indices().find_map(|(i, c)| {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+        }
+        (depth == 0).then_some(i)
+    })
+}
+
 /// `tests/test_x.py::test_a SUBSKIPPED[mongo] (no db)  [ 50%]`, with or
 /// without the id, `SUBPASSED(b=1)`, and in the summary
 /// `SUBSKIPPED[mongo] [2] tests/test_x.py:9: no db`.
 fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
-    const WORDS: [(&str, Outcome); 3] = [
+    const WORDS: [(&str, Outcome); 4] = [
         ("SUBPASSED", Outcome::Passed),
         ("SUBSKIPPED", Outcome::Ignored),
+        // It failed as expected, which is not counted as a skip.
+        ("SUBXFAIL", Outcome::Ignored),
         ("SUBFAILED", Outcome::Failed),
     ];
-    let line = line.trim();
+    let (line, of_worker) = without_worker(line.trim());
     let (at, word, outcome) = WORDS.iter().find_map(|&(w, o)| {
         let i = line.find(w)?;
         (i == 0 || line[..i].ends_with(' ')).then_some((i, w, o))
@@ -574,13 +851,14 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
     if !id.is_empty() && !id.contains(".py::") {
         return None;
     }
+    let by_line = of_worker || !id.is_empty();
     let rest = &line[at + word.len()..];
     let close = match rest.chars().next()? {
         '[' => ']',
         '(' => ')',
         _ => return None,
     };
-    let end = rest.find(close)?;
+    let end = closes(rest, close).or_else(|| rest.find(close))?;
     let (title, rest) = (&rest[1..end], rest[end + 1..].trim());
     let summary = rest.strip_prefix('[').and_then(|r| r.split_once("] "));
     let summary = summary.and_then(|(n, place)| Some((n.trim().parse::<usize>().ok()?, place)));
@@ -593,15 +871,23 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
         }
         None => (1, None),
     };
-    // The summary repeats failures with their id after them.
-    let after = rest.split(" - ").next().unwrap_or(rest);
+    // A worker gives the id after it, and so does the summary, with a reason:
+    // `tests/test_x.py::test_a[big - shop] - assert 1 == 2`.
+    let other = rest.contains(".py::");
     let id = if id.is_empty() {
-        Some(after).filter(|a| a.contains(".py::") && !a.contains(' '))
+        let from = rest.find("] - ").map_or(0, |i| i + 1);
+        let end = rest[from..].find(" - ").filter(|_| !of_worker);
+        let after = end.map_or(rest, |i| &rest[..from + i]);
+        let file = after.split("::").next().unwrap_or(after);
+        (other && !file.contains(' ')).then_some(after)
     } else {
         Some(id)
     };
     Some(Subtest {
         outcome,
+        as_expected: word == "SUBXFAIL",
+        by_line,
+        of_open: !other && !of_worker,
         title: title.replace([']', '['], " ").trim().to_string(),
         id,
         at: at.filter(|_| id.is_none()),
@@ -618,17 +904,46 @@ fn bare_pytest_id(line: &str) -> Option<&str> {
         .then_some(line)
 }
 
-/// How many skips the last line counts: `=== 3 passed, 5 skipped in 0.01s ===`.
-fn pytest_skips(line: &str) -> Option<usize> {
+/// How many passed, on the last line of a run: `=== 3 passed in 0.01s ===`.
+fn pytest_end(line: &str) -> Option<usize> {
     let line = line.trim_matches(['=', ' ']);
     let (counts, time) = line.rsplit_once(" in ")?;
     if !time.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    counts.split(", ").find_map(|part| {
+    if counts == "no tests ran" {
+        return Some(0);
+    }
+    let mut passed = 0;
+    for part in counts.split(", ") {
         let (n, word) = part.split_once(' ')?;
-        (word == "skipped").then(|| n.parse().ok())?
-    })
+        let n: usize = n.parse().ok()?;
+        if word == "passed" {
+            passed = n;
+        }
+    }
+    Some(passed)
+}
+
+/// How many skips the last line counts, and how many tests that were not
+/// skipped: `=== 3 passed, 5 skipped in 0.01s ===`.
+fn pytest_sum(line: &str) -> Option<(usize, usize)> {
+    let line = line.trim_matches(['=', ' ']);
+    let (counts, time) = line.rsplit_once(" in ")?;
+    if !time.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let (mut skips, mut others) = (0, 0);
+    for part in counts.split(", ") {
+        let (n, word) = part.split_once(' ')?;
+        let n: usize = n.parse().ok()?;
+        match word {
+            "skipped" => skips += n,
+            "passed" | "failed" | "xfailed" | "xpassed" | "error" | "errors" => others += n,
+            _ => {}
+        }
+    }
+    (skips + others > 0).then_some((skips, others))
 }
 
 /// How many files pytest skipped whole when it read them, which it counts
@@ -650,6 +965,11 @@ struct Tap {
     open: Vec<(usize, String)>,
     /// The last result, held until its `type: 'suite'` would have come.
     held: Option<(String, Outcome, Place)>,
+    /// Whether it had its `type: 'test'`, and of how many results before it
+    /// that is known and is not.
+    is_test: bool,
+    typed: usize,
+    untyped: usize,
 }
 
 impl Tap {
@@ -664,6 +984,10 @@ impl Tap {
         // node:test reports a `describe` as a test of this type.
         if matches!(text, "type: 'suite'" | "type: suite" | "type: \"suite\"") {
             self.held = None;
+            return;
+        }
+        if matches!(text, "type: 'test'" | "type: test" | "type: \"test\"") {
+            self.is_test = self.held.is_some();
             return;
         }
         let Some((name, outcome, opens)) = parse_tap(text) else {
@@ -712,6 +1036,10 @@ impl Tap {
     fn flush(&mut self, found: &mut Found) {
         if let Some((name, outcome, place)) = self.held.take() {
             found.add("tap", &name, outcome, &place);
+            match std::mem::take(&mut self.is_test) {
+                true => self.typed += 1,
+                false => self.untyped += 1,
+            }
         }
     }
 }

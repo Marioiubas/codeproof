@@ -639,7 +639,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Rotation is covered by `not_before`/`not_after`, checked against the record's own time; revocation is anchored by log position.
 - The debug pass confirmed 11 findings, all fixed with regression tests before release (see the 0.33.0 changelog). The two high ones were `check-decision --keyring` not verifying the signature, and a named layer that could be swapped for a copy of another. Added in response: `gate --log-checkpoint/--log-key`, `verify-log --keyring`, serial floors keyed by layer key and counted only from decisions the gate's own key signed, PID-namespace-aware lock takeover, and process-group signer timeouts (`CODEPROOF_SIGNER_TIMEOUT_SECS`).
 - Mutation testing: 47 mutants, 46 caught; the survivor is equivalent.
-- Residuals: a gate that does not sign trusts every logged decision for serial floors; two writers taking over one stale lock at the same instant can both proceed (not reproduced in 300 trials).
+- Residuals: a gate that does not sign trusts every logged decision for serial floors; two writers taking over one stale lock at the same instant can both proceed ("not reproduced in 300 trials" here; seen in 17 of 1,500 later, see 1.0.0-rc.8).
 
 ---
 
@@ -990,13 +990,77 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The reviews of the fixes** confirmed 69 more defects (13 high, 36 medium, 20 low), all fixed with regression tests. No reviewer has looked at these corrections.
 - **Formats:** verification report 0.8.3 and acceptance report 1.1.0, with optional fields only. Older reports are read as before; an older CodeProof refuses a newer one, by version.
 - **Behaviour that is stricter than in rc.5** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file are inconclusive when two files have a test of the same title, and a `@req` tag must touch its test.
-- **Follow-up audit of rc.6, soak and external review:** not started.
+- **Follow-up audit of rc.6:** done; it did not meet criterion 1 either (rc.7). Soak and external review: not started.
+
+### v1.0.0-rc.7: Sixth audit closure
+
+**Theme.** Close the follow-up audit of rc.6 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.6, with the severities of the audits before, an independent verifier per area and a second auditor for the acceptance layer.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+
+**Acceptance criteria.** Requirement CP-75 and [AUDIT_1.0_RC6.md](AUDIT_1.0_RC6.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.6 did not meet criterion 1.** 64 findings were confirmed: 11 high, 26 medium and 27 low. The others are fixed, some in part; A7 (`maximum` without `type`) and B6 (the output of `policy resolve` as a policy) are documented.
+- **The number of highs is 7, 11, 19, 17, 17, 11.** Ten of the eleven were in rc.5 already, where the last audit missed them. Another audit should be expected to find more.
+- **The reviews of the fixes** went on for up to five rounds and did not run dry: 21 high-severity defects, two of them in rc.6 as well. Most came from credits that rc.7 had added. Those were withdrawn, so rc.6's answer stands there.
+- **Valid tests were refused in the first round of fixes.** On 21 Python packages about 135 were. Rules that judge a call by its definition now fall back to the older answer wherever the definition is not certain.
+- **Formats:** acceptance decision 1.2.0, with optional fields only. Older decisions are read as before; an older CodeProof refuses a newer one, by version.
+- **Behaviour that is stricter than in rc.6** is listed under "Changed" in the changelog. The ones most likely to need action: a trailing `codeproof:ignore` covers its own line only, a tag on a subtest is about that subtest, and `remediation` in CI needs the history of the base.
+- **The transparency log has four defects that are open in this release.** They were reported from outside the audit, were in rc.5 and rc.6 as well, and are only documented here ([THREAT_MODEL.md](THREAT_MODEL.md)). See 1.0.0-rc.8.
+- **Follow-up audit of rc.7:** done as part of that of rc.8. Soak and external review: not started.
+
+### v1.0.0-rc.8: Transparency log under failures
+
+**Theme.** `audit append` and `gate --log` never report success for an entry that breaks the log.
+
+**Deliverables**
+- Two writers cannot take over one stale lock at once.
+- An append after a last line without its newline, or while the clock is earlier than the last entry, does not break the log. This includes a log whose last entry is far in the future.
+- Policy-layer serials are checked again under the lock, as revoked keys are.
+- A regression test for each, in the same change.
+
+**Source.** Tests of rc.5 with injected failures, written and reported by an AI assistant and not reviewed independently ([codeproof#63](https://github.com/Marioiubas/codeproof/pull/63#issuecomment-8028481669)). Three of the five results were reproduced on the code of rc.7; the causes of the other two were confirmed in the source.
+
+**Status: shipped.**
+
+**What shipped, and deviations from the plan**
+- The operating system holds the lock. The lock file stays, and is removed after each write, so that older releases on the same log keep waiting for it.
+- A clock that is slightly behind the last entry is waited for, a larger difference refused. An entry never gets a time that the clock did not show.
+- A complete last line without its newline is kept, and the next entry starts a new line. An incomplete one is refused as before: there is no repair command.
+- Also fixed: entries written in part, readers that meet a half-written line, a lock file that names nobody, and an interrupt between the start of the test command and its registration.
+- `--decision-out` is written after the log.
+- **Independent reviewers** found 14 defects in the first version, 11 in the second, 4 in the third, 5 in the fourth and 3 small ones in the fifth, most of them new in rc.8. In the first: a log that is reached through a link no longer kept releases up to rc.7 out, every logged signature was checked while the lock was held, and a refused gate left the last run's decision file. In the second: `--decision-out` could still replace a log in a directory that was not there yet, and a broken log read from a pipe passed `verify-log`. In the third: refusing such a path could delete the log. In the fourth: one directory mounted at two paths hid that two names are one file. All are fixed or, where an older release or a remote job is the cause, documented.
+- **Residual:** the race of the takeover stays while a release up to rc.7 writes to the same log.
+- **Follow-up audit of rc.8** (which covers rc.7): done; it did not meet criterion 1 either (rc.9). Soak and external review: not started.
+
+### v1.0.0-rc.9: Seventh audit closure
+
+**Theme.** Close the follow-up audit of rc.8 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.8, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of the fixes, and one of all of them together.
+
+**Acceptance criteria.** Requirement CP-76 and [AUDIT_1.0_RC8.md](AUDIT_1.0_RC8.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.8 did not meet criterion 1.** Nine highs were confirmed. Eight are older than rc.7, where earlier audits missed them; one came with the fixes in rc.7.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9.** Another audit should be expected to find more.
+- **The reviews of the fixes** went on for two to five rounds. They found five more highs that rc.8 has as well, and five that a fix had brought in; none of the five was released.
+- **The first fixes refused valid work in four areas,** because "no check was recognised" was taken for "there is no check". The rule is now the other way round: refused only when it is certain, credited without a remark only when a check was found, and everything between keeps its credit with a limitation.
+- **Not audited this time:** HTTP contracts and the host checks of `remote`.
+- **Behaviour that is stricter than in rc.8** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file, `* text=auto` as a change of protected files, and `--decision-out` left empty by a gate that fails.
+- **Follow-up audit of rc.9, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17) and rc.6 (17); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11) and rc.9 (9); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

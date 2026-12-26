@@ -46,6 +46,18 @@ expect_row_count = 1
 active = 1
 ```
 
+## What a contract has to expect
+
+Each kind looks at its own expectations, and `expect_json_fields` works in all three:
+
+| Kind | Expectations | If none is given |
+|---|---|---|
+| `http` | `expected_status`, `expect_body_contains` | the status has to be 200 |
+| `cli` | `expected_exit_code`, `expect_stdout_contains`, `expect_stderr_contains` | the exit code has to be 0 |
+| `sqlite` | `expect_row_count` | an error |
+
+Since 1.0.0-rc.9 a `sqlite` contract that expects nothing is an error, and so is an expectation of another kind (`expect_stdout_contains` in a `sqlite` contract, `expected_status` in a `cli` contract, also with the value 200). Before, both passed whatever the answer was. `expect_row_count = 0` is an expectation.
+
 ## Safety & Execution Guardrails
 
 1. **Opt-In Execution**: Contracts never run unless `--run-contracts` (CLI) or `run_contracts = true` (MCP) is explicitly passed. Otherwise configured contracts record `ContractOutcome::Skipped`.

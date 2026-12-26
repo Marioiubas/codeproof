@@ -49,8 +49,53 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    does a test, or a row of its table, that is commented out. A remark that is
    nothing but a disclaimer (`Disabled: @req(X)`), or says that a test does
    not cover the requirement, binds to nothing; what a sentence says about the
-   code does not matter. A tag that binds to no test is named by
+   code does not matter. A list of requirements may go on over several lines
+   of its comment; one that is never closed binds to nothing. A test takes at
+   least the 200 nearest requirements that the comments about it name, and
+   keeps the 100 innermost names around it, of 4000 bytes together, so that
+   neither grows by the square. A tag that binds to no test is named by
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   Which subtest a tag in a test's body is about is decided in
+   `analyzer::subtests`, and what the results say of it in
+   `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
+   the body of a subtest and in the functions of the project that it calls, up
+   to 200 of them.
+   A body that is handed over (`t.Run("a", testA)`, a field
+   of a table's row, a wrapper's argument) is read by `analyzer::subtest_bodies`
+   and followed to its definition by `analyzer::subtest_judge`; one that is not
+   found for certain is not held against the tag, and the report says so. The
+   answer is one of three (`subtests::Checks`): a check was found, nothing can
+   fail the subtest for certain, or it is not known, which carries what was not
+   followed, so that no credit is given on it without the note. What is a
+   check is read once for whole tests, bodies and helpers alike
+   (`analyzer::reading`); a check in an object that the tests hand to the
+   tested code (`analyzer::subtest_fakes`) leaves it unknown. So does every
+   object of theirs of which it is not certain that it holds none:
+   `analyzer::subtest_held` joins the names of a file that can stand for the
+   same object and marks each use that it does not understand, and
+   `analyzer::subtest_certain` follows that through helpers, classes and
+   imports. What the tests change in the tested code is read by
+   `analyzer::subtest_changes`. A
+   requirement is refused on proof only: the runner names the subtest, or one
+   around it, as skipped or names its siblings and not it,
+   or all that its body calls is known and none of it can fail the test. What is not identified, a
+   function from a library, a function past the 200th or a name that the source
+   does not give, is not held against it. `observed_match::titles` and
+   `observed_match::rows` read which titles a file can give its tests.
+   `observed_match::node_spec` reads what node's `spec` reporter prints, for
+   its skips only: its passes leave a requirement at `traced`. Beside a
+   runner that names its tests, it is not read, and node's tests are not
+   credited. Nor is a test that a JUnit file of node has only as the suite of
+   its subtests, or one whose innermost subtests were all skipped and that
+   asserts nothing in its own body: node's TAP output, or a results file for
+   each runner, is the way to credit the first two.
+   A `codeproof:ignore` that suppressed nothing and was probably meant for a
+   finding that is reported (in the head or body of its test, or just above) is
+   named in the same way, and listed in `idle_suppressions`.
+   Whether a set-up hook skips every test it applies to, in the file or one
+   it inherits from, is decided in `analyzer::parked`. Only a name with one
+   definition that is always reached proves anything there: whatever may stand
+   for something else is left undecided, and not reported.
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
@@ -58,12 +103,18 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    or an AngularJS digest waits for. `analyzer::guards` tells which `throw` of
    an assertion's error in a helper is a check, and `dataflow::library_types`
    which variables hold a value of the platform's own. Whether the runner runs a test at all is decided
-   in `analyzer::collected` (JUnit 5, pytest). The names a file imports for
+   in `analyzer::collected` (JUnit 5, pytest), with `analyzer::setup` for what
+   the `test_command` and the configuration files say about it. The names a file imports for
    assertions are resolved in `dataflow::py_names` and `dataflow::js_names`.
    `analyzer` also contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,
-   mock) for CP009, CP012 and CP013. Assertion helpers are resolved within
+   mock) for CP009, CP012 and CP013. A call of a helper is judged by the
+   definition it names: `dataflow::defs` reads what each file defines and
+   calls, by scope, and `dataflow::nearest` finds the nearest definition for
+   each call; a path of Rust goes through the modules that
+   `index::rust_mod::RustFiles` lists, once per run. What it cannot find is
+   judged by name, within
    the file and across its package (`dataflow::helpers::package_scope`:
    a Go package's test files, a Rust `tests/` tree, a crate's `src` tree,
    a Java package's test classes, a Python directory's test modules and
@@ -77,7 +128,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    placeholder body is not reported (CP001).
 4. **Diff scope** (`git_diff`, through the hardened `git` helper): limits
    analysis to changed files and invalidates stale requirement evidence
-   (CP014).
+   (CP014). Findings in other files are shown when the change causes them:
+   the base is judged as it was, sources and configuration files alike
+   (`earlier` lays its files over the working tree, keeps 16 MB of them and
+   asks git again for the rest), and what it has too, by
+   kind and symbol, was there before. Where the base cannot be judged, they
+   are shown.
 5. **Execution** (`exec` policy, then `runner`): runs the test command on the
    host or in a locked-down container. `observed` parses per-test results
    from libtest, pytest, `go test -v` and TAP output.
@@ -105,9 +161,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   workers for the helpers it shares, then merges in path order: one union
   per package scope, and repository-wide return types (typed languages) and
   overridden Python methods, narrowed per file to the identifiers it
-  contains. Every analyzer merges these into the file's own helpers, so one
-  union per scope gives the same result as one merge per file without it,
-  at linear cost.
+  contains. What the functions of a scope come to is settled once
+  (`dataflow::shared`), and each file is given the part that its own names
+  lead to. In most languages thousands of files in one directory cost time in
+  proportion to their number; in Go and Ruby, where every file of a package or
+  suite sees all the others' names, the time grows with its square.
 - **Cache.** `analysis_cache` stores each file's analysis under a SHA-256
   key over its path, language and content, the digest of what it sees from
   the package index (and, for TS/JS, the repository's helper exports), the
@@ -120,7 +178,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   relative paths, validated) and `depends_on` edges. `verify` runs each
   member as its own project; `--affected <REF>` takes the changed paths
   (`git diff --name-only --no-renames` plus untracked files) and closes the
-  set of affected members over dependents. Source files outside every
+  set of affected members over dependents. A symbolic link that git tracks
+  in one member and that leads into another, also through further links, is
+  such an edge by itself (1.0.0-rc.7). One in no member that leads to a
+  change reaches all, as any member can read it there; a link out of the
+  workspace is not followed. Source files outside every
   member (with `--affected`, changed ones and the root config) make a
   passing workspace INCONCLUSIVE. Any other changed file outside the
   members, such as shared data, a lock file or a runner's settings, also
@@ -128,9 +190,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   are verified (1.0.0-rc.6). Documentation is left out of that: a `*.md`,
   `*.rst` or `*.adoc` file at the top, below `docs/` or `.github/`, and
   `README`, `LICENSE`, `CHANGELOG` and the like anywhere. Another `*.md`
-  file may be data, such as a prompt, and reaches all. A test command, thresholds,
-  requirements, contracts or framework packs beside `[workspace]` would
-  apply to nothing and are an error. The API and the MCP server verify one
+  file may be data, such as a prompt, and reaches all. Anything beside
+  `[workspace]` but `[project] name` and `exclude` would apply to nothing
+  and is an error. The API and the MCP server verify one
   project at a time and refuse the root of a workspace.
 
 ## Symbol index (`index`)
@@ -200,7 +262,9 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   measurements.
 - `gate`: protection, decision, digest and signature.
 - `intelos`: Intelligence OS envelope export (bare SHA-256 digests,
-  `binds`, never-fake-a-pass status mapping).
+  `binds`, never-fake-a-pass status mapping). `binds.files` holds digests
+  of file bytes only: a report's canonical digest (`SourceRef::digest`)
+  names it as evidence and is never written there.
 - `eval`: adapters that turn recorded artifacts into evidence: `model`
   (scores, Wilson intervals, paired regression), `agent` (trace
   contracts), `otel` (OpenTelemetry spans as agent traces), `serving`
