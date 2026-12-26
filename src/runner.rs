@@ -33,7 +33,7 @@ pub struct CommandExecution {
 impl CommandExecution {
     /// What the runner says of failures although the command exited 0.
     pub(crate) fn says_failed(&self, command: &str) -> Option<String> {
-        crate::run_outcome::judge(command, &self.failures, None, &[]).failed
+        crate::run_outcome::judge(command, &self.failures, None).failed
     }
 
     pub fn into_summary(self, command: &str) -> TestRunSummary {

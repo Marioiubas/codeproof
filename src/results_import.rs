@@ -198,6 +198,7 @@ pub fn import_new(
         match parse(&text) {
             Some(parsed) => {
                 formats.insert(parsed.format);
+                hints.flaky_in_files += parsed.flaky;
                 out.says_some_passed |= parsed.says_some_passed && parsed.contradiction.is_none();
                 if let Some(why) = &parsed.contradiction {
                     out.refused
@@ -221,8 +222,6 @@ pub fn import_new(
                 if of_one_run {
                     hints.sessions.push(paths.clone());
                 }
-                // A test that failed is tried again within its suite.
-                let mut failing: BTreeSet<(usize, String, Place)> = BTreeSet::new();
                 for mut r in parsed.results {
                     if !of_one_run {
                         hints.other_paths.insert(r.place.file.clone());
@@ -242,20 +241,10 @@ pub fn import_new(
                         Outcome::Failed => (&mut failed, "failed"),
                         Outcome::Ignored => (&mut ignored, "ignored"),
                     };
-                    let key = || (r.name.clone(), r.place.file.clone(), class_of(&r.place));
-                    match r.outcome {
-                        Outcome::Failed => {
-                            hints.passed_again.remove(&key());
-                            hints.failed_in_files.push(r.name.clone());
-                            failing.insert((r.block, r.name.clone(), r.place.clone()));
-                        }
-                        Outcome::Passed
-                            if !failing.is_empty()
-                                && failing.remove(&(r.block, r.name.clone(), r.place.clone())) =>
-                        {
-                            hints.passed_again.insert(key());
-                        }
-                        _ => {}
+                    // A pass of the same name beside it is another test (a
+                    // row of a data provider): what is tried again is marked.
+                    if r.outcome == Outcome::Failed {
+                        hints.failed_in_files.push(r.name.clone());
                     }
                     // Every name is listed, but for the results that say
                     // which file they are from.
@@ -455,10 +444,6 @@ fn is_fresh(modified: SystemTime, since: SystemTime) -> bool {
     secs(modified) >= secs(since)
 }
 
-fn class_of(place: &Place) -> Vec<String> {
-    place.class.iter().cloned().collect()
-}
-
 /// Combines runner-output observations with imported ones.
 pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<ObservedTests> {
     match (a, b) {
@@ -495,6 +480,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.other_paths.extend(b.hints.other_paths);
             hints.passed_again.extend(b.hints.passed_again);
             hints.failed_in_files.extend(b.hints.failed_in_files);
+            hints.flaky_in_files += b.hints.flaky_in_files;
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);
@@ -534,7 +520,7 @@ struct Reported {
 }
 
 /// Where the format says that a test is.
-#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Place {
     file: String,
     class: Option<String>,
@@ -553,6 +539,8 @@ struct Parsed {
     contradiction: Option<String>,
     /// It says so of a failure, and is not only damaged.
     counts_more: bool,
+    /// How many failures it marks as made good by another try.
+    flaky: usize,
     /// How many tests it lists and how many it counts, when it counts more.
     short: Option<(u64, u64)>,
     /// Node.js writes a test that has subtests as a suite and lists only the
@@ -582,6 +570,7 @@ impl Parsed {
             contradiction: (failed > listed_failed)
                 .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
             counts_more: failed > listed_failed,
+            flaky: 0,
             short: (total > listed).then_some((listed, total)),
             says_some_passed: false,
             by_node: false,
@@ -1017,6 +1006,7 @@ fn parse_junit(text: &str) -> Parsed {
     let mut case: Option<Case> = None;
     let mut path: Vec<&str> = Vec::new();
     let (mut cases, mut failures) = (0u64, 0u64);
+    let mut flaky = 0;
     let mut block = 0;
     let mut contradiction = None;
     let mut short = None;
@@ -1136,6 +1126,7 @@ fn parse_junit(text: &str) -> Parsed {
                         c.failures += 1;
                     }
                 }
+                "flakyFailure" | "flakyError" if parent == Some("testcase") => flaky += 1,
                 "rerunFailure" | "rerunError" if parent == Some("testcase") => {
                     case.iter_mut().for_each(|c| c.failed_again = true);
                 }
@@ -1203,6 +1194,7 @@ fn parse_junit(text: &str) -> Parsed {
         format: "junit-xml",
         results,
         counts_more: contradiction.is_some(),
+        flaky,
         contradiction: read.err().or(contradiction),
         short,
         says_some_passed,

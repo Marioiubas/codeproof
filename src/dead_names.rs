@@ -3,20 +3,23 @@
 //! Such an entry was a test once, or is a mistake, and the other entries hide
 //! it: the requirement stays VERIFIED although a part of its evidence is gone
 //! (1.0.0-rc.9 audit). It is always named. The requirement becomes
-//! INCONCLUSIVE where it is certain that there is no such test:
+//! INCONCLUSIVE only where the runner named every test that it ran, and this
+//! one is not among them. The source does not show that: names are made by
+//! macros, `setattr` or a file of cases. So:
 //!
-//! - the entry is the plain name of a test: no glob, path, `file::name` or
+//! - the command starts one runner that is known, and it named the tests that
+//!   passed, and none like it;
+//! - the entry can only be the name of a test: no glob, path, `file::name` or
 //!   tag. Of those it cannot be told whether they have to match;
-//! - the runner named the tests that passed, and none like it. Where it named
-//!   none, the name stands in no source file either;
 //! - no test has a name that is put together when it runs and may be this one,
-//!   and none has a name that is a part of it (`test_a[1]` is a case);
+//!   none has a name that is a part of it (`test_a[1]` is a case), and it is
+//!   no title of a suite;
 //! - and it stands in no file that is not analysed: another language, another
 //!   member of the workspace, or what `exclude` leaves out may well have it.
 
 use crate::analyzer::ScannedFile;
 use crate::config::RequirementSpec;
-use crate::model::{ObservedTests, TestCase};
+use crate::model::{ObservedTests, TestCase, TestRunSummary};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,8 +42,10 @@ pub(crate) fn dead_names(
     specs: &[RequirementSpec],
     tests: &[TestCase],
     scanned: &[ScannedFile],
-    observed: Option<&ObservedTests>,
+    run: Option<&TestRunSummary>,
 ) -> DeadNames {
+    let observed = run.and_then(|r| r.observed_tests.as_ref());
+    let names_all = run.is_some_and(crate::run_outcome::names_all);
     let entries: BTreeSet<&str> = specs
         .iter()
         .flat_map(|s| s.tests.iter().filter(|t| !t.eq_ignore_ascii_case(&s.id)))
@@ -57,13 +62,22 @@ pub(crate) fn dead_names(
             let is_plain = !entry.contains(['*', '?', '/', '.'])
                 && !entry.contains("::")
                 && !entry.starts_with('@');
-            dead.insert(entry.to_string(), is_plain && !is_id);
+            dead.insert(
+                entry.to_string(),
+                names_all && is_plain && is_name(entry) && !is_id,
+            );
         }
     }
     if dead.values().any(|certain| *certain) {
         leave_doubtful(root, &mut dead, tests, scanned, observed);
     }
     dead
+}
+
+/// Whether it can only be the name of a test. `slow` or `login` may be a tag, a
+/// marker or a group, too.
+fn is_name(entry: &str) -> bool {
+    entry.contains(['_', ' ']) || entry.to_ascii_lowercase().contains("test")
 }
 
 /// Whether the results have this name: as it is, or behind the file, class or
@@ -74,23 +88,33 @@ fn names_it(o: &ObservedTests, entry: &str) -> bool {
             !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
         })
     };
-    let entry_is = plain(entry);
+    let entry_is = format!(" {}", plain(entry));
     let listed = [&o.passed, &o.failed, &o.ignored].into_iter().flatten();
-    listed
-        .map(String::as_str)
-        .any(|n| ends(n) || plain(n) == entry_is)
+    let same = |name: &str| format!(" {}", plain(name)).ends_with(&entry_is);
+    listed.map(String::as_str).any(|n| ends(n) || same(n))
         || o.located.iter().any(|r| {
             let whole = r.suites.iter().chain(&r.within).chain([&r.name]);
             let whole: Vec<&str> = whole.map(String::as_str).collect();
-            ends(&r.name) || plain(&whole.join(" ")).ends_with(&entry_is)
+            ends(&r.name) || same(&whole.join(" "))
         })
 }
 
-/// The words of a name, however a runner joins them.
+/// The words of a name, however a runner joins them: Go calls the case `adds
+/// zero` `TestAdd/adds_zero`.
 fn plain(name: &str) -> String {
-    let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+    let words = name.split(|c: char| !c.is_alphanumeric());
     let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
     words.join(" ")
+}
+
+/// Whether the entry stands in a name of the results.
+fn has_part(o: &ObservedTests, entry: &str) -> bool {
+    let mut listed = [&o.passed, &o.failed, &o.ignored].into_iter().flatten();
+    listed.any(|n| n.contains(entry))
+        || o.located
+            .iter()
+            .flat_map(|r| r.suites.iter().chain([&r.name]))
+            .any(|n| n.contains(entry))
 }
 
 fn leave_doubtful(
@@ -103,25 +127,19 @@ fn leave_doubtful(
     // git names the top without links.
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let analysed: HashSet<PathBuf> = scanned.iter().map(|f| root.join(&f.rel_path)).collect();
-    let names: Vec<&str> = observed.map_or_else(Vec::new, |o| {
-        let listed = [&o.passed, &o.failed, &o.ignored].into_iter().flatten();
-        let placed = o
-            .located
-            .iter()
-            .flat_map(|r| r.suites.iter().chain([&r.name]));
-        listed.chain(placed).map(String::as_str).collect()
-    });
-    let names_tests = observed.is_some_and(|o| o.complete && !o.passed.is_empty());
     let words: Vec<String> = tests.iter().map(|t| plain(&t.name)).collect();
     for (entry, certain) in dead.iter_mut().filter(|(_, c)| **c) {
         let of_entry = format!(" {} ", plain(entry));
         let is_part = |name: &String| !name.is_empty() && of_entry.contains(&format!(" {name} "));
-        *certain = !names.iter().any(|n| n.contains(entry.as_str()))
+        // A title, of a suite too, is a string.
+        let title = ['"', '\'', '`'].map(|q| format!("{q}{entry}{q}"));
+        let is_title = |f: &ScannedFile| title.iter().any(|t| f.source.contains(t.as_str()));
+        *certain = !observed.is_some_and(|o| has_part(o, entry))
             && !words.iter().any(is_part)
             && !tests
                 .iter()
                 .any(|t| crate::observed_match::may_be_called(t, entry))
-            && (names_tests || !scanned.iter().any(|f| f.source.contains(entry.as_str())));
+            && !scanned.iter().any(is_title);
     }
     let left: Vec<String> = dead
         .iter()
@@ -168,18 +186,7 @@ fn is_text(path: &Path) -> bool {
     let end = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     matches!(
         end.to_ascii_lowercase().as_str(),
-        "md" | "txt"
-            | "rst"
-            | "adoc"
-            | "toml"
-            | "json"
-            | "jsonl"
-            | "xml"
-            | "log"
-            | "lock"
-            | "html"
-            | "csv"
-            | "snap"
+        "md" | "rst" | "adoc" | "toml" | "xml" | "log" | "lock" | "html" | "csv" | "snap"
     )
 }
 

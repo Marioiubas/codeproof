@@ -22,7 +22,7 @@
 
 use crate::listing::{Plan, plan_at};
 use crate::run_config::{self, Place};
-use crate::run_outcome::{Failures, Sums, WORDS_OF_SUMS};
+use crate::run_outcome::{Failures, Sums};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -139,8 +139,11 @@ impl Said {
     /// is Node's sum.
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
-        let line = from_go.as_deref().unwrap_or(raw).trim();
-        self.sums[self.stream].read(line);
+        let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
+        // What a test printed is no sum of Go's.
+        if !matches!(from_go, Some((_, true))) {
+            self.sums[self.stream].read(line);
+        }
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
             // What npm and yarn say of a script is not of its making.
@@ -739,7 +742,7 @@ pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> boo
         for line in text.lines() {
             let line = line.trim();
             let from_go = go_json(line);
-            let line = from_go.as_deref().unwrap_or(line).trim();
+            let line = from_go.as_ref().map_or(line, |(line, _)| line).trim();
             if GO_PACKAGE.is_match(line) {
                 passed = true;
             } else if line.starts_with("=== RUN") || says(line) == Some(Says::Ran) {
@@ -751,13 +754,14 @@ pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> boo
     passed
 }
 
-/// What Go would have printed without `-json`.
-fn go_json(line: &str) -> Option<String> {
+/// What Go would have printed without `-json`, and whether it is of a test.
+fn go_json(line: &str) -> Option<(String, bool)> {
     if !(line.starts_with('{') && line.contains("\"Output\"")) {
         return None;
     }
     let event: serde_json::Value = serde_json::from_str(line).ok()?;
-    Some(event.get("Output")?.as_str()?.to_string())
+    let output = event.get("Output")?.as_str()?.to_string();
+    Some((output, event.get("Test").is_some()))
 }
 
 macro_rules! pattern {
@@ -785,7 +789,7 @@ pattern!(pub(crate) GO_PACKAGE, r"^ok\s*\t\S+\t");
 pattern!(GO_TEST, r"^--- (PASS|FAIL): \S");
 // Node's own runner: in TAP `# pass 1`, in its spec reporter `ℹ pass 1`.
 // Its JUnit reporter has the TAP sum in comments.
-pattern!(pub(crate) NODE, r"^(?:#|ℹ|<!--) (pass|fail) +(\d+)(?: -->)?$");
+pattern!(NODE, r"^(?:#|ℹ|<!--) (pass|fail) +(\d+)(?: -->)?$");
 // A point that is in no other: of a test or of a file.
 pattern!(NODE_SPEC_POINT, r"^✔ (.+) \(\d+(?:\.\d+)?ms\)$");
 pattern!(NODE_TAP_POINT, r"^ok \d+ - (.+)$");
@@ -812,7 +816,7 @@ pattern!(TAP_SKIP, r"(?i)#\s*skip");
 pattern!(pub(crate) TAP_NO_RUN, r"(?i)#\s*(?:skip|todo)");
 pattern!(TAP_POINT, r"^\s*(?:not )?ok \d+\b");
 // Mocha: `1 passing (5ms)`.
-pattern!(pub(crate) MOCHA, r"^(\d+) (passing|failing)\b");
+pattern!(MOCHA, r"^(\d+) (passing|failing)\b");
 // Jest: `Tests: 1 skipped, 2 passed, 3 total`; Vitest: `Tests  1 passed (1)`.
 pattern!(pub(crate) JEST, r"^Tests:\s+(.*)\b\d+ total$");
 pattern!(pub(crate) VITEST, r"^Tests  +(.*)\(\d+\)$");
@@ -822,10 +826,11 @@ pattern!(
 );
 // Both in JSON: `"numPassedTests":1`.
 pattern!(JEST_JSON, r#""numPassedTests": ?(\d+)"#);
-// Pytest: `=== 1 passed, 2 deselected in 0.01s ===`.
+// Pytest: `=== 1 passed, 2 deselected in 0.01s ===`. A program may well log `2
+// failures in 5 minutes`.
 pattern!(
     pub(crate) PYTEST,
-    r"^(?:=+ )?(\d+ [a-z]+(?:, \d+ (?:subtests )?[a-z]+)*) in \d[\d.:]*s?\b"
+    r"^(?:=+ )?(\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?|reruns?|subtests passed)\b(?:, \d+ (?:subtests )?[a-z]+)*) in \d+\.\d+(?:s| seconds)(?: \(.*\))?(?: =+)?$"
 );
 // `1 test collected in 0.01s`: with `--collect-only`, and then none ran.
 // `collected 1 item` is printed before any run.
@@ -879,7 +884,7 @@ pattern!(
 pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
 // The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
 // subtests.
-pattern!(pub(crate) PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
 // `test_a.py::test_a PASSED [100%]`, below the same name without a result
 // if the test has subtests.
 pattern!(
@@ -925,7 +930,7 @@ pattern!(
     pub(crate) SUREFIRE,
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
-pattern!(pub(crate) GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
+pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
 pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
 // Of any other, a build may well be the one that runs its tests (`smoke`).
 pattern!(
@@ -1086,9 +1091,8 @@ fn words_of_rules() -> String {
 
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&words_of_rules()).expect("a pattern"));
 static WORDS_BYTES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    let more = WORDS_OF_SUMS.iter().map(|w| regex::escape(w));
-    let all: Vec<String> = std::iter::once(words_of_rules()).chain(more).collect();
-    regex::bytes::Regex::new(&all.join("|")).expect("a pattern")
+    let all = [words_of_rules(), crate::run_outcome::in_any_sum()].join("|");
+    regex::bytes::Regex::new(&all).expect("a pattern")
 });
 
 /// Whether one of the numbers of `passed` and `failed` in `counts` is not 0.

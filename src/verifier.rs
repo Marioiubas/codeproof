@@ -212,7 +212,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let runtime_status = classify_runtime_status(test_run.as_ref());
     let outcome = match &mut test_run {
         Some(run) if runtime_status == RuntimeEvidenceStatus::Passed => {
-            crate::run_outcome::judge_summary(run, &tests)
+            crate::run_outcome::judge_summary(run)
         }
         _ => crate::run_outcome::Outcome::default(),
     };
@@ -401,7 +401,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 &config.requirements,
                 &tests,
                 &scanned_files,
-                test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
+                test_run.as_ref(),
             ),
             focuses,
             skips,

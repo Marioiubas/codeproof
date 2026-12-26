@@ -392,6 +392,355 @@ fn a_failure_that_the_runner_does_not_count_changes_nothing() {
     }
 }
 
+/// A project with `./pytest`, which prints these in turn, and exits 1 for the
+/// first if it is to be run again.
+fn in_turn(command: &str, first: &str, then: &str, mapped: &str) -> Dir {
+    let d = Dir::new(&PY);
+    d.write("1.txt", first);
+    d.write("2.txt", then);
+    d.write(
+        "pytest",
+        "#!/bin/sh\nif [ -e ran ]; then cat 2.txt; else : > ran; cat 1.txt; exit 1; fi\n",
+    );
+    d.write("ci.sh", "#!/bin/sh\n./pytest -v\n./pytest -v\n");
+    let more = requirement(&format!("\"{mapped}\""));
+    d.write("codeproof.toml", &format!("{}{more}", config(command, "")));
+    d
+}
+
+// A failure was washed out by any later pass of the same name: of another
+// configuration, of a second test with that title. It is one that was run
+// again only where the command does nothing but repeat the runner.
+// @req(CP-76)
+#[test]
+fn a_failure_is_taken_back_only_by_a_run_that_repeats_it() {
+    let session = |fee: &str, sum: &str| {
+        format!(
+            "===== test session starts =====\ncollected 2 items\n\ntest_a.py::test_add {fee} [ 50%]\ntest_a.py::test_sub PASSED [100%]\n===== {sum} in 0.02s =====\n"
+        )
+    };
+    let red = session("FAILED", "1 failed, 1 passed");
+    let green = session("PASSED", "2 passed");
+    // The command, and the verdict where the test is mapped that failed, and
+    // where another one is.
+    for (command, mapped, other) in [
+        ("./ci.sh", "fail", "inconclusive"),
+        ("./pytest -v; ./pytest -v", "fail", "inconclusive"),
+        ("./pytest -v || true; ./pytest -v", "fail", "inconclusive"),
+        // Another configuration is another run.
+        (
+            "DB=a ./pytest -v || DB=b ./pytest -v",
+            "fail",
+            "inconclusive",
+        ),
+        // Of a script it is not known whether it ran again.
+        ("./ci.sh || ./ci.sh", "fail", "inconclusive"),
+        // Controls.
+        ("./pytest -v || ./pytest -v", "pass", "pass"),
+        ("./pytest -v || ./pytest -v --lf", "pass", "pass"),
+        (
+            "DB=a ./pytest -v || DB=a ./pytest -v --last-failed",
+            "pass",
+            "pass",
+        ),
+    ] {
+        for (test, want) in [("test_add", mapped), ("test_sub", other)] {
+            let d = in_turn(command, &red, &green, test);
+            d.write(
+                "test_a.py",
+                "from a import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n\n\ndef test_sub():\n    assert add(1, -2) == -1\n",
+            );
+            let r = d.report(&[]);
+            assert_eq!(r["verdict"], want, "{command} {test}: {}", gates(&r));
+            let again = r["limitations"].to_string().contains("run again");
+            assert_eq!(again, want == "pass", "{command} {test}");
+        }
+    }
+    // Of two tests with one title, one failed.
+    let twice = "TAP version 13\nnot ok 1 - test_add\nok 2 - test_add\n1..2\n# tests 2\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n";
+    let r = printing("node --test", twice, "", None).report(&[]);
+    assert_eq!(r["verdict"], "fail", "{}", gates(&r));
+    // A sum that is printed behind it does not take back what is named.
+    let forged = format!("{red}1 passed in 0.01s\n");
+    let r = printing("pytest -v", &forged, "", None).report(&[]);
+    assert_eq!(r["verdict"], "fail", "{}", gates(&r));
+    assert!(gates(&r).contains(GATE), "{}", gates(&r));
+}
+
+const CARGO_CRASH: &str = "
+running 2 tests
+test b ... 
+running 1 test
+test test_add ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+";
+
+// Runs that did not end, and sums that were not read: those that count only
+// errors (`1 error in 0.05s`: a file that cannot be imported), the last line
+// of unittest alone, and those of Jasmine and .NET.
+// @req(CP-76)
+#[test]
+fn a_run_that_crashed_or_counts_only_errors_does_not_pass() {
+    const START: &str = "===== test session starts =====\ncollected 1 item\n\n";
+    let green =
+        format!("{START}test_a.py::test_add PASSED [100%]\n===== 1 passed in 0.01s =====\n");
+    let after = |first: &str| format!("{first}{green}");
+    let crash = after(&format!(
+        "{START}u/test_u.py::test_u Fatal Python error: Segmentation fault\n"
+    ));
+    let cases: Vec<(&str, String, &str, bool)> = vec![
+        ("pytest -v", "===== ERRORS =====\n===== 1 error in 0.05s =====\n".into(), "", true),
+        ("pytest -q", "1 error in 0.05s\n".into(), "", true),
+        ("make test", after("===== 2 errors in 75.50s (0:01:15) =====\n"), "", true),
+        ("make test", after("2 failures in 5 minutes, backing off\n1 error in 3s\n3 errors in 2 files\n"), "", false),
+        ("pytest -v", format!("{green}2 failures in 5 minutes, backing off\n"), "", false),
+        // It began, and has no sum.
+        ("pytest -v", format!("{START}test_a.py::test_add PASSED [ 50%]\n"), "", true),
+        ("pytest -q", ".".into(), "Fatal Python error: Segmentation fault\n", true),
+        ("make test", crash, "", true),
+        ("make test", after(&green), "", false),
+        ("cargo test --no-fail-fast", CARGO_CRASH.into(), "", true),
+        ("make test", CARGO_CRASH.into(), "error: test failed, to rerun pass `-p b --lib`\nerror: 1 target failed:\n    `-p b --lib`\n", true),
+        ("cargo test", CARGO_CRASH.replace("running 2 tests\ntest b ... \n", ""), "", false),
+        // A test starts Cargo, which prints around the runner.
+        ("cargo test", CARGO_CRASH.replace("running 2 tests\ntest b ... \n", ""), "error: could not compile `inner` (lib) due to 1 previous error\n", false),
+        ("make test", after("running 12 tests\n"), "", false),
+        ("mvn test", "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[ERROR] COMPILATION ERROR : \n[INFO] BUILD FAILURE\n".into(), "", true),
+        ("mvn test", "[INFO] BUILD FAILURE\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n".into(), "", false),
+        ("make test", "[INFO] BUILD FAILURE\n[INFO] BUILD SUCCESS\n".into(), "", true),
+        ("gradle test", "> Task :a:test\n".into(), "\nBUILD FAILED in 1s\n", true),
+        ("gradle test", "> Task :a:test\n\nBUILD SUCCESSFUL in 1s\n".into(), "", false),
+        // A package of Go that failed with a test that did not end, and a
+        // test that prints such a line.
+        ("go test -v ./...", "=== RUN   TestB\n*** Test killed with quit: ran too long (11m0s).\nFAIL\tx/b\t660.0s\n=== RUN   TestB\n--- PASS: TestB (0.00s)\nPASS\nok  \tx\t0.002s\nFAIL\n".into(), "", true),
+        ("go test -v ./...", "=== RUN   TestB\nFAIL\tx/b\t0.003s\n".into(), "", true),
+        ("go test -v ./...", "=== RUN   TestB\n--- FAIL: TestQ (0.00s)\nexit status 1\nFAIL\tq\t0.1s\n--- PASS: TestB (0.00s)\nPASS\nok  \tx\t0.002s\n".into(), "", false),
+        // Playwright names what is not 0: here none passed.
+        ("make test", format!("Running 1 test using 1 worker\n\n  1 failed\n    a.spec.ts:3:1 › fee\n  1 skipped\n{green}"), "", true),
+        ("make test", format!("Running 1 test using 1 worker\n\n  1 failed\n{green}"), "", true),
+        ("make test", format!("Running 1 test using 1 worker\n\n  1 skipped\n{green}"), "", false),
+        ("make test", format!("Running 2 tests using 1 worker\n\n  1 flaky\n  1 passed (1.2s)\nRunning 1 test using 1 worker\n\n  1 passed (1.2s)\n{green}"), "", false),
+        // The last line of unittest alone; in the middle it can be of a test.
+        ("python3 -m unittest 2>&1 | tail -1", "FAILED (failures=1)\n".into(), "", true),
+        ("python3 -m unittest 2>&1 | tail -4", "FAILED (failures=1)\nRan 2 tests in 0.1s\n\nOK\n".into(), "", false),
+        ("jasmine", "F.\n\n2 specs, 1 failure\nFinished in 0.01 seconds\n".into(), "", true),
+        ("jasmine", "..\n\n2 specs, 0 failures\nFinished in 0.01 seconds\n".into(), "", false),
+        ("dotnet test", "Fehler!      – Fehler:     1, erfolgreich:     1, übersprungen:     0, gesamt:     2, Dauer: 5 ms - x.dll (net8.0)\n".into(), "", true),
+        ("dotnet test", "Bestanden!   – Fehler:     0, erfolgreich:     1, übersprungen:     0, gesamt:     1, Dauer: 5 ms - x.dll (net8.0)\n".into(), "", false),
+        ("dotnet test", "Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n".into(), "", true),
+        ("dotnet test", "Test run summary: Passed!\n  total: 2\n  failed: 0\n  succeeded: 2\n".into(), "", false),
+        ("dotnet test", "Total tests: 2\n     Passed: 1\n     Failed: 1\n Total time: 1.0 Seconds\n".into(), "", true),
+    ];
+    let mut wrong = Vec::new();
+    for (command, out, err, red) in &cases {
+        let r = printing(command, out, err, None).report(&[]);
+        if gates(&r).contains(GATE) != *red || *red && r["verdict"] == "pass" {
+            wrong.push(format!(
+                "{command} {red}: {} {}\n{out}{err}",
+                r["verdict"],
+                gates(&r)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+const NODE_SPEC: &str = "\
+1 failed, 2 passed in 0.1s
+not ok 1 - x
+Tests:       1 failed, 1 total
+payment failed
+
+1 failing
+FAILED (failures=1)
+✔ test_add (1.070217ms)
+✖ later (0.853663ms) # TODO
+✔ noisy (0.854491ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 1
+ℹ duration_ms 193.239116
+
+✖ failing tests:
+
+test at a.test.js:3:1
+✖ later (0.853663ms) # TODO
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+";
+const NODE_TAP: &str = "\
+TAP version 13
+# 1 failed, 2 passed in 0.1s
+# not ok 1 - x
+# Tests:       1 failed, 1 total
+# 1 failing
+# Subtest: test_add
+ok 1 - test_add
+  ---
+  duration_ms: 1.095939
+  type: 'test'
+  ...
+# FAILED (failures=1)
+# Subtest: later
+not ok 2 - later # TODO
+  ---
+  duration_ms: 2.22803
+  type: 'test'
+  failureType: 'testCodeFailure'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 1
+# duration_ms 114.661388
+";
+const GO_V: &str = "\
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+=== RUN   TestNoise
+FAIL\tq\t0.1s
+1 failed in 0.1s
+--- PASS: TestNoise (0.00s)
+=== RUN   TestPar
+=== PAUSE TestPar
+=== CONT  TestPar
+FAIL\tq\t0.1s
+--- PASS: TestPar (0.00s)
+PASS
+ok  \tx\t0.004s
+";
+const GO_JSON: &str = r#"{"Action":"start","Package":"x"}
+{"Action":"run","Package":"x","Test":"TestNoise"}
+{"Action":"output","Package":"x","Test":"TestNoise","Output":"=== RUN   TestNoise\n"}
+{"Action":"output","Package":"x","Test":"TestNoise","Output":"--- FAIL: TestQ (0.00s)\n"}
+{"Action":"output","Package":"x","Test":"TestNoise","Output":"FAIL\tq\t0.1s\n"}
+{"Action":"output","Package":"x","Test":"TestNoise","Output":"--- PASS: TestNoise (0.00s)\n"}
+{"Action":"pass","Package":"x","Test":"TestNoise","Elapsed":0}
+{"Action":"output","Package":"x","Output":"PASS\n"}
+{"Action":"output","Package":"x","Output":"ok  \tx\t0.004s\n"}
+{"Action":"pass","Package":"x","Elapsed":0.004}
+"#;
+const MINITEST: &str = "\
+Run options: --seed 52666
+
+# Running:
+
+.1 runs, 1 assertions, 1 failures, 0 errors, 0 skips
+.
+
+Finished in 0.004867s, 410.9071 runs/s, 410.9071 assertions/s.
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+";
+const PYTEST_S: &str = "\
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+plugins: anyio-4.15.1
+collecting ... collected 2 items
+
+test_a.py::test_add PASSED
+test_a.py::test_tool F
+FAILED (failures=1)
+1 failed in 0.12s
+PASSED
+
+============================== 2 passed in 0.16s ===============================
+";
+const UNITTEST: &str = "\
+.F
+======================================================================
+FAIL: test_x (inner.T.test_x)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+AssertionError: None
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+.
+----------------------------------------------------------------------
+Ran 2 tests in 0.127s
+
+OK
+";
+const SUREFIRE: &str = "\
+[INFO] Running x.ATest
+1 failed in 0.1s
+Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.235 s -- in x.ATest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] BUILD SUCCESS
+";
+
+// The outputs of green runs whose tests print those of other runners, as they
+// were recorded: by the runner itself, and by what starts it.
+// @req(CP-76)
+#[test]
+fn a_green_run_that_prints_the_failures_of_others_stays_green() {
+    let echoed = format!("3 errors in 0 files\nnode --test\n{NODE_TAP}");
+    let npm = format!("\n> test\n> node --test\n\n{NODE_SPEC}");
+    let cases: &[(&str, &str, &str)] = &[
+        ("node --test", NODE_SPEC, ""),
+        ("node --test", NODE_TAP, ""),
+        ("npm test", &npm, ""),
+        ("make test", &echoed, ""),
+        ("go test -v ./...", GO_V, ""),
+        ("make test", GO_V, ""),
+        ("go test -json ./...", GO_JSON, ""),
+        ("ruby test_a.rb", MINITEST, ""),
+        ("ruby -Itest test/a_test.rb", MINITEST, ""),
+        ("pytest -v -s", PYTEST_S, UNITTEST),
+        ("make test", PYTEST_S, ""),
+        ("sh ci.sh", PYTEST_S, ""),
+        ("python3 -m unittest", "", UNITTEST),
+        ("python3 test_a.py", "", UNITTEST),
+        ("python3 manage.py test", "", UNITTEST),
+        ("mvn test", SUREFIRE, ""),
+        ("make test", &SUREFIRE.replace("1 failed in 0.1s\n", ""), ""),
+        ("sh ci.sh", &SUREFIRE.replace("1 failed in 0.1s\n", ""), ""),
+    ];
+    for (command, out, err) in cases {
+        let r = printing(command, out, err, None).report(&[]);
+        assert!(!gates(&r).contains(GATE), "{command}: {}\n{out}", gates(&r));
+        assert_ne!(r["verdict"], "fail", "{command}\n{out}");
+    }
+    // Two of unittest in a script look like one that a test started. And a
+    // program that is no file of tests may start several.
+    for command in ["make test", "python3 ci.py"] {
+        let r = printing(command, "", UNITTEST, None).report(&[]);
+        assert!(gates(&r).contains(GATE), "{command}");
+    }
+    // A complete file of the runner that is known stands in for its sum.
+    let green = junit(&case("test_add", ""), 0);
+    let foreign = "1 failed, 2 passed in 0.10s\n";
+    let r = printing("mvn -q test", foreign, "", Some(&green)).report(&[]);
+    assert_eq!(r["verdict"], "pass", "{}", gates(&r));
+    // It is not known whose sum this is: that of a second runner, perhaps.
+    let r = printing("make test", foreign, "", Some(&green)).report(&[]);
+    assert_eq!(r["verdict"], "inconclusive", "{}", gates(&r));
+    // And no file outweighs the sum of the runner itself, but for tries that
+    // the file marks as made good: Gradle counts them, too.
+    let r = printing("gradle test", GRADLE, "", Some(&green)).report(&[]);
+    assert_eq!(r["verdict"], "inconclusive", "{}", gates(&r));
+    let flaky = junit(&case("test_add", "<flakyFailure message=\"x\"/>"), 0);
+    let r = printing("gradle test", GRADLE, "", Some(&flaky)).report(&[]);
+    assert_eq!(r["verdict"], "pass", "{}", gates(&r));
+}
+
 const FAILS: &str = "<failure message=\"x\">boom</failure>";
 
 fn junit(cases: &str, failures: usize) -> String {
@@ -406,12 +755,13 @@ fn case(name: &str, inner: &str) -> String {
 }
 
 // E1 in results files: a mapped test that failed is a FAIL, another one is
-// INCONCLUSIVE and named, and a test that passed when it was run again is no
-// failure, mapped (it was a FAIL) or not. `rerunFailure` without a last
-// result tells nothing.
+// INCONCLUSIVE and named. A test that passed when it was run again is no
+// failure if the file marks it as such. A pass of the same name beside the
+// failure is another test: a row of a data provider, a second configuration.
+// `rerunFailure` without a last result tells nothing.
 // @req(CP-76)
 #[test]
-fn a_results_file_decides_with_the_last_result_of_a_test() {
+fn a_results_file_decides_by_what_it_lists_as_failed() {
     let ok = case("test_add", "");
     let cases = [
         ("all pass", junit(&ok, 0), "pass", ""),
@@ -428,15 +778,15 @@ fn a_results_file_decides_with_the_last_result_of_a_test() {
             "fee",
         ),
         (
-            "other flaky",
+            "another one of that name passes",
             junit(&format!("{ok}{}{}", case("fee", FAILS), case("fee", "")), 1),
-            "pass",
-            "",
+            "inconclusive",
+            "fee",
         ),
         (
-            "mapped flaky",
+            "mapped, and another one of that name passes",
             junit(&format!("{}{ok}", case("test_add", FAILS)), 1),
-            "pass",
+            "fail",
             "",
         ),
         (
@@ -474,13 +824,6 @@ fn a_results_file_decides_with_the_last_result_of_a_test() {
             r["requirements"]
         );
         assert!(r.to_string().contains(named), "{what}");
-        if what.ends_with(" flaky") {
-            assert!(
-                r["limitations"].to_string().contains("again"),
-                "{what}: {}",
-                r["limitations"]
-            );
-        }
     }
 }
 
@@ -746,68 +1089,89 @@ fn the_gate_warns_of_the_limitations() {
 fn a_name_that_matches_no_test_is_told() {
     const GONE: &str = "are not found";
     const NOTE: &str = "no test that was found matches";
-    let say = "echo 'test_a.py::test_add PASSED [100%]'; echo '1 passed in 0.01s'";
+    // A runner that names each test, one that does not, and a script of which
+    // it is not known whether it runs another one, too.
+    let names = "PATH=\"$PWD/bin:$PATH\" pytest -v";
     let quiet = "true";
+    let script = "sh bin/pytest";
     // Another file, the entry, the command, and what is said of the entry.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str, &'a str);
     let cases: &[Case<'_>] = &[
-        (&[], "test_limit", quiet, GONE),
-        (&[], "refund above the limit is refused", quiet, GONE),
-        (&[], "test_limit", say, GONE),
+        (&[], "test_limit", names, GONE),
+        (&[], "test_limit2", names, GONE),
+        (&[], "refund above the limit is refused", names, GONE),
         // It is written about, and nowhere tested.
         (
             &[("notes.md", "test_limit was removed\n")],
             "test_limit",
-            quiet,
+            names,
             GONE,
         ),
+        (&[("b.py", "# test_limit\n")], "test_limit", names, GONE),
+        // Where not every test is named, one may have been made that no source
+        // shows.
+        (&[], "test_limit", quiet, NOTE),
+        (&[], "test_limit", script, NOTE),
+        (
+            &[("test_b.py", "setattr(T, 'test_%s' % 'limit', f)\n")],
+            "test_limit",
+            quiet,
+            NOTE,
+        ),
         // Controls: these match.
-        (&[], "test_add", quiet, ""),
-        (&[], "test_*", quiet, ""),
-        (&[], "test_a.py", quiet, ""),
-        (&[], "test_a.py::test_add", quiet, ""),
-        (&[], "R-1", quiet, ""),
+        (&[], "test_add", names, ""),
+        (&[], "test_*", names, ""),
+        (&[], "test_a.py", names, ""),
+        (&[], "test_a.py::test_add", names, ""),
+        (&[], "R-1", names, ""),
         // Of what is no plain name, it cannot be told whether it has to.
-        (&[], "test_limit*", quiet, NOTE),
-        (&[], "tests/limits.py", quiet, NOTE),
-        (&[], "test_a.py::test_limit", quiet, NOTE),
-        (&[], "AUTH-01", quiet, NOTE),
-        (&[], "@smoke", quiet, NOTE),
-        (&[], "test_limit2", quiet, GONE),
+        (&[], "test_limit*", names, NOTE),
+        (&[], "tests/limits.py", names, NOTE),
+        (&[], "test_a.py::test_limit", names, NOTE),
+        (&[], "AUTH-01", names, NOTE),
+        (&[], "@smoke", names, NOTE),
+        // A marker or a tag, and the title of a suite.
+        (&[], "slow", names, NOTE),
+        (
+            &[("b.test.js", "describe('full cart', () => {});\n")],
+            "full cart",
+            names,
+            NOTE,
+        ),
         // It can stand in what is not analysed, or be put together.
         (
             &[("limits.bats", "@test \"test_limit\" { true; }\n")],
             "test_limit",
-            quiet,
+            names,
             NOTE,
         ),
         (
             &[("member/limit_test.lua", "function test_limit() end\n")],
             "test_limit",
-            quiet,
+            names,
             NOTE,
         ),
         (
             &[("tests.yaml", "test_name: test_limit\n")],
             "test_limit",
-            quiet,
+            names,
+            NOTE,
+        ),
+        (
+            &[("cases.json", "[{\"name\": \"sum of zero\"}]\n")],
+            "sum of zero",
+            names,
             NOTE,
         ),
         // It is the case of a test, or what one may be called.
-        (&[], "test_add[1-2]", quiet, NOTE),
+        (&[], "test_add[1-2]", names, NOTE),
         (
             &[(
                 "b.test.js",
                 "for (const n of [1, 2]) test(`adds ${n} to it`, () => { expect(f(n)).toBe(3); });\n",
             )],
             "adds 1 to it",
-            quiet,
-            NOTE,
-        ),
-        (
-            &[("gen.py", "NAMES = ['test_limit']\n")],
-            "test_limit",
-            quiet,
+            names,
             NOTE,
         ),
         // Only the runner knows it.
@@ -817,10 +1181,21 @@ fn a_name_that_matches_no_test_is_told() {
             "echo 'test_a.py::test_add PASSED [ 50%]'; echo 'x.py::test_limit PASSED [100%]'; echo '2 passed in 0.01s'",
             "",
         ),
+        // Go writes `_` for a space.
+        (
+            &[],
+            "adds zero",
+            "echo 'test_a.py::test_add PASSED [ 50%]'; echo 'x.py::test_t[adds_zero] PASSED [100%]'; echo '2 passed in 0.01s'",
+            "",
+        ),
     ];
     let mut wrong = Vec::new();
     for (files, entry, command, said) in cases {
         let d = Dir::new(&PY);
+        d.write(
+            "bin/pytest",
+            "#!/bin/sh\necho 'test_a.py::test_add PASSED [100%]'; echo '1 passed in 0.01s'\n",
+        );
         for (rel, text) in *files {
             d.write(rel, text);
         }
