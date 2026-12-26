@@ -153,7 +153,8 @@ codeproof gate --base-policy org.toml --base-policy team.toml \
   - narrow `kinds`.
 
   Changing a rule's `checks`, `metric` or `subject` is rejected, since it would take the rule off the evidence it governed. So is any loosening, and the gate refuses to run.
-- **New rule.** It is added.
+  A `min_confidence` below 0.80 is a loosening too when the base's rule states none (1.0.0-rc.10): a strict gate leaves an interval below 80% unresolved unless a rule says that it is enough. Let the base state the level that it accepts.
+- **New rule.** It is added. With `require_all_checks_pass` in the base, one with a `min_confidence` below 0.80 is refused, unless a rule of the base with the same `checks` states a level as low.
 - **`[policy]` settings.** They combine strictest-wins:
   - `block` beats `escalate`;
   - a `require_*` flag or `strict` set on any layer applies;
