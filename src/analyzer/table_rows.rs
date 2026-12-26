@@ -124,6 +124,17 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     out
 }
 
+/// NUnit: whether the day until which a row is ignored, `2030-01-31`, is
+/// still to come. One that is written otherwise may be over.
+fn is_to_come(until: &str) -> bool {
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    let day = until.get(..10);
+    let day = day.and_then(|d| d.parse::<jiff::civil::Date>().ok());
+    day.is_some_and(|d| d > today)
+}
+
 /// The most lines that one row has.
 const LONGEST: usize = 40;
 
@@ -139,6 +150,10 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         LazyLock::new(|| Regex::new(r",\s*[A-Z]\w*\s*=[^=>]").expect("a pattern"));
     static IGNORED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"=>\s*(?:ignore|inconclusive)\b").expect("a pattern"));
+    static TEXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("a pattern"));
+    static UNTIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\bUntil\s*=\s*"([^"]*)"#).expect("a pattern"));
     let first = lines.get(row)?.trim();
     let text = || {
         let mut out = String::new();
@@ -192,9 +207,13 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
     for a in each {
         let is = match language {
             Language::CSharp => super::csharp::is_row_skipped(a),
-            _ => IGNORED.is_match(a),
+            // Not in the name of the case, a text.
+            _ => IGNORED.is_match(&TEXT.replace_all(a, "")),
         };
-        skipped &= is;
+        // One that is skipped only under a condition may run.
+        let until = UNTIL.captures(a).map(|c| is_to_come(&c[1]));
+        let may_run = a.contains("SkipUnless") || a.contains("SkipWhen") || until == Some(false);
+        skipped &= is && !may_run;
         // What is behind `//` is no mark, and not each runner reports an
         // explicit one.
         let live = a.split("//").next().unwrap_or(a);

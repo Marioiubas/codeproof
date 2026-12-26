@@ -105,8 +105,6 @@ const NOT_CLOSED: &str = "its `@req(` is not closed";
 const TRAILING: &str = "it follows the end of something else";
 const CROWDED: &str =
     "more requirements are named there than the tests on one line, or in one suite, are given";
-const SKIPPED: &str =
-    "it is about a row of the test's data that is skipped: run that row, or tag another";
 const TOUCHES_NOTHING: &str =
     "its comment touches no test: a blank line or a commented-out test comes between";
 
@@ -127,11 +125,6 @@ impl<'s> Tags<'s> {
             })
             .collect();
         let mut comments = Vec::new();
-        // The rows of a test's data that are skipped, by where their attribute
-        // begins and ends.
-        let mut skipped: Vec<(usize, usize)> = Vec::new();
-        // The lines where one begins that is not.
-        let mut runs: BTreeSet<usize> = BTreeSet::new();
         preorder(root, |n, _| {
             let kind = n.kind();
             if kind.contains("comment") {
@@ -141,11 +134,6 @@ impl<'s> Tags<'s> {
             if matches!(kind, "attribute_item" | "attribute_list" | "decorator") {
                 let from = n.start_position().row;
                 let to = n.end_position();
-                match skips_a_row(n, source) {
-                    Some(true) => skipped.push((from, to.row)),
-                    Some(false) => drop(runs.insert(from)),
-                    None => {}
-                }
                 // A row that goes on after the attribute declares something.
                 let whole = lines
                     .get(to.row)
@@ -272,26 +260,8 @@ impl<'s> Tags<'s> {
         };
         if !all.tags.is_empty() {
             all.blocks = all.read_blocks();
-            skipped.retain(|(from, to)| !runs.contains(from) && !runs.contains(to));
-            all.pass_over(&skipped);
         }
         all
-    }
-
-    /// A tag that stands between the attributes of a test, or behind one, is
-    /// about that row of its data; above them all it is about the test. A row
-    /// that the source skips shows nothing.
-    fn pass_over(&mut self, skipped: &[(usize, usize)]) {
-        for (from, to) in skipped {
-            let above = from.checked_sub(1).filter(|r| self.row(*r) == Row::Comment);
-            let above = above.map(|r| self.blocks[r].from);
-            let after = |r: usize| r > 0 && matches!(self.row(r - 1), Row::Attribute(_));
-            let first = above.filter(|r| after(*r)).unwrap_or(*from);
-            let at = self.tags.partition_point(|t| t.row < first);
-            for tag in self.tags[at..].iter_mut().take_while(|t| t.row <= *to) {
-                tag.void = tag.void.or(Some(SKIPPED));
-            }
-        }
     }
 
     /// Reads the comments upwards, then downwards.
@@ -650,82 +620,6 @@ impl<'s> Tags<'s> {
         }
         out
     }
-}
-
-/// Whether the source skips the row of a test's data that an attribute is, or
-/// all that are in it: `[InlineData(1, Skip = "later")]`, `#[test_case(1 =>
-/// ignore 2)]`. One that is skipped only under a condition (`SkipWhen`) may
-/// run. `None` where it is no row.
-fn skips_a_row(n: Node<'_>, source: &str) -> Option<bool> {
-    let text = node_text(n, source);
-    if n.kind() == "attribute_item" {
-        // What is written in a text of the row is no word of it.
-        let ignores = |c: Node<'_>| {
-            matches!(node_text(c, source), "ignore" | "inconclusive")
-                && source[n.start_byte()..c.start_byte()]
-                    .trim_end()
-                    .ends_with("=>")
-        };
-        let row = ["#[test_case(", "#[test_case::test_case(", "#[case("];
-        let skips = (text.contains("ignore") || text.contains("inconclusive"))
-            && super::common::descendants(n).into_iter().any(ignores);
-        return row.iter().any(|r| text.starts_with(r)).then_some(skips);
-    }
-    if n.kind() != "attribute_list" {
-        return None;
-    }
-    let rows = [
-        "InlineData",
-        "MemberData",
-        "ClassData",
-        "TestCase",
-        "DataRow",
-    ];
-    let mut w = n.walk();
-    let all = n.named_children(&mut w).filter(|a| a.kind() == "attribute");
-    let of_rows = all.filter_map(|a| {
-        let name = a
-            .child_by_field_name("name")
-            .map_or("", |c| node_text(c, source));
-        let name = name.rsplit('.').next().unwrap_or(name);
-        let name = name.strip_suffix("Attribute").unwrap_or(name);
-        if !rows.contains(&name) {
-            return None;
-        }
-        let mut w = a.walk();
-        let list = a
-            .named_children(&mut w)
-            .find(|c| c.kind() == "attribute_argument_list");
-        let list = list.unwrap_or(a);
-        let mut w = list.walk();
-        let set: Vec<(&str, &str)> = list
-            .named_children(&mut w)
-            .filter_map(|c| node_text(c, source).split_once('='))
-            .map(|(k, v)| (k.trim(), v.trim()))
-            .collect();
-        let has =
-            |keys: &[&str], none: &str| set.iter().any(|(k, v)| keys.contains(k) && *v != none);
-        let over = set.iter().any(|(k, v)| *k == "Until" && !is_to_come(v));
-        let skips = !over
-            && !has(&["SkipWhen", "SkipUnless"], "")
-            && (has(&["Skip", "Ignore", "IgnoreReason", "IgnoreMessage"], "null")
-                || has(&["Explicit"], "false"));
-        Some(skips)
-    });
-    // `[InlineData(1, Skip = "later"), InlineData(2)]`: one of them runs.
-    let of_rows: Vec<bool> = of_rows.collect();
-    (!of_rows.is_empty()).then(|| !of_rows.contains(&false))
-}
-
-/// NUnit: whether the day until which a row is ignored, `"2030-01-31"`, is
-/// still to come. One that is written otherwise may be over.
-fn is_to_come(until: &str) -> bool {
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
-    let day = until.trim_matches('"').get(..10);
-    let day = day.and_then(|d| d.parse::<jiff::civil::Date>().ok());
-    day.is_some_and(|d| d > today)
 }
 
 /// The tags of `files` that name a requirement no test of their file is

@@ -1,6 +1,6 @@
 //! 1.0.0-rc.10: what a name of a tagged subtest stands for however it was
 //! bound, checks that nobody waits for, helpers that are test code by their
-//! path, rows that are skipped, and files whose reading took time by the
+//! path, and files whose reading took time by the
 //! square of their size (CP-76, the findings T1 and T3 to T7 of the
 //! 1.0.0-rc.9 audit).
 //!
@@ -519,10 +519,13 @@ fn a_validator_keeps_its_note_under_another_name() {
     each(&cases, |(top, body, want)| {
         javascript(&(top, body, shop), want)
     });
-    // An assertion that the tested code has for itself got the note where it is
-    // written out, and none where it is a function of its own.
+    // Where the tested code asserts with a library, nobody knows whether it is
+    // a helper of the tests.
+    let shop =
+        "const assert = require('assert');\nexports.price = (n) => { assert(n > 0); return n; };\n";
+    javascript(&("", "own.price(2);", shop), "unknown");
+    // What it checks with a function of its own is the product's.
     let asserts = [
-        "const assert = require('assert');\nexports.price = (n) => { assert(n > 0); return n; };\n",
         "function assertValid(n) { if (n < 0) throw new Error('bad'); }\nexports.price = (n) => { assertValid(n); return n; };\n",
         "exports.assertValid = (n) => { if (n < 0) throw new Error('bad'); };\nexports.price = (n) => { exports.assertValid(n); return n; };\n",
     ];
@@ -1273,111 +1276,6 @@ fn a_requirement_says_that_its_file_is_left_out() {
     assert_eq!(notes("\"gen/**\"", "\"**/*.js\""), [""; 0]);
     assert_eq!(notes("\"gen/**\"", "\"shop.js\""), [""; 0]);
     assert_eq!(notes("\"other/**\"", "\"gen/shop.js\""), [""; 0]);
-}
-
-// A tag at one row of a test's data was fulfilled by the other rows when the
-// source says that this one is skipped.
-// @req(CP-76)
-#[test]
-fn a_tag_at_a_row_that_is_skipped_is_about_no_test() {
-    let tagged = |path: &str, language: Language, source: &str| {
-        let tests = analyze_source(path, language, source).unwrap().tests;
-        assert_eq!(tests.len(), 1, "{source}");
-        !tests[0].requirement_ids.is_empty()
-    };
-    let csharp = [
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4)]",
-            true,
-        ),
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = null)]",
-            true,
-        ),
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4)]\n  [InlineData(3, 6, Skip = \"later\")]",
-            true,
-        ),
-        // Above all of them it is about the test.
-        (
-            "// @req(PAY-02)\n  [Theory]\n  [InlineData(2, 4, Skip = \"later\")]\n  [InlineData(1, 2)]",
-            true,
-        ),
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = \"later\")]",
-            false,
-        ),
-        (
-            "[InlineData(1, 2)]\n  [InlineData(2, 4, Skip = \"later\")] // @req(PAY-02)",
-            false,
-        ),
-        (
-            "[TestCase(1, 2)]\n  // @req(PAY-02)\n  [TestCase(2, 4, Ignore = \"later\")]",
-            false,
-        ),
-        (
-            "[TestCase(1, 2)]\n  // @req(PAY-02)\n  [TestCase(2, 4, Explicit = true)]",
-            false,
-        ),
-        (
-            "[DataRow(1, 2)]\n  // @req(PAY-02)\n  [DataRow(2, 4, IgnoreMessage = \"later\")]",
-            false,
-        ),
-        // One of the rows there runs.
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = \"later\"), InlineData(3, 6)]",
-            true,
-        ),
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = \"later\")] [InlineData(3, 6)]",
-            true,
-        ),
-        (
-            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = \"later\"), InlineData(3, 6, Skip = \"later\")]",
-            false,
-        ),
-        (
-            "[TestCase(1, 2)]\n  // @req(PAY-02)\n  [TestCase(2, 4, Ignore = \"later\", Until = \"2020-01-31\")]",
-            true,
-        ),
-        (
-            "[TestCase(1, 2)]\n  // @req(PAY-02)\n  [TestCase(2, 4, Ignore = \"later\", Until = \"2999-01-31 12:00:00Z\")]",
-            false,
-        ),
-    ];
-    for (rows, want) in csharp {
-        let head = match () {
-            _ if rows.contains("[Theory]") => "",
-            _ if rows.contains("InlineData") => "[Theory]\n  ",
-            _ if rows.contains("DataRow") => "[DataTestMethod]\n  ",
-            _ => "",
-        };
-        let source = format!(
-            "using Xunit;\npublic class ShopTests {{\n  {head}{rows}\n  public void Doubles(int n, int want) {{ Assert.Equal(want, Shop.Price(n)); }}\n}}\n"
-        );
-        assert_eq!(
-            tagged("tests/ShopTests.cs", Language::CSharp, &source),
-            want,
-            "{rows}"
-        );
-    }
-    let rust = [
-        ("=> 4 ; \"two\"", true),
-        ("=> 4 ; \"x => ignore\"", true),
-        ("=> ignore 4 ; \"two\"", false),
-        ("=> ignore[\"later\"] 4", false),
-        ("=> inconclusive 4", false),
-    ];
-    for (gives, want) in rust {
-        let source = format!(
-            "#[test_case(1 => 2 ; \"one\")]\n// @req(PAY-02)\n#[test_case(2 {gives})]\nfn doubles(n: u32) -> u32 {{ price(n) }}\n"
-        );
-        assert_eq!(
-            tagged("tests/a.rs", Language::Rust, &source),
-            want,
-            "{gives}"
-        );
-    }
 }
 
 /// What is read of the files that `make` writes for `n` and for `4n`, counted

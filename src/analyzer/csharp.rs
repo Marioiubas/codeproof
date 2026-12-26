@@ -218,9 +218,16 @@ fn named_argument(a: &str, names: &[&str]) -> bool {
             }
         }
     }
+    // `Skip = null` and `Explicit = false` say that it is not.
+    let is_set = |start: String| {
+        let mut values = code
+            .match_indices(&start)
+            .map(|(i, _)| &code[i + start.len()..]);
+        values.any(|v| !v.starts_with("null") && !v.starts_with("false"))
+    };
     names
         .iter()
-        .any(|n| code.contains(&format!("({n}=")) || code.contains(&format!(",{n}=")))
+        .any(|n| is_set(format!("({n}=")) || is_set(format!(",{n}=")))
 }
 
 /// Whether the row that an attribute gives never runs.
