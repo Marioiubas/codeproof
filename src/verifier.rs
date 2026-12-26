@@ -389,6 +389,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 .unwrap_or_default(),
             expected,
             dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files, MAX_IGNORED),
+            left_out: left_out(&root, &config)?,
             focuses,
             skips,
             root: &root,
@@ -989,6 +990,24 @@ fn dead_patterns(
     looked_for.collect()
 }
 
+/// The source files that the project's own `exclude` leaves out.
+fn left_out(root: &Path, config: &CodeProofConfig) -> Result<Vec<String>> {
+    if config.project.exclude == crate::config::default_excludes()
+        || config.requirements.iter().all(|r| r.files.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    let excludes = crate::analyzer::build_exclude_globset(&config.project.exclude)?;
+    let files = crate::artifact::project_files(root).unwrap_or_default();
+    let mut files: Vec<String> = (files.iter())
+        .filter(|f| crate::language::Language::from_path(f).is_some())
+        .map(|f| crate::paths::to_slash(f))
+        .filter(|f| excludes.is_match(f))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 /// How many entries are looked at, in all, for a pattern that nothing git
 /// knows matches: a package directory can hold any number.
 const MAX_IGNORED: usize = 200_000;
@@ -1041,6 +1060,8 @@ struct Beside<'a> {
     expected: expected::Expected,
     /// The patterns in `files` that no file of the project matches.
     dead_patterns: BTreeMap<String, bool>,
+    /// See [`left_out`].
+    left_out: Vec<String>,
     root: &'a Path,
 }
 
@@ -1290,6 +1311,14 @@ fn evaluate_single_requirement(
         limitations.push(format!(
             "In `files` of this requirement, nothing in the project matches {}: name the files as they are called now.",
             dead.join(", ")
+        ));
+    }
+    let of_it = |f: &&String| spec.files.iter().any(|p| path_matches_spec(f, p));
+    let mut left_out = beside.left_out.iter().filter(of_it);
+    if let Some(first) = left_out.next() {
+        limitations.push(format!(
+            "`[project].exclude` leaves out {} source file(s) that `files` of this requirement names, so nothing in them was looked at (first: `{first}`): take them out of `exclude`, or out of `files`.",
+            left_out.count() + 1
         ));
     }
 

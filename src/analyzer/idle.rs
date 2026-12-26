@@ -5,7 +5,10 @@
 //! Part of [`super::inert`], which reads the body once and asks here about
 //! each node. Whatever is undecided keeps its credit: a table that anything
 //! but a loop mentions may be filled, and a thread is taken for awaited as
-//! soon as the test waits for something.
+//! soon as the test waits for something. In Rust a thread or a task fails the
+//! test through its handle alone: one that nothing awaits or joins, or whose
+//! result nobody reads, checks nothing, whatever else the test awaits, unless
+//! the test receives something or waits for a signal.
 
 use super::inert::{Span, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
@@ -274,7 +277,13 @@ impl<'t> Idle<'t> {
             self.fluent.push(span(n));
         } else if n.kind() == "local_declaration_statement" {
             let text = said(n, source).unwrap_or_default();
-            if text.contains("new AssertionScope(")
+            // `new FluentAssertions.Execution.AssertionScope()`
+            let made = |(at, _): (usize, &str)| {
+                let path = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | ':');
+                let own = text[..at].ends_with([' ', '.', ':']);
+                own && text[..at].trim_end_matches(path).ends_with("new ")
+            };
+            if text.match_indices("AssertionScope(").any(made)
                 && !text.trim_start_matches("await ").starts_with("using")
             {
                 let made = named(n)
@@ -462,17 +471,14 @@ impl<'t> Idle<'t> {
                 found.extend(n.child_by_field_name("block").map(span));
                 &["join", "value", "abort_on_exception"]
             }
+            // What becomes of its handle is known by [`Handles`].
             (Family::Rust, "spawn")
-                if receiver.ends_with("thread")
-                    || matches!(receiver, "tokio" | "tokio::task" | "task") =>
+                if !statement
+                    && (receiver.ends_with("thread")
+                        || matches!(receiver, "tokio" | "tokio::task" | "task")) =>
             {
                 closures(&mut found);
-                // Its handle dropped, nothing can await it.
-                if statement {
-                    &["join", "recv", "rx", ".wait(", "notified", "closed("]
-                } else {
-                    &["join", "recv", "wait"]
-                }
+                &["join", "recv", "wait"]
             }
             (Family::CSharp, "Run" | "StartNew")
                 if statement && matches!(receiver, "Task" | "Task.Factory") =>
@@ -632,7 +638,8 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
-        self.handles.finish(leaves, &mut dead);
+        self.handles
+            .finish(node_text(body, source), leaves, &mut dead);
         if let Some(from) = self
             .scopes
             .iter()
@@ -682,10 +689,20 @@ impl<'t> Idle<'t> {
 
 /// Rust: the handles of the threads and tasks a test starts, by the variable
 /// that holds one or many, and what the test does with them. The panic of a
-/// failed assertion is in what waiting for the handle gives: a test that
-/// drops that passes. Any use not known here may look at it.
+/// failed assertion is in what waiting for the handle gives, and nowhere else:
+/// a test that drops that passes, and so does one that never waits, whatever
+/// else it waits for. Any use not known here may look at it.
 #[derive(Default)]
 struct Handles<'t> {
+    /// Those whose handle nobody takes: `spawn(…);`, `let _ = spawn(…);`.
+    detached: Vec<Span>,
+    /// Uses that end the wait for a handle: `drop(h);`, `h.abort();`.
+    given_up: HashSet<usize>,
+    /// Variables for what waiting gave, and the handles waited for: a use of
+    /// each, or the thread itself. `let _res = h.await;`
+    results: Vec<(Vec<&'t str>, Vec<usize>, Option<Span>)>,
+    /// Whether a bare `spawn` is one of a library's, asked once.
+    imported: Option<bool>,
     /// Every thread or task started, in document order.
     spawned: Vec<Span>,
     /// The variable, and what the threads whose handles it holds run.
@@ -712,14 +729,34 @@ impl<'t> Handles<'t> {
             self.spawned.push(span(n));
         }
         let mut dropped = statement.then_some(n);
+        if statement {
+            self.give_up(n, source);
+        }
         match kind {
             "let_declaration" => {
                 if let Some((name, value)) = binding(n, source) {
                     self.bind(name, value, source);
                 }
-                dropped = drops_value(n, source)
-                    .then(|| n.child_by_field_name("value"))
-                    .flatten();
+                // `let (a, b) = (tokio::spawn(…), tokio::spawn(…));`
+                let all = n.child_by_field_name("value");
+                if let Some(all) = all.filter(|v| v.kind() == "tuple_expression")
+                    && let Some(names) = plain_names(n, source)
+                    && names.len() == all.named_child_count()
+                {
+                    let mut w = all.walk();
+                    for (name, value) in names.into_iter().zip(all.named_children(&mut w)) {
+                        self.bind(name, value, source);
+                    }
+                }
+                let value = n.child_by_field_name("value");
+                dropped = value.filter(|_| drops_value(n, source));
+                if let (Some(value), Some(names), None) = (value, plain_names(n, source), dropped) {
+                    let call = waited_spawn(value, source);
+                    let uses = waited(value, source, true).filter(|_| call.is_none());
+                    if call.is_some() || uses.is_some() {
+                        self.results.push((names, uses.unwrap_or_default(), call));
+                    }
+                }
             }
             "assignment_expression" => {
                 dropped = n
@@ -879,16 +916,72 @@ impl<'t> Handles<'t> {
     /// `let _ = handle.join();`, `handle.await.ok();`, `join_all(hs).await;`.
     fn drop_result(&mut self, value: Option<Node<'t>>, source: &str, dead: &mut Vec<Span>) {
         let Some(value) = value else { return };
-        if let Some(call) = waited_spawn(value, source) {
+        if spawns(value, source) {
+            // One that catches keeps what went wrong for the test to look at.
+            let keeps = node_text(value, source).contains("catch_unwind");
+            if !keeps && self.is_of_library(value, source) {
+                self.detached.push(span(value));
+            }
+        } else if let Some(call) = waited_spawn(value, source) {
             dead.push(call);
         } else if let Some(uses) = waited(value, source, true) {
             self.ignored.extend(uses);
         }
     }
 
-    fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
-        if self.ignored.is_empty() && self.loops.is_empty() {
+    /// Whether a call that is written `spawn(…)` is one of a library's: a
+    /// project may have its own, which waits.
+    fn is_of_library(&mut self, call: Node<'_>, source: &str) -> bool {
+        let bare = callee(call).is_some_and(|f| f.kind() == "identifier");
+        !bare
+            || *self.imported.get_or_insert_with(|| {
+                let mut uses = source.match_indices("use ").map(|(i, u)| {
+                    let rest = &source[i + u.len()..];
+                    rest[..rest.find(';').unwrap_or(0).min(400)].trim_start()
+                });
+                uses.any(|u| {
+                    ["std::thread", "std::{", "tokio", "rayon"]
+                        .iter()
+                        .any(|l| u.starts_with(l))
+                        && u.contains("spawn")
+                })
+            })
+    }
+
+    /// `drop(h);`, `h.abort();`: nobody waits for that one any more.
+    fn give_up(&mut self, n: Node<'t>, source: &'t str) {
+        let Some(f) = callee(n).filter(|_| n.kind() == "call_expression") else {
             return;
+        };
+        let on = match f.kind() {
+            "field_expression" => {
+                let method = f.child_by_field_name("field");
+                let ends = method.is_some_and(|m| node_text(m, source) == "abort");
+                f.child_by_field_name("value").filter(|_| ends)
+            }
+            _ => {
+                let drops = matches!(
+                    short(f, source),
+                    Some("drop" | "mem::drop" | "std::mem::drop")
+                );
+                named_arguments(n).first().copied().filter(|_| drops)
+            }
+        };
+        if let Some(on) = on.filter(|on| on.kind() == "identifier") {
+            self.given_up.insert(on.start_byte());
+        }
+    }
+
+    fn finish(mut self, body: &str, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
+        if self.spawned.is_empty() && self.held.is_empty() {
+            return;
+        }
+        for (names, uses, call) in std::mem::take(&mut self.results) {
+            let unread = |name: &&str| leaves.get(name).map_or(0, Vec::len) <= 1;
+            if names.iter().all(unread) {
+                self.ignored.extend(uses);
+                dead.extend(call);
+            }
         }
         for (uses, name, body) in &self.loops {
             let seen = *name != "_"
@@ -916,36 +1009,90 @@ impl<'t> Handles<'t> {
             };
             let dropped = at.iter().filter(gone).count();
             let fills = at.iter().filter(|p| self.fills.contains(*p)).count();
-            dropped > 0 && at.len() == dropped + fills + 1
+            let given_up = at.iter().filter(|p| self.given_up.contains(*p)).count();
+            (at.len() == dropped + fills + given_up + 1).then_some(dropped > 0)
         };
+        // Without anything to wait for, what a thread sends, or that it is
+        // gone, may still tell the test.
+        let signals = || {
+            ["recv", "rx", ".wait(", "notified", "closed(", "channel"]
+                .iter()
+                .any(|w| body.contains(w))
+        };
+        let signals = std::cell::LazyCell::new(signals);
         let names: HashSet<&str> = self
             .held
             .iter()
             .map(|(name, _)| *name)
             .chain(self.moved.values().copied())
             .collect();
+        let gone = |name: &str, into: &dyn Fn(&str) -> bool| {
+            lost(name, into).is_some_and(|waits| waits || !*signals)
+        };
         let whole: HashSet<&str> = names
             .iter()
             .copied()
-            .filter(|name| lost(name, &|_| false))
+            .filter(|name| gone(name, &|_| false))
             .collect();
         let gone: HashSet<&str> = names
             .into_iter()
-            .filter(|name| lost(name, &|to| whole.contains(to)))
+            .filter(|name| gone(name, &|to| whole.contains(to)))
             .collect();
-        dead.extend(
-            self.held
-                .iter()
-                .filter(|(name, _)| gone.contains(name))
-                .map(|(_, s)| *s),
-        );
+        let held = self.held.iter().filter(|(name, _)| gone.contains(name));
+        let held: Vec<Span> = held.map(|(_, s)| *s).collect();
+        dead.extend(held);
+        if !self.detached.is_empty() && !*signals {
+            dead.extend(self.detached);
+        }
     }
+}
+
+/// The variables of `let a = …;` and `let (a, b) = …;`; `None` where the
+/// pattern can fail to match.
+fn plain_names<'t>(declaration: Node<'_>, source: &'t str) -> Option<Vec<&'t str>> {
+    if declaration.child_by_field_name("alternative").is_some() {
+        return None;
+    }
+    let pattern = short(declaration.child_by_field_name("pattern")?, source)?;
+    let names = pattern.split(|c: char| matches!(c, '(' | ')' | ',') || c.is_whitespace());
+    let names: Vec<&str> = names.filter(|w| !matches!(*w, "" | "_" | "mut")).collect();
+    let is_name = |w: &&str| {
+        let first = w.chars().next();
+        first.is_some_and(|c| c == '_' || c.is_lowercase())
+            && w.chars().all(|c| c == '_' || c.is_alphanumeric())
+    };
+    (!names.is_empty() && names.iter().all(is_name)).then_some(names)
 }
 
 /// A call that starts a thread or a task and gives its handle.
 fn spawns(n: Node<'_>, source: &str) -> bool {
-    n.kind() == "call_expression"
-        && callee(n).is_some_and(|f| short(f, source).is_some_and(is_spawn))
+    if n.kind() != "call_expression" {
+        return false;
+    }
+    let Some(f) = callee(n) else { return false };
+    if f.kind() != "field_expression" {
+        return short(f, source).is_some_and(is_spawn);
+    }
+    // `thread::Builder::new().name(…).spawn(…)`, and what unwraps that.
+    let of = |f: Node<'_>, names: &[&str]| {
+        let name = f.child_by_field_name("field");
+        name.is_some_and(|m| names.contains(&node_text(m, source)))
+    };
+    let on = f.child_by_field_name("value");
+    let spawn = match of(f, &["unwrap", "expect"]) {
+        true => on
+            .and_then(callee)
+            .filter(|f| f.kind() == "field_expression"),
+        false => Some(f),
+    };
+    spawn.is_some_and(|f| of(f, &["spawn"]))
+        && [
+            "thread::Builder::",
+            "std::thread::Builder::",
+            "Builder::new()",
+        ]
+        .iter()
+        .any(|b| node_text(n, source).starts_with(b))
 }
 
 fn is_spawn(path: &str) -> bool {
@@ -961,6 +1108,10 @@ fn is_spawn(path: &str) -> bool {
             | "task::spawn_blocking"
             | "tokio::task::spawn_local"
             | "task::spawn_local"
+            | "spawn_blocking"
+            | "spawn_local"
+            | "rayon::spawn"
+            | "rayon::spawn_fifo"
     )
 }
 
@@ -1067,6 +1218,7 @@ fn down_to_handle<'t>(value: Node<'t>, source: &str) -> Option<(Node<'t>, bool)>
 /// The thread that `value` starts and waits for: `spawn(…).join().ok()`.
 fn waited_spawn(value: Node<'_>, source: &str) -> Option<Span> {
     let (on, waits) = down_to_handle(value, source)?;
+    let on = within_timeout(on, source).filter(|_| waits).unwrap_or(on);
     if waits && spawns(on, source) {
         return Some(span(on));
     }
@@ -1083,6 +1235,18 @@ fn waited_spawn(value: Node<'_>, source: &str) -> Option<Span> {
             })
     };
     started.then(|| span(on))
+}
+
+/// What `timeout(limit, …)` waits for.
+fn within_timeout<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let f = callee(n).filter(|_| n.kind() == "call_expression")?;
+    let name = short(f, source)?.rsplit("::").next()?;
+    let of = named_arguments(n).get(1).copied();
+    let of = of.filter(|_| matches!(name, "timeout" | "timeout_at"))?;
+    match of.kind() {
+        "reference_expression" => of.child_by_field_name("value"),
+        _ => Some(of),
+    }
 }
 
 /// `tokio::join!(…)`, which waits by itself.
@@ -1107,6 +1271,7 @@ fn waited(value: Node<'_>, source: &str, one: bool) -> Option<Vec<usize>> {
     if !waits {
         return None;
     }
+    let on = within_timeout(on, source).unwrap_or(on);
     match on.kind() {
         "identifier" => {
             let next = one || value.id() != on.id();
@@ -1394,9 +1559,15 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "collection_literal"
         | "collection_expression" => named(n).is_empty(),
         "composite_literal" => {
-            let table = n
-                .child_by_field_name("type")
-                .is_some_and(|t| matches!(t.kind(), "slice_type" | "map_type" | "array_type"));
+            let table = n.child_by_field_name("type").is_some_and(|t| {
+                // `[2]int{}` has two; so may one of a length that is named.
+                let length = t.child_by_field_name("length");
+                match t.kind() {
+                    "slice_type" | "map_type" | "implicit_length_array_type" => true,
+                    "array_type" => length.is_some_and(|l| node_text(l, source) == "0"),
+                    _ => false,
+                }
+            });
             table
                 && n.child_by_field_name("body")
                     .is_some_and(|b| named(b).is_empty())
