@@ -6,8 +6,6 @@
 //!
 //! What a test runner printed was recorded, so none has to be there.
 
-use codeproof::analyzer::analyze_source;
-use codeproof::language::Language;
 #[cfg(debug_assertions)]
 use codeproof::verifier::{VerifyOptions, scan_only, verify_project};
 use serde_json::Value;
