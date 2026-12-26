@@ -212,6 +212,7 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    only_stand_ins: false,
                     scope: Vec::new(),
                     titles: Vec::new(),
                     reported_as: run.names,

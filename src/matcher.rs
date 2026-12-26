@@ -342,6 +342,7 @@ mod tests {
 
     fn tc(name: &str, file: &str, ids: &[&str]) -> TestCase {
         TestCase {
+            only_stand_ins: false,
             reported_as: Vec::new(),
             scope: Vec::new(),
             titles: Vec::new(),

@@ -186,6 +186,10 @@ pub struct TestCase {
     /// The names it declares for reports (JUnit's `@DisplayName`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<String>,
+    /// All that it asserts is of its own stand-ins, and it is not known
+    /// whether the code worked on that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_stand_ins: bool,
 }
 
 /// How a test is declared: plainly, over a table of cases, focused so its

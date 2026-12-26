@@ -268,11 +268,12 @@ pub(super) fn visit_tests(
 ) {
     let js = crate::analyzer::decl::JsFile::new(root, source);
     let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
+    let mut unclear = BTreeSet::new();
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
             && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
         {
-            analyze_test_body(
+            let is_unclear = analyze_test_body(
                 test_info.callback,
                 source,
                 file,
@@ -283,10 +284,12 @@ pub(super) fn visit_tests(
                 shapes,
                 out,
             );
+            unclear.extend(is_unclear.then(|| node.start_position().row + 1));
             return Visit::Skip;
         }
         Visit::Descend
     });
+    super::unclear::note(&unclear, out);
 }
 
 pub(super) struct TestBlock<'a> {
@@ -350,6 +353,8 @@ pub(super) struct DataflowState<'a> {
     budget: Budget,
 }
 
+/// Whether it cannot be told if the test says anything of the code (see
+/// [`super::unclear`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_test_body<'a>(
     callback: Node<'a>,
@@ -361,7 +366,7 @@ pub(super) fn analyze_test_body<'a>(
     helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
     shapes: Option<&'a super::shapes::Shapes>,
     out: &mut FileAnalysis,
-) {
+) -> bool {
     let body = callback.child_by_field_name("body").unwrap_or(callback);
 
     let mut state = DataflowState {
@@ -409,7 +414,7 @@ pub(super) fn analyze_test_body<'a>(
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`), or calls a helper that
     // was: not judged.
     if state.budget.exceeded() {
-        return;
+        return false;
     }
 
     let mut emitted_disconnected = false;
@@ -474,13 +479,31 @@ pub(super) fn analyze_test_body<'a>(
 
     // CP013: CriticalBehaviorHiddenBehindMocks
     let first_mock = mocked_assertions.first().map(|rec| (rec.node, false));
-    // One that calls the code may still say nothing of it.
-    let plain = || super::plain::judge(false, body, &[], Vec::new(), source, shapes?, stand_ins);
-    if let Some((first_mock, only_asks)) = first_mock
+    let is_given = || {
+        let made = stand_ins.made(callback.byte_range());
+        let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
+        super::shapes::only_given(shapes, "js", made, &[body], source, path, before)
+    };
+    let all = state.assertions.iter().map(|rec| rec.node);
+    let nothing = match stand_ins.is_empty() {
+        true => None,
+        false => {
+            super::unclear::says_nothing(body, source, BTreeSet::new(), all.clone(), stand_ins)
+        }
+    };
+    // Nothing but the stand-ins is called, and one is asked how often.
+    let counts = || {
+        let asks = |n: &Node<'a>| asks_for_calls(*n, source) || stand_ins.asks_for_a_record(*n);
+        let first = all.clone().find(asks)?;
+        let alone = stand_ins.is_alone() && nothing == Some(true);
+        alone.then(|| (first, all.clone().all(|n| asks(&n))))
+    };
+    let certain = first_mock
         .filter(|_| !has_other_assertion && !(asks_a_mock && stand_ins.code_runs()))
-        .filter(|_| !stand_ins.gives_objects(callback.byte_range()))
-        .or_else(|| (!stand_ins.is_empty() && stand_ins.is_alone()).then(plain)?)
-    {
+        .filter(|_| is_given())
+        .or_else(counts);
+    let unclear = certain.is_none() && nothing.is_some();
+    if let Some((first_mock, only_asks)) = certain {
         let what = super::plain::what(only_asks);
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
@@ -532,6 +555,7 @@ pub(super) fn analyze_test_body<'a>(
             out.findings.push(finding);
         }
     }
+    unclear
 }
 
 pub(super) fn analyze_statement_sequence<'a>(

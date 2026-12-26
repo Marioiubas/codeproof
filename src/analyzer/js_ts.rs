@@ -406,6 +406,7 @@ fn extract_js_test<'t>(
     }
 
     TestCase {
+        only_stand_ins: false,
         reported_as: Vec::new(),
         scope: Vec::new(),
         titles: Vec::new(),

@@ -26,7 +26,8 @@ pub struct Shape {
     pub fields: BTreeMap<String, Option<String>>,
     /// The parameters, in order.
     pub params: Vec<String>,
-    pub methods: BTreeSet<String>,
+    /// What else it has: methods, properties, what is the same for all.
+    pub others: BTreeSet<String>,
     /// Two of them are equal when all fields are.
     pub by_fields: bool,
 }
@@ -61,8 +62,14 @@ struct Reader<'t, 's> {
     plain: BTreeSet<usize>,
     /// `Order.prototype`, as something a spy is put on.
     spied: BTreeSet<usize>,
-    /// `dataclass`, as the file has it from Python's own library.
+    /// `dataclass` and `dataclasses.dataclass`, as the file has it from
+    /// Python's own library, and what it has from elsewhere.
     dataclass: BTreeSet<String>,
+    imported: BTreeSet<&'s str>,
+    /// `Row` of `import Order as Row`, and what that is.
+    aliases: BTreeMap<&'s str, &'s str>,
+    /// What a loop goes over.
+    looped: BTreeSet<usize>,
     /// The decorators of a class, by its node.
     above: BTreeMap<usize, Vec<Node<'t>>>,
 }
@@ -126,6 +133,18 @@ pub(super) fn children(n: Node<'_>) -> Vec<Node<'_>> {
         .collect()
 }
 
+/// What reads a class that it is given, and leaves it as it is.
+const PY_READERS: &[&str] = &[
+    "Depends",
+    "cast",
+    "create_autospec",
+    "isinstance",
+    "issubclass",
+    "query",
+];
+/// How many members of members are followed.
+const DEEP: usize = 16;
+
 /// The first name of `Order.prototype.pay`.
 fn first(mut n: Node<'_>) -> Node<'_> {
     while let Some(of) = n
@@ -146,6 +165,9 @@ impl<'t, 's> Reader<'t, 's> {
             plain: BTreeSet::new(),
             spied: BTreeSet::new(),
             dataclass: BTreeSet::new(),
+            imported: BTreeSet::new(),
+            aliases: BTreeMap::new(),
+            looped: BTreeSet::new(),
             above: BTreeMap::new(),
         }
     }
@@ -162,27 +184,54 @@ impl<'t, 's> Reader<'t, 's> {
             .or_insert(shape);
     }
 
-    /// `n` is used where it may be changed.
+    /// `Order` or `models.Order`, used where it may be changed.
     fn touch(&mut self, n: Node<'t>) {
-        let name = self.text(n);
-        if n.kind() == "identifier" && name.starts_with(char::is_uppercase) {
+        let member = n.child_by_field_name("attribute");
+        let member = member.or_else(|| n.child_by_field_name("property"));
+        let name = self.text(member.unwrap_or(n));
+        let name = self.aliases.get(name).copied().unwrap_or(name);
+        if (n.kind() == "identifier" || member.is_some()) && name.starts_with(char::is_uppercase) {
             self.note(name, None);
         }
+    }
+
+    /// A member of `n` is set: it may be one of any class that is named there.
+    fn touch_all(&mut self, n: Node<'t>) {
+        let mut of = Some(n);
+        for _ in 0..DEEP {
+            let Some(n) = of else { break };
+            self.touch(n);
+            of = n
+                .child_by_field_name("object")
+                .or_else(|| n.child_by_field_name("value"));
+        }
+    }
+
+    /// An `import` of a name, and what the file calls it.
+    fn alias(&mut self, import: Node<'t>) -> (&'s str, &'s str) {
+        let name = import.child_by_field_name("name").unwrap_or(import);
+        let alias = import.child_by_field_name("alias").unwrap_or(name);
+        let (name, alias) = (self.text(name), self.text(alias));
+        self.aliases.insert(alias, name);
+        (name, alias)
     }
 
     fn python(&mut self, n: Node<'t>) -> Visit {
         let field = |f| n.child_by_field_name(f);
         match n.kind() {
-            "type" | "import_statement" => return Visit::Skip,
-            "import_from_statement" => {
-                if field("module_name").is_some_and(|m| self.text(m) == "dataclasses") {
-                    let mut w = n.walk();
-                    for name in n.children_by_field_name("name", &mut w) {
-                        let of = name.child_by_field_name("name").unwrap_or(name);
-                        if self.text(of) == "dataclass" {
-                            let local = name.child_by_field_name("alias").unwrap_or(name);
-                            self.dataclass.insert(self.text(local).to_string());
+            "type" => return Visit::Skip,
+            "import_statement" | "import_from_statement" => {
+                let module = field("module_name").map(|m| self.text(m));
+                let mut w = n.walk();
+                for name in n.children_by_field_name("name", &mut w) {
+                    match (module, self.alias(name)) {
+                        (Some("dataclasses"), ("dataclass", local)) => {
+                            self.dataclass.insert(local.to_string());
                         }
+                        (None, ("dataclasses", local)) => {
+                            self.dataclass.insert(format!("{local}.dataclass"));
+                        }
+                        (_, (_, local)) => drop(self.imported.insert(local)),
                     }
                 }
                 return Visit::Skip;
@@ -206,7 +255,8 @@ impl<'t, 's> Reader<'t, 's> {
                 if let Some(f) = field("function") {
                     self.plain.insert(f.id());
                     let name = self.text(f);
-                    if matches!(name, "isinstance" | "issubclass")
+                    let last = name.rsplit('.').next().unwrap_or(name);
+                    if PY_READERS.contains(&last)
                         || name.ends_with("patch.object")
                         || name.ends_with("monkeypatch.setattr")
                     {
@@ -218,13 +268,30 @@ impl<'t, 's> Reader<'t, 's> {
             "attribute" => {
                 let parts = [field("object"), field("attribute")];
                 self.plain.extend(parts.iter().flatten().map(|p| p.id()));
+                if !self.plain.contains(&n.id()) {
+                    self.touch(n);
+                }
+            }
+            "keyword_argument" => {
+                self.plain.extend(field("name").map(|n| n.id()));
+                if field("name").is_some_and(|n| matches!(self.text(n), "spec" | "spec_set")) {
+                    self.plain.extend(field("value").map(|n| n.id()));
+                }
+            }
+            // What is in a list or a dictionary is found there, not changed.
+            "pair" => self.plain.extend(field("value").map(|n| n.id())),
+            "list" | "tuple" | "set" | "comparison_operator" if !self.looped.contains(&n.id()) => {
+                self.plain.extend(children(n).iter().map(|c| c.id()));
+            }
+            "for_statement" | "for_in_clause" => {
+                self.looped.extend(field("right").map(|n| n.id()));
             }
             "assignment" | "augmented_assignment" => {
                 if let Some(left) = field("left").filter(|l| l.kind() != "identifier") {
-                    self.touch(first(left));
+                    self.touch_all(left);
                 }
             }
-            "delete_statement" => children(n).into_iter().for_each(|c| self.touch(first(c))),
+            "delete_statement" => children(n).into_iter().for_each(|c| self.touch_all(c)),
             "identifier" if !self.plain.contains(&n.id()) => self.touch(n),
             _ => {}
         }
@@ -232,6 +299,11 @@ impl<'t, 's> Reader<'t, 's> {
     }
 
     fn python_class(&self, class: Node<'t>) -> Option<Shape> {
+        // Only of such names it is noted where they are changed.
+        let name = class.child_by_field_name("name").map(|n| self.text(n));
+        if !name.is_some_and(|n| n.starts_with(char::is_uppercase)) {
+            return None;
+        }
         let bases = class.child_by_field_name("superclasses");
         if !bases.map(children).unwrap_or_default().is_empty() {
             return None;
@@ -245,7 +317,6 @@ impl<'t, 's> Reader<'t, 's> {
             by_fields,
             ..Shape::default()
         };
-        let mut properties = BTreeSet::new();
         for n in children(class.child_by_field_name("body")?) {
             match n.kind() {
                 "pass_statement" => {}
@@ -253,9 +324,8 @@ impl<'t, 's> Reader<'t, 's> {
                     let name = self.text(n.child_by_field_name("name")?);
                     match name {
                         "__init__" if !shape.by_fields => self.python_constructor(n, &mut shape)?,
-                        "__repr__" | "__str__" => {}
                         _ if name.starts_with("__") => return None,
-                        _ => drop(shape.methods.insert(name.to_string())),
+                        _ => drop(shape.others.insert(name.to_string())),
                     }
                 }
                 "decorated_definition" => {
@@ -264,7 +334,7 @@ impl<'t, 's> Reader<'t, 's> {
                     if name.starts_with("__") {
                         return None;
                     }
-                    properties.insert(name.to_string());
+                    shape.others.insert(name.to_string());
                 }
                 "expression_statement" => {
                     let of = n.named_child(0)?;
@@ -279,7 +349,9 @@ impl<'t, 's> Reader<'t, 's> {
                     {
                         return None;
                     }
-                    if let (true, Some(said)) = (shape.by_fields, of.child_by_field_name("type")) {
+                    if !shape.by_fields {
+                        shape.others.insert(self.text(name).to_string());
+                    } else if let Some(said) = of.child_by_field_name("type") {
                         let said = self.text(said);
                         if ["ClassVar", "InitVar", "KW_ONLY"]
                             .iter()
@@ -295,7 +367,7 @@ impl<'t, 's> Reader<'t, 's> {
                 _ => return None,
             }
         }
-        shape.without(&properties)
+        shape.checked()
     }
 
     /// `@dataclass`, `@dataclass(frozen=True)`
@@ -309,7 +381,8 @@ impl<'t, 's> Reader<'t, 's> {
             matches!(name, "frozen" | "slots" | "kw_only" | "order")
         });
         let name = self.text(d.child_by_field_name("function").unwrap_or(d));
-        known && (name == "dataclasses.dataclass" || self.dataclass.contains(name))
+        let root = name.split('.').next().unwrap_or(name);
+        known && self.dataclass.contains(name) && !self.imported.contains(root)
     }
 
     fn python_constructor(&self, f: Node<'t>, shape: &mut Shape) -> Option<()> {
@@ -365,9 +438,19 @@ impl<'t, 's> Reader<'t, 's> {
         let field = |f| n.child_by_field_name(f);
         let plain = |n: Option<Node<'t>>, all: &mut BTreeSet<usize>| all.extend(n.map(|n| n.id()));
         match n.kind() {
-            "import_statement" | "export_clause" | "class_heritage" | "type_annotation" => {
+            "export_clause" | "class_heritage" | "type_annotation" => return Visit::Skip,
+            "import_specifier" => {
+                self.alias(n);
                 return Visit::Skip;
             }
+            "import_clause" | "namespace_import" => {
+                self.plain.extend(children(n).iter().map(|c| c.id()));
+            }
+            "pair" => plain(field("value"), &mut self.plain),
+            "array" if !self.looped.contains(&n.id()) => {
+                self.plain.extend(children(n).iter().map(|c| c.id()));
+            }
+            "for_in_statement" => plain(field("right"), &mut self.looped),
             "export_statement" => {
                 self.plain.extend(children(n).iter().map(|c| c.id()));
                 let above = children(n).into_iter().filter(|c| c.kind() == "decorator");
@@ -402,12 +485,15 @@ impl<'t, 's> Reader<'t, 's> {
                     {
                         plain(field("right"), &mut self.plain);
                     }
-                    self.touch(first(left));
+                    self.touch_all(left);
                 }
             }
             "member_expression" => {
-                let of = field("object").filter(|o| o.kind() == "identifier");
+                let of = field("object");
                 plain(of, &mut self.plain);
+                if !self.plain.contains(&n.id()) {
+                    self.touch(n);
+                }
                 if let Some(of) = of
                     && field("property").is_some_and(|p| self.text(p) == "prototype")
                     && !self.spied.contains(&n.id())
@@ -435,7 +521,6 @@ impl<'t, 's> Reader<'t, 's> {
         if !known || above.is_some_and(|a| !a.is_empty()) {
             return None;
         }
-        let mut properties = BTreeSet::new();
         let mut constructor = None;
         for n in children(class.child_by_field_name("body")?) {
             let name = n
@@ -450,17 +535,7 @@ impl<'t, 's> Reader<'t, 's> {
                     "asymmetricMatch" | "equals" | "then" | "toJSON" | "toString" | "valueOf" => {
                         return None;
                     }
-                    name => {
-                        let mut w = n.walk();
-                        let of = match n
-                            .children(&mut w)
-                            .any(|c| matches!(c.kind(), "get" | "set"))
-                        {
-                            true => &mut properties,
-                            false => &mut shape.methods,
-                        };
-                        of.insert(name.to_string());
-                    }
+                    name => drop(shape.others.insert(name.to_string())),
                 },
                 "field_definition" | "public_field_definition" => {
                     let name = self.text(name?).to_string();
@@ -479,7 +554,7 @@ impl<'t, 's> Reader<'t, 's> {
         if let Some(c) = constructor {
             self.js_constructor(c, &mut shape)?;
         }
-        shape.without(&properties)
+        shape.checked()
     }
 
     fn js_constructor(&self, f: Node<'t>, shape: &mut Shape) -> Option<()> {
@@ -513,11 +588,99 @@ impl<'t, 's> Reader<'t, 's> {
     }
 }
 
+/// The shape of the class that is imported from `path`; `name` is what the
+/// file calls it.
+pub(super) fn find<'s>(shapes: &'s Shapes, of: &str, path: &str, name: &str) -> Option<&'s Shape> {
+    let (module, last) = path.rsplit_once(super::stand_in::SEP)?;
+    let name = if last == "default" { name } else { last };
+    let shape = shapes.get(&format!("{of}:{name}"))?.as_ref()?;
+    shape.is_of(module).then_some(shape)
+}
+
+/// Whether a test that gives its stand-ins the objects made at `made` reads
+/// nothing of them but what it put there. `path` is that of a class.
+pub(super) fn only_given<'t>(
+    shapes: Option<&Shapes>,
+    of: &str,
+    mut made: BTreeSet<usize>,
+    // What there is of the test: the decorators too.
+    parts: &[Node<'t>],
+    source: &str,
+    path: impl Fn(Node<'t>) -> Option<String>,
+    // What the file has by a name.
+    before: impl Fn(&str) -> Option<Node<'t>>,
+) -> bool {
+    // Also `toHaveProperty("total", 5)` and `{ total: 5 }`.
+    let mut names = BTreeSet::new();
+    // Of the calls that begin at one place, the innermost.
+    let mut calls = BTreeMap::new();
+    for part in parts {
+        preorder(*part, |n, _| {
+            let name = match n.kind() {
+                "call" | "new_expression" if made.contains(&n.start_byte()) => {
+                    calls.insert(n.start_byte(), n);
+                    None
+                }
+                "identifier" => {
+                    if let Some(call) = before(node_text(n, source).trim()) {
+                        made.insert(call.start_byte());
+                        calls.insert(call.start_byte(), call);
+                    }
+                    None
+                }
+                "attribute" => n.child_by_field_name("attribute"),
+                "property_identifier"
+                | "shorthand_property_identifier"
+                | "shorthand_property_identifier_pattern"
+                | "string_content"
+                | "string_fragment" => Some(n),
+                _ => None,
+            };
+            names.extend(name.map(|n| node_text(n, source).trim()));
+            Visit::Descend
+        });
+    }
+    made.retain(|at| {
+        let known = calls.get(at).and_then(|call| {
+            let class = call
+                .child_by_field_name("function")
+                .or_else(|| call.child_by_field_name("constructor"))?;
+            let shape = find(shapes?, of, &path(class)?, node_text(class, source).trim())?;
+            Some(shape.keeps(call.child_by_field_name("arguments")?, &names, source))
+        });
+        known != Some(true)
+    });
+    made.is_empty()
+}
+
 impl Shape {
     /// Itself, if none of what it sets is also something else.
-    fn without(self, properties: &BTreeSet<String>) -> Option<Shape> {
-        let clash = |f: &String| self.methods.contains(f) || properties.contains(f);
-        (!self.fields.keys().any(clash)).then_some(self)
+    fn checked(self) -> Option<Shape> {
+        (self
+            .others
+            .is_disjoint(&self.fields.keys().cloned().collect()))
+        .then_some(self)
+    }
+
+    /// Whether an object made with `args` has each of `names` from there, or
+    /// none of that name.
+    fn keeps(&self, args: Node<'_>, names: &BTreeSet<&str>, source: &str) -> bool {
+        let mut given = BTreeSet::new();
+        for (i, a) in children(args).into_iter().enumerate() {
+            let param = match a.kind() {
+                "list_splat" | "dictionary_splat" | "spread_element" => None,
+                "keyword_argument" => a
+                    .child_by_field_name("name")
+                    .map(|n| node_text(n, source).trim()),
+                _ => self.params.get(i).map(String::as_str),
+            };
+            let Some(param) = param else { return false };
+            given.insert(param);
+        }
+        let kept = |p: &Option<String>| p.as_deref().is_some_and(|p| given.contains(p));
+        names
+            .iter()
+            .all(|n| !self.others.contains(*n) && self.fields.get(*n).is_none_or(kept))
     }
 
     /// Whether the module of an import (`shop.service`, `../src/service.js`)

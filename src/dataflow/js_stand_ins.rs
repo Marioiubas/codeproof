@@ -1741,10 +1741,36 @@ impl<'t> TestStandIns<'_, 't, '_> {
             .is_some_and(|says| self.certain(says))
     }
 
-    /// Whether an object of the project is given to a stand-in in `range`: it
-    /// may work out what is asked of it. An error is thrown as it is.
-    pub(super) fn gives_objects(&self, range: std::ops::Range<usize>) -> bool {
-        self.file.given.borrow().range(range).next().is_some()
+    /// Where the objects of the project that stand-ins are given in `range`
+    /// are made: they may work out what is asked of them. An error is thrown
+    /// as it is.
+    pub(super) fn made(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
+        self.file.given.borrow().range(range).copied().collect()
+    }
+
+    /// The object of the project that the file has by `name`, if a stand-in
+    /// is given it.
+    pub(super) fn made_before(&self, name: &str) -> Option<Node<'t>> {
+        let made = self.file.vars.get(name).copied()?;
+        let given = self.file.given.borrow();
+        given.contains(&made.start_byte()).then_some(made)
+    }
+
+    /// Where a name comes from that the file imports.
+    pub(super) fn path(&self, n: Node<'t>) -> Option<String> {
+        let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
+        let path = place.own.trim_start_matches(FIXED);
+        (!path.starts_with(LOCAL)).then(|| path.to_string())
+    }
+
+    /// Whether `n` asks anywhere how often or with what a mock was called.
+    pub(super) fn asks_for_a_record(&self, n: Node<'t>) -> bool {
+        let mut found = false;
+        preorder(n, |c, _| {
+            found |= c.kind() == "member_expression" && self.is_of_a_record(c);
+            if found { Visit::Stop } else { Visit::Descend }
+        });
+        found
     }
 
     /// Whether nothing is in place, or was run, before the test begins.
@@ -1976,26 +2002,27 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 }
 
-impl<'t> super::plain::Around<'t> for TestStandIns<'_, 't, '_> {
+impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
     fn is_replaced(&self, callee: Node<'t>) -> bool {
         let says = self.asks(callee, Index::answers);
         matches!(says, Some(Says::Yes | Says::Since(_)))
     }
 
-    fn path(&self, n: Node<'t>) -> Option<String> {
-        let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
-        let path = place.own.strip_prefix(FIXED).unwrap_or(&place.own);
-        (!path.starts_with(LOCAL)).then(|| path.to_string())
+    fn is_own(&self, n: Node<'t>) -> bool {
+        self.is_mock(n) || self.holds(n)
     }
 
-    fn is_import(&self, name: &str) -> bool {
-        self.file.imports.contains_key(name)
-            && !self.file.vars.contains_key(name)
-            && !self.scope.locals.contains_key(name)
+    fn is_code(&self, name: &str) -> bool {
+        self.file.code.contains(name)
     }
 
-    fn global(&self, name: &str) -> Option<Node<'t>> {
-        self.file.vars.get(name).copied()
+    fn is_tool(&self, callee: Node<'t>) -> bool {
+        let root = self.file.root(callee);
+        self.file.is_a_tool(root, &self.scope) && !self.file.functions.contains_key(root)
+    }
+
+    fn of_text(&self) -> &'static [&'static str] {
+        own::OF_TEXT
     }
 }
 

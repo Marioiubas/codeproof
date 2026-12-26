@@ -148,6 +148,7 @@ fn walk<'t>(
                         ));
                     }
                     out.tests.push(TestCase {
+                        only_stand_ins: false,
                         reported_as: Vec::new(),
                         scope: Vec::new(),
                         titles: Vec::new(),
@@ -227,6 +228,7 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    only_stand_ins: false,
                     reported_as: Vec::new(),
                     scope: Vec::new(),
                     titles: Vec::new(),

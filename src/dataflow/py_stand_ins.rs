@@ -132,6 +132,8 @@ pub(super) struct FileStandIns<'t, 's> {
     owns: RefCell<BTreeMap<usize, Option<bool>>>,
     /// Where such a value makes an object of the project.
     given: RefCell<BTreeSet<usize>>,
+    /// Any name may be the code's: `from shop.math import *`.
+    star: bool,
     roots: super::python::Roots,
 }
 
@@ -307,6 +309,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             restores: RefCell::default(),
             owns: RefCell::default(),
             given: RefCell::default(),
+            star: false,
             roots: Default::default(),
         };
         let text = |n: Node<'_>| node_text(n, source).trim();
@@ -509,6 +512,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if let Some(m) = module.filter(|_| has_classes) {
             self.objects.insert(format!("{}{SEP}", path_of(m)));
         }
+        let mut w = n.walk();
+        self.star |= n
+            .named_children(&mut w)
+            .any(|c| c.kind() == "wildcard_import")
+            && !module.is_some_and(super::python::is_python_stdlib_or_test_mod);
         for name in of_module {
             let alias = name.child_by_field_name("alias").map(text);
             let what = name
@@ -2426,10 +2434,19 @@ impl<'t> TestStandIns<'_, 't, '_> {
         }
     }
 
-    /// Whether an object of the project is given to a stand-in in `range`: it
-    /// may work out what is asked of it. An error is thrown as it is.
-    pub(super) fn gives_objects(&self, range: std::ops::Range<usize>) -> bool {
-        self.file.given.borrow().range(range).next().is_some()
+    /// Where the objects of the project that stand-ins are given in `range`
+    /// are made: they may work out what is asked of them. An error is thrown
+    /// as it is.
+    pub(super) fn made(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
+        self.file.given.borrow().range(range).copied().collect()
+    }
+
+    /// The object of the project that the file has by `name`, if a stand-in
+    /// is given it.
+    pub(super) fn made_before(&self, name: &str) -> Option<Node<'t>> {
+        let made = self.file.vars.get(name).copied()?;
+        let given = self.file.given.borrow();
+        given.contains(&made.start_byte()).then_some(made)
     }
 
     /// Whether nothing is in place, or was run, before the test begins.
@@ -2471,25 +2488,76 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 }
 
-impl<'t> super::plain::Around<'t> for TestStandIns<'_, 't, '_> {
-    fn is_replaced(&self, callee: Node<'t>) -> bool {
-        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
-    }
-
-    fn path(&self, n: Node<'t>) -> Option<String> {
+/// For [`super::plain`].
+impl<'t> TestStandIns<'_, 't, '_> {
+    /// Where a name comes from that the file imports.
+    pub(super) fn path(&self, n: Node<'t>) -> Option<String> {
         let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
         (!place.own.starts_with(LOCAL)).then_some(place.own)
     }
 
-    fn is_import(&self, name: &str) -> bool {
+    /// Whether `name` is imported, and nothing else.
+    pub(super) fn is_import(&self, name: &str) -> bool {
         self.file.imports.contains_key(name)
             && !self.file.vars.contains_key(name)
             && !self.scope.locals.contains_key(name)
             && !self.scope.params.contains(name)
     }
 
-    fn global(&self, name: &str) -> Option<Node<'t>> {
+    /// Whether `name` is what Python has by that name.
+    pub(super) fn is_builtin(&self, name: &str) -> bool {
+        !self.file.star
+            && !self.file.imports.contains_key(name)
+            && !self.file.vars.contains_key(name)
+            && !self.file.functions.contains_key(name)
+            && !self.file.classes.contains_key(name)
+            && !self.scope.params.contains(name)
+    }
+
+    /// What a variable of the file holds.
+    pub(super) fn global(&self, name: &str) -> Option<Node<'t>> {
         self.file.vars.get(name).copied()
+    }
+}
+
+/// What pytest and its plugins give a test to work with.
+const TOOLS: &[&str] = &["caplog", "capsys", "mocker", "monkeypatch", "tmp_path"];
+
+impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
+    fn is_replaced(&self, callee: Node<'t>) -> bool {
+        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn is_own(&self, n: Node<'t>) -> bool {
+        self.is_replaced(n) || matches!(self.holds(n), Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn is_code(&self, name: &str) -> bool {
+        match self.scope.params.contains(name) {
+            true => !TOOLS.contains(&name),
+            false => self.file.code.contains(name) || self.file.of_tests.contains(name),
+        }
+    }
+
+    fn is_tool(&self, callee: Node<'t>) -> bool {
+        let root = self.file.roots.of(callee, self.file.source);
+        if self.scope.params.contains(root) {
+            let name = callee.child_by_field_name("attribute");
+            let name = name.map_or("", |n| node_text(n, self.file.source).trim());
+            let of_case = name.starts_with("assert") || matches!(name, "addCleanup" | "subTest");
+            return TOOLS.contains(&root) || (root == "self" && of_case);
+        }
+        match self.file.imports.contains_key(root) {
+            true => !self.is_code(root),
+            false => {
+                let reads = own::BUILTINS.contains(&root) || matches!(root, "getattr" | "hasattr");
+                reads && self.is_builtin(root)
+            }
+        }
+    }
+
+    fn of_text(&self) -> &'static [&'static str] {
+        own::OF_TEXT
     }
 }
 

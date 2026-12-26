@@ -1520,6 +1520,18 @@ fn evaluate_single_requirement(
         }
     }
 
+    let unclear: Vec<_> = active_tests.iter().filter(|t| t.only_stand_ins).collect();
+    if !unclear.is_empty() {
+        let mut names: Vec<_> = unclear.iter().take(3).map(|t| t.name.as_str()).collect();
+        let more = format!("{} more", unclear.len() - names.len());
+        names.extend((unclear.len() > 3).then_some(more.as_str()));
+        limitations.push(format!(
+            "{}{} asserts only what its own stand-in gives back; whether the project's code worked on that cannot be told",
+            if unclear.len() > 1 { "Each of " } else { "" },
+            names.join(", "),
+        ));
+    }
+
     // Check configured behavioral contracts linked to this requirement
     if req_contracts
         .iter()

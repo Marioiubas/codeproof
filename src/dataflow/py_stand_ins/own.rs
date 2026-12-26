@@ -52,7 +52,7 @@ pub(super) const BUILTINS: &[&str] = &[
 ];
 
 /// Methods of text, which no class of the code is likely to have.
-const OF_TEXT: &[&str] = &[
+pub(in crate::dataflow) const OF_TEXT: &[&str] = &[
     "casefold",
     "decode",
     "encode",

@@ -1,5 +1,4 @@
-//! Tests that are known from the first statement to the last (CP013), for
-//! Python, JavaScript and TypeScript.
+//! Python tests that are known from the first statement to the last (CP013).
 //!
 //! [`super::stand_in`] asks where what an assertion looks at comes from, and
 //! gives up where the test calls anything of the code. But a test that makes
@@ -13,11 +12,13 @@
 //! stand-in with a value of that kind, a call of it, a question about it.
 //! Whatever is not on the list (another call, a member that the test did not
 //! give, an import, a loop, an operator on an object, a fixture) ends it, and
-//! nothing is said of the test.
+//! nothing is said of the test here: [`super::unclear`] may.
 
 use super::node_text;
+use super::py_stand_ins::TestStandIns;
 use super::shapes::{Shape, Shapes, children, is_literal};
 use super::stand_in::SEP;
+use super::unclear::Names;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use tree_sitter::Node;
@@ -27,24 +28,12 @@ const DEEP: usize = 16;
 /// How many expressions of a test are read.
 const STEPS: usize = 100_000;
 
-/// What is known of the file around the test.
-pub(super) trait Around<'t> {
-    /// Whether a call of `callee` runs a stand-in, there and then.
-    fn is_replaced(&self, callee: Node<'t>) -> bool;
-    /// Where a name comes from that the file imports.
-    fn path(&self, n: Node<'t>) -> Option<String>;
-    /// Whether `name` is imported, and nothing else.
-    fn is_import(&self, name: &str) -> bool;
-    /// What a variable of the file holds.
-    fn global(&self, name: &str) -> Option<Node<'t>>;
-}
-
 /// A value of the test's own.
 #[derive(Clone)]
 enum Own<'t, 's> {
     /// Written out, or made by the language of what is.
     Data,
-    List(Rc<Vec<Own<'t, 's>>>),
+    List(Rc<List<'t, 's>>),
     Object(Rc<Object<'t, 's>>),
     Function(Rc<(Vec<&'s str>, Node<'t>)>),
     /// By its number.
@@ -55,12 +44,21 @@ enum Own<'t, 's> {
     Nothing,
 }
 
+struct List<'t, 's> {
+    all: Vec<Own<'t, 's>>,
+    /// What [`Own::is_data`] and [`Own::is_whole`] say of all of them: one
+    /// list may be in another many times over.
+    is_data: bool,
+    is_whole: bool,
+}
+
 struct Object<'t, 's> {
     shape: &'s Shape,
     /// Where it was made.
     at: usize,
     /// The members that the test gave.
     given: BTreeMap<&'s str, Own<'t, 's>>,
+    is_whole: bool,
 }
 
 #[derive(Default)]
@@ -68,6 +66,9 @@ struct StandIn<'t, 's> {
     gives: Option<Own<'t, 's>>,
     /// The test called it.
     called: bool,
+    /// With something that is more than data, which may have members that the
+    /// test did not give.
+    with_objects: bool,
 }
 
 /// What of a stand-in something is about, one or both: what it gave, how it
@@ -89,7 +90,6 @@ enum Expr<'t, 's> {
     Member(Node<'t>, &'s str),
     Item(Node<'t>, Node<'t>),
     Call(Node<'t>, Args<'t, 's>),
-    New(Node<'t>, Args<'t, 's>),
     Function(Vec<&'s str>, Node<'t>),
     Other,
 }
@@ -97,17 +97,15 @@ enum Expr<'t, 's> {
 /// See the module: the first assertion of a test that says nothing of the
 /// code, and whether all of them only ask how a stand-in was called.
 pub(super) fn judge<'t, 's>(
-    python: bool,
     body: Node<'t>,
     // The mocks that decorators give it, by the names of its parameters.
     decorators: &[Node<'t>],
     params: Vec<&'s str>,
     source: &'s str,
     shapes: &'s Shapes,
-    around: &dyn Around<'t>,
+    around: &TestStandIns<'_, 't, '_>,
 ) -> Option<(Node<'t>, bool)> {
     let mut test = Test {
-        python,
         source,
         shapes,
         around,
@@ -129,7 +127,7 @@ pub(super) fn judge<'t, 's>(
             test.env.insert(params.next()?, (Own::StandIn(i), NONE));
         }
     }
-    if python && params.any(|p| !matches!(p, "mocker" | "monkeypatch")) {
+    if params.any(|p| !matches!(p, "mocker" | "monkeypatch")) {
         return None;
     }
     test.block(body, 0)?;
@@ -147,10 +145,9 @@ pub(super) fn what(only_asks: bool) -> &'static str {
 }
 
 struct Test<'t, 's, 'a> {
-    python: bool,
     source: &'s str,
     shapes: &'s Shapes,
-    around: &'a dyn Around<'t>,
+    around: &'a TestStandIns<'a, 't, 'a>,
     /// What the variables hold, and what of a stand-in that is about.
     env: BTreeMap<&'s str, Value<'t, 's>>,
     stand_ins: Vec<StandIn<'t, 's>>,
@@ -163,14 +160,24 @@ struct Test<'t, 's, 'a> {
 }
 
 fn unquoted(text: &str) -> &str {
-    text.trim_matches(['"', '\'', '`'])
+    text.trim_matches(['"', '\''])
+}
+
+fn bare(mut n: Node<'_>) -> Node<'_> {
+    while let Some(of) = n
+        .named_child(0)
+        .filter(|_| matches!(n.kind(), "parenthesized_expression" | "await"))
+    {
+        n = of;
+    }
+    n
 }
 
 impl Own<'_, '_> {
     fn is_data(&self) -> bool {
         match self {
             Own::Data | Own::Record => true,
-            Own::List(all) => all.iter().all(Own::is_data),
+            Own::List(l) => l.is_data,
             _ => false,
         }
     }
@@ -178,12 +185,8 @@ impl Own<'_, '_> {
     /// Whether every member of it is one the test gave.
     fn is_whole(&self) -> bool {
         match self {
-            Own::List(all) => all.iter().all(Own::is_whole),
-            Own::Object(o) => {
-                let mut fields = o.shape.fields.keys();
-                o.shape.by_fields
-                    && fields.all(|f| o.given.get(f.as_str()).is_some_and(Own::is_whole))
-            }
+            Own::List(l) => l.is_whole,
+            Own::Object(o) => o.is_whole,
             _ => self.is_data(),
         }
     }
@@ -199,7 +202,7 @@ impl<'t, 's> Test<'t, 's, '_> {
     }
 
     fn reads(&self, n: Node<'t>) -> Option<Expr<'t, 's>> {
-        let n = super::js_stand_ins::bare(n);
+        let n = bare(n);
         let field = |f| n.child_by_field_name(f);
         let args = || {
             let all = field("arguments").map(children).unwrap_or_default();
@@ -214,11 +217,10 @@ impl<'t, 's> Test<'t, 's, '_> {
                 .collect::<Option<Vec<_>>>()
         };
         Some(match n.kind() {
-            "await" => return self.reads(n.named_child(0)?),
             "identifier" => Expr::Name(self.text(n)),
-            "list" | "tuple" | "array" => Expr::List(children(n)),
+            "list" | "tuple" => Expr::List(children(n)),
             _ if is_literal(n) => Expr::Literal,
-            "dictionary" | "object" => {
+            "dictionary" => {
                 let mut of = Vec::new();
                 for pair in children(n) {
                     let key = pair.child_by_field_name("key")?;
@@ -227,27 +229,17 @@ impl<'t, 's> Test<'t, 's, '_> {
                 }
                 Expr::Of(of)
             }
-            "unary_operator"
-            | "binary_operator"
-            | "unary_expression"
-            | "binary_expression"
-            | "comparison_operator" => Expr::Of(children(n)),
+            "unary_operator" | "binary_operator" | "comparison_operator" => Expr::Of(children(n)),
             "attribute" => Expr::Member(field("object")?, self.text(field("attribute")?)),
-            "member_expression" => Expr::Member(field("object")?, self.text(field("property")?)),
             "subscript" => Expr::Item(field("value")?, field("subscript")?),
-            "subscript_expression" => Expr::Item(field("object")?, field("index")?),
             "call" => Expr::Call(field("function")?, args()?),
-            "call_expression" => Expr::Call(super::helpers::js_callee(n)?, args()?),
-            "new_expression" => Expr::New(field("constructor")?, args()?),
-            "lambda" | "arrow_function" | "function_definition" | "function_expression" => {
-                let mut params = field("parameters").map(children).unwrap_or_default();
-                params.extend(field("parameter"));
-                let params = params.into_iter().map(|p| {
-                    let name = p.child_by_field_name("pattern").unwrap_or(p);
-                    (name.kind() == "identifier").then(|| self.text(name))
-                });
+            "lambda" | "function_definition" => {
+                let params = field("parameters").map(children).unwrap_or_default();
+                let params = params
+                    .into_iter()
+                    .map(|p| (p.kind() == "identifier").then(|| self.text(p)));
                 let mut body = field("body")?;
-                if matches!(body.kind(), "block" | "statement_block") {
+                if body.kind() == "block" {
                     let [only] = children(body)[..] else {
                         return None;
                     };
@@ -263,9 +255,6 @@ impl<'t, 's> Test<'t, 's, '_> {
 
     /// The statements of the test, or of a `with` in it.
     fn block(&mut self, body: Node<'t>, depth: usize) -> Option<()> {
-        if !matches!(body.kind(), "block" | "statement_block") {
-            return self.statement(body);
-        }
         for n in children(body) {
             match n.kind() {
                 "pass_statement" => {}
@@ -273,12 +262,6 @@ impl<'t, 's> Test<'t, 's, '_> {
                 "assert_statement" => {
                     let about = self.holds(n.named_child(0)?, 0)?;
                     self.asserts(n, about);
-                }
-                "lexical_declaration" | "variable_declaration" => {
-                    for d in children(n) {
-                        let name = d.child_by_field_name("name")?;
-                        self.sets(name, d.child_by_field_name("value")?)?;
-                    }
                 }
                 "function_definition" => self.sets(n.child_by_field_name("name")?, n)?,
                 "with_statement" if depth < DEEP => {
@@ -302,8 +285,8 @@ impl<'t, 's> Test<'t, 's, '_> {
     }
 
     fn statement(&mut self, n: Node<'t>) -> Option<()> {
-        let n = super::js_stand_ins::bare(n);
-        if matches!(n.kind(), "assignment" | "assignment_expression") {
+        let n = bare(n);
+        if n.kind() == "assignment" {
             let left = n.child_by_field_name("left")?;
             return self.sets(left, n.child_by_field_name("right")?);
         }
@@ -332,10 +315,10 @@ impl<'t, 's> Test<'t, 's, '_> {
         match self.read(left) {
             Expr::Name(name) => drop(self.env.insert(name, value)),
             Expr::Member(of, name) => match (self.eval(of, 0)?.0, value.0) {
-                (Own::StandIn(i), value) if self.python && name == "return_value" => {
+                (Own::StandIn(i), value) if name == "return_value" => {
                     self.stand_ins[i].gives = Some(value);
                 }
-                (Own::Object(o), Own::StandIn(i)) if o.shape.methods.contains(name) => {
+                (Own::Object(o), Own::StandIn(i)) if o.shape.others.contains(name) => {
                     self.replaces(name, i)?;
                 }
                 _ => return None,
@@ -357,7 +340,7 @@ impl<'t, 's> Test<'t, 's, '_> {
     fn stand_in(&mut self, gives: Option<Own<'t, 's>>) -> usize {
         self.stand_ins.push(StandIn {
             gives,
-            called: false,
+            ..StandIn::default()
         });
         self.stand_ins.len() - 1
     }
@@ -465,7 +448,12 @@ impl<'t, 's> Test<'t, 's, '_> {
                     about |= of;
                     own.push(value);
                 }
-                (Own::List(Rc::new(own)), about)
+                let list = List {
+                    is_data: own.iter().all(Own::is_data),
+                    is_whole: own.iter().all(Own::is_whole),
+                    all: own,
+                };
+                (Own::List(Rc::new(list)), about)
             }
             Expr::Of(all) => {
                 let mut about = NONE;
@@ -493,12 +481,9 @@ impl<'t, 's> Test<'t, 's, '_> {
                 let (own, about) = self.eval(of, depth + 1)?;
                 match own {
                     Own::Data => (Own::Data, about),
-                    Own::List(_) if name == "length" => (Own::Data, about),
                     Own::Object(o) => (o.given.get(name)?.clone(), about),
                     Own::Record => (Own::Record, about),
-                    Own::StandIn(i) if is_record(name) && self.stand_ins[i].called => {
-                        (Own::Record, about | CALLS)
-                    }
+                    Own::StandIn(i) if self.keeps(i, name) => (Own::Record, about | CALLS),
                     _ => return None,
                 }
             }
@@ -506,15 +491,14 @@ impl<'t, 's> Test<'t, 's, '_> {
                 let (own, about) = self.eval(of, depth + 1)?;
                 self.eval(at, depth + 1)?.0.is_data().then_some(())?;
                 match own {
-                    Own::List(all) => (
-                        all.get(self.text(at).parse::<usize>().ok()?)?.clone(),
+                    Own::List(l) => (
+                        l.all.get(self.text(at).parse::<usize>().ok()?)?.clone(),
                         about,
                     ),
                     own if own.is_data() => (own, about),
                     _ => return None,
                 }
             }
-            Expr::New(of, args) => (self.makes(of, args, n, depth)?, NONE),
             Expr::Call(f, args) => self.calls(n, f, args, depth)?,
             Expr::Function(..) | Expr::Other => return None,
         })
@@ -528,19 +512,11 @@ impl<'t, 's> Test<'t, 's, '_> {
         n: Node<'t>,
         depth: usize,
     ) -> Option<Own<'t, 's>> {
-        if !self.python && self.text(class) == "Date" && !self.around.is_import("Date") {
-            return self.is_of_data(args, depth).then_some(Own::Data);
-        }
         let path = self.around.path(class)?;
-        let (module, name) = path.rsplit_once(SEP)?;
-        let (language, name) = match (self.python, name) {
-            (true, name) => ("py", name),
-            (false, "default") => ("js", self.text(class)),
-            (false, name) => ("js", name),
-        };
-        let shape = self.shapes.get(&format!("{language}:{name}"))?.as_ref()?;
+        let name = path.rsplit_once(SEP)?.1;
+        let shape = super::shapes::find(self.shapes, "py", &path, name)?;
         let mut parts = shape.fields.keys().map(String::as_str).chain([name]);
-        if !shape.is_of(module) || parts.any(|p| self.by_name.contains_key(p)) {
+        if parts.any(|p| self.by_name.contains_key(p)) {
             return None;
         }
         let mut by_param = BTreeMap::new();
@@ -553,16 +529,25 @@ impl<'t, 's> Test<'t, 's, '_> {
         }
         let fields = shape.fields.iter();
         let given = fields.filter_map(|(f, p)| Some((f.as_str(), by_param.get(p.as_ref()?)?)));
+        let given: BTreeMap<_, _> = given.map(|(f, own)| (f, own.clone())).collect();
         Some(Own::Object(Rc::new(Object {
             shape,
             at: n.start_byte(),
-            given: given.map(|(f, own)| (f, own.clone())).collect(),
+            // Every member of it is one the test gave.
+            is_whole: shape.by_fields
+                && given.len() == shape.fields.len()
+                && given.values().all(Own::is_whole),
+            given,
         })))
     }
 
-    fn is_of_data(&mut self, args: Args<'t, 's>, depth: usize) -> bool {
-        let mut args = args.into_iter();
-        args.all(|(_, v)| self.eval(v, depth + 1).is_some_and(|v| v.0.is_data()))
+    /// Whether the member `name` of a stand-in says how the test called it,
+    /// and nothing of an object that it gave.
+    fn keeps(&self, i: usize, name: &str) -> bool {
+        let of = &self.stand_ins[i];
+        let counts = matches!(name, "await_count" | "call_count" | "called");
+        let records = matches!(name, "call_args" | "call_args_list" | "mock_calls");
+        of.called && (counts || (records && !of.with_objects))
     }
 
     fn calls(
@@ -578,6 +563,7 @@ impl<'t, 's> Test<'t, 's, '_> {
                 given.push((name, self.eval(value, depth + 1)?.0));
             }
             self.stand_ins[i].called = true;
+            self.stand_ins[i].with_objects |= given.iter().any(|(_, own)| !own.is_data());
             let own = match self.stand_ins[i].gives.clone() {
                 None => Own::Nothing,
                 Some(Own::Function(f)) => self.runs(&f, given, depth)?,
@@ -591,73 +577,30 @@ impl<'t, 's> Test<'t, 's, '_> {
         if self.by_name.contains_key(last) {
             return None;
         }
-        if self.python {
-            if name.starts_with("mocker.patch") || name == "monkeypatch.setattr" {
-                let (i, takes) = self.patches(n)?;
-                return Some((if takes { Own::StandIn(i) } else { Own::Nothing }, NONE));
-            }
-            let path = self.around.path(f);
-            let path = path.as_deref().unwrap_or("");
-            if matches!(last, "AsyncMock" | "MagicMock" | "Mock") && path.contains("mock") {
-                let gives = match args[..] {
-                    [] => None,
-                    [(Some("return_value"), v)] => Some(self.eval(v, depth + 1)?.0),
-                    _ => return None,
-                };
-                return Some((Own::StandIn(self.stand_in(gives)), NONE));
-            }
-            if is_library(path) || (path.is_empty() && BUILTINS.contains(&name)) {
-                let mut about = NONE;
-                for (_, v) in args {
-                    let (own, of) = self.eval(v, depth + 1)?;
-                    about |= of;
-                    (own.is_data() || name == "len" && matches!(own, Own::List(_))).then_some(())?;
-                }
-                return Some((Own::Data, about));
-            }
-            return Some((self.makes(f, args, n, depth)?, NONE));
+        if name.starts_with("mocker.patch") || name == "monkeypatch.setattr" {
+            let (i, takes) = self.patches(n)?;
+            return Some((if takes { Own::StandIn(i) } else { Own::Nothing }, NONE));
         }
-        let tool = name.trim_start_matches("t.");
-        match (tool, &args[..]) {
-            ("mock.method", [(_, on), (_, name), (_, f)]) => {
-                self.receiver(*on)?;
-                let f = self.function(*f)?;
-                let i = self.stand_in(Some(f));
-                self.replaces(unquoted(self.text(*name)), i)?;
-                Some((Own::StandIn(i), NONE))
-            }
-            ("vi.spyOn" | "jest.spyOn", [(_, on), (_, name)]) => {
-                self.receiver(*on)?;
-                let i = self.stand_in(None);
-                self.replaces(unquoted(self.text(*name)), i)?;
-                Some((Own::StandIn(i), NONE))
-            }
-            ("mock.fn" | "vi.fn" | "jest.fn", []) => {
-                Some((Own::StandIn(self.stand_in(None)), NONE))
-            }
-            ("mock.fn" | "vi.fn" | "jest.fn", [(_, f)]) => {
-                let f = self.function(*f)?;
-                Some((Own::StandIn(self.stand_in(Some(f))), NONE))
-            }
-            _ => {
-                let Expr::Member(of, name) = self.read(f) else {
-                    return None;
-                };
-                match (self.eval(of, depth + 1)?, name, &args[..]) {
-                    ((Own::Record, about), "callCount", []) => Some((Own::Record, about)),
-                    ((Own::StandIn(i), _), "mockReturnValue" | "mockResolvedValue", [(_, v)]) => {
-                        let own = self.eval(*v, depth + 1)?.0;
-                        self.stand_ins[i].gives = Some(own);
-                        Some((Own::StandIn(i), NONE))
-                    }
-                    ((Own::StandIn(i), _), "mockImplementation", [(_, f)]) => {
-                        self.stand_ins[i].gives = Some(self.function(*f)?);
-                        Some((Own::StandIn(i), NONE))
-                    }
-                    _ => None,
-                }
-            }
+        let path = self.around.path(f);
+        let path = path.as_deref().unwrap_or("");
+        if matches!(last, "AsyncMock" | "MagicMock" | "Mock") && path.contains("mock") {
+            let gives = match args[..] {
+                [] => None,
+                [(Some("return_value"), v)] => Some(self.eval(v, depth + 1)?.0),
+                _ => return None,
+            };
+            return Some((Own::StandIn(self.stand_in(gives)), NONE));
         }
+        if is_library(path) || (BUILTINS.contains(&name) && self.around.is_builtin(name)) {
+            let mut about = NONE;
+            for (_, v) in args {
+                let (own, of) = self.eval(v, depth + 1)?;
+                about |= of;
+                (own.is_data() || name == "len" && matches!(own, Own::List(_))).then_some(())?;
+            }
+            return Some((Own::Data, about));
+        }
+        Some((self.makes(f, args, n, depth)?, NONE))
     }
 
     /// What a function of the test gives back for these arguments.
@@ -709,12 +652,6 @@ impl<'t, 's> Test<'t, 's, '_> {
             }
             _ => {}
         }
-        // What it is, and not what of.
-        if let Expr::Call(f, args) = self.read(n)
-            && self.text(f) == "isinstance"
-        {
-            return Some(self.eval(args.first()?.1, 0)?.1);
-        }
         let (own, about) = self.eval(n, 0)?;
         own.is_data().then_some(about)
     }
@@ -745,50 +682,25 @@ impl<'t, 's> Test<'t, 's, '_> {
         let compares = |themselves| Some((at(0)?, at(1)?, themselves));
         let (of, name) = match self.read(f) {
             Expr::Member(of, name) => (of, name),
-            Expr::Name("assert") if !self.python => (f, "ok"),
             _ => return Some(None),
         };
         let what = self.text(of);
-        let (a, b, themselves) = if self.python && what == "self" {
+        let (a, b, themselves) = if what == "self" {
             match name {
                 "assertEqual" | "assertEquals" | "assertNotEqual" => compares(false)?,
                 "assertIs" | "assertIsNot" => compares(true)?,
                 "assertTrue" | "assertFalse" => return self.holds(at(0)?, 0).map(Some),
-                "assertIsInstance" => return Some(Some(self.eval(at(0)?, 0)?.1)),
                 _ => return None,
             }
-        } else if self.python {
-            if !name.starts_with("assert_") {
-                return Some(None);
-            }
+        } else if name.starts_with("assert_") {
             return self.asks_for_calls(of, name, args).map(Some);
-        } else if what == "assert" {
-            if self.around.path(of).is_none_or(|p| p.starts_with('.')) {
-                return None;
-            }
-            match name {
-                "equal" | "strictEqual" | "notEqual" | "notStrictEqual" => compares(true)?,
-                "deepEqual" | "deepStrictEqual" => compares(false)?,
-                "ok" => return self.holds(at(0)?, 0).map(Some),
-                _ => return None,
-            }
-        } else if let Expr::Call(expect, of) = self.read(of)
-            && self.text(expect) == "expect"
-        {
-            let of = of.first()?.1;
-            match name {
-                "toBe" => (of, at(0)?, true),
-                "toEqual" | "toStrictEqual" => (of, at(0)?, false),
-                _ => return self.asks_for_calls(of, name, args).map(Some),
-            }
         } else {
             return Some(None);
         };
         self.same(a, b, themselves).map(Some)
     }
 
-    /// `m.assert_called_once_with(1)`, `expect(m).toHaveBeenCalledWith(1)`:
-    /// of the test alone, when it called the stand-in itself.
+    /// `m.assert_called_once_with(1)`: of the test alone, when it called the stand-in itself.
     fn asks_for_calls(&mut self, of: Node<'t>, name: &str, args: Args<'t, 's>) -> Option<About> {
         let Own::StandIn(i) = self.eval(of, 0)?.0 else {
             return None;
@@ -810,29 +722,7 @@ const ASKS: &[&str] = &[
     "assert_called_once",
     "assert_called_once_with",
     "assert_called_with",
-    "toBeCalled",
-    "toBeCalledTimes",
-    "toBeCalledWith",
-    "toHaveBeenCalled",
-    "toHaveBeenCalledOnce",
-    "toHaveBeenCalledTimes",
-    "toHaveBeenCalledWith",
-    "toHaveBeenLastCalledWith",
 ];
-
-/// Whether a member of a mock says how that was called.
-fn is_record(name: &str) -> bool {
-    matches!(
-        name,
-        "await_count"
-            | "call_args"
-            | "call_args_list"
-            | "call_count"
-            | "called"
-            | "mock"
-            | "mock_calls"
-    )
-}
 
 /// What of Python's library runs nothing and has no memory.
 fn is_library(path: &str) -> bool {
