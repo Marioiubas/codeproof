@@ -11,7 +11,8 @@
 //!   or any `[protect].paths` glob (golden data, gate configuration) is a
 //!   block unless an approval signed by a separate key covers exactly those
 //!   changes. So is anything else in the repository that decides which bytes
-//!   a checkout gives such a file ([`super::checkout`]).
+//!   a checkout gives such a file ([`super::checkout`]), and what a link at
+//!   such a path leads to ([`super::links`]).
 //!
 //! Leaving either out is a warning, unless acceptance is strict (`strict` in
 //! the policy or [`GateOptions::strict`], 1.0.0-rc.3): then it is a block,
@@ -21,12 +22,12 @@ use super::evidence::{
     AcceptanceReport, EvidenceIntegrity, EvidenceKind, Integrity, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
+use super::links::Links;
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
 use crate::git::OpenIndex;
-use crate::matcher::{Folded, FoldedSet};
+use crate::matcher::{Ahead, Folded, FoldedSet};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
-use globset::Glob;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -160,8 +161,18 @@ pub struct ProtectedChanges {
     /// All of them.
     pub paths: Vec<String>,
     pub checkout: super::checkout::CheckoutChanges,
+    /// What was not looked at, and why.
+    pub warnings: Vec<String>,
     /// Those of `paths` that only `checkout` names.
     only_checkout: std::collections::HashSet<String>,
+    /// Those that only a link leads to, and the protected name that does.
+    behind: std::collections::BTreeMap<String, String>,
+    /// Why files count that no pattern and no link is known to name.
+    unclear: Option<String>,
+    /// Those that were no directories and are now.
+    replaced: std::collections::HashSet<String>,
+    /// What an approval binds of those that are links.
+    links: super::links::Bound,
     /// Those that the commit or the index has with another content than the
     /// work tree, changed there as well, and which.
     apart: std::collections::HashMap<String, Vec<String>>,
@@ -182,14 +193,39 @@ impl ProtectedChanges {
         let mut paths = protected_hits(protect, policy_repo_path, root, changed, submodules)?;
         let set = ProtectedSet::new(protect, policy_repo_path)?;
         let here = || root.filter(|r| repo_toplevel(r).is_ok());
+        let links = match here() {
+            Some(root) => Links::find(root, base, changed, &set)?,
+            None => Links::default(),
+        };
+        let mut behind = std::collections::BTreeMap::new();
+        {
+            let known: std::collections::HashSet<&String> = paths.iter().collect();
+            for c in changed.iter().map(|c| c.trim_start_matches("./")) {
+                if let Some(name) = links.leading_to(c)
+                    && !known.contains(&c.to_string())
+                {
+                    behind.insert(c.to_string(), name.to_string());
+                }
+            }
+        }
+        paths.extend(behind.keys().cloned());
+        if links.unclear.is_some() {
+            let known: std::collections::HashSet<String> = paths.iter().cloned().collect();
+            let all = changed.iter().map(|c| c.trim_start_matches("./"));
+            paths.extend(all.filter(|c| !known.contains(*c)).map(String::from));
+        }
+        let protected = |p: &str, m: bool| set.covers(p, m) || links.leading_to(p).is_some();
+        let decided_by = |p: &str| links.decided_by(p);
+        let decides =
+            |c: &String| super::checkout::decides_checkout(c) || links.decided_by(c).is_some();
         let checkout = match (base, root) {
             (Some(base), Some(root)) => {
-                super::checkout::changes(root, Some(base), changed, &|p, m| set.covers(p, m))?
+                super::checkout::changes(root, Some(base), changed, &protected, &decided_by)?
             }
-            _ if !super::checkout::any_input(changed) => Default::default(),
+            _ if !changed.iter().any(decides) => Default::default(),
             _ => match here() {
                 Some(root) => {
-                    super::checkout::changes(root, None, changed, &|p, m| set.covers(p, m))?
+                    super::checkout::changes(root, None, changed, &protected, &decided_by)?
                 }
                 // Which files there are is not known: the file that decides
                 // counts itself where a protected one can lie below it.
@@ -225,10 +261,20 @@ impl ProtectedChanges {
             }
             _ => Default::default(),
         };
+        let bound = links.bound(&paths, changed);
+        let replaced = match (base, here()) {
+            (Some(base), Some(root)) => replaced_by_directories(root, base, &paths, &set)?,
+            _ => Default::default(),
+        };
         Ok(Self {
             paths,
+            replaced,
             checkout,
+            warnings: links.warnings,
             only_checkout,
+            behind,
+            unclear: links.unclear,
+            links: bound,
             apart,
         })
     }
@@ -236,7 +282,10 @@ impl ProtectedChanges {
     /// What an approver has to know of the approval: where it will not hold
     /// for the same change in a clone.
     pub fn approval_notes(&self, root: &Path) -> Vec<String> {
-        let mut out: Vec<String> = self.note().into_iter().collect();
+        let mut out = self.link_notes();
+        out.extend(self.warnings.iter().cloned());
+        out.extend(self.unclear.clone());
+        out.extend(self.note());
         let mut apart: Vec<&str> = self.paths.iter().map(String::as_str).collect();
         apart.retain(|p| self.apart.contains_key(*p));
         // What a filter makes of a file is never what is committed, and in a
@@ -278,6 +327,30 @@ impl ProtectedChanges {
         out
     }
 
+    /// Which of them are links and where these lead, and which count because
+    /// a protected link leads to them.
+    fn link_notes(&self) -> Vec<String> {
+        let list = |all: Vec<String>, what: &str| {
+            (!all.is_empty()).then(|| format!("{}{what}", all.join(", ")))
+        };
+        // One that is not followed is among the warnings.
+        let to = |p: &String| {
+            let to = self.links.leads.get(p)?.as_ref()?;
+            Some(format!("{p} is a link to {to}"))
+        };
+        let links = self.paths.iter().filter_map(to).collect();
+        let behind = self.behind.iter();
+        let behind = behind.map(|(p, name)| format!("{name} leads to {p}"));
+        let what = ": what a protected path leads to is protected as well";
+        [
+            list(links, ": the approval covers what is there now as well"),
+            list(behind.collect(), what),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// Why files count that the change does not touch.
     pub fn note(&self) -> Option<String> {
         if self.only_checkout.is_empty() {
@@ -300,7 +373,18 @@ impl ProtectedChanges {
     ///
     /// The content is that of the work tree. Where the commit or the index
     /// has another one that is not the base's either, it includes that.
+    ///
+    /// Of a link it includes where that leads and the state of all that is
+    /// there: the target alone let its content change after the approval
+    /// (1.0.0-rc.9 audit). A Git LFS file is bound by the content its pointer
+    /// names, so that it does not matter whether that was fetched. A link or a
+    /// submodule that became a directory is gone, and the files in it are
+    /// changes of their own.
     pub fn digest(&self, root: &Path) -> Result<String> {
+        self.digest_as(root, Form::Now)
+    }
+
+    fn digest_as(&self, root: &Path, form: Form) -> Result<String> {
         let states = self.checkout.files.iter();
         let states: std::collections::HashMap<&str, &str> = states
             .map(|f| (f.path.as_str(), f.state.as_str()))
@@ -309,12 +393,41 @@ impl ProtectedChanges {
             let state = states.get(path)?;
             Some((*state, self.only_checkout.contains(path)))
         };
-        digest_of(root, &self.paths, &checkout, &self.apart)
+        let mut paths = self.paths.clone();
+        let mut fetched = Default::default();
+        let old = form == Form::BeforeLinks;
+        match form {
+            Form::BeforeLinks => paths.retain(|p| !self.behind.contains_key(p)),
+            _ => paths.extend(self.links.changed.iter().cloned()),
+        }
+        if form == Form::Now && repo_toplevel(root).is_ok() {
+            fetched = crate::git::lfs_contents(root, &paths)?;
+        }
+        let leads = (!old).then_some(&self.links.leads);
+        let mut lines = lines_of(root, &paths, &checkout, self, leads, &fetched)?;
+        if !old {
+            lines.extend(self.links.content.iter().cloned());
+        }
+        Ok(format!(
+            "sha256:{}",
+            sha256_hex(lines.join("\n").as_bytes())
+        ))
     }
 }
 
+/// The forms of what an approval binds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Now,
+    /// A file of Git LFS stands for what lies in the work tree, be it the
+    /// content or the pointer, as up to 1.0.0-rc.9.
+    Pointers,
+    /// So it does, and a link for its target alone.
+    BeforeLinks,
+}
+
 /// The first few of `all`, and how many more there are.
-fn few(all: &[&str]) -> String {
+pub(super) fn few(all: &[&str]) -> String {
     let more = match all.len() {
         0..=5 => String::new(),
         n => format!(" and {} more", n - 5),
@@ -322,15 +435,27 @@ fn few(all: &[&str]) -> String {
     format!("{}{more}", all[..all.len().min(5)].join(", "))
 }
 
+/// `name` in a line of what an approval binds. A TAB or a line end in it
+/// would let one file stand for two (1.0.0-rc.10 review). No other name looks
+/// like what is written then: it begins with a control character.
+pub(super) fn in_line(name: &str) -> std::borrow::Cow<'_, str> {
+    match name.contains(char::is_control) {
+        true => format!("\u{1}{}", name.escape_default()).into(),
+        false => name.into(),
+    }
+}
+
 /// `checkout` gives the state of a path that is checked out in another way,
-/// and whether that is all that changed; `apart` the contents that a path has
-/// beside that in the work tree.
-fn digest_of<'a>(
+/// and whether that is all that changed; `leads` where a link leads;
+/// `fetched` the content of those that Git LFS has.
+fn lines_of<'a>(
     root: &Path,
     paths: &[String],
     checkout: &dyn Fn(&str) -> Option<(&'a str, bool)>,
-    apart: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<String> {
+    found: &ProtectedChanges,
+    leads: Option<&std::collections::HashMap<String, Option<String>>>,
+    fetched: &std::collections::HashMap<String, String>,
+) -> Result<Vec<String>> {
     // Paths are hashed exactly as git names them: rewriting `\` to `/`
     // would hash a different (absent) file than the one changed.
     let mut sorted: Vec<String> = paths
@@ -364,7 +489,7 @@ fn digest_of<'a>(
         }
         let written = checkout(p);
         if let Some((how, true)) = written {
-            lines.push(format!("{p}\tcheckout:{how}"));
+            lines.push(format!("{}\tcheckout:{how}", in_line(p)));
             continue;
         }
         let full = root.join(rel);
@@ -376,31 +501,39 @@ fn digest_of<'a>(
             Ok(m) if m.file_type().is_symlink() => {
                 let target = std::fs::read_link(&full)
                     .with_context(|| format!("Failed to read link {}", full.display()))?;
-                format!(
-                    "symlink:sha256:{}",
-                    sha256_hex(target.to_string_lossy().as_bytes())
-                )
+                let target = sha256_hex(target.to_string_lossy().as_bytes());
+                match leads {
+                    None => format!("symlink:sha256:{target}"),
+                    Some(leads) => {
+                        let to = leads.get(p).with_context(|| {
+                            format!("{p} is a link and git does not say what it leads to, so no approval can cover it")
+                        })?;
+                        let to = in_line(to.as_deref().unwrap_or_default());
+                        format!("link:sha256:{target}\tleads:{to}")
+                    }
+                }
             }
+            Ok(m) if m.is_dir() && found.replaced.contains(p) => "deleted".to_string(),
             Ok(m) if m.is_dir() => format!("gitlink:{}", submodule_commit(root, p)?),
-            Ok(_) => {
-                let bytes = std::fs::read(&full)
-                    .with_context(|| format!("Failed to read {}", full.display()))?;
-                format!("sha256:{}", sha256_hex(&bytes))
-            }
+            Ok(_) => match fetched.get(p) {
+                Some(content) => format!("sha256:{content}"),
+                None => {
+                    let bytes = std::fs::read(&full)
+                        .with_context(|| format!("Failed to read {}", full.display()))?;
+                    format!("sha256:{}", sha256_hex(&bytes))
+                }
+            },
         };
-        let mut line = format!("{p}\t{state}");
+        let mut line = format!("{}\t{state}", in_line(p));
         if let Some((how, _)) = written {
             line.push_str(&format!("\tcheckout:{how}"));
         }
-        for other in apart.get(p).into_iter().flatten() {
+        for other in found.apart.get(p).into_iter().flatten() {
             line.push_str(&format!("\t{other}"));
         }
         lines.push(line);
     }
-    Ok(format!(
-        "sha256:{}",
-        sha256_hex(lines.join("\n").as_bytes())
-    ))
+    Ok(lines)
 }
 
 /// The commit that stands for the content of the submodule at `path`: the
@@ -458,6 +591,40 @@ fn submodule_commit(root: &Path, path: &str) -> Result<String> {
         anyhow::bail!("submodule {} has no checked-out commit", dir.display());
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Those of `paths` that are plain directories now and were something else at
+/// the commit `base`. Of a directory that was one before, a list that names
+/// it says nothing of the files in it. Nor are they protected by a pattern for
+/// names that end as this one (`**/a`): nobody would see a later change.
+fn replaced_by_directories(
+    root: &Path,
+    base: &str,
+    paths: &[String],
+    set: &ProtectedSet,
+) -> Result<std::collections::HashSet<String>> {
+    let is_dir = |p: &&String| {
+        let full = root.join(p);
+        std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir())
+            && !is_there(&full)
+            && (!set.covers(p, false) || set.covers(&format!("{p}/\u{2}"), false))
+    };
+    let mut out = std::collections::HashSet::new();
+    let base = crate::git::resolve_base(root, base)?;
+    for path in paths.iter().filter(is_dir) {
+        let was = crate::git::hardened_git(root)
+            .args(["--literal-pathspecs", "ls-tree", "--full-tree", "-z", &base])
+            .args(["--", path])
+            .output()
+            .context("failed to run git ls-tree")?;
+        // `<mode> <type> <object>` TAB `<path>` NUL
+        let was = String::from_utf8_lossy(&was.stdout).into_owned();
+        let was = was.split(' ').nth(1);
+        if was.is_some_and(|t| t != "tree") && index_gitlink(root, path)?.is_none() {
+            out.insert(path.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The commit the index of the repository at `root` records for the
@@ -527,6 +694,16 @@ pub fn merge_parents(repo: &Path, commit: &str) -> Result<Vec<String>> {
     Ok(if parents.len() > 1 { parents } else { vec![] })
 }
 
+/// The commit that is checked out in `repo`, if there is one, and its parents
+/// when it is a merge: what a decision about its changes says it judged.
+pub fn judged_commit(repo: &Path) -> Result<(Option<String>, Vec<String>)> {
+    let Ok(head) = crate::git::resolve_commit(repo, "HEAD") else {
+        return Ok((None, vec![]));
+    };
+    let parents = merge_parents(repo, &head)?;
+    Ok((Some(head), parents))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
@@ -542,7 +719,8 @@ pub struct GateOptions {
     /// checked out is then compared as well. Without it, a change of an
     /// attributes file counts for every protected file below it.
     pub checkout_base: Option<String>,
-    /// The commit that is checked out, when `changed_paths_base` is set.
+    /// The commit that is checked out, when `changed_paths` is set
+    /// ([`judged_commit`]).
     pub changed_paths_head: Option<String>,
     /// The parents of `changed_paths_head` when it is a merge, else none.
     pub changed_paths_parents: Vec<String>,
@@ -593,6 +771,8 @@ pub struct Protection {
     pub changed_paths_base: Option<String>,
     /// The commit that was checked out then, whose changes since the base
     /// were looked at (schema 1.2.0; absent as the base is).
+    // Since 1.0.0-rc.10 with a list as well, and then without a base. The
+    // text above is part of the frozen schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_head: Option<String>,
     /// The parents of that commit when it is a merge (schema 1.2.0). In a
@@ -718,7 +898,12 @@ impl Decision {
     }
 }
 
-fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protection> {
+/// With what was not looked at.
+fn check_protection(
+    policy: &LoadedPolicy,
+    opts: &GateOptions,
+) -> Result<(Protection, Vec<String>)> {
+    let mut warnings = Vec::new();
     let mut p = Protection {
         outcome: RuleOutcome::Satisfied,
         policy_digest_pinned: opts.expected_policy_digest.is_some(),
@@ -797,6 +982,18 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                         "the change modifies protected paths ({}) and {why}",
                         found.paths.join(", ")
                     ));
+                    if !found.behind.is_empty() {
+                        let behind = found.behind.iter();
+                        let behind: Vec<String> = behind
+                            .map(|(path, name)| format!("{name} leads to {path}"))
+                            .collect();
+                        let behind: Vec<&str> = behind.iter().map(String::as_str).collect();
+                        p.reasons.push(format!(
+                            "what a protected path leads to is protected as well: {}",
+                            few(&behind)
+                        ));
+                    }
+                    p.reasons.extend(found.unclear.clone());
                     if let Some(note) = found.note() {
                         p.reasons.push(if found.checkout.compared {
                             format!("{note}; take that edit back, or have it approved")
@@ -809,8 +1006,9 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 }
             }
         }
+        warnings = found.warnings;
     }
-    Ok(p)
+    Ok((p, warnings))
 }
 
 /// The changed paths that `[protect] paths` or the policy file itself
@@ -852,7 +1050,7 @@ pub fn protected_hits(
             set.names(&Folded::new(name))
                 // The protected files lie below `c`, whatever `c` is.
                 || set.starts_below(&above)
-                || (whole_tree && set.globs.any(&above, can_match_below))
+                || (whole_tree && set.reaches_below(name))
         };
         let seen = super::checkout::as_seen(&slash, false);
         if hit(&slash)
@@ -866,30 +1064,42 @@ pub fn protected_hits(
 }
 
 /// What `[protect] paths` and the policy's own path stand for.
-struct ProtectedSet {
+pub(super) struct ProtectedSet {
+    /// The policy's path is one of them.
     globs: FoldedSet,
-    policy: Option<Folded>,
     /// What every match of a pattern starts with, and the policy's path.
     prefixes: Vec<Folded>,
+    patterns: Vec<String>,
 }
 
 impl ProtectedSet {
-    fn new(protect: &[String], policy_repo_path: Option<&str>) -> Result<Self> {
+    pub(super) fn new(protect: &[String], policy_repo_path: Option<&str>) -> Result<Self> {
         let mut patterns = Vec::new();
         for pat in protect {
             patterns.extend(super::policy::protect_readings(pat)?);
         }
-        let policy = || policy_repo_path.map(|p| Folded::new(&normalise(p)));
+        patterns.extend(policy_repo_path.map(|p| globset::escape(&normalise(p))));
+        Self::of(patterns)
+    }
+
+    fn of(patterns: Vec<String>) -> Result<Self> {
         let starts = patterns.iter().map(|p| Folded::new(&literal_start(p)));
         Ok(Self {
+            prefixes: starts.collect(),
             globs: FoldedSet::new(&patterns).context("invalid [protect] globs")?,
-            policy: policy(),
-            prefixes: starts.chain(policy()).collect(),
+            patterns,
         })
     }
 
+    /// Each pattern by itself.
+    pub(super) fn each(&self) -> Result<Vec<(&str, Self)>> {
+        let alone = |p: &'_ String| Self::of(vec![p.clone()]);
+        let each = self.patterns.iter().map(|p| Ok((p.as_str(), alone(p)?)));
+        each.collect()
+    }
+
     fn names(&self, name: &Folded) -> bool {
-        !self.globs.matches(name).is_empty() || self.policy.as_ref().is_some_and(|p| p.same(name))
+        !self.globs.matches(name).is_empty()
     }
 
     /// Whether protected files lie below the directory `above`, by the text
@@ -899,22 +1109,60 @@ impl ProtectedSet {
     }
 
     /// Whether a file that git tracks, or a submodule, is protected.
-    fn covers(&self, path: &str, submodule: bool) -> bool {
-        let name = normalise(path);
-        let covers =
-            |name: &str| self.names(&Folded::new(name)) || (submodule && self.reaches_below(name));
-        let seen = super::checkout::as_seen(&name, false);
-        covers(&name) || (seen != name.as_str() && covers(&seen))
+    pub(super) fn covers(&self, path: &str, submodule: bool) -> bool {
+        self.covers_name(&Name::new(path)) || (submodule && self.reaches_below(path))
+    }
+
+    pub(super) fn covers_name(&self, name: &Name) -> bool {
+        name.0.iter().any(|name| self.names(name))
     }
 
     /// Whether there can be a protected file below the directory `dir`; it is
     /// empty for the top of the repository.
     fn reaches_below(&self, dir: &str) -> bool {
-        if dir.is_empty() {
-            return !self.prefixes.is_empty();
-        }
-        let above = Folded::new(&format!("{}/", normalise(dir)));
-        self.starts_below(&above) || self.globs.any(&above, can_match_below)
+        let above = match dir {
+            "" => Name(vec![Folded::new("")]),
+            dir => Name::above(dir),
+        };
+        // It counts as protected when that cannot be worked out.
+        self.ahead(&above).is_none_or(|a| a.is_some())
+    }
+
+    /// What can still make a name that starts with `above` a protected one, as
+    /// it is and as the systems see it, if anything can. After two for which it
+    /// is equal the same names are protected. `None` if that cannot be worked
+    /// out.
+    pub(super) fn ahead(&self, above: &Name) -> Option<Option<[Option<Ahead>; 2]>> {
+        let plain = self.globs.ahead(&above.0[0])?;
+        let seen = match above.0.get(1) {
+            Some(seen) => self.globs.ahead(seen)?,
+            None => plain.clone(),
+        };
+        let any = plain.is_some() || seen.is_some();
+        Some(any.then_some([plain, seen]))
+    }
+
+    /// Whether the directory `above` has a part in what is protected below it
+    /// by its name.
+    pub(super) fn told_apart(&self, above: &Name) -> bool {
+        above.0.iter().any(|above| self.globs.told_apart(above))
+    }
+}
+
+/// A name as it is and, if that is another, as the systems see it.
+pub(super) struct Name(Vec<Folded>);
+
+impl Name {
+    pub(super) fn new(path: &str) -> Self {
+        let name = normalise(path);
+        let seen = super::checkout::as_seen(&name, false);
+        let seen = (seen != name.as_str()).then(|| Folded::new(&seen));
+        Self([Folded::new(&name)].into_iter().chain(seen).collect())
+    }
+
+    /// What all names below the directory `dir` start with.
+    pub(super) fn above(dir: &str) -> Self {
+        Self::new(&format!("{}/", normalise(dir)))
     }
 }
 
@@ -973,11 +1221,18 @@ fn protects_nothing<'a>(
     };
     let (mut patterns, mut of) = (Vec::new(), Vec::new());
     let mut found = Vec::new();
+    let is_link = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
     for (at, (_, forms)) in protect.stated.iter().enumerate() {
-        // Ignored, or a submodule that is not checked out.
+        // Ignored, or a submodule that is not checked out, or, for a pattern,
+        // in a linked directory, whose files git has under another name.
         found.push(forms.iter().any(|f| {
             let name = f.strip_suffix("/**").unwrap_or(f);
+            let start = literal_start(f);
+            let dirs = start
+                .match_indices('/')
+                .map(|(at, _)| root.join(&start[..at]));
             std::fs::symlink_metadata(root.join(name)).is_ok()
+                || dirs.into_iter().any(|dir| is_link(&dir))
         }));
         for form in forms {
             for reading in super::policy::protect_readings(form).unwrap_or_default() {
@@ -995,37 +1250,23 @@ fn protects_nothing<'a>(
             found[of[i]] = true;
         }
     }
+    if found.contains(&false)
+        && let Ok(protected) = ProtectedSet::new(&patterns, None)
+        && let Ok(links) = Links::find(root, None, changed, &protected)
+    {
+        for i in links
+            .names
+            .iter()
+            .flat_map(|n| set.matches(&Folded::new(n)))
+        {
+            found[of[i]] = true;
+        }
+    }
     let stated = protect.stated.iter().zip(found);
     stated
         .filter(|(_, found)| !found)
         .map(|((raw, _), _)| raw.trim())
         .collect()
-}
-
-/// Whether `glob` matches some path that starts with `prefix`. When that
-/// cannot be worked out the answer is yes: the path counts as protected.
-fn can_match_below(glob: &Glob, prefix: &str) -> bool {
-    use regex_automata::{Anchored, Input, hybrid::dfa::DFA, nfa::thompson, util::syntax};
-    let walk = || -> Option<bool> {
-        let dfa = DFA::builder()
-            // As globset compiles its patterns.
-            .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
-            .thompson(thompson::Config::new().utf8(false))
-            .build(glob.regex())
-            .ok()?;
-        let mut cache = dfa.create_cache();
-        let start = Input::new("").anchored(Anchored::Yes);
-        let mut state = dfa.start_state_forward(&mut cache, &start).ok()?;
-        for b in prefix.bytes() {
-            state = dfa.next_state(&mut cache, state, b).ok()?;
-            // A dead state has no match ahead of it, whatever follows.
-            if state.is_dead() {
-                return Some(false);
-            }
-        }
-        Some(true)
-    };
-    walk().unwrap_or(true)
 }
 
 fn approval_status(
@@ -1070,7 +1311,27 @@ fn approval_status(
         }
         v => return Ok(Err(format!("approval format version {v} is not supported"))),
     };
-    if a.changes_digest != want {
+    // One of a file of Git LFS that was made up to 1.0.0-rc.9.
+    let same = a.changes_digest == want
+        || (a.version == 2
+            && opts.repo_root.as_deref().is_some_and(|root| {
+                found
+                    .digest_as(root, Form::Pointers)
+                    .is_ok_and(|d| a.changes_digest == d)
+            }));
+    if !same {
+        let old = |root: &Path| found.digest_as(root, Form::BeforeLinks);
+        if a.version == 2
+            && opts
+                .repo_root
+                .as_deref()
+                .and_then(|root| old(root).ok())
+                .is_some_and(|d| a.changes_digest == d)
+        {
+            return Ok(Err(
+                "the approval was made by a version before 1.0.0-rc.10, which bound where a link points and not what it leads to: look at that too, and approve the change again".into(),
+            ));
+        }
         return Ok(Err(
             "the approval does not cover exactly these protected changes".into(),
         ));
@@ -1109,7 +1370,7 @@ fn decide_inner(
     reports: &[AcceptanceReport],
     opts: &GateOptions,
 ) -> Result<Decision> {
-    let protection = check_protection(policy, opts)?;
+    let (protection, not_looked_at) = check_protection(policy, opts)?;
     let rules = evaluate(&policy.policy, reports);
 
     let strict = protection.strict;
@@ -1131,6 +1392,7 @@ fn decide_inner(
         );
     }
     reasons.extend(protection.reasons.iter().cloned());
+    warnings.extend(not_looked_at);
 
     // Evidence integrity. Broken seals already demoted their checks; here
     // the policy can demand that every report be signed by the evidence key.
@@ -1233,6 +1495,15 @@ fn decide_inner(
     } else {
         Outcome::Accept
     };
+
+    // What the evidence does not show, whatever the rules make of it.
+    let checks = reports.iter().flat_map(|r| &r.checks);
+    let limitations = checks.flat_map(|c| {
+        let reasons = c.reasons.iter();
+        let texts = reasons.filter_map(|r| r.strip_prefix(crate::limitations::MARK));
+        texts.map(|text| (c.id.as_str(), text))
+    });
+    warnings.extend(crate::limitations::by_text(limitations));
 
     let mut d = Decision {
         schema_version: DECISION_SCHEMA_VERSION.into(),
@@ -1520,6 +1791,104 @@ pub fn bind_evidence(
         super::evidence::demote(report, &why);
     }
     Ok(None)
+}
+
+/// How the notes of [`note_directories`] begin.
+const ABOUT: &str = "about the directory ";
+const MADE_IN: &str = "was made in ";
+const OTHERWISE: &str = "made with another configuration";
+
+/// Says of each verification report which directory of the repository at
+/// `repo` it is about, in its `evidence` note, and returns a warning if none is
+/// about all of it: a report of `tools/x` was taken for one of the repository
+/// (1.0.0-rc.9 audit).
+///
+/// A report has the directory it was made in, in full, which another checkout,
+/// or another part of this one in a container, can have as well. So what it
+/// says is believed of a directory with the same sources: the one of that path
+/// here, the top, or one that the end of the path names. A checkout inside of
+/// this one is another, unless it is a submodule. Where none has the same
+/// sources, all that is said is that it is not known. That the configuration
+/// is not the one of that directory is said as well: a copy elsewhere can have
+/// the same sources and be tested in another way.
+pub fn note_directories(
+    repo: &Path,
+    reports: &[AcceptanceReport],
+    evidence: &mut [EvidenceIntegrity],
+) -> Option<String> {
+    let top = repo_toplevel(repo).ok()?.canonical().ok()?;
+    // Each directory is read once, however many reports there are.
+    let mut known: std::collections::HashMap<String, Option<(String, String)>> = Default::default();
+    let sources = |dir: &String| {
+        let full = top.join(dir);
+        let part = full.is_dir()
+            && (repo_toplevel(&full).ok()?.canonical().ok()? == top
+                || index_gitlink(&top, dir).ok()?.is_some());
+        part.then(|| crate::artifact::tree_digests(&full, None).ok())
+            .flatten()
+    };
+    let (mut only, mut whole, mut unknown) = (Vec::new(), false, false);
+    for (report, evidence) in reports.iter().zip(evidence) {
+        let Some(scanned) = &report.scanned else {
+            continue;
+        };
+        let real = PathBuf::from(&scanned.root).canonical().ok();
+        let inside = real.as_deref().and_then(|r| r.strip_prefix(&top).ok());
+        let root = scanned.root.replace('\\', "/");
+        let ends = root.match_indices('/').map(|(at, _)| &root[at + 1..]);
+        let ends = ends.filter(|end| !end.is_empty() && !end.split('/').any(|c| c == ".."));
+        let about = inside
+            .map(crate::paths::to_slash)
+            .into_iter()
+            .chain([String::new()])
+            .chain(ends.map(String::from))
+            .find(|dir| {
+                let sources = known.entry(dir.clone()).or_insert_with_key(sources);
+                let sources = sources.as_ref().map(|(sources, _)| sources);
+                sources == Some(&scanned.source_tree_hash)
+            });
+        let config = about.as_ref().and_then(|dir| known[dir].as_ref());
+        let same = config.is_none_or(|(_, config)| *config == scanned.config_digest);
+        let note = match about.as_deref() {
+            Some("") => {
+                whole = true;
+                if same {
+                    continue;
+                }
+                format!("{OTHERWISE} than that of this repository")
+            }
+            Some(dir) => {
+                only.push(format!("{} is {ABOUT}{dir} alone", evidence.path));
+                let otherwise = format!(", {OTHERWISE} than the one there");
+                let otherwise = if same { "" } else { &otherwise };
+                format!("{ABOUT}{dir} alone{otherwise}")
+            }
+            None => {
+                unknown = true;
+                let note = format!(
+                    "{MADE_IN}{}, and no directory here that this can mean has the same sources: which one it is about is not known",
+                    scanned.root
+                );
+                only.push(evidence.path.clone());
+                note
+            }
+        };
+        evidence.note = Some(match evidence.note.take() {
+            Some(n) if !n.is_empty() => format!("{n}; {note}"),
+            _ => note,
+        });
+    }
+    let only: Vec<&str> = only.iter().map(String::as_str).collect();
+    (!whole && !only.is_empty()).then(|| {
+        let (what, then) = match unknown {
+            true => ("it is not known whether a", "if none is, "),
+            false => ("no", ""),
+        };
+        format!(
+            "{what} report is about the whole repository ({}): {then}what a change does elsewhere was not verified. Run `verify` at the top as well, or have the policy name what must be there (`checks = \"requirement.ID\"`)",
+            few(&only)
+        )
+    })
 }
 
 /// Whether a report judges configuration as it is written in files: a plan
@@ -2231,8 +2600,13 @@ pub fn render_decision(d: &Decision) -> String {
             .unwrap_or_default()
     ));
     for e in &d.evidence {
+        let about = e.note.as_deref().and_then(|n| {
+            let at = [ABOUT, MADE_IN, OTHERWISE].iter().find_map(|w| n.find(w))?;
+            Some(format!(" ({})", &n[at..]))
+        });
+        let about = about.unwrap_or_default();
         line(format!(
-            "  evidence: {} [{}]{}",
+            "  evidence: {} [{}]{}{about}",
             e.path,
             e.integrity.label(),
             match (e.key_id.as_deref(), e.claimed_key()) {

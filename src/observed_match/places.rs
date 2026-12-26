@@ -190,6 +190,8 @@ pub(super) struct RootFile {
     pub modules: Vec<String>,
     /// See [`Cargo::crates`].
     pub names: Option<BTreeSet<String>>,
+    /// The name of the package.
+    pub package: Option<String>,
 }
 
 /// The packages below the root, and the modules of their crates.
@@ -361,6 +363,7 @@ impl Cargo {
             names: self.crates(target.package, &target.root),
             root: target.root.clone(),
             modules: place.modules.clone(),
+            package: target.package.map(|p| self.packages[p].name.clone()),
         }
     }
 

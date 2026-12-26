@@ -697,7 +697,8 @@ pub struct ConfidenceLevels {
 }
 
 /// A percentage without the noise of its multiplication.
-fn percent(share: f64) -> f64 {
+#[doc(hidden)]
+pub fn percent(share: f64) -> f64 {
     (share * 1e8).round() / 1e6
 }
 
@@ -802,7 +803,15 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
     let exact = matches!(est.method.as_str(), "wilson" | "clopper-pearson")
         && est.trials == 1
         && (0.0..=1.0).contains(&est.value);
-    let x = (est.value * est.n as f64).round() as usize;
+    // The exact test counts items. A share that is none of whole ones counts
+    // as the next one down for `min` and up for `max`: the nearest one made a
+    // failure of some, and the interval alone is no test at every level
+    // (review of 1.0.0-rc.10).
+    // A count that the report states with it is no guess.
+    let stated = check.measurements.get("successes");
+    let stated = stated.and_then(|s| super::stats::stated_items(est.value, est.n, *s));
+    let (at_least, at_most) =
+        stated.map_or_else(|| super::stats::whole_items(est.value, est.n), |s| (s, s));
     let mut out = Vec::new();
     for (lower_side, bound) in [(true, rule.min), (false, rule.max)] {
         let Some(t) = bound else { continue };
@@ -814,14 +823,14 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
                 } else if t >= 1.0 {
                     1.0
                 } else {
-                    super::stats::binomial_upper_tail(x, est.n, t)
+                    super::stats::binomial_upper_tail(at_least, est.n, t)
                 }
             } else if t >= 1.0 {
                 0.0
             } else if t <= 0.0 {
                 1.0
             } else {
-                super::stats::binomial_lower_tail(x, est.n, t)
+                super::stats::binomial_lower_tail(at_most, est.n, t)
             };
             (p, "exact-binomial")
         } else {

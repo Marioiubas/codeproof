@@ -80,7 +80,7 @@ codeproof gate --strict --policy release.toml --policy-digest "$PINNED" \
   --diff "$BASE_SHA" --evidence-key ci.pub.pem --report evidence.json
 ```
 
-- **Give `--diff` a commit id** that the platform names (`github.event.pull_request.base.sha`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`). A name such as `origin/main` works too, but whoever can push a tag of that name can make it mean two things: then the gate is refused (exit 2) until the ref is given in full (1.0.0-rc.7; before, the tag won).
+- **Give `--diff` a commit id** that the platform names (`github.event.pull_request.base.sha`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`). A name such as `origin/main` works too, but whoever can push a tag of that name can make it mean two things: then the gate is refused (exit 2) until the ref is given in full (1.0.0-rc.7; before, the tag won). A test of the change can also move a branch in the clone it runs in ([below](#what-a-clone-itself-says)); the gate warns when the base is the commit that is checked out and nothing is uncommitted, so that it saw no change at all.
 
 - **Use `--strict` in the pipeline.** A policy that is not pinned can be edited by the change it judges, which could remove `strict` along with everything else. The flag is out of its reach.
 - Neither place can switch the other off, and no policy layer can drop what a layer above it asked for.
@@ -134,6 +134,12 @@ The grade reuses `broken` rather than adding a `stale` value: the decision schem
 
 Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report about software or configuration without a commit id, and a `--repo` that is not a git work tree. Reports about a model, an agent, a dataset or a running system are never bound to a commit. Re-run `verify` (or the producer) at the commit you gate.
 
+### Which directory a report is about (1.0.0-rc.10)
+
+A verification report covers the directory that `verify` was run on, which need not be the whole repository. The gate says so for each such report, in its output and in the `note` of the report's entry in the decision's `evidence`: `about the directory tools/x alone`. The path alone is not believed, since another checkout, or another directory in a container, can have the same: the gate compares the sources of the report with those here, of the directory at that path, of the top, and of the directories that the end of the path names. A checkout inside of the repository, such as a git worktree, is not one of its directories. Where none of them has the same sources, the note and the warning say that it is not known which directory the report is about. A directory elsewhere can have the same sources and be tested in another way: where the configuration is not the one here, the note says `made with another configuration`. It refuses nothing either.
+
+When no verification report is about the top of the repository, the decision has a warning. It refuses nothing, because the only project of a repository may lie in a directory. To require more, name in the policy what the report must show (`checks = "requirement.ADD"`).
+
 ## Approvals (version 2)
 
 `codeproof approve` signs, with the approver's key:
@@ -142,15 +148,17 @@ Not bound, unless acceptance is strict: a report about another repository (its r
 ["codeproof-approval:v2", <policy digest>, <changes digest>, <approved_by>, <expires_at>]
 ```
 
-The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, `path<TAB>symlink:sha256:<target>`, or for a submodule `path<TAB>gitlink:<commit>`. A path that is checked out in another way than at the base ([below](#how-a-protected-file-is-checked-out)) has `checkout:sha256:<how>` there, after its content if that changed too. The gate recomputes it from the work tree, so an approval:
+The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, `path<TAB>link:sha256:<target><TAB>leads:<path>` for a symbolic link, or for a submodule `path<TAB>gitlink:<commit>`. A path that is checked out in another way than at the base ([below](#how-a-protected-file-is-checked-out)) has `checkout:sha256:<how>` there, after its content if that changed too. For links there is a line more for each file that they [lead to](#links), with its mode and its object in git. A Git LFS file has the SHA-256 and the size of its content, whether that was fetched or not (1.0.0-rc.10). A link or a submodule that a directory took the place of is `deleted`, and the files in that directory have lines of their own; so is a file. Where they are not protected themselves (`**/a`, and `golden/a` is a directory now), nobody would see what is added there later, and no approval can cover it: `approve` says that it is a directory. Protect `**/a/**` as well then. A name with a control character, such as a line end, is written escaped. The gate recomputes it from the work tree, so an approval:
 
-- covers the approved bytes only: changing a protected file again after approval blocks;
+- covers the approved bytes only: changing a protected file again after approval blocks. So does changing what a protected link leads to (1.0.0-rc.10; before, an approval bound where a link points and not what is there). `approve` says where each link leads;
 - names its approver under the signature: editing `approved_by` breaks it;
 - covers content, not permissions: a changed executable bit is not seen;
 - is refused for a submodule with uncommitted edits, which its commit does not describe (1.0.0-rc.2);
 - is refused for a protected path whose name is not valid UTF-8, because it could not name the file (1.0.0-rc.2);
 - comes from someone other than the gate: `gate` refuses an `--approver-key` that is its own `--sign-key` (1.0.0-rc.2);
 - expires (`--valid-for`, default 168 hours): extending `expires_at` breaks the signature, and an expired approval blocks.
+
+Approvals that an earlier release made stay valid, with three exceptions, which have to be approved again: one of a link (the message says so), one of a file whose name has a control character, such as a TAB or a line end, and one of a Git LFS file, which still holds only where the file lies as it did for the approval, fetched or as a pointer.
 
 Commits are deliberately not signed: a rebase that leaves the protected content unchanged stays approved, and one that changes it does not.
 
@@ -170,14 +178,14 @@ For such a file inside the repository (`--approver-key`, `--evidence-key`, `--la
 
 The API has no base to read from: it refuses a touched `evidence_key` or `approver_key`.
 
-*Limit:* a file that git ignores is not among the changed paths, so a build step that the change ships can still write it unseen. The list of other changed files, also of those that `[protect]` covers, is git's: a step that runs before the gate can hide an uncommitted edit from it. Run the gate in a checkout of its own. Without `--diff` or `--changed-files` the gate does not know what the change touches.
+*Limit:* a file that git ignores is not among the changed paths, so a build step that the change ships can still write it unseen. The list of other changed files, also of those that `[protect]` covers, is git's: a step that runs before the gate can hide an uncommitted edit from it, and with write access to `.git` more than that ([below](#what-a-clone-itself-says)). Run the gate in a checkout of its own. Without `--diff` or `--changed-files` the gate does not know what the change touches.
 
 ## Remediation
 
 `codeproof remediation` additionally requires that the fresh decision:
 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
-- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it. Both must have compared the change with the same commit (`protection.changed_paths_base`, 1.0.0-rc.7), or the fresh one with a later commit that has nothing of the change in it, as when `main` has moved on and the fix was rebased. What was written after `--diff`, a name or an id, does not matter. After `--diff main` for the change and `--diff HEAD` or `--diff fix~1` for the fix, the fix may hold a protected change that nobody saw: a base that contains the commit the original judged (`protection.changed_paths_head`), or a part of the change before it, is inconclusive. Whether it does is looked up in `--repo` (default: the current directory), which needs the full history (`fetch-depth: 0`); a shallow clone, or none, is inconclusive when the bases differ. In a GitHub `pull_request` run the judged commit is normally not in any later clone: `actions/checkout` checks out a merge that GitHub made for that run. The decision therefore also records the parents of a merge (`protection.changed_paths_parents`), and those that are not in the old base are looked up in its place. When neither the commit nor all of its parents are in the clone, as after a rebase, the answer is inconclusive. Running the fresh gate with `--diff <base of the original>` always works. Decisions from before 1.0.0-rc.7 do not record the commit; there the names after `--diff` must be the same;
+- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it. Both must have compared the change with the same commit (`protection.changed_paths_base`, 1.0.0-rc.7), or the fresh one with a later commit that has nothing of the change in it, as when `main` has moved on and the fix was rebased. What was written after `--diff`, a name or an id, does not matter. After `--diff main` for the change and `--diff HEAD` or `--diff fix~1` for the fix, the fix may hold a protected change that nobody saw: a base that contains the commit the original judged (`protection.changed_paths_head`), or a part of the change before it, is inconclusive. Whether it does is looked up in `--repo` (default: the current directory), which needs the full history (`fetch-depth: 0`); a shallow clone, or none, is inconclusive when the bases differ. In a GitHub `pull_request` run the judged commit is normally not in any later clone: `actions/checkout` checks out a merge that GitHub made for that run. The decision therefore also records the parents of a merge (`protection.changed_paths_parents`), and those that are not in the old base are looked up in its place. When neither the commit nor all of its parents are in the clone, as after a rebase, the answer is inconclusive. Running the fresh gate with `--diff <base of the original>` always works. Decisions from before 1.0.0-rc.7 do not record the commit; there the names after `--diff` must be the same. The report names the commit that the fresh decision judged (`judged_commit` of `remediation.outcome`, 1.0.0-rc.10), and `export intelos` binds it;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
 - left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again;
 - judged each report again when several share a subject and a check id (1.0.0-rc.6). The paths of their files have to show it: each fresh file has a word that only one of the original files had, alone or with a number added (`staging.json` and `prod.json`, then `staging2.json` and `prod2.json`). A word that all fresh files have, such as their directory, does not count. Otherwise the result is inconclusive. Better, give each its own subject name.
@@ -200,6 +208,29 @@ Since 1.0.0-rc.7 a pattern with brackets or braces is read both ways, as a glob 
 
 The list of `gate --changed-files` and the API's `changed_paths` and `changed_submodules` are read alike: one path per entry, from the top of the repository, as git prints it, quoted or not. They are normalised as `[protect] paths` are (`golden//x`, `golden/./x`), for the trust files as well, and a directory (`golden/`) counts as a change of everything below it. One that is no longer there needs the `/` at the end to be known as a directory by a pattern such as `*.lock`. An absolute path, one with `..`, one that names the repository itself (`.`) and a line of `git status` are refused.
 
+### Links
+
+A protected path stands for the bytes that someone who opens it gets (1.0.0-rc.10). When `golden/a.json` is a symbolic link to `shared/v.json`, a change of `shared/v.json` is a change of a protected path: the decision names `shared/v.json` and says that `golden/a.json` leads there. This holds
+
+- for each link on the way, and for what the last one leads to: a file, a directory with all that is in it and all that links in it lead to, or a submodule;
+- when a directory above the protected name is the link (`golden` leads to `shared`, `golden/v.json` is protected). A pattern then counts for the names that the files have through the link;
+- for what was reached at the base as well as for what is reached now, in the commit, the index and the work tree. With a list of changed files, and without its base, the links are those there are now.
+
+The links are resolved from what git tracks, as a system does it, and letter case is not regarded. What is not followed gives a warning and refuses nothing:
+
+- a link that leads out of the repository, or into a submodule and out of that again;
+- a link to something that git does not have here. Once that is added, it counts;
+- a link that goes round in a circle, or takes more than 40 steps;
+- a link to a directory that it lies in itself, when a pattern protects all behind it (`golden/up` leads to `..`, for `golden/**`). Otherwise everything there would be. This is judged for each pattern by itself, so one more pattern never takes from what another protects. A pattern for some names is followed there too: with `**/golden/*.json` and `m/golden` leading to `.`, `m/x.json` is protected.
+
+The first three are said only of a link that a pattern has a word for: the pattern names the link itself, or a part of the pattern before its last one matches a part of the link's path. `**/golden/*` warns of `m/golden`; `*.lock` could match behind any link, and warns of none.
+
+How much is looked at behind links has a limit for each pattern: 20,000 names, and eight more for each file of the repository. Each directory is looked through once for each thing that the pattern has still to match there, however many links lead to it, so a pattern for some names (`**/golden/*.json`) stays far below that. One with many `*` or `?` and no fixed beginning (`**/` and thirty `?`) can reach it where directories link each other. Then no link to a directory is followed for that pattern, and a warning names it: a file that it matches only through such a link is not protected by it. What it matches by its own path is, and so is what a link leads to that it names itself. A beginning (`golden/…`) avoids this.
+
+A change that brings a pattern to that limit needs approval: it is not known any more what the pattern protects, so everything that the change touches counts as protected, and the decision says why. With a list of changed files and no base, the repository without the listed files stands for the one before. Where the limit was reached before the change, only the warning is left, also with `--strict`: it would otherwise refuse every change from then on. To have none of that, treat the warning as a mistake in the policy and give the pattern a beginning.
+
+*Limits:* the links inside a submodule are not followed, whether the submodule is protected or a link leads to it: a change of what they lead to outside it is not seen. Nor are the files of a repository that lies in the work tree and is not a submodule: a link into it leads to nothing that git has. When the target of a link has an accent as a character of its own (`e` and U+0301) and the file name has it in the letter (`é`), the two are taken for different names, although macOS takes them for one; the gate then says that the link leads to nothing. The time grows with the number of links and of the files in the directories that they lead to: 30,000 files and 20,000 links take some seconds, and fifty patterns without a fixed beginning ten more.
+
 ### Which states are compared
 
 What a gate judges is the commit as well as the work tree. With `--diff` a file counts as changed when it differs from the base in the commit that is checked out, in the index **or** in the work tree. Until 1.0.0-rc.9 only the work tree was looked at: a protected file that a commit replaced and that was then put back in the work tree was no change. Files marked `--assume-unchanged` or `--skip-worktree` are looked at too, unless a sparse checkout leaves them out; other line ends alone do not count for these.
@@ -214,6 +245,7 @@ Since 1.0.0-rc.9 a protected file counts as changed when its content, **or anyth
 
 - the attributes `text`, `eol`, `crlf`, `working-tree-encoding`, `ident` and `filter`, whichever `.gitattributes` or macro they come from, and also when one is taken away;
 - the same with patterns read without regard to letter case, and any `.gitattributes` whose name or directory only Windows or macOS take for the real one (`.GitAttributes`, `golden./.gitattributes`), or that is a symbolic link, which git followed before 2.32;
+- for `.gitattributes`, `.lfsconfig` and `.gitmodules` that are links, what they lead to: any change of that counts, also in a comment (1.0.0-rc.10);
 - the same as git reads it from a file and from the index: it skips a byte order mark and reads on after a NUL only in a file;
 - the settings in `.lfsconfig`, for a file that has a filter. A comment there changes nothing; any other setting counts, also one that is about other files;
 - for a submodule its `path`, `url`, `branch` and `update` in `.gitmodules`.
@@ -236,6 +268,16 @@ An approval of a file that changes in content and in how it is checked out binds
 - A file made by another filter than Git LFS (git-crypt) can still count as changed in a fresh clone, or an approval of one be refused. `sleep 1; git update-index --refresh` settles it, before `approve` in a fresh clone and before the gate. Without the wait it does not: git trusts the time of a file only when the index is at least a second newer.
 - The short names that Windows gives long ones (`GITATT~1`) are not known here.
 - In a partial clone (`--filter=blob:none`) the gate stops with an error when an attributes file that the change touches has not been fetched.
+
+### What a clone itself says
+
+`.git` is not part of the commit, but whoever can write there decides what git says of it: a tool that ran before the gate, or a test of the change that `verify` ran in the same clone. The gate does not use replacement objects (`git replace`, `refs/replace/`) or grafts (`.git/info/grafts`), which give a commit another content or other parents (1.0.0-rc.10; before, a replaced base hid a committed edit). What it cannot tell:
+
+- a branch, a tag or `HEAD` that was moved. If the base was moved to the commit that is checked out, there is a warning; to another commit, there is none;
+- an object file under `.git/objects`, or in a store that `.git/objects/info/alternates` names, with a content that is not that of its id: git does not always check this when it reads one;
+- `.git/config` (`core.worktree`, the settings of filters), `.git/info/attributes` and `.git/info/exclude`: these can hide an uncommitted edit or an untracked file, not what is committed.
+
+So give `--diff` the commit id that the platform names, and run the gate in a clone in which nothing of the change was run: a job of its own that is handed the signed reports.
 
 ## Compare
 

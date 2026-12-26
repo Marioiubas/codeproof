@@ -72,6 +72,8 @@ pub(super) struct FileStandIns<'t, 's> {
     set_up_runs: bool,
     /// What is known to be the test's own (see [`own`]), by node.
     owns: RefCell<BTreeMap<usize, Option<bool>>>,
+    /// Where such a value makes an object of the project.
+    given: RefCell<BTreeSet<usize>>,
     /// Where the last chain of calls begins, and where its first name ends.
     rooted: Cell<Option<(usize, usize)>>,
 }
@@ -161,7 +163,7 @@ fn arguments<'t>(call: Node<'t>) -> Vec<Node<'t>> {
 }
 
 /// Without what changes nothing of a value: `(x as jest.Mock)`, `await x`.
-fn bare(mut n: Node<'_>) -> Node<'_> {
+pub(super) fn bare(mut n: Node<'_>) -> Node<'_> {
     loop {
         let inner = match n.kind() {
             "parenthesized_expression"
@@ -590,6 +592,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
             .or_else(|| factory.child_by_field_name("parameter"))
             .map(|p| p.child_by_field_name("pattern").unwrap_or(p))
             .map(|p| node_text(p, source).trim());
+        let inside = factory
+            .child_by_field_name("body")
+            .map_or(0, |b| b.start_byte());
         let mut real = false;
         let mut objects: Vec<Node<'t>> = Vec::new();
         let mut parts = Vec::new();
@@ -600,16 +605,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         };
         preorder(factory, |c, _| {
             match c.kind() {
-                "call_expression" => {
-                    let callee = c
-                        .child_by_field_name("function")
-                        .map(|f| node_text(f, source));
-                    real |= callee.is_some_and(|f| {
-                        matches!(
-                            f.trim(),
-                            "jest.requireActual" | "vi.importActual" | "vi.importOriginal"
-                        ) || Some(f.trim()) == original
-                    });
+                // Named, not called: the grammar takes the call with
+                // `<typeof import("./auth")>` for a comparison.
+                "identifier" | "member_expression" => {
+                    let name = node_text(c, source).trim();
+                    real |= matches!(
+                        name,
+                        "jest.requireActual" | "vi.importActual" | "vi.importOriginal"
+                    ) || (Some(name) == original && c.start_byte() >= inside);
                 }
                 "object" => {
                     objects.push(c);
@@ -1030,10 +1033,10 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let kind = self.stands_in(value, scope, at, 0);
         let made = bare(value);
         let of_code = made.kind() == "new_expression" && self.code.contains(self.root(made));
-        kind.unwrap_or_else(|| match self.own(value, scope, at, 0) {
-            _ if of_code => Kind::Made,
-            Some(_) => Kind::Set,
-            None => Kind::Open,
+        kind.unwrap_or_else(|| match of_code {
+            true => Kind::Made,
+            false if self.own(value, scope, at, 0).is_some() => Kind::Set,
+            false => Kind::Open,
         })
     }
 
@@ -1738,6 +1741,46 @@ impl<'t> TestStandIns<'_, 't, '_> {
             .is_some_and(|says| self.certain(says))
     }
 
+    /// Where the objects of the project that stand-ins are given in `range`
+    /// are made: they may work out what is asked of them. An error is thrown
+    /// as it is.
+    pub(super) fn made(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
+        self.file.given.borrow().range(range).copied().collect()
+    }
+
+    /// The object of the project that the file has by `name`, if a stand-in
+    /// is given it.
+    pub(super) fn made_before(&self, name: &str) -> Option<Node<'t>> {
+        let made = self.file.vars.get(name).copied()?;
+        let given = self.file.given.borrow();
+        given.contains(&made.start_byte()).then_some(made)
+    }
+
+    /// Where a name comes from that the file imports.
+    pub(super) fn path(&self, n: Node<'t>) -> Option<String> {
+        let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
+        let path = place.own.trim_start_matches(FIXED);
+        (!path.starts_with(LOCAL)).then(|| path.to_string())
+    }
+
+    /// Whether `n` asks anywhere how often or with what a mock was called.
+    pub(super) fn asks_for_a_record(&self, n: Node<'t>) -> bool {
+        let mut found = false;
+        preorder(n, |c, _| {
+            found |= c.kind() == "member_expression" && self.is_of_a_record(c);
+            if found { Visit::Stop } else { Visit::Descend }
+        });
+        found
+    }
+
+    /// Whether nothing is in place, or was run, before the test begins.
+    pub(super) fn is_alone(&self) -> bool {
+        self.file.everywhere.is_empty()
+            && self.file.mocked.is_empty()
+            && self.modules.is_empty()
+            && !self.file.set_up_runs
+    }
+
     fn certain(&self, says: Says) -> bool {
         match says {
             Says::Yes => true,
@@ -1956,6 +1999,30 @@ impl<'t> TestStandIns<'_, 't, '_> {
             let mut all = self.file.modules.iter().chain(&self.modules);
             all.any(|m| module_path(m) == module)
         })
+    }
+}
+
+impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
+    fn is_replaced(&self, callee: Node<'t>) -> bool {
+        let says = self.asks(callee, Index::answers);
+        matches!(says, Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn is_own(&self, n: Node<'t>) -> bool {
+        self.is_mock(n) || self.holds(n)
+    }
+
+    fn is_code(&self, name: &str) -> bool {
+        self.file.code.contains(name)
+    }
+
+    fn is_tool(&self, callee: Node<'t>) -> bool {
+        let root = self.file.root(callee);
+        self.file.is_a_tool(root, &self.scope) && !self.file.functions.contains_key(root)
+    }
+
+    fn of_text(&self) -> &'static [&'static str] {
+        own::OF_TEXT
     }
 }
 

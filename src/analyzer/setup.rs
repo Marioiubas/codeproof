@@ -11,8 +11,10 @@
 
 use super::ScannedFile;
 use super::jest::{self, Project};
+use crate::config::CodeProofConfig;
 use crate::earlier;
 use crate::language::Language;
+use crate::matcher::path_matches;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,6 +82,9 @@ pub struct Setup {
     imports_found: bool,
     /// RxJS is told to throw what a subscriber throws to who subscribes.
     throws_at_once: bool,
+    /// The files that a requirement is about, of those whose directories could
+    /// be there for tests by their names.
+    products: BTreeSet<String>,
 }
 
 const LARGEST: u64 = 1 << 20;
@@ -165,6 +170,35 @@ impl Setup {
                         .any(|w| f.source.contains(w))
             });
         out
+    }
+
+    /// The same, with what the requirements say of the files. A pattern says
+    /// that code in a directory called for tests is what is tested only where
+    /// it names that directory, or the file: `**/*.js` is about neither.
+    pub fn about(mut self, files: &[ScannedFile], config: &CodeProofConfig) -> Self {
+        let patterns: BTreeSet<&String> =
+            config.requirements.iter().flat_map(|r| &r.files).collect();
+        let named = |f: &&ScannedFile| {
+            let mut dirs: Vec<&str> = f.rel_path.split('/').collect();
+            let file = dirs.pop().unwrap_or_default();
+            dirs.retain(|d| {
+                let d = d.to_ascii_lowercase();
+                d.contains("test") || d.contains("spec")
+            });
+            let names = |p: &str| {
+                let has = |name: &str| p.split('/').any(|s| s.eq_ignore_ascii_case(name));
+                has(file) || dirs.iter().all(|d| has(d))
+            };
+            !dirs.is_empty() && (patterns.iter()).any(|p| names(p) && path_matches(&f.rel_path, p))
+        };
+        let products = files.iter().filter(named).map(|f| f.rel_path.clone());
+        self.products = products.collect();
+        self
+    }
+
+    /// Whether a requirement is about `file`, and not about what tests it.
+    pub fn is_product(&self, file: &ScannedFile) -> bool {
+        self.products.contains(&file.rel_path)
     }
 
     /// The directories above `file`, the nearest first.

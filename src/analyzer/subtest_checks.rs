@@ -15,6 +15,7 @@ use super::subtest_names::{
 };
 use super::subtests::{Named, has_word, literal};
 use crate::dataflow::helpers::{GoHandle, go_handle};
+use crate::dataflow::{js_names, py_names};
 use crate::language::Language;
 use regex::Regex;
 use std::cell::{OnceCell, RefCell};
@@ -351,6 +352,10 @@ impl<'s> Code<'s> {
             "assignment_expression" | "assignment" if sets_exit_code(n, source) => {
                 self.throws.push(n.start_byte());
             }
+            // An import, in whatever form, holds no value: what it is called
+            // for is what the definitions say.
+            "variable_declarator" if js_names::is_import(n, source) => {}
+            "assignment" if py_names::of_module(n, source).is_some() => {}
             "variable_declarator"
             | "assignment"
             | "assignment_expression"

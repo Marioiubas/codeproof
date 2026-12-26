@@ -12,7 +12,7 @@ How to read these numbers:
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
 - A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.
 
-Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 706, FP 128, TN 882, FN 341.
+Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 708, FP 128, TN 882, FN 339.
 
 ## Per rule
 
@@ -30,7 +30,7 @@ Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 
 | `CP010` | Requirement Code Never Executed | 16 | 16 | 100.0% [81%, 100%] | 16 | 15 | 93.8% [72%, 99%] | 1 | 94.1% [73%, 99%] | 0 / 32 |
 | `CP011` | Critical Branch Not Exercised | 16 | 16 | 100.0% [81%, 100%] | 16 | 16 | 100.0% [81%, 100%] | 0 | 100.0% [81%, 100%] | 0 / 32 |
 | `CP012` | Ignored Production Return | 88 | 21 | 23.9% [16%, 34%] | 71 | 70 | 98.6% [92%, 100%] | 23 | 47.7% [34%, 62%] | 49 / 94 |
-| `CP013` | Critical Behavior Hidden Behind Mocks | 54 | 35 | 64.8% [51%, 76%] | 48 | 48 | 100.0% [93%, 100%] | 6 | 85.4% [72%, 93%] | 21 / 75 |
+| `CP013` | Critical Behavior Hidden Behind Mocks | 54 | 37 | 68.5% [55%, 79%] | 48 | 48 | 100.0% [93%, 100%] | 6 | 86.1% [73%, 93%] | 21 / 75 |
 | `CP014` | Stale Requirement Evidence | 16 | 15 | 93.8% [72%, 99%] | 16 | 16 | 100.0% [81%, 100%] | 0 | 100.0% [80%, 100%] | 0 / 32 |
 | `CP015` | Weak Oracle | 58 | 38 | 65.5% [53%, 76%] | 49 | 47 | 95.9% [86%, 99%] | 2 | 95.0% [84%, 99%] | 73 / 33 |
 | `CP016` | Focused Test | 37 | 34 | 91.9% [79%, 97%] | 28 | 28 | 100.0% [88%, 100%] | 0 | 100.0% [90%, 100%] | 36 / 24 |
@@ -146,7 +146,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `CP012` | TypeScript | 13 | 5 | 38.5% [18%, 64%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP013` | C# | 9 | 5 | 55.6% [27%, 81%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP013` | JavaScript | 8 | 8 | 100.0% [68%, 100%] | 7 | 7 | 100.0% [65%, 100%] |
-| `CP013` | Kotlin | 9 | 3 | 33.3% [12%, 65%] | 9 | 9 | 100.0% [70%, 100%] |
+| `CP013` | Kotlin | 9 | 5 | 55.6% [27%, 81%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP013` | Python | 9 | 6 | 66.7% [35%, 88%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP013` | Ruby | 9 | 3 | 33.3% [12%, 65%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP013` | TypeScript | 10 | 10 | 100.0% [72%, 100%] | 7 | 7 | 100.0% [65%, 100%] |
@@ -181,7 +181,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | Go | 196 | 69 | 17 | 84 | 31 | 80.2% | 69.0% |
 | Java | 198 | 68 | 9 | 90 | 37 | 88.3% | 64.8% |
 | JavaScript | 250 | 87 | 21 | 102 | 45 | 80.6% | 65.9% |
-| Kotlin | 217 | 69 | 11 | 99 | 43 | 86.2% | 61.6% |
+| Kotlin | 217 | 71 | 11 | 99 | 41 | 86.6% | 63.4% |
 | Python | 237 | 80 | 13 | 105 | 42 | 86.0% | 65.6% |
 | Ruby | 201 | 65 | 8 | 90 | 40 | 89.0% | 61.9% |
 | Rust | 227 | 87 | 18 | 97 | 29 | 82.9% | 75.0% |
@@ -591,12 +591,10 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp013-csharp-p05` | false negative | CP013 |  | nothing |
 | `cp013-csharp-p06` | false negative | CP013 |  | nothing |
 | `cp013-csharp-p08` | false negative | CP013 |  | nothing |
-| `cp013-kotlin-p02` | false negative | CP013 |  | nothing |
 | `cp013-kotlin-p03` | false negative | CP013 |  | nothing |
-| `cp013-kotlin-p04` | false negative | CP013 |  | nothing |
+| `cp013-kotlin-p05` | false negative | CP013 |  | nothing |
 | `cp013-kotlin-p06` | false negative | CP013 |  | nothing |
 | `cp013-kotlin-p07` | false negative | CP013 |  | nothing |
-| `cp013-kotlin-p08` | false negative | CP013 |  | nothing |
 | `cp013-python-n03` | false positive | none | CP013 | CP008 |
 | `cp013-python-n07` | false positive | none | CP013 | CP008 |
 | `cp013-python-p05` | false negative | CP013 |  | nothing |

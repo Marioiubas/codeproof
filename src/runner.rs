@@ -4,6 +4,7 @@ use crate::exec::{
 use crate::model::{ExecutionMode, TestRunSummary};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -26,9 +27,16 @@ pub struct CommandExecution {
     /// `TestRunSummary` is a breaking library-API change, so it waits for
     /// the next breaking release.
     pub broker_evidence: Option<String>,
+    /// What the output says of failures, whatever the exit code is.
+    pub(crate) failures: crate::run_outcome::Failures,
 }
 
 impl CommandExecution {
+    /// What the runner says of failures although the command exited 0.
+    pub(crate) fn says_failed(&self, command: &str) -> Option<String> {
+        crate::run_outcome::judge(command, &self.failures, None).failed
+    }
+
     pub fn into_summary(self, command: &str) -> TestRunSummary {
         self.into_summary_in(command, None)
     }
@@ -45,15 +53,15 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
-            // Below the cut, what a line is within is not known.
             observed_tests: crate::observed::parse_observed_tests_in(
                 root,
-                before_the_cut(&self.stdout, self.output_truncated),
-                before_the_cut(&self.stderr, self.output_truncated),
+                &whole_part(&self.stdout, self.output_truncated),
+                &whole_part(&self.stderr, self.output_truncated),
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
             skips: crate::observed_match::read_skips(&self.stdout, &self.stderr),
+            failures: self.failures,
         }
     }
 }
@@ -374,21 +382,22 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
-    let zero_tests_detected = !timed_out
-        && exit_code == 0
-        && match cut {
-            [None, None] => {
-                crate::zero_tests::no_test_ran_by(command, Some(working_dir), &stdout, &stderr)
+    let mut zero_tests_detected = false;
+    let mut failures = crate::run_outcome::Failures::default();
+    if !timed_out && exit_code == 0 {
+        use crate::zero_tests::{go_named_no_test, none_ran, said};
+        let mut said = said(Some(working_dir), &stdout, &stderr);
+        // The part that was left out was read for it, as far as it goes.
+        for (stream, c) in cut.iter().enumerate() {
+            if let Some(c) = c {
+                said.add_cut(&c.said, c.all_read);
+                said.fill(stream, &c.said);
             }
-            // The part that was left out was read for it, as far as it goes.
-            cut => {
-                let mut said = crate::zero_tests::said(Some(working_dir), &stdout, &stderr);
-                for c in cut.iter().flatten() {
-                    said.add_cut(&c.said, c.all_read);
-                }
-                crate::zero_tests::none_ran(command, Some(working_dir), &said)
-            }
-        };
+        }
+        zero_tests_detected = none_ran(command, Some(working_dir), &said)
+            || cut.iter().all(Option::is_none) && go_named_no_test(command, &stdout, &stderr);
+        failures = said.into_failures();
+    }
 
     Ok((
         CommandExecution {
@@ -401,6 +410,7 @@ pub(crate) fn run_command_leaving_out(
             stdout,
             stderr,
             broker_evidence,
+            failures,
         },
         isolated_workspace
             .map(Workspace::Isolated)
@@ -753,13 +763,26 @@ impl Cut {
 
 const CUT_MARK: &str = "\n[codeproof: this output is long, and a part of it is left out here]\n";
 
-/// The text up to the mark that [`read_output`] sets.
-fn before_the_cut(text: &str, truncated: bool) -> &str {
-    if !truncated {
-        return text;
+/// The line that [`CUT_MARK`] is.
+pub(crate) const CUT_LINE: &str =
+    "[codeproof: this output is long, and a part of it is left out here]";
+
+/// The text up to the mark that [`read_output`] sets, and the events of
+/// `go test -json` after it, where it had such events before and no line of
+/// `go test -v`. What another line there is within is not known.
+fn whole_part(text: &str, truncated: bool) -> Cow<'_, str> {
+    let cut = truncated.then(|| text.rsplit_once(CUT_MARK)).flatten();
+    let Some((before, after)) = cut else {
+        return text.into();
+    };
+    use crate::go_json::{is_event, is_plain};
+    let is_other = |l: &str| is_plain(l) || l.trim_start().starts_with("--- ");
+    if !before.lines().any(is_event) || before.lines().chain(after.lines()).any(is_other) {
+        return before.into();
     }
-    text.rsplit_once(CUT_MARK)
-        .map_or(text, |(before, _)| before)
+    let events = after.lines().filter(|l| is_event(l));
+    let events: String = events.flat_map(|l| ["\n", l]).collect();
+    format!("{before}{events}").into()
 }
 
 /// Reads all of `pipe` and keeps up to `max_bytes` of it: the start, and the

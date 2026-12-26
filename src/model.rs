@@ -186,6 +186,10 @@ pub struct TestCase {
     /// The names it declares for reports (JUnit's `@DisplayName`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<String>,
+    /// All that it asserts is of its own stand-ins, and it is not known
+    /// whether the code worked on that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_stand_ins: bool,
 }
 
 /// How a test is declared: plainly, over a table of cases, focused so its
@@ -220,6 +224,10 @@ pub struct FileAnalysis {
     /// The lines of the `codeproof:ignore` comments that suppressed one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suppressing_lines: Vec<usize>,
+    /// The lines of the tests that check only in a task or a thread that
+    /// nothing in them visibly waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwaited: Vec<usize>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -640,6 +648,9 @@ pub struct TestRunSummary {
     /// Skips in an output that does not name each test. Not in the report.
     #[serde(skip)]
     pub skips: RunSkips,
+    /// What the sums in the output say of failures. Not in the report.
+    #[serde(skip)]
+    pub(crate) failures: crate::run_outcome::Failures,
 }
 
 /// What an output says of skipped tests without naming those that passed.
@@ -662,6 +673,30 @@ pub struct RunSkips {
     /// A JUnit report that another program printed. It can tell of a skip,
     /// and never that a test ran.
     pub printed: Option<ObservedTests>,
+    /// Where pytest says that something skipped, `-rs`: the file and line,
+    /// and how many tests it skipped.
+    pub at: Vec<(String, usize, usize)>,
+    /// What each other reporter says.
+    pub reported: Vec<ReportedSkips>,
+}
+
+/// What a reporter that is no evidence of a pass says of skips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedSkips {
+    /// The languages whose tests it runs.
+    pub of: Vec<crate::language::Language>,
+    /// The tests that it names as passed, and those only as skipped.
+    pub results: Option<ObservedTests>,
+    /// Those that it names as skipped, and that can have run beside that.
+    pub doubtful: Option<ObservedTests>,
+    /// It names those that passed, too.
+    pub lists: bool,
+    /// How many were skipped that it does not name.
+    pub counted: usize,
+    /// How many runs it shows.
+    pub runs: usize,
+    /// For each class, how many tests each run of it has and has skipped.
+    pub classes: std::collections::BTreeMap<String, Vec<(usize, usize)>>,
 }
 
 /// A test that a runner says it skipped.
@@ -744,6 +779,20 @@ pub struct ResultHints {
     pub sessions: Vec<std::collections::BTreeSet<String>>,
     /// The paths that other results name.
     pub other_paths: std::collections::BTreeSet<String>,
+    /// Tests on the console with a failure and a later pass: by name, file and
+    /// what they are within. Whether that is one test, run again, or two of
+    /// one name, only the command tells.
+    pub passed_again: std::collections::BTreeSet<(String, String, Vec<String>)>,
+    /// What the results files list as failed, or only count.
+    pub failed_in_files: Vec<String>,
+    /// How many failures they mark as made good by another try.
+    pub flaky_in_files: usize,
+    /// The passes and skips of one name in one run of a suite, and how many
+    /// results of each there are: see [`crate::observed_match::both`].
+    pub both: std::collections::BTreeMap<LocatedResult, u32>,
+    /// The passes that a report has a failure for, before the test ran again
+    /// (`<flakyFailure>`): their names and classes.
+    pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,
 }
 
 /// One test result with where the runner says the test is.

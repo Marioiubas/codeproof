@@ -138,6 +138,12 @@ fn base_command(root: &Path, owned: Option<&Path>) -> Command {
     ] {
         cmd.env_remove(var);
     }
+    // What the clone was told to read in place of an object, or to take for a
+    // commit's parents, is no part of the history: whoever can write a ref
+    // (the tests of the change itself) could give the base another content
+    // (1.0.0-rc.9 audit). No file is called so; git warns of an empty one.
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null/none");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -748,27 +754,66 @@ fn same_file(a: &Path, b: &Path) -> Result<bool> {
 
 /// Whether `file` is the content that the Git LFS pointer in `pointer` names.
 fn is_lfs_content(file: &Path, pointer: &Path) -> Result<bool> {
+    let Some((oid, size)) = lfs_pointer(pointer)? else {
+        return Ok(false);
+    };
+    Ok(size == std::fs::metadata(file)?.len() && content_id(file)? == (oid, size))
+}
+
+/// The SHA-256 and the size of the content of `file`.
+fn content_id(file: &Path) -> Result<(String, u64)> {
     use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let size = std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+    Ok((hex::encode(hash.finalize()), size))
+}
+
+/// The SHA-256 and the size in the Git LFS pointer that `file` is, if it is
+/// one.
+fn lfs_pointer(file: &Path) -> Result<Option<(String, u64)>> {
     // As git-lfs writes one; longer ones it does not read either.
-    if std::fs::metadata(pointer)?.len() > 1024 {
-        return Ok(false);
+    if std::fs::metadata(file)?.len() > 1024 {
+        return Ok(None);
     }
-    let text = std::fs::read_to_string(pointer)?;
+    let Ok(text) = String::from_utf8(std::fs::read(file)?) else {
+        return Ok(None);
+    };
     let [version, oid, size] = text.lines().collect::<Vec<_>>()[..] else {
-        return Ok(false);
+        return Ok(None);
     };
     let (Some(oid), Some(size)) = (oid.strip_prefix("oid sha256:"), size.strip_prefix("size "))
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    if version != "version https://git-lfs.github.com/spec/v1"
-        || size.parse::<u64>().ok() != Some(std::fs::metadata(file)?.len())
-    {
-        return Ok(false);
+    let is_hash = oid.len() == 64 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let known = version == "version https://git-lfs.github.com/spec/v1" && is_hash;
+    Ok(size.parse().ok().filter(|_| known).map(|s| (oid.into(), s)))
+}
+
+/// For those of `paths` in the work tree at `top` that the tracked attributes
+/// give to Git LFS: the SHA-256 and the size of the content, whether that lies
+/// there or the pointer to it. Any other file with the text of one is that
+/// text.
+pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<String, String>> {
+    let is_file = |p: &&String| std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| m.is_file());
+    let files: Vec<&String> = paths.iter().filter(is_file).collect();
+    if files.is_empty() {
+        return Ok(HashMap::new());
     }
-    let mut hash = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
-    Ok(hex::encode(hash.finalize()) == oid)
+    let names: Vec<&[u8]> = files.iter().map(|p| p.as_bytes()).collect();
+    let read = crate::accept::checkout::tracked_attributes(top, hardened_git, &names)?;
+    let of_lfs = files.into_iter().zip(read);
+    of_lfs
+        .filter(|(_, ways)| ways.iter().all(|attributes| attributes[5] == "lfs"))
+        .map(|(path, _)| {
+            let full = top.join(path);
+            let (oid, size) = match lfs_pointer(&full)? {
+                Some(pointer) => pointer,
+                None => content_id(&full)?,
+            };
+            Ok((path.clone(), format!("{oid}\tsize:{size}")))
+        })
+        .collect()
 }
 
 /// The paths in the output of `git status --porcelain=v1 -z` that differ from

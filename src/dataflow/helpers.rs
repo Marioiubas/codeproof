@@ -246,6 +246,9 @@ pub struct FileHelpers {
     /// `async` tests nobody awaits.
     #[serde(default)]
     pub plain_cases: BTreeSet<String>,
+    /// Python: classes that a test class extends, so that pytest runs what
+    /// they have for it.
+    pub test_mixins: BTreeSet<String>,
     /// Where an assertion of this file fails without the test seeing it: in
     /// a promise nobody waits for. Per file.
     #[serde(default)]
@@ -292,6 +295,10 @@ pub struct FileHelpers {
     /// mock that checks itself as the test ends.
     #[serde(default)]
     pub go_makes: BTreeMap<String, String>,
+    /// The classes of the project, for what the tests make of them: those a
+    /// file defines, or those the whole project has by the names it uses.
+    #[serde(default)]
+    pub shapes: super::shapes::Shapes,
     /// Hooks and helpers that skip the test they run for.
     #[serde(default)]
     pub parked: super::shared::Held<crate::analyzer::parked::Parked>,
@@ -731,6 +738,7 @@ impl FileHelpers {
             .extend(other.moves_receiver.iter().cloned());
         self.throws.extend(other.throws.iter().cloned());
         self.plain_cases.extend(other.plain_cases.iter().cloned());
+        self.test_mixins.extend(other.test_mixins.iter().cloned());
         self.collection
             .extended
             .extend(other.collection.extended.iter().cloned());
@@ -930,6 +938,8 @@ impl FileHelpers {
 
     /// These helpers plus the package's, if any.
     pub fn with_package(mut self, package: Option<&FileHelpers>) -> FileHelpers {
+        // Of a file alone it is not known which class a name means.
+        self.shapes = package.map(|p| p.shapes.clone()).unwrap_or_default();
         if let Some(p) = package {
             self.extend(p);
             self.in_package = true;
@@ -998,11 +1008,13 @@ impl FileHelpers {
     }
 
     /// JavaScript: whether the project itself defines the `assert` or `expect`
-    /// that `call`, or the chain it ends, starts with, and left it empty.
+    /// that `call`, or the chain it ends, starts with, and left it empty: also
+    /// `const assert = require("./fakes")`.
     pub fn emptied(&self, call: Node<'_>) -> bool {
         if self.calls_to.is_empty() {
             return false;
         }
+        let empty = |n| self.verdict(n).is_some_and(|v| !v.asserts && !v.fails);
         let mut n = call;
         // Longer than any chain that is written.
         for _ in 0..64 {
@@ -1010,17 +1022,18 @@ impl FileHelpers {
                 return false;
             };
             if f.kind() == "identifier" {
-                return self.verdict(n).is_some_and(|v| !v.asserts && !v.fails);
+                return empty(n);
             }
             // `expect(x).not.toBe(3)`
             let mut of = f;
             while let Some(o) = of.child_by_field_name("object") {
                 of = o;
             }
-            if of.kind() != "call_expression" {
-                return false;
+            match of.kind() {
+                "call_expression" => n = of,
+                "identifier" => return empty(n),
+                _ => return false,
             }
-            n = of;
         }
         false
     }
@@ -1077,6 +1090,7 @@ impl FileHelpers {
             && self.calls.is_empty()
             && self.overridden.is_empty()
             && self.plain_cases.is_empty()
+            && self.test_mixins.is_empty()
             && self.coroutines.is_empty()
             && self.used.is_empty()
             && self.collection.bare.is_empty()
@@ -1110,6 +1124,7 @@ impl FileHelpers {
             && self.free.is_empty()
             && self.methods.is_empty()
             && self.calls_to.is_empty()
+            && self.shapes.is_empty()
             && !self.production_indexed
     }
 
@@ -3415,6 +3430,7 @@ pub fn python_is_test_function<'t>(
     fam: &crate::walk::Links<'t>,
     source: &str,
     file: &str,
+    mixins: &BTreeSet<String>,
 ) -> bool {
     let Some(name) = node.child_by_field_name("name") else {
         return false;
@@ -3456,11 +3472,9 @@ pub fn python_is_test_function<'t>(
                     .child_by_field_name("superclasses")
                     .map(|n| node_text(n, source))
                     .unwrap_or("");
-                let test_class = class_name.starts_with("Test")
-                    || class_name.ends_with("Test")
-                    || class_name.ends_with("Tests")
-                    || bases.contains("TestCase")
-                    || bases.contains("Test");
+                let test_class = names_a_test(class_name)
+                    || bases.contains("Test")
+                    || mixins.contains(class_name) && !takes_away(node);
                 // A bare `test` prefix (`testFoo`) is collected from a
                 // `unittest.TestCase`, or by pytest from a test file; in a
                 // production file's `class TestReport`, `testify()` is a
@@ -3471,6 +3485,59 @@ pub fn python_is_test_function<'t>(
         }
     }
     underscore || in_test_file
+}
+
+/// `def test_saves(self): pass` in a mixin takes the test of another base away.
+fn takes_away(function: Node<'_>) -> bool {
+    let Some(body) = function.child_by_field_name("body") else {
+        return false;
+    };
+    let mut w = body.walk();
+    body.named_children(&mut w).all(|n| match n.kind() {
+        "pass_statement" | "comment" => true,
+        "expression_statement" => n
+            .named_child(0)
+            .is_some_and(|e| matches!(e.kind(), "ellipsis" | "string")),
+        _ => false,
+    })
+}
+
+fn names_a_test(class: &str) -> bool {
+    class.starts_with("Test") || class.ends_with("Test") || class.ends_with("Tests")
+}
+
+/// The classes that are no test classes by their own names and that one
+/// extends: `class TestCard(RefundContract)`. One of several classes of a name
+/// is not known to be meant.
+pub fn python_test_mixins(classes: &[PyClass]) -> BTreeSet<String> {
+    let mut by_name: BTreeMap<&str, Vec<&PyClass>> = BTreeMap::new();
+    for c in classes {
+        by_name.entry(&c.name).or_default().push(c);
+    }
+    let of_tests = |c: &&PyClass| {
+        c.collected != Some(false)
+            && (c.name.starts_with("Test") || c.bases.iter().any(|b| b.contains("TestCase")))
+    };
+    // pytest leaves such a class out: `class TestClient(Client)` of a library.
+    let made = |c: &PyClass| {
+        let by = |m: &String| matches!(m.as_str(), "__init__" | "__new__");
+        c.methods.iter().any(by)
+    };
+    let mut asked: Vec<&PyClass> = classes.iter().filter(of_tests).collect();
+    asked.retain(|c| !made(c));
+    let mut out = BTreeSet::new();
+    while let Some(c) = asked.pop() {
+        for b in &c.bases {
+            let Some([base]) = by_name.get(b.as_str()).map(Vec::as_slice) else {
+                continue;
+            };
+            let new = !names_a_test(b) && base.collected.is_none() && !made(base);
+            if new && out.insert(b.clone()) {
+                asked.push(base);
+            }
+        }
+    }
+    out
 }
 
 /// The classes a Python file defines.
@@ -3802,6 +3869,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let imported = python_testing_imports(root, source);
+    h.shapes = super::shapes::python(root, source);
     h.py_names = super::py_names::imported(root, source);
     h.mocks = super::py_names::mocks(root, source);
     let fam = crate::walk::Links::new(root);
@@ -3812,7 +3880,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     };
     let mut bodies = Vec::new();
     crate::walk::preorder(root, |n, _| {
-        if n.kind() == "function_definition" && !python_is_test_function(n, &fam, source, "") {
+        if n.kind() == "function_definition"
+            && !python_is_test_function(n, &fam, source, "", &BTreeSet::new())
+        {
             bodies.extend(n.child_by_field_name("body"));
             return crate::walk::Visit::Skip;
         }
@@ -3844,7 +3914,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             } else {
                 called_plainly.insert(called);
             }
-            if !python_is_test_function(n, &fam, source, "") {
+            if !python_is_test_function(n, &fam, source, "", &BTreeSet::new()) {
                 let mut asserts = false;
                 // By more than what the class may define itself.
                 let (mut by_itself, mut named) = (false, BTreeSet::new());
@@ -4485,6 +4555,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }),
         lost: crate::analyzer::chains::lost(root, source),
         js_names: super::js_names::read(root, source),
+        shapes: super::shapes::js(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded, and those known
@@ -4588,15 +4659,16 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && let Some(guards) = &guards
                 && reach.counts(c)
             {
+                s.asserts |= guards.is_said_to_assert(c) && guards.checks(c);
                 s.asserts |= guards.in_check(c)
                     && guards.checks(c)
                     && (throws_assertion_error(node_text(c, source)) || guards.compares(c));
             }
             if c.kind() == "call_expression"
-                && let Some(f) = c.child_by_field_name("function")
+                && let Some(f) = js_callee(c)
                 && reach.counts(c)
             {
-                let text = node_text(f, source).trim();
+                let text = &*without_types(node_text(f, source));
                 // Only an assertion that is not tautological
                 // (`expect(v).toEqual(v)`) checks something.
                 if (js_callee_asserts(&js_dealias(&h.js_names.aliases, text))
@@ -4746,12 +4818,69 @@ fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
     out
 }
 
-/// `text` with a leading name from [`super::js_names::JsNames::aliases`] replaced by
-/// what it stands for (`equal(a, b)` → `assert.equal(a, b)`).
+/// What a JavaScript or TypeScript call calls. `await load<Row>()` is read as
+/// a call of `await load`.
+pub(crate) fn js_callee(call: Node<'_>) -> Option<Node<'_>> {
+    let f = call.child_by_field_name("function")?;
+    match f.kind() {
+        "await_expression" | "instantiation_expression" => f.named_child(0),
+        _ => Some(f),
+    }
+}
+
+/// A callee, or a call, as it is written without the types it is given, and
+/// without the `await` before them: `expect.soft<number>(x).toBe` is
+/// `expect.soft(x).toBe`. Every comparison with the name of a function has to
+/// be made on this.
+pub(crate) fn without_types(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let text = text.trim();
+    let text = match text.strip_prefix("await") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => text,
+    };
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '?' | '#');
+    let head = text.find(|c: char| !is_name(c)).unwrap_or(text.len());
+    if head == 0 || !text[head..].starts_with('<') {
+        return Cow::Borrowed(text);
+    }
+    let (mut depth, mut quote, mut last) = (0usize, None, ' ');
+    for (i, c) in text[head..].char_indices() {
+        match (quote, c) {
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '<') => depth += 1,
+            // Not that of `() => void`.
+            (None, '>') if last != '=' => depth -= 1,
+            _ => {}
+        }
+        last = c;
+        if depth == 0 {
+            let rest = text[head + i + 1..].trim_start();
+            return match rest.is_empty() || rest.starts_with('(') {
+                true => Cow::Owned(format!("{}{rest}", &text[..head])),
+                false => Cow::Borrowed(text),
+            };
+        }
+    }
+    Cow::Borrowed(text)
+}
+
+/// `text` [`without_types`], and with a leading name from
+/// [`super::js_names::JsNames::aliases`] replaced by what it stands for
+/// (`equal(a, b)` → `assert.equal(a, b)`).
 pub fn js_dealias<'t>(
     aliases: &BTreeMap<String, String>,
     text: &'t str,
 ) -> std::borrow::Cow<'t, str> {
+    let text = match without_types(text) {
+        std::borrow::Cow::Borrowed(text) => text,
+        std::borrow::Cow::Owned(text) => {
+            let named = js_dealias(aliases, &text).into_owned();
+            return std::borrow::Cow::Owned(named);
+        }
+    };
     if aliases.is_empty() {
         return std::borrow::Cow::Borrowed(text);
     }

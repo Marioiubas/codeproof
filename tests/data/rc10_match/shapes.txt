@@ -1,0 +1,531 @@
+=== nocapture 1 control: a result behind its own text
+command cargo test -- --nocapture
+ran @R-1
+failed @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+hello
+abctest tests::adds ... ok
+test tests::slow ... ignored, slow
+x
+test tests::two ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== nocapture 2 control: a result all on lines of their own
+command cargo test -- --nocapture
+ran @R-1
+failed @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+test tests::slow ... ignored, slow
+hello
+x
+abc
+test tests::adds ... ok
+test tests::two ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== nocapture 3 control: a result behind the text of another
+command cargo test -- --nocapture
+ran @R-1
+failed @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+test tests::slow ... ignored, slow
+hello
+x
+abctest tests::two ... ok
+test tests::adds ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== nocapture 4 control: a result with the text of another inside
+command cargo test -- --nocapture
+ran @R-1
+failed @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+test tests::slow ... ignored, slow
+hello
+test tests::two ... abc
+ok
+xtest tests::adds ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== printed: a line that a test prints in the form of a result is one too many
+command cargo test -- --nocapture
+failed @R-2
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+hello
+abctest tests::slow ... ok
+test tests::adds ... ok
+test tests::slow ... ignored, slow
+x
+test tests::two ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== include-ignored control: a test with `#[ignore]` that this run has run
+command cargo test -- --include-ignored
+ran @R-1
+ran @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+test tests::adds ... ok
+test tests::slow ... ok
+test tests::two ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== ignored that failed: it is a failure and not a skip
+command cargo test -- --include-ignored
+ran @R-1
+failed @R-2
+ran @R-3
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // @req(R-1)
+    #[test]
+    fn adds() {
+        println!("hello");
+        print!("abc");
+        assert_eq!(add(1, 2), 3);
+    }
+    // @req(R-2)
+    #[test]
+    #[ignore = "slow"]
+    fn slow() {
+        assert_eq!(add(2, 2), 4);
+    }
+    // @req(R-3)
+    #[test]
+    fn two() {
+        println!("x");
+        assert_eq!(add(1, 1), 2);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-688beb8c6074a66c)
+
+running 3 tests
+test tests::adds ... ok
+test tests::slow ... FAILED
+test tests::two ... ok
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== two crates control: Cargo writes the package in the path of each binary
+command cargo test --workspace
+ran a/tests/it.rs::works
+ran b/tests/it.rs::works
+
+@@@ file Cargo.toml
+[workspace]
+members = ["a", "b"]
+resolver = "2"
+@@@ file a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+@@@ file b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+@@@ file a/src/lib.rs
+pub fn refund(a: i32, b: i32) -> i32 { a - b }
+@@@ file b/src/lib.rs
+pub fn refund(a: i32, b: i32) -> i32 { a - b }
+@@@ file a/tests/it.rs
+#[test]
+fn works() { assert_eq!(a::refund(9, 5), 4); }
+@@@ file b/tests/it.rs
+#[test]
+fn works() { assert_eq!(b::refund(9, 5), 4); }
+@@@ console
+     Running tests/it.rs (target/debug/build/a/688beb8c6074a66c/out/it-688beb8c6074a66c)
+
+running 1 test
+test works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (target/debug/build/b/74671d764aab087e/out/it-74671d764aab087e)
+
+running 1 test
+test works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== one of two crates: only one ran its test
+command cargo test -p a
+ran a/tests/it.rs::works
+no b/tests/it.rs::works
+
+@@@ file Cargo.toml
+[workspace]
+members = ["a", "b"]
+resolver = "2"
+@@@ file a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+@@@ file b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+@@@ file a/src/lib.rs
+pub fn refund(a: i32, b: i32) -> i32 { a - b }
+@@@ file b/src/lib.rs
+pub fn refund(a: i32, b: i32) -> i32 { a - b }
+@@@ file a/tests/it.rs
+#[test]
+fn works() { assert_eq!(a::refund(9, 5), 4); }
+@@@ file b/tests/it.rs
+#[test]
+fn works() { assert_eq!(b::refund(9, 5), 4); }
+@@@ console
+     Running tests/it.rs (target/debug/build/a/688beb8c6074a66c/out/it-688beb8c6074a66c)
+
+running 1 test
+test works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== letters control: a report that writes a letter as its number
+ran @R-1
+ran @R-2
+
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('café adds', () => { expect(add(1, 2)).toBe(3); });
+// @req(R-2)
+it('naïve adds', () => { expect(add(1, 2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="US-ASCII"?>
+<testsuites><testsuite name="test/a.test.ts" tests="2" failures="0"><testcase classname="test/a.test.ts" name="caf&#xE9; adds"/><testcase classname="test/a.test.ts" name="na&#239;ve adds"/></testsuite></testsuites>
+=== p-mixin: control for a mixin that is no Test class, pytest -v
+command pytest -v
+ran @R-1
+failed @R-2
+
+@@@ file base.py
+from calc import twice
+class Contract:
+    def make(self): raise NotImplementedError
+    # @req(R-1)
+    def test_ok(self):
+        assert twice(self.make()) == 4
+@@@ file calc.py
+def twice(n):
+    return n * 2
+@@@ file test_a.py
+from base import Contract
+import pytest
+class TestA(Contract):
+    def make(self): return 2
+class TestB(Contract):
+    def make(self): pytest.skip("no")
+class TestOther:
+    # @req(R-2)
+    def test_ok(self):
+        pytest.skip("no")
+        assert 1
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3.13
+cachedir: .pytest_cache
+rootdir: /w
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+test_a.py::TestA::test_ok PASSED                                         [ 33%]
+test_a.py::TestB::test_ok SKIPPED (no)                                   [ 66%]
+test_a.py::TestOther::test_ok SKIPPED (no)                               [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+=== p-mixin-j: control for the same mixin in a report
+command pytest --junitxml=o.xml
+ran @R-1
+failed @R-2
+
+@@@ file base.py
+from calc import twice
+class Contract:
+    def make(self): raise NotImplementedError
+    # @req(R-1)
+    def test_ok(self):
+        assert twice(self.make()) == 4
+@@@ file calc.py
+def twice(n):
+    return n * 2
+@@@ file test_a.py
+from base import Contract
+import pytest
+class TestA(Contract):
+    def make(self): return 2
+class TestB(Contract):
+    def make(self): pytest.skip("no")
+class TestOther:
+    # @req(R-2)
+    def test_ok(self):
+        pytest.skip("no")
+        assert 1
+@@@ report o.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="3" time="0.027" timestamp="2026-10-01T10:00:00" hostname="ci"><testcase classname="test_a.TestA" name="test_ok" time="0.000" /><testcase classname="test_a.TestB" name="test_ok" time="0.000"><skipped type="pytest.skip" message="no">/w/test_a.py:6: no</skipped></testcase><testcase classname="test_a.TestOther" name="test_ok" time="0.000"><skipped type="pytest.skip" message="no">/w/test_a.py:10: no</skipped></testcase></testsuite></testsuites>
+=== vitest suites: a title that is a constant, in a suite that Vitest puts in the name
+ran @R-1
+ran @R-2
+
+@@@ file src/calc.ts
+export const add = (a: number, b: number) => a + b;
+@@@ file test/a.test.ts
+import { describe, expect, it } from 'vitest';
+import { add } from '../src/calc';
+const TITLE = 'adds one';
+describe('calc', () => {
+  // @req(R-1)
+  it(TITLE, () => { expect(add(1, 1)).toBe(2); });
+  for (const n of ['two', 'three']) {
+    // @req(R-2)
+    it(n, () => { expect(add(1, 2)).toBe(3); });
+  }
+});
+@@@ report junit.xml
+<testsuites name="vitest tests" tests="3" failures="0" errors="0" time="0.1">
+  <testsuite name="test/a.test.ts" tests="3" failures="0" errors="0" skipped="0" time="0.01">
+    <testcase classname="test/a.test.ts" name="calc &gt; adds one" time="0.001"/>
+    <testcase classname="test/a.test.ts" name="calc &gt; two" time="0.001"/>
+    <testcase classname="test/a.test.ts" name="calc &gt; three" time="0.001"/>
+  </testsuite>
+</testsuites>

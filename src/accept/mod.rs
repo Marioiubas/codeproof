@@ -17,6 +17,7 @@ pub mod infra;
 pub mod intelos;
 pub mod keys;
 pub mod limits;
+mod links;
 mod log_lock;
 pub mod manifests;
 pub mod monitor;

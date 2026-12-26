@@ -148,6 +148,7 @@ fn walk<'t>(
                         ));
                     }
                     out.tests.push(TestCase {
+                        only_stand_ins: false,
                         reported_as: Vec::new(),
                         scope: Vec::new(),
                         titles: Vec::new(),
@@ -208,8 +209,12 @@ fn walk<'t>(
                 let property_result = attrs.iter().any(|a| attribute_checks(a, returns));
                 let mut assertions = usize::from(should_panic) + usize::from(property_result);
                 if let Some(body) = node.child_by_field_name("body") {
-                    assertions +=
+                    let (all, in_test) =
                         count_test_assertions_and_tautologies(body, source, file, &fn_name, h, out);
+                    if all > 0 && assertions + in_test == 0 {
+                        out.unwaited.push(node.start_position().row + 1);
+                    }
+                    assertions += all;
                 }
 
                 if !is_ignored && assertions == 0 {
@@ -227,6 +232,7 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    only_stand_ins: false,
                     reported_as: Vec::new(),
                     scope: Vec::new(),
                     titles: Vec::new(),
@@ -406,6 +412,8 @@ fn walk_body_for_prod_issues<'t>(
     }
 }
 
+/// The assertions of a test, and how many of them stand elsewhere than in a
+/// task that nothing visibly waits for.
 fn count_test_assertions_and_tautologies(
     body: Node<'_>,
     source: &str,
@@ -413,8 +421,9 @@ fn count_test_assertions_and_tautologies(
     fn_name: &str,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) -> usize {
-    let mut count = 0;
+) -> (usize, usize) {
+    let (mut count, mut in_test) = (0, 0);
+    let unwaited = super::unwaited::unwaited(body, source);
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
     let given_back = errors_given_back(body, source, h);
     let literals = literal_results(body, source);
@@ -466,7 +475,11 @@ fn count_test_assertions_and_tautologies(
             + usize::from(here && fails)
             + usize::from(given_back.contains(&node.id()))
             + usize::from(demands_an_error(node, source, &literals));
-        count += inert.credit(node, own);
+        let own = inert.credit(node, own);
+        count += own;
+        if !super::decl::encloses(&unwaited, node, false) {
+            in_test += own;
+        }
         let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
         let bodies = match node.kind() {
             "if_expression" => [field("consequence"), field("alternative")],
@@ -485,7 +498,7 @@ fn count_test_assertions_and_tautologies(
             bodies,
         })
     });
-    count
+    (count, in_test)
 }
 
 /// Fails a test that returns a `Result` where it stands: `return Err(…)`,

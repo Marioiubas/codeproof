@@ -49,7 +49,7 @@ const TOOLS: &[&str] = &[
 ];
 
 /// Methods of text, which no class of the code is likely to have.
-const OF_TEXT: &[&str] = &[
+pub(in crate::dataflow) const OF_TEXT: &[&str] = &[
     "endsWith",
     "includes",
     "join",
@@ -184,6 +184,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
                         .child_by_field_name("left")
                         .or_else(|| c.child_by_field_name("argument"));
                     steady &= of.is_some_and(|o| around.set.contains(text(o)));
+                    return Visit::Descend;
+                }
+                "new_expression" => {
+                    let root = self.root(c);
+                    if self.code.contains(root) && !root.ends_with("Error") {
+                        self.given.borrow_mut().insert(c.start_byte());
+                    }
                     return Visit::Descend;
                 }
                 "this" => Some(false),

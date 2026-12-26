@@ -12,6 +12,7 @@
 use super::inert::{Span, brief, callee, head, is_closure, named, span, tail};
 use super::subtest_checks::Code;
 use super::subtests::literal;
+use crate::dataflow::js_names;
 use crate::language::Language;
 use std::collections::HashMap;
 use tree_sitter::Node;
@@ -182,6 +183,9 @@ impl<'s> Values<'s> {
                     self.give(name, Some(self.param()), false, source);
                 }
             }
+            // `const { price } = require("./shop")` holds nothing: it is what
+            // the definitions say.
+            "variable_declarator" if js_names::is_import(n, source) => {}
             "variable_declarator" => {
                 let value = field("value").map(|v| read(language, v, source, 0));
                 if let Some(name) = field("name") {
@@ -292,10 +296,23 @@ impl<'s> Values<'s> {
                     Expr::Index(Box::new(v), key.map(Into::into))
                 }))
             };
+            // `const { price } = shop;` is `shop.price`.
+            let member = |key: &'s str, at: Node<'_>| match &value {
+                Some(v @ (Expr::Name(on, _) | Expr::Member(_, on, ..))) => {
+                    let on = match v {
+                        Expr::Member(.., written) => written,
+                        _ => *on,
+                    };
+                    let whole = (!on.is_empty()).then(|| format!("{on}.{key}"));
+                    let whole = whole.unwrap_or_default().into_boxed_str();
+                    Some(Expr::Member(Box::new(v.clone()), key, span(at), whole))
+                }
+                _ => part(Some(key)),
+            };
             match n.kind() {
                 "identifier" | "shorthand_property_identifier_pattern" | "simple_identifier" => {
                     let value = match n.kind() {
-                        "shorthand_property_identifier_pattern" => part(Some(brief(n, source))),
+                        "shorthand_property_identifier_pattern" => member(brief(n, source), n),
                         _ => value,
                     };
                     self.give(n, value, false, source);
@@ -312,7 +329,7 @@ impl<'s> Values<'s> {
                         match (key, c.child_by_field_name("value")) {
                             (Some(k), Some(v)) => {
                                 let key = brief(k, source).trim_matches(['"', '\'']);
-                                open.push((v, part(Some(key)), depth + 1));
+                                open.push((v, member(key, k), depth + 1));
                             }
                             // `run = fallback`
                             _ if c.kind() == "object_assignment_pattern" => {
