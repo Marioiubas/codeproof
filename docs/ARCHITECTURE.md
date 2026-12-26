@@ -85,7 +85,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    `observed_match::node_spec` reads what node's `spec` reporter prints, for
    its skips only: its passes leave a requirement at `traced`, and
    `observed_match::reporters` does the same for the other runners whose
-   output is no evidence that a test ran. `go_json` reads `go test -json` by
+   output is no evidence that a test ran. What skips that are only counted
+   mean is one rule for all of them, in `observed_match::skips`. `go_json` reads `go test -json` by
    its fields. `analyzer::table_rows` reads the row that a tag above a line of
    a table is about. Beside a
    runner that names its tests, it is not read, and node's tests are not
