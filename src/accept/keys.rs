@@ -327,6 +327,9 @@ fn hex_in(text: &str) -> Vec<String> {
 /// length and apart by one same character are one, unless they are ids
 /// themselves.
 fn hex_runs(text: &str) -> Vec<String> {
+    if let Some(id) = underscored(text.trim()) {
+        return vec![id];
+    }
     let mut found = Vec::new();
     // Each run with what is between it and the next.
     let mut runs: Vec<(String, String)> = Vec::new();
@@ -346,10 +349,8 @@ fn hex_runs(text: &str) -> Vec<String> {
             continue;
         }
         let mut end = at + 1;
-        while matches!(
-            between.as_str(),
-            ":" | " " | "-" | "." | "_" | "/" | "\n" | "\t"
-        ) && runs[end - 1].1 == *between
+        while matches!(between.as_str(), ":" | " " | "-" | ".")
+            && runs[end - 1].1 == *between
             && runs
                 .get(end)
                 .is_some_and(|(next, _)| next.len() == run.len())
@@ -370,6 +371,18 @@ fn hex_runs(text: &str) -> Vec<String> {
         at = end;
     }
     found
+}
+
+/// The key id or fingerprint that `text` is, when it is written as
+/// `3095_abbc_efcd_e69c` and is nothing else: `ticket 1234_5678_90ab_cdef`
+/// names none.
+fn underscored(text: &str) -> Option<String> {
+    let groups: Vec<&str> = text.split('_').collect();
+    let whole = groups.concat().to_ascii_lowercase();
+    let alike = groups.len() > 1 && groups.iter().all(|g| g.len() == groups[0].len());
+    let is_hex = whole.bytes().all(|b| b.is_ascii_hexdigit())
+        && whole.bytes().any(|b| b.is_ascii_alphabetic());
+    (alike && is_hex && matches!(whole.len(), 16 | 64)).then_some(whole)
 }
 
 /// Whether the next runs are `3f2b8c1e-9d4a-4c6b-8a1f-0e2d4c6b8a1f`.

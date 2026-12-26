@@ -3120,7 +3120,17 @@ pub fn run_fleet(cmd: FleetCommand) -> Result<ExitCode> {
     let f = fleet::fleet_report_with(&repos, &fleet::FleetOptions { log, evidence_key })?;
     let text = match format {
         TextOrJson::Markdown => fleet::render_markdown(&f),
-        TextOrJson::Json => format!("{}\n", serde_json::to_string_pretty(&f)?),
+        TextOrJson::Json => {
+            for r in &f.repositories {
+                for note in &r.notes {
+                    note!(
+                        "{}: newer than the latest here, and not here: {note}",
+                        r.name
+                    );
+                }
+            }
+            format!("{}\n", serde_json::to_string_pretty(&f)?)
+        }
     };
     write_or_print(&text, output.as_deref())?;
     Ok(ExitCode::SUCCESS)

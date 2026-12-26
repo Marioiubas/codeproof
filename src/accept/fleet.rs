@@ -25,11 +25,12 @@
 //! report has no latest. With neither option the order is the self-reported
 //! `generated_at`, as before, and `latest_basis` says so.
 //!
-//! A log also tells what is missing. When a logged decision cites a report
-//! about a subject of the directory, first cited after the latest one there,
-//! and that report is in no directory of the list, a newer result exists: a
-//! latest pass counts as `inconclusive` (1.0.0-rc.10). Older reports may be
-//! pruned, and a log may be shared: those of other subjects say nothing here.
+//! A log also tells what is missing: a report about a subject of the
+//! directory, first cited after the latest one there or together with it, that
+//! is not there. What the decisions that cite it say counts. If one did not
+//! accept, a latest pass counts as `inconclusive`; if all did, there is a note
+//! and no more (1.0.0-rc.10). Older reports may be pruned, and a log may be
+//! shared: those of other subjects say nothing here.
 //!
 //! Each point names the subject of its report. A directory whose reports of
 //! one kind are about several is listed with them, and a latest pass that is
@@ -108,9 +109,13 @@ pub struct RepoSummary {
     pub pass_rate_change: Option<f64>,
     pub history: Vec<Point>,
     /// Files that are not reports, with why.
-    // And newer reports that the log names and that are not here
+    // And reports that a decision did not accept, and that are not here
     // ([`name_missing`]). The text above is part of the published schema.
     pub skipped: Vec<String>,
+    // What is missing and changes nothing. Shown, and no part of the JSON,
+    // whose schema is published.
+    #[serde(skip)]
+    pub notes: Vec<String>,
     /// What decided `latest` (0.34): `log`, `signed` or `self-reported`.
     #[serde(default = "self_reported")]
     pub latest_basis: String,
@@ -181,6 +186,8 @@ struct Cited {
     path: String,
     /// Kind and name, unless the decision is too old to say.
     subject: Option<(&'static str, String)>,
+    /// Whether every logged decision that cites it accepts.
+    accepted: bool,
 }
 
 /// Every report that a logged decision cites, once, in the order of the log.
@@ -193,8 +200,8 @@ fn cited_reports(log: &Path) -> Result<Vec<Cited>> {
             v.reason.unwrap_or_default()
         );
     }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<Cited> = Vec::new();
     for e in crate::accept::translog::read(log)? {
         if e.kind != "decision" {
             continue;
@@ -206,15 +213,20 @@ fn cited_reports(log: &Path) -> Result<Vec<Cited>> {
             continue;
         };
         for (n, ev) in d.evidence.iter().enumerate() {
-            if seen.insert(ev.digest.clone()) {
-                let subject = d.subjects.get(n);
-                out.push(Cited {
-                    seq: e.seq,
-                    digest: ev.digest.clone(),
-                    path: ev.path.clone(),
-                    subject: subject.map(|s| (s.kind.label(), s.name.clone())),
-                });
+            let accepted = d.outcome == super::gate::Outcome::Accept;
+            if let Some(at) = seen.get(&ev.digest) {
+                out[*at].accepted &= accepted;
+                continue;
             }
+            seen.insert(ev.digest.clone(), out.len());
+            let subject = d.subjects.get(n);
+            out.push(Cited {
+                seq: e.seq,
+                digest: ev.digest.clone(),
+                path: ev.path.clone(),
+                subject: subject.map(|s| (s.kind.label(), s.name.clone())),
+                accepted,
+            });
         }
     }
     Ok(out)
@@ -356,6 +368,7 @@ pub fn summarize_repo_with(
         pass_rate_change,
         history,
         skipped,
+        notes: vec![],
         latest_basis: basis.into(),
         unanchored,
         other_subjects,
@@ -476,36 +489,90 @@ fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Adds to each repository the last logged report that is newer than its latest
-/// one and about a subject of its anchored reports, if no directory has it.
-/// With the newest report gone, the one before it was the latest, and nothing
-/// said so (1.0.0-rc.9 audit).
+/// Names for each repository the last logged report about a subject of its
+/// anchored ones that is newer than its latest and not there. With the newest
+/// report gone, the one before it was the latest, and nothing said so
+/// (1.0.0-rc.9 audit).
+///
+/// One that some decision did not accept goes into `skipped`, also when the
+/// decision that cited the latest one cited it as well, or when it is only in
+/// a directory about several subjects, where a later report of another one
+/// covers it. One that was accepted is a note: gates for pull requests write
+/// to the same log, and so do others about something of the same name.
 fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
-    let here: HashSet<&str> = repositories
-        .iter()
-        .flat_map(|r| r.history.iter().map(|p| p.digest.as_str()))
-        .collect();
-    // The last one is enough, and keeps this linear in log and directories.
-    let mut last: HashMap<Named, &Cited> = HashMap::new();
-    for c in cited.iter().filter(|c| !here.contains(c.digest.as_str())) {
-        if let Some((kind, name)) = &c.subject {
-            last.insert((*kind, name.as_str()), c);
+    // Which directories have a report, and whether one of them shows it.
+    let mut held: HashMap<&str, (usize, bool)> = HashMap::new();
+    let mut files: HashSet<PathBuf> = HashSet::new();
+    for (i, r) in repositories.iter().enumerate() {
+        for p in &r.history {
+            let of = named(p).map(|(kind, name)| format!("{kind} {name}"));
+            let shows = of.is_none_or(|of| !r.other_subjects.contains(&of));
+            held.entry(&p.digest).or_insert((i, false)).1 |= shows;
+            files.extend(std::path::absolute(&p.file));
         }
     }
-    for r in repositories {
-        let Some(latest) = r.latest.as_ref().and_then(|p| p.log_seq) else {
+    // The last one of each sort is enough, and keeps this linear in log and
+    // directories.
+    #[derive(Default)]
+    struct Last<'a> {
+        refused: Option<&'a Cited>,
+        elsewhere: Option<(&'a Cited, usize)>,
+        accepted: Option<&'a Cited>,
+    }
+    let mut last: HashMap<Named, Last> = HashMap::new();
+    for c in cited {
+        let Some((kind, name)) = &c.subject else {
             continue;
         };
+        let of = last.entry((*kind, name.as_str())).or_default();
+        match (held.get(c.digest.as_str()), c.accepted) {
+            (None, false) => of.refused = Some(c),
+            (None, true) => of.accepted = Some(c),
+            (Some((i, false)), false) => of.elsewhere = Some((c, *i)),
+            _ => {}
+        }
+    }
+    let gone = |c: &Cited| {
+        let changed = std::path::absolute(&c.path).is_ok_and(|p| files.contains(&p));
+        let what = if changed {
+            "has other contents now: it was changed, sealed or written again since it was gated"
+        } else {
+            "is in no directory of the list"
+        };
+        format!(
+            "{}, cited by entry {} of the log, {what} ({})",
+            c.path, c.seq, c.digest
+        )
+    };
+    let mut found = Vec::new();
+    for r in repositories.iter() {
+        let (mut skipped, mut notes) = (Vec::new(), Vec::new());
         let anchored = r.history.iter().filter(|p| p.log_seq.is_some());
         let subjects: BTreeSet<Named> = anchored.filter_map(named).collect();
-        let missing = subjects.iter().filter_map(|s| last.get(s));
-        let why = missing.filter(|c| c.seq > latest).map(|c| {
-            format!(
-                "{}: a newer report than the latest one here, cited by entry {} of the log, is in no directory of the list ({}): put it back, or run the gate again and keep its report",
-                c.path, c.seq, c.digest
-            )
-        });
-        r.skipped.extend(why.collect::<Vec<_>>());
+        let own: HashSet<&str> = r.history.iter().map(|p| p.digest.as_str()).collect();
+        if let Some(latest) = r.latest.as_ref().and_then(|p| p.log_seq) {
+            for of in subjects.iter().filter_map(|s| last.get(s)) {
+                let elsewhere = of.elsewhere.filter(|(c, _)| !own.contains(&*c.digest));
+                if let Some(c) = of.refused.filter(|c| c.seq >= latest) {
+                    skipped.push(format!(
+                        "{}. A decision that did not accept cites it, not before the latest one here: put it back, or run the gate again and keep its report",
+                        gone(c)
+                    ));
+                } else if let Some((c, i)) = elsewhere.filter(|(c, _)| c.seq >= latest) {
+                    skipped.push(format!(
+                        "{}, cited by entry {} of the log, is only in the directory of {}, among reports about something else ({}). A decision that did not accept cites it, not before the latest one here",
+                        c.path, c.seq, repositories[i].name, c.digest
+                    ));
+                } else if let Some(c) = of.accepted.filter(|c| c.seq > latest) {
+                    notes.push(format!("{}. It was accepted", gone(c)));
+                }
+            }
+        }
+        found.push((skipped, notes));
+    }
+    for (r, (skipped, notes)) in repositories.iter_mut().zip(found) {
+        r.skipped.extend(skipped);
+        r.notes = notes;
     }
 }
 
@@ -619,6 +686,18 @@ pub fn render_markdown(f: &FleetReport) -> String {
                     "- {}: {}\n",
                     crate::term::md_text(&r.name),
                     crate::term::md_text(why)
+                ));
+            }
+        }
+    }
+    if f.repositories.iter().any(|r| !r.notes.is_empty()) {
+        s.push_str("\nNewer than the latest here, and not here (changes no result):\n\n");
+        for r in &f.repositories {
+            for note in &r.notes {
+                s.push_str(&format!(
+                    "- {}: {}\n",
+                    crate::term::md_text(&r.name),
+                    crate::term::md_text(note)
                 ));
             }
         }
