@@ -34,6 +34,13 @@ pub fn analyze_ruby_tests(
         cx.seed_enclosing(t.node, &links, &mut groups, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
         cx.body(t.body, &mut st);
+        if groups.steps > MOST_SEEDED {
+            out.unanalyzed = Some(format!(
+                "its example groups hold too many `let`s and hooks for each other to go through (more than {MOST_SEEDED} in all), so what the tests from line {} on compare was not judged: split the file",
+                t.node.start_position().row + 1
+            ));
+            break;
+        }
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
         if st.budget.exceeded() {
             continue;
@@ -82,7 +89,8 @@ struct Groups<'t> {
     steps: usize,
 }
 
-/// How many that may be: a file past it is not judged further.
+/// How many that may be. A file past it is said to be not analysed: what its
+/// tests compare was not looked at any more.
 const MOST_SEEDED: usize = 1_000_000;
 
 #[derive(Default)]
@@ -675,7 +683,6 @@ impl<'a> Rb<'a> {
         groups.steps += steps;
         crate::walk::count(steps);
         if groups.steps > MOST_SEEDED {
-            st.budget.abstain();
             return;
         }
         self.seed_groups(&all, st);

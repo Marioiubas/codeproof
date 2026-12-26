@@ -7,8 +7,9 @@
 //! but a loop mentions may be filled, and a thread is taken for awaited as
 //! soon as the test waits for something. In Rust a thread or a task fails the
 //! test through its handle alone: one that nothing awaits or joins, or whose
-//! result nobody reads, checks nothing, whatever else the test awaits, unless
-//! the test receives something or waits for a signal.
+//! result nobody reads, checks nothing, whatever else the test awaits. Where
+//! the test goes on to use something that the task has too ([`Peers`]), it may
+//! wait for the task by that, and nothing is said.
 
 use super::inert::{Span, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
@@ -471,15 +472,6 @@ impl<'t> Idle<'t> {
                 found.extend(n.child_by_field_name("block").map(span));
                 &["join", "value", "abort_on_exception"]
             }
-            // What becomes of its handle is known by [`Handles`].
-            (Family::Rust, "spawn")
-                if !statement
-                    && (receiver.ends_with("thread")
-                        || matches!(receiver, "tokio" | "tokio::task" | "task")) =>
-            {
-                closures(&mut found);
-                &["join", "recv", "wait"]
-            }
             (Family::CSharp, "Run" | "StartNew")
                 if statement && matches!(receiver, "Task" | "Task.Factory") =>
             {
@@ -638,8 +630,7 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
-        self.handles
-            .finish(node_text(body, source), leaves, &mut dead);
+        self.handles.finish(body, source, leaves, &mut dead);
         if let Some(from) = self
             .scopes
             .iter()
@@ -701,8 +692,8 @@ struct Handles<'t> {
     /// Variables for what waiting gave, and the handles waited for: a use of
     /// each, or the thread itself. `let _res = h.await;`
     results: Vec<(Vec<&'t str>, Vec<usize>, Option<Span>)>,
-    /// Whether a bare `spawn` is one of a library's, asked once.
-    imported: Option<bool>,
+    /// Whether a bare `spawn` is one of a library's, asked once for a name.
+    imported: HashMap<String, bool>,
     /// Every thread or task started, in document order.
     spawned: Vec<Span>,
     /// The variable, and what the threads whose handles it holds run.
@@ -932,20 +923,26 @@ impl<'t> Handles<'t> {
     /// Whether a call that is written `spawn(…)` is one of a library's: a
     /// project may have its own, which waits.
     fn is_of_library(&mut self, call: Node<'_>, source: &str) -> bool {
-        let bare = callee(call).is_some_and(|f| f.kind() == "identifier");
-        !bare
-            || *self.imported.get_or_insert_with(|| {
-                let mut uses = source.match_indices("use ").map(|(i, u)| {
-                    let rest = &source[i + u.len()..];
-                    rest[..rest.find(';').unwrap_or(0).min(400)].trim_start()
-                });
-                uses.any(|u| {
-                    ["std::thread", "std::{", "tokio", "rayon"]
-                        .iter()
-                        .any(|l| u.starts_with(l))
-                        && u.contains("spawn")
-                })
-            })
+        let Some(name) = callee(call).filter(|f| f.kind() == "identifier") else {
+            return true;
+        };
+        let name = node_text(name, source);
+        if let Some(known) = self.imported.get(name) {
+            return *known;
+        }
+        let word = |c: char| !c.is_alphanumeric() && c != '_';
+        let mut uses = source.match_indices("use ").map(|(i, u)| {
+            let rest = &source[i + u.len()..];
+            rest[..rest.find(';').unwrap_or(0).min(400)].trim_start()
+        });
+        let known = uses.any(|u| {
+            ["std::thread", "std::{", "tokio", "rayon"]
+                .iter()
+                .any(|l| u.starts_with(l))
+                && u.split(word).any(|w| w == name)
+        });
+        self.imported.insert(name.to_string(), known);
+        known
     }
 
     /// `drop(h);`, `h.abort();`: nobody waits for that one any more.
@@ -972,7 +969,13 @@ impl<'t> Handles<'t> {
         }
     }
 
-    fn finish(mut self, body: &str, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
+    fn finish(
+        mut self,
+        body: Node<'t>,
+        source: &'t str,
+        leaves: &HashMap<&'t str, Vec<usize>>,
+        dead: &mut Vec<Span>,
+    ) {
         if self.spawned.is_empty() && self.held.is_empty() {
             return;
         }
@@ -1000,50 +1003,194 @@ impl<'t> Handles<'t> {
             let inside = self.spawned[from..].iter().take_while(|s| s.0 < value.1);
             self.held.extend(inside.map(|s| (name, *s)));
         }
+        let peers = std::cell::LazyCell::new(|| Peers::read(body, source, leaves, &self.spawned));
         // Named where it is bound, where it is filled and where what it gives
-        // is dropped; or put into another of which that holds.
-        let lost = |name: &str, into: &dyn Fn(&str) -> bool| {
+        // is dropped; or put into another of which that holds. Says whether
+        // it was waited for.
+        let lost = |name: &str, into: &dyn Fn(&str) -> Option<bool>| {
             let at = leaves.get(name).map_or(&[][..], Vec::as_slice);
-            let gone = |p: &&usize| {
-                self.ignored.contains(*p) || self.moved.get(*p).is_some_and(|to| into(to))
-            };
-            let dropped = at.iter().filter(gone).count();
-            let fills = at.iter().filter(|p| self.fills.contains(*p)).count();
-            let given_up = at.iter().filter(|p| self.given_up.contains(*p)).count();
-            (at.len() == dropped + fills + given_up + 1).then_some(dropped > 0)
+            let waited = at.iter().filter(|p| self.ignored.contains(*p)).count();
+            let moved = at.iter().filter_map(|p| into(self.moved.get(p)?));
+            let moved: Vec<bool> = moved.collect();
+            let known = |p: &&usize| self.fills.contains(*p) || self.given_up.contains(*p);
+            let known = at.iter().filter(known).count();
+            // Of one that the test did not make, others may look at it.
+            let all = peers.is_bound(name) && at.len() == waited + moved.len() + known + 1;
+            all.then_some(waited > 0 || moved.contains(&true))
         };
-        // Without anything to wait for, what a thread sends, or that it is
-        // gone, may still tell the test.
-        let signals = || {
-            ["recv", "rx", ".wait(", "notified", "closed(", "channel"]
-                .iter()
-                .any(|w| body.contains(w))
-        };
-        let signals = std::cell::LazyCell::new(signals);
         let names: HashSet<&str> = self
             .held
             .iter()
             .map(|(name, _)| *name)
             .chain(self.moved.values().copied())
             .collect();
-        let gone = |name: &str, into: &dyn Fn(&str) -> bool| {
-            lost(name, into).is_some_and(|waits| waits || !*signals)
-        };
-        let whole: HashSet<&str> = names
+        let whole: HashMap<&str, bool> = names
             .iter()
-            .copied()
-            .filter(|name| gone(name, &|_| false))
+            .filter_map(|name| Some((*name, lost(name, &|_| None)?)))
             .collect();
-        let gone: HashSet<&str> = names
-            .into_iter()
-            .filter(|name| gone(name, &|to| whole.contains(to)))
+        let gone: HashMap<&str, bool> = names
+            .iter()
+            .filter_map(|name| Some((*name, lost(name, &|to| whole.get(to).copied())?)))
             .collect();
-        let held = self.held.iter().filter(|(name, _)| gone.contains(name));
-        let held: Vec<Span> = held.map(|(_, s)| *s).collect();
-        dead.extend(held);
-        if !self.detached.is_empty() && !*signals {
-            dead.extend(self.detached);
+        let of = |(name, s): &(&str, Span)| {
+            let waited = *gone.get(name)?;
+            (waited || !peers.goes_on(*s)).then_some(*s)
+        };
+        dead.extend(self.held.iter().filter_map(of));
+        dead.extend(self.detached.iter().filter(|s| !peers.goes_on(**s)));
+    }
+}
+
+/// Rust: which variables of a test are of one thing, by the statements that
+/// name them together: `let c = done.clone()`, `let (tx, rx) = channel()`,
+/// `let addr = listener.local_addr()`. A test that uses one of them after it
+/// started a task that has another may see by it that the task is done.
+struct Peers<'t> {
+    /// The place of each variable in `of`.
+    names: HashMap<&'t str, usize>,
+    /// Another of the same thing, or itself; in the end the same for all.
+    of: Vec<usize>,
+    /// Where the variables stand, in order.
+    at: Vec<(usize, usize)>,
+    /// Where each thing is used last, but to make another of it.
+    last: Vec<usize>,
+}
+
+impl<'t> Peers<'t> {
+    fn read(
+        body: Node<'t>,
+        source: &'t str,
+        leaves: &HashMap<&'t str, Vec<usize>>,
+        spawned: &[Span],
+    ) -> Self {
+        let mut out = Self {
+            names: HashMap::new(),
+            of: Vec::new(),
+            at: Vec::new(),
+            last: Vec::new(),
+        };
+        // `static DONE: AtomicBool`
+        let shared = |name: &&str| {
+            name.len() > 1 && name.chars().all(|c| c == '_' || c.is_ascii_uppercase())
+        };
+        leaves.keys().filter(|n| shared(n)).for_each(|n| out.add(n));
+        let given = body
+            .parent()
+            .and_then(|f| f.child_by_field_name("parameters"));
+        given.into_iter().for_each(|p| out.bind(p, source));
+        let mut together: Vec<Span> = Vec::new();
+        let mut copies: Vec<Span> = Vec::new();
+        preorder(body, |n, _| {
+            let field = |f: &str| n.child_by_field_name(f);
+            match n.kind() {
+                "closure_parameters" => out.bind(n, source),
+                _ => field("pattern")
+                    .into_iter()
+                    .for_each(|p| out.bind(p, source)),
+            }
+            let starts = {
+                let i = spawned.partition_point(|s| s.0 < n.start_byte());
+                spawned.get(i).is_some_and(|s| s.0 < n.end_byte())
+            };
+            match (n.kind(), field("value")) {
+                ("for_expression", Some(value)) => {
+                    together.push((n.start_byte(), value.end_byte()));
+                }
+                ("let_declaration", Some(value)) if !starts => {
+                    let text = node_text(value, source);
+                    if text.ends_with(".clone()") || text.contains("::clone(&") {
+                        copies.push(span(n));
+                    }
+                    together.push(span(n));
+                }
+                ("let_condition", _) if !starts => together.push(span(n)),
+                ("expression_statement", _) if !starts => {
+                    let has_block = |c: Node<'_>| {
+                        let kind = c.kind();
+                        kind.ends_with("block")
+                            || kind == "if_expression"
+                            || c.child_by_field_name("body").is_some()
+                    };
+                    if !n.named_child(0).is_some_and(has_block) {
+                        together.push(span(n));
+                    }
+                }
+                _ => {}
+            }
+            Visit::Descend
+        });
+        for (name, i) in &out.names {
+            out.at
+                .extend(leaves.get(name).into_iter().flatten().map(|at| (*at, *i)));
         }
+        out.at.sort_unstable();
+        let mut done = 0;
+        for (from, to) in together {
+            // Those in one that was read are read with it.
+            if to <= done {
+                continue;
+            }
+            done = to;
+            let first = out.at.partition_point(|(at, _)| *at < from);
+            let mut all = out.at[first..].iter().take_while(|(at, _)| *at < to);
+            let Some(one) = all.next().map(|(_, i)| *i) else {
+                continue;
+            };
+            for other in all.map(|(_, i)| *i).collect::<Vec<_>>() {
+                let (a, b) = (out.thing(one), out.thing(other));
+                out.of[a] = b;
+            }
+        }
+        out.last = vec![0; out.of.len()];
+        for at in 0..out.at.len() {
+            let (at, i) = out.at[at];
+            let thing = out.thing(i);
+            out.of[i] = thing;
+            let near = copies.partition_point(|s| s.0 <= at);
+            if near == 0 || copies[near - 1].1 <= at {
+                out.last[thing] = at;
+            }
+        }
+        out
+    }
+
+    fn add(&mut self, name: &'t str) {
+        let next = self.of.len();
+        if *self.names.entry(name).or_insert(next) == next {
+            self.of.push(next);
+        }
+    }
+
+    /// The names that a pattern gives.
+    fn bind(&mut self, pattern: Node<'t>, source: &'t str) {
+        preorder(pattern, |n, _| {
+            let name = node_text(n, source);
+            let is_name = n.kind().ends_with("identifier")
+                && name.starts_with(|c: char| c == '_' || c.is_lowercase());
+            if is_name {
+                self.add(name);
+            }
+            Visit::Descend
+        });
+    }
+
+    fn is_bound(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    fn thing(&mut self, mut i: usize) -> usize {
+        while self.of[i] != i {
+            self.of[i] = self.of[self.of[i]];
+            i = self.of[i];
+        }
+        i
+    }
+
+    /// Whether the test uses what the task at `task` has after it started it.
+    fn goes_on(&self, task: Span) -> bool {
+        let from = self.at.partition_point(|(at, _)| *at < task.0);
+        let mut has = self.at[from..].iter().take_while(|(at, _)| *at < task.1);
+        has.any(|(_, i)| self.last[self.of[*i]] >= task.1)
     }
 }
 

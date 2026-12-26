@@ -130,6 +130,8 @@ impl<'s> Tags<'s> {
         // The rows of a test's data that are skipped, by where their attribute
         // begins and ends.
         let mut skipped: Vec<(usize, usize)> = Vec::new();
+        // The lines where one begins that is not.
+        let mut runs: BTreeSet<usize> = BTreeSet::new();
         preorder(root, |n, _| {
             let kind = n.kind();
             if kind.contains("comment") {
@@ -139,8 +141,10 @@ impl<'s> Tags<'s> {
             if matches!(kind, "attribute_item" | "attribute_list" | "decorator") {
                 let from = n.start_position().row;
                 let to = n.end_position();
-                if skips_a_row(n, source) {
-                    skipped.push((from, to.row));
+                match skips_a_row(n, source) {
+                    Some(true) => skipped.push((from, to.row)),
+                    Some(false) => drop(runs.insert(from)),
+                    None => {}
                 }
                 // A row that goes on after the attribute declares something.
                 let whole = lines
@@ -268,6 +272,7 @@ impl<'s> Tags<'s> {
         };
         if !all.tags.is_empty() {
             all.blocks = all.read_blocks();
+            skipped.retain(|(from, to)| !runs.contains(from) && !runs.contains(to));
             all.pass_over(&skipped);
         }
         all
@@ -594,10 +599,11 @@ impl<'s> Tags<'s> {
     }
 }
 
-/// Whether an attribute is a row of a test's data that the source skips:
-/// `[InlineData(1, Skip = "later")]`, `#[test_case(1 => ignore 2)]`. One that
-/// is skipped only under a condition (`SkipWhen`) may run.
-fn skips_a_row(n: Node<'_>, source: &str) -> bool {
+/// Whether the source skips the row of a test's data that an attribute is, or
+/// all that are in it: `[InlineData(1, Skip = "later")]`, `#[test_case(1 =>
+/// ignore 2)]`. One that is skipped only under a condition (`SkipWhen`) may
+/// run. `None` where it is no row.
+fn skips_a_row(n: Node<'_>, source: &str) -> Option<bool> {
     let text = node_text(n, source);
     if n.kind() == "attribute_item" {
         // What is written in a text of the row is no word of it.
@@ -608,16 +614,12 @@ fn skips_a_row(n: Node<'_>, source: &str) -> bool {
                     .ends_with("=>")
         };
         let row = ["#[test_case(", "#[test_case::test_case(", "#[case("];
-        return row.iter().any(|r| text.starts_with(r))
-            && (text.contains("ignore") || text.contains("inconclusive"))
+        let skips = (text.contains("ignore") || text.contains("inconclusive"))
             && super::common::descendants(n).into_iter().any(ignores);
+        return row.iter().any(|r| text.starts_with(r)).then_some(skips);
     }
-    if n.kind() != "attribute_list"
-        || !["Skip", "Ignore", "Explicit"]
-            .iter()
-            .any(|w| text.contains(w))
-    {
-        return false;
+    if n.kind() != "attribute_list" {
+        return None;
     }
     let rows = [
         "InlineData",
@@ -627,20 +629,21 @@ fn skips_a_row(n: Node<'_>, source: &str) -> bool {
         "DataRow",
     ];
     let mut w = n.walk();
-    let mut all = n.named_children(&mut w).filter(|a| a.kind() == "attribute");
-    all.any(|a| {
+    let all = n.named_children(&mut w).filter(|a| a.kind() == "attribute");
+    let of_rows = all.filter_map(|a| {
         let name = a
             .child_by_field_name("name")
             .map_or("", |c| node_text(c, source));
         let name = name.rsplit('.').next().unwrap_or(name);
         let name = name.strip_suffix("Attribute").unwrap_or(name);
+        if !rows.contains(&name) {
+            return None;
+        }
         let mut w = a.walk();
         let list = a
             .named_children(&mut w)
             .find(|c| c.kind() == "attribute_argument_list");
-        let Some(list) = list.filter(|_| rows.contains(&name)) else {
-            return false;
-        };
+        let list = list.unwrap_or(a);
         let mut w = list.walk();
         let set: Vec<(&str, &str)> = list
             .named_children(&mut w)
@@ -649,10 +652,27 @@ fn skips_a_row(n: Node<'_>, source: &str) -> bool {
             .collect();
         let has =
             |keys: &[&str], none: &str| set.iter().any(|(k, v)| keys.contains(k) && *v != none);
-        !has(&["SkipWhen", "SkipUnless"], "")
+        let over = set.iter().any(|(k, v)| *k == "Until" && !is_to_come(v));
+        let skips = !over
+            && !has(&["SkipWhen", "SkipUnless"], "")
             && (has(&["Skip", "Ignore", "IgnoreReason", "IgnoreMessage"], "null")
-                || has(&["Explicit"], "false"))
-    })
+                || has(&["Explicit"], "false"));
+        Some(skips)
+    });
+    // `[InlineData(1, Skip = "later"), InlineData(2)]`: one of them runs.
+    let of_rows: Vec<bool> = of_rows.collect();
+    (!of_rows.is_empty()).then(|| !of_rows.contains(&false))
+}
+
+/// NUnit: whether the day until which a row is ignored, `"2030-01-31"`, is
+/// still to come. One that is written otherwise may be over.
+fn is_to_come(until: &str) -> bool {
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    let day = until.trim_matches('"').get(..10);
+    let day = day.and_then(|d| d.parse::<jiff::civil::Date>().ok());
+    day.is_some_and(|d| d > today)
 }
 
 /// The tags of `files` that name a requirement no test of their file is

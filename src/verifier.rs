@@ -1313,7 +1313,16 @@ fn evaluate_single_requirement(
             dead.join(", ")
         ));
     }
-    let of_it = |f: &&String| spec.files.iter().any(|p| path_matches_spec(f, p));
+    // `src/**` beside an excluded `src/vendor` is meant so: what counts is a
+    // file that is named itself, or a pattern of which nothing is left.
+    let missed: Vec<&String> = (spec.files.iter())
+        .filter(|p| {
+            let itself = |f: &String| f.as_str() == p.trim_start_matches("./");
+            beside.left_out.iter().any(itself)
+                || !prod_files.iter().any(|f| path_matches_spec(f, p))
+        })
+        .collect();
+    let of_it = |f: &&String| missed.iter().any(|p| path_matches_spec(f, p));
     let mut left_out = beside.left_out.iter().filter(of_it);
     if let Some(first) = left_out.next() {
         limitations.push(format!(
