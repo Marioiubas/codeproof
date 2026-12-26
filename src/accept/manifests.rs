@@ -156,17 +156,18 @@ fn flatten(v: &Value, out: &mut Vec<Value>) {
     }
 }
 
+/// The lists of containers in a pod spec.
+const CONTAINERS: [&str; 3] = ["containers", "initContainers", "ephemeralContainers"];
+
 /// Whether `v`, an object of a kind that this check does not know, has
-/// containers to run in it: a `spec` with a list of them in which one names
-/// its image. Without any it is a part of a template that is merged with
+/// containers to run in it: a `spec` with a list of them, of any sort, in
+/// which one names its image. Without any it is a part of a template that is merged with
 /// another one, and in the schema of a CRD `containers` is no list.
 fn holds_containers(v: &Value) -> bool {
     let whole = |spec: &Value| {
-        let all = spec.get("containers").and_then(Value::as_array);
-        all.is_some_and(|all| {
-            all.iter()
-                .any(|c| c.get("image").is_some_and(Value::is_string))
-        })
+        let all = CONTAINERS.iter().filter_map(|k| spec.get(k)?.as_array());
+        all.flatten()
+            .any(|c| c.get("image").is_some_and(Value::is_string))
     };
     match v {
         Value::Object(m) => m.get("spec").is_some_and(whole) || m.values().any(holds_containers),
@@ -175,13 +176,30 @@ fn holds_containers(v: &Value) -> bool {
     }
 }
 
+/// Whether an object with containers in it runs none: a rule of a policy
+/// engine, which says what those of others may be, or a former state of a
+/// workload that is judged itself.
+fn is_no_workload(obj: &Value) -> bool {
+    let group = api_group(obj);
+    let engines = ["kyverno.io", "gatekeeper.sh", "kubewarden.io"];
+    let of = |engine: &str| {
+        let sub = group.strip_suffix(engine);
+        sub.is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    };
+    engines.into_iter().any(of) || (group == "apps" && obj["kind"] == "ControllerRevision")
+}
+
 /// Whether an object is of Kubernetes itself: such kinds are known, and but
 /// for `PodTemplate` those that run something are judged.
 fn is_built_in(obj: &Value) -> bool {
+    let group = api_group(obj);
+    !group.contains('.') || group.ends_with(".k8s.io")
+}
+
+fn api_group(obj: &Value) -> &str {
     let version = obj.get("apiVersion").and_then(Value::as_str);
     let version = version.unwrap_or_default();
-    let group = version.split_once('/').map_or("", |(group, _)| group);
-    !group.contains('.') || group.ends_with(".k8s.io")
+    version.split_once('/').map_or("", |(group, _)| group)
 }
 
 /// The pod spec of a workload object, or None for other kinds.
@@ -341,7 +359,7 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
             if kind == "CustomResourceDefinition" {
                 continue;
             }
-            if holds_containers(obj) {
+            if !is_no_workload(obj) && holds_containers(obj) {
                 let c = Check::new(
                     format!("k8s.{kind}.{ns}.{name}.{UNKNOWN_KIND}"),
                     format!("{kind} {ns}/{name}: containers in a kind this check does not know"),
@@ -362,7 +380,7 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
             continue;
         };
         workloads += 1;
-        let containers: Vec<&Value> = ["containers", "initContainers", "ephemeralContainers"]
+        let containers: Vec<&Value> = CONTAINERS
             .iter()
             .filter_map(|k| pod.get(*k).and_then(Value::as_array))
             .flatten()
