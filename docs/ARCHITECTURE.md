@@ -238,7 +238,9 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   measurements.
 - `gate`: protection, decision, digest and signature.
 - `intelos`: Intelligence OS envelope export (bare SHA-256 digests,
-  `binds`, never-fake-a-pass status mapping).
+  `binds`, never-fake-a-pass status mapping). `binds.files` holds digests
+  of file bytes only: a report's canonical digest (`SourceRef::digest`)
+  names it as evidence and is never written there.
 - `eval`: adapters that turn recorded artifacts into evidence: `model`
   (scores, Wilson intervals, paired regression), `agent` (trace
   contracts), `otel` (OpenTelemetry spans as agent traces), `serving`

@@ -54,6 +54,9 @@ pub struct Manifest {
     pub split: Option<String>,
     #[serde(default)]
     pub sha256: Option<String>,
+    /// SHA-256 of the manifest file as [`load_manifest`] read it.
+    #[serde(skip)]
+    pub file_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -738,12 +741,17 @@ pub fn check_dataset(
         path: dataset.to_string_lossy().into_owned(),
         digest: format!("sha256:{digest}"),
     }];
-    if let Some((p, _)) = manifest {
-        let mb = std::fs::read(p).with_context(|| format!("Failed to read {}", p.display()))?;
+    if let Some((p, m)) = manifest {
+        let digest = match &m.file_sha256 {
+            Some(d) => d.clone(),
+            None => sha256_hex(
+                &std::fs::read(p).with_context(|| format!("Failed to read {}", p.display()))?,
+            ),
+        };
         sources.push(SourceRef {
             kind: "dataset_manifest".into(),
             path: p.to_string_lossy().into_owned(),
-            digest: format!("sha256:{}", sha256_hex(&mb)),
+            digest: format!("sha256:{digest}"),
         });
     }
     if !opts.corpora.is_empty() {
@@ -890,5 +898,8 @@ pub fn check_dataset(
 pub fn load_manifest(path: &Path) -> Result<Manifest> {
     let t = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    toml::from_str(&t).with_context(|| format!("Invalid dataset manifest {}", path.display()))
+    let mut m: Manifest = toml::from_str(&t)
+        .with_context(|| format!("Invalid dataset manifest {}", path.display()))?;
+    m.file_sha256 = Some(sha256_hex(t.as_bytes()));
+    Ok(m)
 }
