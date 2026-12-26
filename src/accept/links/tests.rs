@@ -210,7 +210,7 @@ fn every_name_that_can_be_opened_counts() {
             ..Links::default()
         };
         let protected = ProtectedSet::new(&patterns, None).unwrap();
-        links.reach(None, &protected).unwrap();
+        links.reach(None, &[], &protected).unwrap();
         let paths = tree.keys().filter(|path| {
             let itself = protected.covers(path, false);
             let leads = !itself && links.leading_to(path).is_some();

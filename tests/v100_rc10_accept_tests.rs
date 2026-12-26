@@ -869,6 +869,90 @@ fn a_pattern_that_can_match_in_too_many_ways_is_said() {
     }
 }
 
+/// Links that a change added used up what the gate looks at behind links, and
+/// then nothing behind any link was protected: two dozen of them into a deep
+/// directory were enough for an ordinary pattern, and the next change of the
+/// protected file passed.
+// @req(CP-76)
+#[test]
+fn links_that_a_change_adds_do_not_end_the_protection() {
+    let deep = |n: usize| (0..n).map(|i| format!("/d{i}")).collect::<String>();
+    let mut files = vec![("data/gold.json".to_string(), "1\n".to_string())];
+    files.push(("m/golden".into(), "-> ../data".into()));
+    files.extend((0..2500).map(|i| (format!("t{}/f{i}", deep(24)), "1\n".into())));
+    let files: Vec<Edit> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let links = (0..24).map(|i| (format!("l/k{i}"), format!("-> ../t{}", deep(i))));
+    let links: Vec<(String, String)> = links.collect();
+    let links: Vec<Edit> = links.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let gold: Edit = ("data/gold.json", "2\n");
+    let d = repository(r#""**/golden/*.json""#, &files);
+    edit(&d, &links);
+    d.commit();
+    let said = since_base(&d);
+    assert_eq!(said.code, 0, "the links alone: {}", said.reasons);
+    assert!(!said.warnings.contains("too many"), "{}", said.warnings);
+    edit(&d, &[gold]);
+    d.commit();
+    let names = d.git(&["diff", "--name-only", "base"]);
+    d.write("list", names + "\n");
+    let list = ["--changed-files", "list"];
+    for said in [since_base(&d), gated(&d, &list)] {
+        assert_eq!((said.code, said.hits), (1, vec![gold.0.to_string()]));
+    }
+    d.git(&["tag", "-f", "base", "HEAD~1"]);
+    assert_eq!(since_base(&d).hits, [gold.0], "in a second step");
+}
+
+/// Where a change makes a pattern one that cannot be gone through, it is not
+/// known what the change does to the protected files. One that was so before
+/// is not the fault of the change, and would refuse every one from then on.
+// @req(CP-76)
+#[test]
+fn a_change_that_makes_a_pattern_too_wide_needs_approval() {
+    let names = ["core", "api", "ui", "utils", "web", "db", "auth", "cli"];
+    let files = names.map(|a| (format!("m/{a}/v.py"), "1\n"));
+    let files: Vec<Edit> = files.iter().map(|(p, t)| (&**p, *t)).collect();
+    let each = names.iter().flat_map(|a| names.iter().map(move |b| (a, b)));
+    let links = each.filter(|(a, b)| a != b);
+    let links = links.map(|(a, b)| (format!("m/{a}/{b}"), format!("-> ../{b}")));
+    let links: Vec<(String, String)> = links.collect();
+    let links: Vec<Edit> = links.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let v: Edit = ("m/core/v.py", "2\n");
+    let why = "without it that was possible";
+    let wide = "can match in too many ways";
+    let d = repository(&format!("\"**/{}.json\"", "?".repeat(32)), &files);
+    d.ok(&["keygen", "--out-dir", "boss"]);
+    // CONTROL a change without them.
+    edit(&d, &[v]);
+    let said = since_base(&d);
+    assert_eq!(said.code, 0);
+    assert!(!said.warnings.contains(wide), "{}", said.warnings);
+    edit(&d, &links);
+    for how in ["in the work tree", "committed"] {
+        let said = since_base(&d);
+        assert_eq!((said.code, said.hits.len()), (1, links.len() + 1), "{how}");
+        assert!(said.reasons.contains(why), "{how}: {}", said.reasons);
+        let out = approve(&d);
+        assert!(out.contains(why), "{how}: {out}");
+        let said = with_approval(&d);
+        assert_eq!(said.code, 0, "{how}: {}", said.reasons);
+        d.commit();
+    }
+    // A list of changes has no base: what is not in it stands for that.
+    let all: Vec<&str> = links.iter().map(|(p, _)| *p).chain([v.0]).collect();
+    d.write("list", all.join("\n") + "\n");
+    let said = gated(&d, &["--changed-files", "list"]);
+    assert_eq!((said.code, said.hits.len()), (1, all.len()));
+    d.write("list", format!("{}\n", v.0));
+    let listed = gated(&d, &["--changed-files", "list"]);
+    d.git(&["tag", "-f", "base"]);
+    edit(&d, &[(v.0, "3\n")]);
+    for said in [listed, since_base(&d)] {
+        assert_eq!(said.code, 0, "it was so before: {}", said.reasons);
+        assert!(said.warnings.contains(wide), "{}", said.warnings);
+    }
+}
+
 /// A file whose name a glob protects became a directory, and its approval
 /// bound that the file is gone: what came to lie in the directory later passed.
 // @req(CP-76)

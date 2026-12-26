@@ -167,6 +167,8 @@ pub struct ProtectedChanges {
     only_checkout: std::collections::HashSet<String>,
     /// Those that only a link leads to, and the protected name that does.
     behind: std::collections::BTreeMap<String, String>,
+    /// Why files count that no pattern and no link is known to name.
+    unclear: Option<String>,
     /// Those that were no directories and are now.
     replaced: std::collections::HashSet<String>,
     /// What an approval binds of those that are links.
@@ -207,6 +209,11 @@ impl ProtectedChanges {
             }
         }
         paths.extend(behind.keys().cloned());
+        if links.unclear.is_some() {
+            let known: std::collections::HashSet<String> = paths.iter().cloned().collect();
+            let all = changed.iter().map(|c| c.trim_start_matches("./"));
+            paths.extend(all.filter(|c| !known.contains(*c)).map(String::from));
+        }
         let protected = |p: &str, m: bool| set.covers(p, m) || links.leading_to(p).is_some();
         let decided_by = |p: &str| links.decided_by(p);
         let decides =
@@ -266,6 +273,7 @@ impl ProtectedChanges {
             warnings: links.warnings,
             only_checkout,
             behind,
+            unclear: links.unclear,
             links: bound,
             apart,
         })
@@ -276,6 +284,7 @@ impl ProtectedChanges {
     pub fn approval_notes(&self, root: &Path) -> Vec<String> {
         let mut out = self.link_notes();
         out.extend(self.warnings.iter().cloned());
+        out.extend(self.unclear.clone());
         out.extend(self.note());
         let mut apart: Vec<&str> = self.paths.iter().map(String::as_str).collect();
         apart.retain(|p| self.apart.contains_key(*p));
@@ -984,6 +993,7 @@ fn check_protection(
                             few(&behind)
                         ));
                     }
+                    p.reasons.extend(found.unclear.clone());
                     if let Some(note) = found.note() {
                         p.reasons.push(if found.checkout.compared {
                             format!("{note}; take that edit back, or have it approved")
