@@ -4,6 +4,7 @@ use crate::exec::{
 use crate::model::{ExecutionMode, TestRunSummary};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -45,11 +46,10 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
-            // Below the cut, what a line is within is not known.
             observed_tests: crate::observed::parse_observed_tests_in(
                 root,
-                before_the_cut(&self.stdout, self.output_truncated),
-                before_the_cut(&self.stderr, self.output_truncated),
+                &whole_part(&self.stdout, self.output_truncated),
+                &whole_part(&self.stderr, self.output_truncated),
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
@@ -753,13 +753,16 @@ impl Cut {
 
 const CUT_MARK: &str = "\n[codeproof: this output is long, and a part of it is left out here]\n";
 
-/// The text up to the mark that [`read_output`] sets.
-fn before_the_cut(text: &str, truncated: bool) -> &str {
-    if !truncated {
-        return text;
-    }
-    text.rsplit_once(CUT_MARK)
-        .map_or(text, |(before, _)| before)
+/// The text up to the mark that [`read_output`] sets, and the events of
+/// `go test -json` after it. What another line there is within is not known.
+fn whole_part(text: &str, truncated: bool) -> Cow<'_, str> {
+    let cut = truncated.then(|| text.rsplit_once(CUT_MARK)).flatten();
+    let Some((before, after)) = cut else {
+        return text.into();
+    };
+    let events = after.lines().filter(|l| crate::go_json::is_event(l));
+    let events: String = events.flat_map(|l| ["\n", l]).collect();
+    format!("{before}{events}").into()
 }
 
 /// Reads all of `pipe` and keeps up to `max_bytes` of it: the start, and the

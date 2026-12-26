@@ -10,6 +10,7 @@ use super::tags::Tags;
 use crate::language::Language;
 use crate::model::{TestCase, TestKind};
 use regex::Regex;
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 /// The row that a tag stands on.
@@ -20,18 +21,20 @@ pub(crate) struct Case {
     pub words: Vec<String>,
     /// `Skip = "later"`, `=> ignore`: it never runs.
     pub skipped: bool,
+    /// How many rows of the table are reported as skipped in any case.
+    pub never: usize,
 }
 
-/// The values of a case as every runner writes them: without quotes, signs
-/// and the names of the parameters (`n: 2`, `n=2`).
+/// The values of a case as every runner writes them: without quotes, and
+/// the names of the parameters (`n: 2`, `n=2`).
 pub(crate) fn words(text: &str) -> Vec<String> {
     static LABEL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"([(,\[]\s*|^)[A-Za-z_]\w*\s*[:=]\s*").expect("a pattern"));
-    LABEL
-        .replace_all(text, "$1")
-        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:\B-)?[\p{L}\p{N}.]+").expect("a pattern"));
+    let text = LABEL.replace_all(text, "$1");
+    WORD.find_iter(&text)
+        .map(|w| w.as_str().to_lowercase())
         .collect()
 }
 
@@ -48,10 +51,18 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     let tags = Tags::new(file.language, tree.root_node(), &file.source);
     let lines: Vec<&str> = file.source.lines().collect();
     for &i in of.iter().filter(tables) {
-        for (row, ids) in tags.on_rows(&tests[i]) {
-            let Some(case) = case(file.language, &lines, row) else {
+        let (rows, tagged) = tags.on_rows(&tests[i]);
+        if tagged.is_empty() {
+            continue;
+        }
+        let of_row = |row| Some((row, case(file.language, &lines, row)?));
+        let mut cases: HashMap<usize, Case> = rows.filter_map(of_row).collect();
+        let never = cases.values().map(|c| c.never).sum();
+        for (row, ids) in tagged {
+            let Some(case) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
                 continue;
             };
+            let case = Case { never, ..case };
             let case = Arc::new(case);
             out.extend(ids.into_iter().map(|id| Focus {
                 test: i,
@@ -110,6 +121,7 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
                     line: row + 1,
                     words: words(&code[at..]),
                     skipped: false,
+                    never: 0,
                 }
             });
         }
@@ -124,11 +136,16 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
         .collect();
     let ends = starts.iter().skip(1).map(|s| s.0).chain([text.len()]);
     let each = starts.iter().zip(ends).map(|(s, end)| &text[s.0..end]);
-    let skipped = each.map(|a| match language {
-        Language::CSharp => super::csharp::is_row_skipped(a),
-        _ => IGNORED.is_match(a),
-    });
-    let skipped = skipped.collect::<Vec<_>>().iter().all(|s| *s);
+    let (mut skipped, mut never) = (true, 0);
+    for a in each {
+        let is = match language {
+            Language::CSharp => super::csharp::is_row_skipped(a),
+            _ => IGNORED.is_match(a),
+        };
+        skipped &= is;
+        // Not each runner reports an explicit one.
+        never += usize::from(is && !a.contains("Explicit"));
+    }
     // Of two on one line, nobody knows which is meant.
     let words = match &starts[..] {
         [(_, from)] => {
@@ -147,5 +164,6 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
         line: row + 1,
         words,
         skipped,
+        never,
     })
 }

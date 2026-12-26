@@ -674,22 +674,15 @@ pub struct RunSkips {
 pub struct ReportedSkips {
     /// The languages whose tests it runs.
     pub of: Vec<crate::language::Language>,
-    /// The tests that it names, when it names one that was skipped, and how
-    /// many of those there are.
+    /// The tests that it names, when it names one that was skipped.
     pub results: Option<ObservedTests>,
-    pub named: usize,
     /// It names those that passed, too.
     pub lists: bool,
-    pub groups: Vec<SkipGroup>,
-}
-
-/// How many tests of a class or file were skipped, or of a whole run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkipGroup {
-    /// The class or file, empty for the run.
-    pub place: String,
+    /// How many were skipped that it does not name, and of how many tests.
+    pub counted: usize,
     pub total: usize,
-    pub skipped: usize,
+    /// It shows one run, of which each test is a part once.
+    pub one_run: bool,
 }
 
 /// A test that a runner says it skipped.

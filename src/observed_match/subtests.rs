@@ -396,6 +396,7 @@ pub(super) fn judge(
     languages: &[Option<Language>],
 ) -> Said {
     let mut children: BTreeMap<usize, Children> = BTreeMap::new();
+    let mut rows: BTreeMap<usize, Rows> = BTreeMap::new();
     let mut out = Said::new();
     for f in focuses {
         let (Some(own), Some(&language)) = (own.get(f.test), languages.get(f.test)) else {
@@ -404,7 +405,9 @@ pub(super) fn judge(
         if let Row::Case(case) = &f.row
             && !case.skipped
         {
-            if let Some(said) = says_of_row(case, own, results.seen) {
+            let rows = rows.entry(f.test);
+            let rows = rows.or_insert_with(|| Rows::new(own, results.seen));
+            if let Some(said) = rows.says(case) {
                 put(&mut out, f, said);
             }
             continue;
@@ -434,47 +437,73 @@ fn put(out: &mut Said, f: &Focus, said: (Observation, String)) {
     }
 }
 
-/// What the results of a test say of one row of its table: nothing, unless
-/// they have a skipped row that did not run in another run either. Then the
-/// row has to be found by its values, or it is not known which was skipped.
-fn says_of_row(case: &Case, own: &Own, seen: &[Seen<'_>]) -> Option<(Observation, String)> {
-    let all = [&own.sure, &own.heirs, &own.weak];
-    let all = all.into_iter().flatten().map(|&r| &seen[r]);
-    // By the name: whether it ran, and whether it was skipped.
-    let mut by_name: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
-    for r in all {
-        let (ran, skipped) = by_name.entry(r.name).or_default();
-        *ran |= r.outcome != Outcome::Ignored && !r.both;
-        *skipped |= r.outcome == Outcome::Ignored;
+/// The results of the rows of a test's table.
+struct Rows {
+    /// How many were skipped, and did not run in another run either.
+    skipped: usize,
+    /// By their values, whether each that has them ran.
+    ran: HashMap<Vec<String>, bool>,
+}
+
+impl Rows {
+    fn new(own: &Own, seen: &[Seen<'_>]) -> Self {
+        let all = [&own.sure, &own.heirs, &own.weak];
+        let all = all.into_iter().flatten().map(|&r| &seen[r]);
+        let mut by_name: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+        for r in all {
+            let (ran, skipped) = by_name.entry(r.name).or_default();
+            *ran |= r.outcome != Outcome::Ignored && !r.both;
+            *skipped |= r.outcome == Outcome::Ignored;
+        }
+        let skipped = by_name.values().filter(|(ran, skipped)| !ran && *skipped);
+        let mut out = Self {
+            skipped: skipped.count(),
+            ran: HashMap::new(),
+        };
+        if out.skipped == 0 {
+            return out;
+        }
+        for (name, (ran, _)) in by_name {
+            // `refunds(2, 4)`, `[2] 2, 4`, `refunds::two`.
+            let values = [
+                name.split_once(['(', '[']),
+                name.split_once("] "),
+                name.rsplit_once("::"),
+            ];
+            for (_, v) in values.into_iter().flatten() {
+                *out.ran.entry(words(v)).or_insert(true) &= ran;
+            }
+        }
+        out
     }
-    if by_name.values().all(|(ran, skipped)| *ran || !skipped) {
-        return None;
+
+    /// What they say of one row: nothing, unless a row was skipped. Then it
+    /// has to be found by its values, or as many were skipped as the source
+    /// marks, and it is none of those.
+    fn says(&self, case: &Case) -> Option<(Observation, String)> {
+        if self.skipped == 0 {
+            return None;
+        }
+        let ran = self.ran.get(&case.words).filter(|_| !case.words.is_empty());
+        match ran {
+            Some(true) => None,
+            Some(false) => Some((
+                Observation::Ignored,
+                format!(
+                    "the row on line {} that the tag is about did not run",
+                    case.line
+                ),
+            )),
+            None if self.skipped == case.never => None,
+            None => Some((
+                Observation::Ambiguous,
+                format!(
+                    "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or put the tag above the test when any row is enough",
+                    case.line
+                ),
+            )),
+        }
     }
-    let is_it = |name: &str| {
-        // `refunds(2, 4)`, `[2] 2, 4`, `refunds::two`.
-        let cases = [
-            name.split_once(['(', '[']),
-            name.split_once("] "),
-            name.rsplit_once("::"),
-        ];
-        let mut values = cases.into_iter().flatten().map(|(_, v)| v);
-        !case.words.is_empty() && values.any(|v| words(v) == case.words)
-    };
-    let mut it = by_name.iter().filter(|(name, _)| is_it(name)).peekable();
-    if it.peek().is_none() {
-        let why = format!(
-            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or put the tag above the test when any row is enough",
-            case.line
-        );
-        return Some((Observation::Ambiguous, why));
-    }
-    (!it.all(|(_, (ran, _))| *ran)).then(|| {
-        let why = format!(
-            "the row on line {} that the tag is about did not run",
-            case.line
-        );
-        (Observation::Ignored, why)
-    })
 }
 
 /// What the tag is about, for people.

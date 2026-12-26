@@ -520,13 +520,16 @@ impl<'s> Tags<'s> {
 
     /// The tags between the first attribute of a test, or its first line, and
     /// its body: the row each is about, and the requirements that the test
-    /// has from no tag above them all.
-    pub(super) fn on_rows(&self, test: &TestCase) -> Vec<(usize, Vec<String>)> {
-        if self.tags.is_empty() {
-            return Vec::new();
-        }
+    /// has from no tag above them all. With the rows that were looked at.
+    pub(super) fn on_rows(
+        &self,
+        test: &TestCase,
+    ) -> (std::ops::RangeInclusive<usize>, Vec<(usize, Vec<String>)>) {
         let start = test.line - 1;
         let mut first = start;
+        if self.tags.is_empty() {
+            return (first..=first, Vec::new());
+        }
         while first > 0 {
             let above = match self.row(first - 1) {
                 // An attribute above a comment is one of the test, too.
@@ -553,7 +556,8 @@ impl<'s> Tags<'s> {
         let from = self.tags.partition_point(|t| t.row < first);
         let here = self.tags[from..].iter().take_while(|t| t.row <= end);
         let whole = self.above(first);
-        here.filter(|t| t.void.is_none())
+        let tags = here
+            .filter(|t| t.void.is_none())
             .map(|t| {
                 let row = match self.row(t.row) {
                     Row::Comment if !t.trailing => self.blocks[t.row].next,
@@ -563,7 +567,8 @@ impl<'s> Tags<'s> {
                 (row, t.ids.iter().filter(is_new).cloned().collect())
             })
             .filter(|(_, ids): &(usize, Vec<String>)| !ids.is_empty())
-            .collect()
+            .collect();
+        (first..=end, tags)
     }
 
     /// Whether the comment on `row` names more than any test must be given.

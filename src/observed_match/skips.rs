@@ -1,6 +1,11 @@
 //! Skips in outputs that do not name the tests that passed: the verbose
 //! lines of unittest and Minitest, RSpec's list of pending examples, and the
 //! count in a summary.
+//!
+//! One rule holds for the counts of all runners ([`of`]). A test that the
+//! source can skip did not run when one sum, of one run, has as many skips as
+//! there are such tests. In every other case, and for a skip that stands in
+//! no test, the count is a note and the exit code stays the evidence.
 
 use super::places::{self, has_subtests};
 use super::{Matches, is_module, squeeze};
@@ -10,7 +15,8 @@ use crate::config::RequirementSpec;
 use crate::language::Language;
 use crate::matcher;
 use crate::model::{
-    LocatedResult, ObservedTests, ResultHints, RunSkips, SkipNote, TestCase, TestKind,
+    LocatedResult, ObservedTests, ReportedSkips, ResultHints, RunSkips, SkipNote, TestCase,
+    TestKind,
 };
 use crate::observed::Observation;
 use regex::Regex;
@@ -31,8 +37,9 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
         let listed = super::node_spec::read(text).or(by_node);
         out.listed = out.listed.or(listed);
         out.printed = out.printed.or(printed);
-        out.reported.extend(super::reporters::read(text));
     }
+    // Jest writes to stderr what others write to stdout.
+    out.reported = super::reporters::read(&format!("{stdout}\n{stderr}"));
     out
 }
 
@@ -51,6 +58,10 @@ fn read_into(text: &str, out: &mut RunSkips) {
         LazyLock::new(|| regex(r"^(\S.*)#(test_.*) = [\d.]+ s = ([SEF.])$"));
     static MINITEST_SUM: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^\d+ (?:runs|tests), .*\b(\d+) skips$"));
+    // A run of pytest in which nothing was skipped.
+    static NO_SKIP: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"^=*\s?\d+ (?:passed|x?failed|xpassed|deselected)\b.* in \d[\d.]*s")
+    });
     static UNITTEST_SUM: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(?:OK|FAILED|NO TESTS RAN) \((?:.*, )?skipped=(\d+)[,)]"));
     static PYTEST_SUM: LazyLock<Regex> =
@@ -62,6 +73,8 @@ fn read_into(text: &str, out: &mut RunSkips) {
     // found may have passed.
     let mut open: Option<(String, String)> = None;
     let mut pending = false;
+    // unittest has written how many tests ran, and not yet how.
+    let mut ran = false;
     for line in text.lines() {
         let line = line.trim_end();
         if let Some(c) = UNITTEST.captures(line) {
@@ -102,6 +115,11 @@ fn read_into(text: &str, out: &mut RunSkips) {
             out.counted += c[1].parse::<usize>().unwrap_or(0);
             out.summaries += 1;
             out.by_unittest |= UNITTEST_SUM.is_match(line);
+        } else if NO_SKIP.is_match(line) || line == "OK" && ran {
+            out.summaries += 1;
+            ran = false;
+        } else if line.starts_with("Ran ") {
+            ran = true;
         } else if let Some(c) = PYTEST_AT.captures(line) {
             let number = |i: usize| c.get(i).map_or(0, |n| n.as_str().parse().unwrap_or(0));
             out.at.push((c[2].to_string(), number(3), number(1)));
@@ -148,7 +166,7 @@ pub(crate) fn of(
     for listed in can.listed.iter().filter(|l| l.covers(test)) {
         let (said, why) = listed.matches.for_requirement(test, spec);
         if said == Observation::Passed {
-            match listed.lists {
+            match listed.lists && listed.complete {
                 true => return None,
                 false => continue,
             }
@@ -192,19 +210,24 @@ pub(crate) fn of(
             }
         }
     }
-    if !skips.named.is_empty() || skips.counted == 0 {
-        return None;
-    }
     let language = Language::from_path(Path::new(&test.file))?;
-    if !can.tests.contains(&(test.file.clone(), test.line)) {
+    let (counted, one_run, by_unittest) =
+        match skips.reported.iter().find(|r| r.of.contains(&language)) {
+            Some(r) => (r.counted, r.one_run, false),
+            None if skips.named.is_empty() => {
+                (skips.counted, skips.summaries == 1, skips.by_unittest)
+            }
+            None => return None,
+        };
+    if counted == 0 || !can.tests.contains(&(test.file.clone(), test.line)) {
         return None;
     }
-    let fewest = can.fewest.get(&(language, skips.by_unittest));
-    let all = fewest.is_some_and(|n| skips.counted >= *n) && skips.summaries == 1;
+    let fewest = can.fewest.get(&(language, by_unittest));
+    let all = fewest.is_some_and(|n| counted >= *n) && one_run;
     Some(if all {
-        Skipped::Counted(skips.counted)
+        Skipped::Counted(counted)
     } else {
-        Skipped::Perhaps(skips.counted)
+        Skipped::Perhaps(counted)
     })
 }
 
@@ -266,7 +289,7 @@ pub(crate) struct CanSkip {
     notes: BTreeMap<Test, Vec<usize>>,
     /// What node lists, and then what others printed.
     listed: Vec<Listed>,
-    /// What the counts of other reporters say, and the lines of pytest.
+    /// What the lines of pytest say.
     reported: BTreeMap<Test, Skipped>,
 }
 
@@ -431,13 +454,8 @@ impl CanSkip {
                 .collect(),
             ..Self::default()
         };
-        for r in &skips.reported {
-            let sources = super::reporters::Sources::read(&r.of, files, tests);
-            let counts = super::reporters::counted(r, &sources, tests);
-            for (t, count) in tests.iter().zip(counts) {
-                let Some(count) = count else { continue };
-                out.reported.insert((t.file.clone(), t.line), count.into());
-            }
+        for r in skips.reported.iter().filter(|r| r.counted > 0) {
+            out.read_marks(r, files, tests);
         }
         if !skips.named.is_empty() {
             let of = |said: Vec<LocatedResult>, is: Observation| -> BTreeSet<Test> {
@@ -510,13 +528,21 @@ impl CanSkip {
         if by_line.is_empty() {
             return;
         }
+        // Not where another run, or another row, can have passed.
         let mut placed = 0;
         let mut cases: BTreeSet<Test> = BTreeSet::new();
+        let python = || files.iter().filter(|f| f.language == Language::Python);
+        let several = skips.summaries != 1
+            || python().any(|f| {
+                ["params=", "pytest_generate_tests"]
+                    .iter()
+                    .any(|w| f.source.contains(w))
+            });
         let mut by_file: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
         for t in tests {
             by_file.entry(&t.file).or_default().push(t);
         }
-        for f in files.iter().filter(|f| f.language == Language::Python) {
+        for f in python() {
             let Some(of) = by_file.get(f.rel_path.as_str()) else {
                 continue;
             };
@@ -528,8 +554,12 @@ impl CanSkip {
                 t.line - above.rev().take(20).take_while(is).count()
             };
             let inside = innermost(lines.len(), of.iter().map(|t| (from(t), t.end_line)));
-            for (line, t) in inside.iter().enumerate() {
-                let (Some(t), Some(notes)) = (t.map(|t| of[t]), by_line.get(&line)) else {
+            // One above a class, or in `pytestmark`, is about each test here.
+            let mut has_rows: HashSet<Option<usize>> = HashSet::new();
+            let rows = lines.iter().zip(&inside[1..]);
+            has_rows.extend(rows.filter(|(l, _)| l.contains("parametrize")).map(|r| r.1));
+            for (line, i) in inside.iter().enumerate() {
+                let (Some(t), Some(notes)) = (i.map(|t| of[t]), by_line.get(&line)) else {
                     continue;
                 };
                 let is_here = |(file, _): &&(&str, usize)| {
@@ -542,7 +572,7 @@ impl CanSkip {
                 };
                 placed += n;
                 let key = (t.file.clone(), t.line);
-                if t.kind == TestKind::Parameterised {
+                if several || has_rows.contains(&None) || has_rows.contains(i) {
                     cases.insert(key);
                 } else {
                     let why = format!("pytest says that it was skipped, at {file}:{line}");
@@ -691,6 +721,48 @@ impl CanSkip {
     /// class that has it from this one.
     fn passed_elsewhere(&self, test: &TestCase) -> bool {
         self.passed.contains(&(test.file.clone(), test.line))
+    }
+
+    /// [`CanSkip::read_source`] for the languages of another reporter, by the
+    /// lines in a test or right above it. A skip that stands in no test can be
+    /// about each of its file, or in a file without any about all: then the
+    /// count is only a note.
+    fn read_marks(&mut self, by: &ReportedSkips, files: &[ScannedFile], tests: &[TestCase]) {
+        let is_mine = |t: &&TestCase| super::language(t).is_some_and(|l| by.of.contains(&l));
+        let mine: Vec<&TestCase> = tests.iter().filter(is_mine).collect();
+        let mut by_file: HashMap<&str, Vec<&TestCase>> = HashMap::new();
+        for t in &mine {
+            by_file.entry(&t.file).or_default().push(t);
+        }
+        // Those of all projects or browsers are in one sum, unlike those of
+        // the modules and frameworks of others.
+        let mut several = by.of == super::reporters::SCRIPTS && by.total > mine.len();
+        let mut found: BTreeSet<Test> = BTreeSet::new();
+        for f in files.iter().filter(|f| by.of.contains(&f.language)) {
+            several |= has_projects(f);
+            let of = by_file.get(f.rel_path.as_str());
+            let (inside, outside) = marks(f, of.map_or(&[], Vec::as_slice));
+            several |= outside || repeats(f, &inside);
+            let can = if outside {
+                of.unwrap_or(&mine)
+            } else {
+                &inside
+            };
+            found.extend(can.iter().map(|t| (t.file.clone(), t.line)));
+        }
+        // The source does not say what was skipped: it can be each.
+        if found.is_empty() {
+            several = true;
+            found.extend(mine.iter().map(|t| (t.file.clone(), t.line)));
+        }
+        let others = mine.iter().filter(|t| t.skipped);
+        let others = others.filter(|t| !found.contains(&(t.file.clone(), t.line)));
+        let fewest = found.len() + others.count();
+        if !several {
+            let of = by.of.iter().map(|l| ((*l, false), fewest));
+            self.fewest.extend(of);
+        }
+        self.tests.extend(found);
     }
 
     fn read_source(&mut self, files: &[ScannedFile], tests: &[TestCase]) {
@@ -904,6 +976,99 @@ impl CanSkip {
             }
         }
     }
+}
+
+/// The tests `of` a file that a line in them or right above can skip, and
+/// whether a line stands in none.
+fn marks<'a>(f: &ScannedFile, of: &[&'a TestCase]) -> (Vec<&'a TestCase>, bool) {
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"\.(?:skip|skipIf|runIf|todo|only|fixme|ignore)\b|\bskip\s*[(:]|\bignore\s*:|\b(?:xit|xtest|xdescribe|xcontext|fit|fdescribe|pending)\(",
+        )
+    });
+    // Of a file, these skip all the others.
+    static ONLY: LazyLock<Regex> = LazyLock::new(|| regex(r"\.only\b|\bfit\(|\bfdescribe\("));
+    static GO: LazyLock<Regex> = LazyLock::new(|| regex(r"\.Skip(?:f|Now)?\("));
+    static JVM: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"@(?:Disabled|Enabled|Ignore)\w*|\b[aA]ssum\w*|\bTestAborted\w*|\bSkipException\b|\benabled\s*=|\babort\w*\(",
+        )
+    });
+    static CSHARP: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"\bSkip\s*=|\bSkip\.\w|\bAssert\.(?:Ignore|Inconclusive|Skip)|\bAssume\.|\[(?:Ignore|Explicit)|\bSkipException\b|\bSkippable",
+        )
+    });
+    static RUST: LazyLock<Regex> = LazyLock::new(|| regex(r"\bignore\b"));
+    let can_skip = match f.language {
+        Language::Go => &*GO,
+        Language::Java | Language::Kotlin => &*JVM,
+        Language::CSharp => &*CSHARP,
+        Language::Rust => &*RUST,
+        _ => &*SCRIPT,
+    };
+    // A program can have a `skip()` of its own.
+    let path = f.rel_path.to_ascii_lowercase();
+    let is_support = !of.is_empty() || path.contains("test") || path.contains("spec");
+    if !is_support || !can_skip.is_match(&f.source) {
+        return (Vec::new(), false);
+    }
+    let lines: Vec<&str> = f.source.lines().collect();
+    let inside = innermost(lines.len(), of.iter().map(|t| (t.line, t.end_line)));
+    let is_note = |text: &str| {
+        ["//", "*", "import ", "using ", "use "]
+            .iter()
+            .any(|w| text.starts_with(w))
+    };
+    let is_above = |text: &str| {
+        text.is_empty() || is_note(text) || text.starts_with(['@', '[', '#', ')', ']'])
+    };
+    let mut found: BTreeSet<usize> = BTreeSet::new();
+    let mut outside = false;
+    // Looked at from below: what is right above a test is about it.
+    let mut next: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate().rev() {
+        let text = line.trim_start();
+        next = inside[i + 1].or(next.filter(|_| is_above(text)));
+        if is_note(text) || !can_skip.is_match(line) {
+            continue;
+        }
+        match next.filter(|_| !ONLY.is_match(line)) {
+            Some(t) => drop(found.insert(t)),
+            None => outside = true,
+        }
+    }
+    (found.into_iter().map(|t| of[t]).collect(), outside)
+}
+
+/// Whether one of these tests `of` a file is counted more than once: the rows
+/// of a table, subtests, a title in a loop.
+fn repeats(f: &ScannedFile, of: &[&TestCase]) -> bool {
+    static LOOP: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\bfor\s*\(|\bforEach\(|\.each\b|\.map\("));
+    static SUBTEST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\.Run\(|\bdynamicTest\b|\.(?:test|step)\("));
+    if of.is_empty() {
+        return false;
+    }
+    let lines: Vec<&str> = f.source.lines().collect();
+    super::is_script(Some(f.language)) && LOOP.is_match(&f.source)
+        || of.iter().any(|t| {
+            let rows = t.line.saturating_sub(1)..t.end_line.min(lines.len());
+            let own = lines.get(rows).unwrap_or_default();
+            t.kind == TestKind::Parameterised || own.iter().any(|l| SUBTEST.is_match(l))
+        })
+}
+
+/// Whether a file configures a runner to run the tests in several projects or
+/// browsers.
+fn has_projects(f: &ScannedFile) -> bool {
+    static PROJECTS: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\b(?:projects|instances|workspace)\s*:|\bdefineWorkspace\b"));
+    let name = f.rel_path.rsplit('/').next().unwrap_or_default();
+    super::is_script(Some(f.language))
+        && (name.contains(".config.") || name.contains(".workspace."))
+        && PROJECTS.is_match(&f.source)
 }
 
 /// Whether a doctest of the project says that it is to be skipped.

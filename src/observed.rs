@@ -12,8 +12,10 @@
 //! reports that limitation instead of guessing.
 
 use crate::model::{LocatedResult, ObservedTests, ResultHints};
+use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Parses per-test outcomes from combined runner output.
 ///
@@ -252,7 +254,7 @@ impl Found {
         let mut started: BTreeSet<&str> = BTreeSet::new();
         let mut open = OpenLibtest::default();
         let mut mixed = Mixed::default();
-        let mut events = crate::go_json::Packages::default();
+        let mut events = crate::go_json::Packages::new(text);
         for line in text.lines() {
             let line = line.trim_end();
             match events.line(line) {
@@ -269,7 +271,7 @@ impl Found {
                 started.insert(name);
             }
             if let Some((name, outcome)) = open.next(line) {
-                mixed.seen(name);
+                mixed.seen(name, outcome);
                 let of = (exe.to_string(), name.to_string(), outcome);
                 if exe.is_empty() || self.ran.insert(of) {
                     self.add("libtest", name, outcome, &binary);
@@ -296,7 +298,7 @@ impl Found {
                     }
                 }
             } else if let Some((name, outcome)) = parse_libtest(line) {
-                mixed.seen(name);
+                mixed.seen(name, outcome);
                 // Names are unique in a binary: a second result of one is the
                 // same test, run again.
                 if exe.is_empty()
@@ -585,30 +587,33 @@ fn parse_libtest(line: &str) -> Option<(&str, Outcome)> {
 #[derive(Default)]
 struct Mixed<'a> {
     of: Vec<(&'a str, Option<Outcome>)>,
-    /// How many can be read as they stand.
+    /// How many can be read as they stand, and those of them that failed or
+    /// were ignored.
     read: usize,
+    others: usize,
 }
 
 impl<'a> Mixed<'a> {
     fn line(&mut self, line: &'a str) {
-        let Some(at) = line.rfind("test ") else {
+        // What a test prints can have the word `test`, too.
+        static NAME: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"test (\S+)(?: - should panic)? \.\.\. ").expect("a pattern")
+        });
+        let last = NAME.captures_iter(line).last();
+        let Some((at, name)) = last.and_then(|c| Some((c.get(0)?.start(), c.get(1)?.as_str())))
+        else {
             return;
         };
-        let result = parse_libtest(&line[at..]);
-        let said = match result {
-            Some(_) if at == 0 => return,
-            Some((name, outcome)) => Some((name, Some(outcome))),
-            None => line[at + 5..].split_once(" ... ").map(|(n, _)| {
-                let name = n.strip_suffix(" - should panic").unwrap_or(n);
-                (name, None)
-            }),
-        };
-        self.of.extend(said.filter(|(name, _)| !name.contains(' ')));
+        match parse_libtest(&line[at..]) {
+            Some(_) if at == 0 => {}
+            result => self.of.push((name, result.map(|(_, o)| o))),
+        }
     }
 
     /// A result was read.
-    fn seen(&mut self, name: &str) {
+    fn seen(&mut self, name: &str, outcome: Outcome) {
         self.read += 1;
+        self.others += usize::from(outcome != Outcome::Passed);
         self.of.retain(|(n, o)| o.is_some() || *n != name);
     }
 
@@ -624,8 +629,11 @@ impl<'a> Mixed<'a> {
         if self.read + self.of.len() != count(" passed") + others {
             return Vec::new();
         }
+        let known = self.of.iter().filter_map(|(_, o)| *o);
+        let read = self.others + known.filter(|o| *o != Outcome::Passed).count();
+        let left = (read == others).then_some(Outcome::Passed);
         let of = self.of.into_iter();
-        of.filter_map(|(name, o)| Some((name, o.or((others == 0).then_some(Outcome::Passed))?)))
+        of.filter_map(|(name, o)| Some((name, o.or(left)?)))
             .collect()
     }
 }
@@ -687,7 +695,7 @@ fn cargo_binaries(stdout: &str, stderr: &str) -> Vec<Option<Binary>> {
 }
 
 /// `--- PASS: TestName (0.00s)` from `go test -v` (subtests are indented).
-fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
+pub(crate) fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
     let rest = line.trim_start().strip_prefix("--- ")?;
     let (word, rest) = rest.split_once(": ")?;
     let outcome = match word {

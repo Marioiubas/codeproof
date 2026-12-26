@@ -380,6 +380,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         &Beside {
+            cut: test_run.as_ref().is_some_and(|t| t.output_truncated),
             can_skip: skips
                 .map(|s| {
                     crate::observed_match::CanSkip::read(
@@ -1037,6 +1038,8 @@ fn matches_on_disk(root: &Path, pattern: &str, left: &mut usize) -> bool {
 
 /// What is known of the tests beside their results.
 struct Beside<'a> {
+    /// A part of the runner's output is left out.
+    cut: bool,
     /// The tags that are about subtests.
     focuses: Vec<crate::analyzer::subtests::Focus>,
     /// The skips of an output that names no tests.
@@ -1429,8 +1432,14 @@ fn evaluate_single_requirement(
                     force_not_tested = true;
                 } else if !(missing.is_empty() && parts.is_empty()) {
                     missing.extend(parts);
+                    let way_out = match beside.cut {
+                        true => {
+                            ". The output is too long to be kept, and a part in its middle is left out: print less, or give a results file of the runner in `[project] results` (JUnit XML, TRX)"
+                        }
+                        false => "",
+                    };
                     reasons.push(format!(
-                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
+                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}{way_out}",
                         missing.join(", ")
                     ));
                     force_inconclusive = true;
@@ -1519,7 +1528,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !counted.is_empty() {
                 reasons.push(format!(
-                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. Use a verbose reporter to see which ran (python -m unittest -v, pytest -v, Minitest --verbose, go test -v), or a JUnit report in `[project] results`",
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use an output that names each test (pytest -v, python -m unittest -v, Minitest --verbose, go test -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX)",
                         counted.join(", ")
                     ));
                 force_inconclusive = true;
@@ -1531,7 +1540,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !perhaps.is_empty() {
                 limitations.push(format!(
-                        "The run skipped {count} test(s) without naming them, and these mapped test(s) can be among them: {}. Use a verbose reporter to see which ran, or a JUnit report in `[project] results`.",
+                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test, or a results file of the runner in `[project] results` (JUnit XML, TRX).",
                         perhaps.join(", ")
                     ));
             }
