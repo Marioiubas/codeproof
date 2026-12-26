@@ -213,8 +213,10 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
+                let both = with_a_skip(&parsed.results);
                 // By class and place in this report.
-                let mut first: BTreeMap<(String, Vec<String>, usize), u32> = BTreeMap::new();
+                let mut first: BTreeMap<(String, Vec<String>, Option<usize>), u32> =
+                    BTreeMap::new();
                 let paths = parsed.results.iter().map(|r| r.place.file.clone());
                 let paths: BTreeSet<String> = paths.collect();
                 let of_one_run =
@@ -222,7 +224,7 @@ pub fn import_new(
                 if of_one_run {
                     hints.sessions.push(paths.clone());
                 }
-                for mut r in parsed.results {
+                for (mut r, both) in parsed.results.into_iter().zip(both) {
                     if !of_one_run {
                         hints.other_paths.insert(r.place.file.clone());
                     }
@@ -254,19 +256,20 @@ pub fn import_new(
                     if outcome == "passed" && crate::observed_match::case_number(&r.name) == Some(1)
                     {
                         let class = r.place.class.iter().cloned().collect();
-                        let key = (r.place.file.clone(), class, r.block);
+                        let key = (r.place.file.clone(), class, r.suite);
                         *first.entry(key).or_default() += 1;
                     }
-                    if r.place != Place::default() {
-                        let key = LocatedResult {
-                            name: r.name,
-                            file: r.place.file,
-                            within: r.place.class.into_iter().collect(),
-                            suites: r.place.suites,
-                            line: r.place.line,
-                            outcome: outcome.to_string(),
-                            times: 1,
-                        };
+                    let is_placed = r.place != Place::default();
+                    let flaky = r.flaky && outcome == "passed";
+                    let key = r.located(outcome);
+                    if flaky {
+                        let of = (key.name.clone(), key.within.clone());
+                        hints.flaky.insert(of);
+                    }
+                    if both {
+                        *hints.both.entry(key.clone()).or_default() += 1;
+                    }
+                    if is_placed {
                         *located.entry(key).or_default() += 1;
                     }
                 }
@@ -477,10 +480,15 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.without_suites |= b.hints.without_suites;
             hints.moved_ids |= b.hints.moved_ids;
             hints.sessions.extend(b.hints.sessions);
+            hints.flaky.extend(b.hints.flaky);
             hints.other_paths.extend(b.hints.other_paths);
             hints.passed_again.extend(b.hints.passed_again);
             hints.failed_in_files.extend(b.hints.failed_in_files);
             hints.flaky_in_files += b.hints.flaky_in_files;
+            for (key, n) in b.hints.both {
+                let most = hints.both.entry(key).or_default();
+                *most = n.max(*most);
+            }
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);
@@ -515,12 +523,50 @@ struct Reported {
     outcome: Outcome,
     place: Place,
     /// Which of the file's suites it is in: a merged file has those of
-    /// several runs one after the other.
-    block: usize,
+    /// several runs one after the other. `None` when it is in none.
+    suite: Option<usize>,
+    /// What the report calls it, where `name` is that of its method: each row
+    /// of a TRX file has a name of its own.
+    shown: Option<String>,
+    /// It failed first, and passed when it ran again.
+    flaky: bool,
+}
+
+impl Reported {
+    fn located(self, outcome: &str) -> LocatedResult {
+        LocatedResult {
+            name: self.name,
+            file: self.place.file,
+            within: self.place.class.into_iter().collect(),
+            suites: self.place.suites,
+            line: self.place.line,
+            outcome: outcome.to_string(),
+            times: 1,
+        }
+    }
+}
+
+/// Which of a report's results have a name that was skipped and passed in one
+/// suite. A suite element is one run of that suite: two tasks that run a class
+/// write two, in one file or in two. Other formats have one run in a file.
+/// Where nothing is said of a file, class or suite, as node does of what is in
+/// no `describe`, a name can be in several files.
+fn with_a_skip(results: &[Reported]) -> Vec<bool> {
+    crate::observed_match::both(results.iter().map(|r| {
+        let of_suite = r.suite.filter(|&n| n > 0 || r.place != Place::default());
+        // A method has its rows, which are told apart by what they are called.
+        let method = r.shown.as_ref().map(|_| r.name.as_str());
+        crate::observed_match::InRun {
+            at: of_suite.map(|n| (n, &r.place, method)),
+            name: r.shown.as_deref().unwrap_or(&r.name),
+            passed: r.outcome == Outcome::Passed,
+            skipped: r.outcome == Outcome::Ignored,
+        }
+    }))
 }
 
 /// Where the format says that a test is.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 struct Place {
     file: String,
     class: Option<String>,
@@ -606,7 +652,8 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             hints: ResultHints::default(),
         });
         out.complete &= p.contradiction.is_none() && p.short.is_none();
-        for r in p.results {
+        let both = with_a_skip(&p.results);
+        for (r, both) in p.results.into_iter().zip(both) {
             let (list, outcome) = match r.outcome {
                 Outcome::Passed => (&mut out.passed, "passed"),
                 Outcome::Failed => (&mut out.failed, "failed"),
@@ -615,16 +662,13 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             if r.place.file.is_empty() {
                 list.push(r.name.clone());
             }
-            if r.place != Place::default() {
-                out.located.push(LocatedResult {
-                    name: r.name,
-                    file: r.place.file,
-                    within: r.place.class.into_iter().collect(),
-                    suites: r.place.suites,
-                    line: r.place.line,
-                    outcome: outcome.to_string(),
-                    times: 1,
-                });
+            let is_placed = r.place != Place::default();
+            let key = r.located(outcome);
+            if both {
+                *out.hints.both.entry(key.clone()).or_default() += 1;
+            }
+            if is_placed {
+                out.located.push(key);
             }
         }
     }
@@ -726,7 +770,9 @@ fn json_results(
                         .collect(),
                     line: line.map(|n| n as usize),
                 },
-                block: 0,
+                suite: Some(0),
+                shown: None,
+                flaky: false,
             });
         }
     }
@@ -797,29 +843,55 @@ fn parse_trx(text: &str) -> Parsed {
         Event::Open("ResultSummary", tag) => summary = attr(tag, "outcome"),
         _ => {}
     });
-    for (id, full, outcome) in listed_as {
-        let of = methods.get(&id).or_else(|| methods.get(&full));
+    // One method with several results has cases, whatever they are called.
+    let mut listed_of: BTreeMap<&(String, String), usize> = BTreeMap::new();
+    for (id, full, _) in &listed_as {
+        if let Some(of) = methods.get(id).or_else(|| methods.get(full)) {
+            *listed_of.entry(of).or_default() += 1;
+        }
+    }
+    for (id, full, outcome) in &listed_as {
+        let of = methods.get(id).or_else(|| methods.get(full));
+        let several = of.is_some_and(|of| listed_of[of] > 1);
         let (class, name) = match of {
             // NUnit's method name holds the arguments of a case.
-            Some((class, method)) => (Some(class.clone()), method.clone()),
+            Some((class, method)) => {
+                // xUnit and MSTest put them behind that of the method.
+                let case = full
+                    .find('(')
+                    .filter(|_| !method.contains('('))
+                    .and_then(|at| {
+                        let before = full[..at].trim_end().strip_suffix(method.as_str())?;
+                        let before = before.trim_end_matches('.');
+                        let known = before.is_empty() || before == class;
+                        known.then(|| format!("{method}{}", &full[at..]))
+                    });
+                let named = || match several && !method.contains('(') {
+                    true => format!("{method}({full})"),
+                    false => method.clone(),
+                };
+                (Some(class.clone()), case.unwrap_or_else(named))
+            }
             None => {
                 let end = full.find('(').unwrap_or(full.len());
                 match full[..end].rfind('.') {
                     Some(i) if !full[..end].contains(' ') => {
                         (Some(full[..i].to_string()), full[i + 1..end].to_string())
                     }
-                    _ => (None, full),
+                    _ => (None, full.clone()),
                 }
             }
         };
         results.push(Reported {
             name,
-            outcome,
+            outcome: *outcome,
             place: Place {
                 class: class.filter(|c| !c.is_empty()),
                 ..Place::default()
             },
-            block: 0,
+            suite: Some(0),
+            shown: Some(full.clone()),
+            flaky: false,
         });
     }
     let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
@@ -981,6 +1053,8 @@ fn keys(tag: &str) -> Vec<String> {
 /// and errors must agree with the cases below it.
 fn parse_junit(text: &str) -> Parsed {
     struct Suite {
+        /// Not of `<testsuites>`, which holds the suites.
+        nth: Option<usize>,
         name: String,
         by_node: bool,
         file: Option<String>,
@@ -1000,6 +1074,7 @@ fn parse_junit(text: &str) -> Parsed {
         by_node: bool,
         /// It failed when it was tried again. The last result stands beside.
         failed_again: bool,
+        flaky: bool,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
@@ -1030,6 +1105,7 @@ fn parse_junit(text: &str) -> Parsed {
                     block += 1;
                     let by_node = attr(tag, "disabled").is_some();
                     suites.push(Suite {
+                        nth: (name == "testsuite").then_some(block),
                         name: title_of(tag, by_node),
                         by_node,
                         file: attr(tag, "file"),
@@ -1118,6 +1194,7 @@ fn parse_junit(text: &str) -> Parsed {
                         by_node: attr(tag, "failure").is_some(),
                         todo: false,
                         failed_again: false,
+                        flaky: false,
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -1126,7 +1203,10 @@ fn parse_junit(text: &str) -> Parsed {
                         c.failures += 1;
                     }
                 }
-                "flakyFailure" | "flakyError" if parent == Some("testcase") => flaky += 1,
+                "flakyFailure" | "flakyError" if parent == Some("testcase") => {
+                    flaky += 1;
+                    case.iter_mut().for_each(|c| c.flaky = true);
+                }
                 "rerunFailure" | "rerunError" if parent == Some("testcase") => {
                     case.iter_mut().for_each(|c| c.failed_again = true);
                 }
@@ -1167,7 +1247,9 @@ fn parse_junit(text: &str) -> Parsed {
                             name: c.name,
                             outcome,
                             place: c.place,
-                            block,
+                            suite: suites.iter().rev().find_map(|s| s.nth),
+                            shown: None,
+                            flaky: c.flaky,
                         });
                     }
                 }

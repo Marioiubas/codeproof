@@ -518,6 +518,59 @@ impl<'s> Tags<'s> {
         out
     }
 
+    /// The tags between the first attribute of a test, or its first line, and
+    /// its body: the row each is about, and the requirements that the test
+    /// has from no tag above them all. With the rows that were looked at.
+    pub(super) fn on_rows(
+        &self,
+        test: &TestCase,
+    ) -> (std::ops::RangeInclusive<usize>, Vec<(usize, Vec<String>)>) {
+        let start = test.line - 1;
+        let mut first = start;
+        if self.tags.is_empty() {
+            return (first..=first, Vec::new());
+        }
+        while first > 0 {
+            let above = match self.row(first - 1) {
+                // An attribute above a comment is one of the test, too.
+                Row::Comment => self.blocks[first - 1].from.checked_sub(1),
+                _ => Some(first - 1),
+            };
+            match above.map(|a| self.row(a)) {
+                Some(Row::Attribute(from)) => first = from,
+                _ => break,
+            }
+        }
+        // `@CsvSource({` opens no body.
+        let opens = |row: usize| self.blocks.get(row).map_or(row, |b| b.opener);
+        let mut end = opens(start);
+        while end < test.end_line
+            && self
+                .lines
+                .get(end)
+                .is_some_and(|l| l.trim().starts_with('@'))
+        {
+            end = opens(end + 1);
+        }
+        let end = end.min(test.end_line);
+        let from = self.tags.partition_point(|t| t.row < first);
+        let here = self.tags[from..].iter().take_while(|t| t.row <= end);
+        let whole = self.above(first);
+        let tags = here
+            .filter(|t| t.void.is_none())
+            .map(|t| {
+                let row = match self.row(t.row) {
+                    Row::Comment if !t.trailing => self.blocks[t.row].next,
+                    _ => t.row,
+                };
+                let is_new = |id: &&String| !whole.contains(id) || row == first && t.trailing;
+                (row, t.ids.iter().filter(is_new).cloned().collect())
+            })
+            .filter(|(_, ids): &(usize, Vec<String>)| !ids.is_empty())
+            .collect();
+        (first..=end, tags)
+    }
+
     /// Whether the comment on `row` names more than any test must be given.
     fn crowded(&self, row: usize) -> bool {
         let (from, to) = match self.row(row) {
@@ -1042,7 +1095,7 @@ fn quoted(text: &str) -> Option<(&str, &str)> {
 
 /// A row of a table of cases: `{-5, -5},`, `("a", 5),`, `"5,-5",`,
 /// `"refund": {5, -5},`. A sentence has words next to each other.
-fn is_row(line: &str) -> bool {
+pub(super) fn is_row(line: &str) -> bool {
     let line = line.split(" //").next().unwrap_or(line);
     let Some(row) = line.trim_end().strip_suffix(',') else {
         return false;

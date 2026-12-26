@@ -163,7 +163,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             .then_with(|| a.line.cmp(&b.line))
     });
 
-    let tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
+    let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -208,6 +208,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     };
     let (mut test_run, expected_failures) = test_run.unzip();
     crate::deadline::check()?;
+
+    if let Some(obs) = test_run.as_ref().and_then(|t| t.observed_tests.as_ref()) {
+        let command = config.project.test_command.as_deref();
+        crate::observed_match::let_ignored_run(&root, command, obs, &mut tests, &mut findings);
+    }
 
     let runtime_status = classify_runtime_status(test_run.as_ref());
     let outcome = match &mut test_run {
@@ -382,6 +387,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         &Beside {
+            cut: test_run.as_ref().is_some_and(|t| t.output_truncated),
             can_skip: skips
                 .map(|s| {
                     crate::observed_match::CanSkip::read(
@@ -1053,6 +1059,8 @@ fn matches_on_disk(root: &Path, pattern: &str, left: &mut usize) -> bool {
 
 /// What is known of the tests beside their results.
 struct Beside<'a> {
+    /// A part of the runner's output is left out.
+    cut: bool,
     /// The tags that are about subtests.
     focuses: Vec<crate::analyzer::subtests::Focus>,
     /// The skips of an output that names no tests.
@@ -1395,6 +1403,14 @@ fn evaluate_single_requirement(
                 let mut parts = Vec::new();
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
+                let again = active_tests.iter().filter(|t| matches.is_flaky(t));
+                let again: Vec<&str> = again.map(|t| t.name.as_str()).collect();
+                if !again.is_empty() {
+                    limitations.push(format!(
+                        "These mapped test(s) failed first and passed when the runner ran them again: {}.",
+                        again.join(", ")
+                    ));
+                }
                 for t in &active_tests {
                     let (said, why) = matches.for_requirement(t, spec);
                     match said {
@@ -1441,17 +1457,29 @@ fn evaluate_single_requirement(
                     force_not_tested = true;
                 } else if !(missing.is_empty() && parts.is_empty()) {
                     missing.extend(parts);
+                    let way_out = match beside.cut {
+                        true => {
+                            ". The output is too long to be kept, and a part in its middle is left out: print less, or give a results file of the runner in `[project] results` (JUnit XML, TRX)"
+                        }
+                        false => "",
+                    };
                     reasons.push(format!(
-                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
+                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}{way_out}",
                         missing.join(", ")
                     ));
                     force_inconclusive = true;
                 } else if !unclear.is_empty() {
                     reasons.push(format!(
-                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}. Packages with the same paths are told apart when the command itself starts the runner in one of them (`cd svc && pytest`), not a script or `make`",
+                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}.{}",
                         unclear.join(", "),
                         if obs.located.is_empty() {
                             " (JUnit XML, `[project] results`)"
+                        } else {
+                            ""
+                        },
+                        // Cargo names the crate, and runs all of a workspace.
+                        if active_tests.iter().any(|t| !t.file.ends_with(".rs")) {
+                            " Packages with the same paths are told apart when the command itself starts the runner in one of them (`cd svc && pytest`), not a script or `make`"
                         } else {
                             ""
                         }
@@ -1488,7 +1516,7 @@ fn evaluate_single_requirement(
                         .to_string(),
                 );
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
-            let (mut unchecked, mut shared) = (Vec::new(), Vec::new());
+            let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -1510,8 +1538,14 @@ fn evaluate_single_requirement(
                     Some(Skipped::Shared) => {
                         shared.push(format!("{} ({}:{})", t.name, t.file, t.line));
                     }
-                    Some(Skipped::Counted) => counted.push(t.name.clone()),
-                    Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
+                    Some(Skipped::Counted(n)) => {
+                        count = count.max(n);
+                        counted.push(t.name.clone());
+                    }
+                    Some(Skipped::Perhaps(n)) => {
+                        count = count.max(n);
+                        perhaps.push(t.name.clone());
+                    }
                     Some(Skipped::Unread) => unchecked.push(format!(
                         "{} ({}:{}: a test was skipped whose title nothing in the source has, and this one has a title that cannot be read there. Write the title out in the call)",
                         t.name, t.file, t.line
@@ -1519,7 +1553,6 @@ fn evaluate_single_requirement(
                     None => {}
                 }
             }
-            let count = beside.skips.map_or(0, |s| s.counted);
             if !missing.is_empty() {
                 reasons.push(format!(
                         "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
@@ -1534,7 +1567,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !counted.is_empty() {
                 reasons.push(format!(
-                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. Use a verbose reporter to see which ran (python -m unittest -v, pytest -v, Minitest --verbose)",
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use an output that names each test (pytest -v, python -m unittest -v, Minitest --verbose, go test -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX)",
                         counted.join(", ")
                     ));
                 force_inconclusive = true;
@@ -1546,7 +1579,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !perhaps.is_empty() {
                 limitations.push(format!(
-                        "The run skipped {count} test(s) without naming them, and these mapped test(s) can be among them: {}. Use a verbose reporter to see which ran.",
+                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test, or a results file of the runner in `[project] results` (JUnit XML, TRX).",
                         perhaps.join(", ")
                     ));
             }

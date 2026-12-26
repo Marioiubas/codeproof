@@ -39,7 +39,7 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     out.push_str(&format!(
         "║ Exec Mode: {}  |  Scope: {}  |  Suppressed: {}\n",
         report.manifest.environment.execution_mode.label(),
-        report.diff_base.as_deref().unwrap_or("full repo").dimmed(),
+        crate::term::sanitize(report.diff_base.as_deref().unwrap_or("full repo")).dimmed(),
         report.suppressed_findings
     ));
     out.push_str(&format!("╚{header_bar}╝\n\n"));
@@ -418,7 +418,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         evidence_summary(report),
         report.trust_score,
         digest_md,
-        crate::term::short(&report.source_tree_hash, 16),
+        crate::term::md_inline(crate::term::short(&report.source_tree_hash, 16)),
         report.manifest.environment.execution_mode.label()
     ));
     if let Some(ref tr) = report.test_run {
@@ -609,7 +609,7 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
         Some(tr) => match &tr.observed_tests {
             Some(obs) => parts.push(format!(
                 "per-test results ({}, {} passed)",
-                obs.formats.join("+"),
+                crate::term::md_text(&obs.formats.join("+")),
                 obs.passed_count()
             )),
             None => parts.push("test suite exit code only".to_string()),

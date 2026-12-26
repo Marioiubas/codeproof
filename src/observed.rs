@@ -12,8 +12,10 @@
 //! reports that limitation instead of guessing.
 
 use crate::model::{LocatedResult, ObservedTests, ResultHints};
+use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Parses per-test outcomes from combined runner output.
 ///
@@ -40,7 +42,7 @@ pub fn parse_observed_tests_in(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Outcome {
+pub(crate) enum Outcome {
     Passed,
     Failed,
     Ignored,
@@ -63,6 +65,8 @@ struct Binary {
     krate: String,
     /// With the hash that tells two of the same name apart.
     exe: String,
+    /// Its package, where the path says that and the crate is not called so.
+    package: Option<String>,
 }
 
 /// Where a result says that its test is: a file and what it is within.
@@ -84,6 +88,8 @@ struct Found {
     /// By binary or package, what it has reported already.
     ran: std::collections::HashSet<(String, String, Outcome)>,
     pytest: Pytest,
+    /// The results of TAP, each with the block that it is in.
+    in_blocks: Vec<(Option<usize>, String, Outcome, Place)>,
     /// Skipped subtests that are given by their line.
     skipped_at: Vec<LocatedResult>,
 }
@@ -241,7 +247,10 @@ impl Found {
         // libtest: which binary printed the block, and how many there were.
         let mut binary = nowhere.clone();
         let mut exe = "";
-        let place = |b: &Binary| (b.file.clone(), vec![b.krate.clone()]);
+        let place = |b: &Binary| {
+            let within = [Some(b.krate.clone()), b.package.clone()];
+            (b.file.clone(), within.into_iter().flatten().collect())
+        };
         let mut blocks = 0usize;
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
@@ -254,19 +263,32 @@ impl Found {
         // Go tests that were seen to start, and what libtest has begun to say.
         let mut started: BTreeSet<&str> = BTreeSet::new();
         let mut open = OpenLibtest::default();
+        let mut mixed = Mixed::default();
+        let mut events = crate::go_json::Packages::default();
         for line in text.lines() {
             let line = line.trim_end();
+            match events.line(line) {
+                crate::go_json::Line::Other => {}
+                crate::go_json::Line::Event => continue,
+                crate::go_json::Line::End(package, results) => {
+                    let modules = modules.get_or_insert_with(|| go_modules(root));
+                    self.go_package(modules, &package, results);
+                    continue;
+                }
+            }
             sessions.line(line);
             if let Some(name) = go_start(line) {
                 started.insert(name);
             }
-            if let Some((name, outcome)) = open.next(line)
-                && (exe.is_empty()
-                    || self
-                        .ran
-                        .insert((exe.to_string(), name.to_string(), outcome)))
-            {
-                self.add("libtest", name, outcome, &binary);
+            if let Some((name, outcome)) = open.next(line) {
+                mixed.seen(name, outcome);
+                let of = (exe.to_string(), name.to_string(), outcome);
+                if exe.is_empty() || self.ran.insert(of) {
+                    self.add("libtest", name, outcome, &binary);
+                }
+            }
+            if line.contains(" ... ") {
+                mixed.line(line);
             }
             if let Some(b) = cargo_binary(line) {
                 binary = b.as_ref().map(place).unwrap_or_default();
@@ -277,7 +299,16 @@ impl Found {
                     exe = b.as_ref().map_or("", |b| b.exe.as_str());
                 }
                 blocks += 1;
+                mixed = Mixed::default();
+            } else if line.starts_with("test result: ") {
+                for (name, outcome) in std::mem::take(&mut mixed).end(line) {
+                    let of = (exe.to_string(), name.to_string(), outcome);
+                    if exe.is_empty() || self.ran.insert(of) {
+                        self.add("libtest", name, outcome, &binary);
+                    }
+                }
             } else if let Some((name, outcome)) = parse_libtest(line) {
+                mixed.seen(name, outcome);
                 // Names are unique in a binary: a second result of one is the
                 // same test, run again.
                 if exe.is_empty()
@@ -293,34 +324,8 @@ impl Found {
                 of_package.push((name.to_string(), outcome));
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
-                let dir = package_dir(modules, package);
-                let place = match dir {
-                    Some(d) => (d, vec![package.to_string()]),
-                    None => (String::new(), vec![package.to_string()]),
-                };
-                // A test prints what it likes, also a line of another's
-                // pass: the test that was skipped did not.
-                let skipped: BTreeSet<String> = of_package
-                    .iter()
-                    .filter(|(_, o)| *o == Outcome::Ignored)
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                of_package.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
                 started.clear();
-                // A package that is tested again has the same tests again.
-                // Two lines of one run are two tests: of `package a` and of
-                // `package a_test`.
-                let before: Vec<bool> = of_package
-                    .iter()
-                    .map(|(n, o)| self.ran.contains(&(package.to_string(), n.clone(), *o)))
-                    .collect();
-                for ((name, outcome), again) in of_package.drain(..).zip(before) {
-                    if again {
-                        continue;
-                    }
-                    self.add("go-test", &name, outcome, &place);
-                    self.ran.insert((package.to_string(), name, outcome));
-                }
+                self.go_package(modules, package, std::mem::take(&mut of_package));
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
                 prefix = root
@@ -369,10 +374,46 @@ impl Found {
         for (name, outcome) in of_package {
             self.add("go-test", &name, outcome, &nowhere);
         }
+        for (package, results) in events.rest() {
+            let modules = modules.get_or_insert_with(|| go_modules(root));
+            self.go_package(modules, &package, results);
+        }
         sessions.end(&mut self.pytest);
         nesting.flush(self);
         self.typed.0 += nesting.typed;
         self.typed.1 += nesting.untyped;
+    }
+
+    /// What the tests of a Go package did, when it has ended.
+    fn go_package(
+        &mut self,
+        modules: &[(String, String)],
+        package: &str,
+        mut results: Vec<(String, Outcome)>,
+    ) {
+        let dir = package_dir(modules, package).unwrap_or_default();
+        let place = (dir, vec![package.to_string()]);
+        // A test prints what it likes, also a line of another's pass: the
+        // test that was skipped did not.
+        let skipped: BTreeSet<String> = results
+            .iter()
+            .filter(|(_, o)| *o == Outcome::Ignored)
+            .map(|(n, _)| n.clone())
+            .collect();
+        results.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
+        // A package that is tested again has the same tests again. Two lines
+        // of one run are two tests: of `package a` and of `package a_test`.
+        let before: Vec<bool> = results
+            .iter()
+            .map(|(n, o)| self.ran.contains(&(package.to_string(), n.clone(), *o)))
+            .collect();
+        for ((name, outcome), again) in results.into_iter().zip(before) {
+            if again {
+                continue;
+            }
+            self.add("go-test", &name, outcome, &place);
+            self.ran.insert((package.to_string(), name, outcome));
+        }
     }
 
     fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
@@ -407,6 +448,34 @@ impl Found {
         self.add("pytest", &name, sub.outcome, &nowhere);
     }
 
+    /// See [`crate::observed_match::both`]. A block of TAP is one run of a
+    /// suite; a title in none can be in several files.
+    fn with_a_skip(&self) -> BTreeMap<LocatedResult, u32> {
+        let both = crate::observed_match::both(self.in_blocks.iter().map(|r| {
+            let (block, name, outcome, place) = r;
+            crate::observed_match::InRun {
+                at: (block.is_some() || !place.0.is_empty()).then_some((block, place)),
+                name,
+                passed: *outcome == Outcome::Passed,
+                skipped: *outcome == Outcome::Ignored,
+            }
+        }));
+        let mut out = BTreeMap::new();
+        for ((_, name, outcome, place), _) in self.in_blocks.iter().zip(both).filter(|r| r.1) {
+            let key = LocatedResult {
+                name: name.clone(),
+                file: place.0.clone(),
+                within: place.1.clone(),
+                suites: Vec::new(),
+                outcome: outcome.word().to_string(),
+                line: None,
+                times: 1,
+            };
+            *out.entry(key).or_default() += 1;
+        }
+        out
+    }
+
     fn finish(mut self, complete: bool) -> Option<ObservedTests> {
         // Some subtests were skipped, and nothing says of which tests.
         if self.pytest.counted > self.pytest.listed {
@@ -434,6 +503,7 @@ impl Found {
                 !again
             });
         }
+        let both = self.with_a_skip();
         Some(ObservedTests {
             formats: self.formats.into_iter().map(str::to_string).collect(),
             complete,
@@ -460,6 +530,7 @@ impl Found {
                 sessions: self.pytest.sessions,
                 other_paths: self.pytest.other_paths,
                 passed_again: self.passed_again,
+                both,
                 ..ResultHints::default()
             },
         })
@@ -520,6 +591,64 @@ fn parse_libtest(line: &str) -> Option<(&str, Outcome)> {
     Some((name, outcome))
 }
 
+/// The results of a binary that `--nocapture` mixes with what other tests
+/// print: `abctest adds ... ok`, or `test adds ... hello` and `ok` below. How
+/// it comes out is chance, so what is missing is filled in by the line that
+/// ends the binary's results.
+#[derive(Default)]
+struct Mixed<'a> {
+    of: Vec<(&'a str, Option<Outcome>)>,
+    /// How many can be read as they stand, and those of them that failed or
+    /// were ignored.
+    read: usize,
+    others: usize,
+}
+
+impl<'a> Mixed<'a> {
+    fn line(&mut self, line: &'a str) {
+        // What a test prints can have the word `test`, too.
+        static NAME: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"test (\S+)(?: - should panic)? \.\.\. ").expect("a pattern")
+        });
+        let last = NAME.captures_iter(line).last();
+        let Some((at, name)) = last.and_then(|c| Some((c.get(0)?.start(), c.get(1)?.as_str())))
+        else {
+            return;
+        };
+        match parse_libtest(&line[at..]) {
+            Some(_) if at == 0 => {}
+            result => self.of.push((name, result.map(|(_, o)| o))),
+        }
+    }
+
+    /// A result was read.
+    fn seen(&mut self, name: &str, outcome: Outcome) {
+        self.read += 1;
+        self.others += usize::from(outcome != Outcome::Passed);
+        self.of.retain(|(n, o)| o.is_some() || *n != name);
+    }
+
+    /// The others, if they are as many as `test result: ok. 3 passed; …`
+    /// leaves: a test can print such a line itself, and then there are more.
+    fn end(self, sum: &str) -> Vec<(&'a str, Outcome)> {
+        let count = |what: &str| -> usize {
+            let before = sum.split_once(what).map_or("", |(b, _)| b);
+            let number = before.rsplit(' ').next().unwrap_or_default();
+            number.parse().unwrap_or(0)
+        };
+        let others = count(" failed") + count(" ignored");
+        if self.read + self.of.len() != count(" passed") + others {
+            return Vec::new();
+        }
+        let known = self.of.iter().filter_map(|(_, o)| *o);
+        let read = self.others + known.filter(|o| *o != Outcome::Passed).count();
+        let left = (read == others).then_some(Outcome::Passed);
+        let of = self.of.into_iter();
+        of.filter_map(|(name, o)| Some((name, o.or(left)?)))
+            .collect()
+    }
+}
+
 /// `running 3 tests`, the start of one test binary's block.
 fn is_libtest_block(line: &str) -> bool {
     line.strip_prefix("running ")
@@ -541,11 +670,18 @@ fn cargo_binary(line: &str) -> Option<Option<Binary>> {
     if !file.ends_with(".rs") {
         return None;
     }
-    let exe = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    // Cargo 1.100: `target/debug/build/pay/0b12/out/pay-0b12`.
+    let dirs: Vec<&str> = exe.rsplit(['/', '\\']).take(5).collect();
+    let package = match dirs[..] {
+        [_, "out", _, package, "build"] => Some(package.replace('-', "_")),
+        _ => None,
+    };
+    let exe = dirs.first().copied().unwrap_or(exe);
     let exe = exe.strip_suffix(".exe").unwrap_or(exe);
     let krate = exe.rsplit_once('-').map_or(exe, |(c, _)| c);
     Some(Some(Binary {
         file: file.replace('\\', "/"),
+        package: package.filter(|p| p != krate),
         krate: krate.to_string(),
         exe: exe.to_string(),
     }))
@@ -570,7 +706,7 @@ fn cargo_binaries(stdout: &str, stderr: &str) -> Vec<Option<Binary>> {
 }
 
 /// `--- PASS: TestName (0.00s)` from `go test -v` (subtests are indented).
-fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
+pub(crate) fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
     let rest = line.trim_start().strip_prefix("--- ")?;
     let (word, rest) = rest.split_once(": ")?;
     let outcome = match word {
@@ -972,10 +1108,12 @@ fn pytest_skipped_modules(line: &str) -> Option<usize> {
 /// The state of a TAP stream: what each indented line is inside of.
 #[derive(Default)]
 struct Tap {
-    /// Indentation and title.
-    open: Vec<(usize, String)>,
-    /// The last result, held until its `type: 'suite'` would have come.
-    held: Option<(String, Outcome, Place)>,
+    /// Indentation and title, and which of all blocks it is.
+    open: Vec<(usize, String, usize)>,
+    blocks: usize,
+    /// The last result, held until its `type: 'suite'` would have come, and
+    /// the block that it is in.
+    held: Option<(String, Outcome, Place, Option<usize>)>,
     /// Whether it had its `type: 'test'`, and of how many results before it
     /// that is known and is not.
     is_test: bool,
@@ -1005,12 +1143,9 @@ impl Tap {
             return;
         };
         self.flush(found);
-        let around: Vec<&String> = self
-            .open
-            .iter()
-            .filter(|(i, _)| *i < indent)
-            .map(|(_, t)| t)
-            .collect();
+        let around = self.open.iter().filter(|(i, ..)| *i < indent);
+        let block = around.clone().next_back().map(|(.., n)| *n);
+        let around: Vec<&String> = around.map(|(_, t, _)| t).collect();
         if opens {
             self.enter(indent, name);
             return;
@@ -1036,17 +1171,20 @@ impl Tap {
             place.0 = file.to_string();
             name = rest.to_string();
         }
-        self.held = Some((name, outcome, place));
+        self.held = Some((name, outcome, place, block));
     }
 
     fn enter(&mut self, indent: usize, title: String) {
-        self.open.retain(|(i, _)| *i < indent);
-        self.open.push((indent, title));
+        self.open.retain(|(i, ..)| *i < indent);
+        self.blocks += 1;
+        self.open.push((indent, title, self.blocks));
     }
 
     fn flush(&mut self, found: &mut Found) {
-        if let Some((name, outcome, place)) = self.held.take() {
+        if let Some((name, outcome, place, block)) = self.held.take() {
             found.add("tap", &name, outcome, &place);
+            let name = name.trim().to_string();
+            found.in_blocks.push((block, name, outcome, place));
             match std::mem::take(&mut self.is_test) {
                 true => self.typed += 1,
                 false => self.untyped += 1,

@@ -1,0 +1,1367 @@
+=== two tasks control: a class that one task skips and another runs is in two reports
+command gradle test integrationTest
+ran @R-1
+
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a, int b) { return a + b; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+class PayTest {
+  // @req(R-1)
+  @Test void adds() { assumeTrue(System.getenv("DB") != null); assertEquals(3, Calc.add(1, 2)); }
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="1" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.01">
+  <testcase name="adds()" classname="a.PayTest" time="0.01">
+    <skipped/>
+  </testcase>
+</testsuite>
+@@@ report build/test-results/integrationTest/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-10-01T10:00:09" hostname="ci" time="0.01">
+  <testcase name="adds()" classname="a.PayTest" time="0.01"/>
+</testsuite>
+=== two suites control: a file that a tool merged has an element for each run of a suite
+ran @R-1
+
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (process.env.CI) ctx.skip(); expect(add(1, 2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="vitest tests" tests="2" failures="0" errors="0">
+<testsuite name="test/a.test.ts" tests="1" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two" time="0.001"><skipped/></testcase></testsuite>
+<testsuite name="test/a.test.ts" tests="1" failures="0" errors="0" skipped="0"><testcase classname="test/a.test.ts" name="adds two" time="0.001"/></testsuite>
+</testsuites>
+=== ctrf: a row of `each` that has the title of a skipped test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (process.env.CI) ctx.skip(); expect(add(1, 2)).toBe(3); });
+it.each(['adds two'])('%s', () => { expect(add(1, 2)).toBe(3); });
+@@@ report ctrf.json
+{"results":{"tool":{"name":"vitest"},"summary":{"tests":2,"passed":1,"failed":0,"skipped":1,"pending":0,"other":0,"start":1,"stop":2},"tests":[{"name":"adds two","status":"skipped","duration":0,"filePath":"test/a.test.ts"},{"name":"adds two","status":"passed","duration":1,"filePath":"test/a.test.ts"}]}}
+=== ctrf control: the same table when nothing was skipped under the title
+ran @R-1
+
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', () => { expect(add(1, 2)).toBe(3); });
+it.each(['adds three'])('%s', (t, ctx) => { if (process.env.CI) ctx.skip(); expect(add(1, 2)).toBe(3); });
+@@@ report ctrf.json
+{"results":{"tool":{"name":"vitest"},"summary":{"tests":2,"passed":1,"failed":0,"skipped":1,"pending":0,"other":0,"start":1,"stop":2},"tests":[{"name":"adds two","status":"passed","duration":1,"filePath":"test/a.test.ts"},{"name":"adds three","status":"skipped","duration":0,"filePath":"test/a.test.ts"}]}}
+=== inherited control: a method that one heir skips and another runs is in two suites
+ran @R-1
+
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a, int b) { return a + b; } }
+@@@ file src/test/java/a/PayContract.java
+package a;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+abstract class PayContract {
+  abstract boolean ready();
+  // @req(R-1)
+  @Test void adds() { assumeTrue(ready()); assertEquals(3, Calc.add(1, 2)); }
+}
+@@@ file src/test/java/a/CardTest.java
+package a;
+class CardTest extends PayContract { boolean ready() { return true; } }
+@@@ file src/test/java/a/BankTest.java
+package a;
+class BankTest extends PayContract { boolean ready() { return System.getenv("BANK") != null; } }
+@@@ report build/test-results/test/TEST-a.CardTest.xml
+<testsuite name="a.CardTest" tests="1" skipped="0" failures="0" errors="0" time="0.01">
+  <testcase name="adds()" classname="a.CardTest" time="0.01"/>
+</testsuite>
+@@@ report build/test-results/test/TEST-a.BankTest.xml
+<testsuite name="a.BankTest" tests="1" skipped="1" failures="0" errors="0" time="0.01">
+  <testcase name="adds()" classname="a.BankTest" time="0.01">
+    <skipped/>
+  </testcase>
+</testsuite>
+=== two names: a test is skipped under its title, and a case has the name of its method
+why a skip and a pass under its name
+no @R-1
+
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a, int b) { return a + b; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+class PayTest {
+  // @req(R-1)
+  @Test @DisplayName("sums up") void adds() { assumeTrue(System.getenv("DB") != null); assertEquals(3, Calc.add(1, 2)); }
+  @ParameterizedTest(name = "{0}") @ValueSource(strings = {"adds()", "subs()"}) void ops(String s) { assertEquals(3, Calc.add(1, 2)); }
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" time="0.01">
+  <testcase name="sums up" classname="a.PayTest" time="0.01">
+    <skipped/>
+  </testcase>
+  <testcase name="adds()" classname="a.PayTest" time="0.01"/>
+  <testcase name="subs()" classname="a.PayTest" time="0.01"/>
+</testsuite>
+=== beside cases control: a plain test beside cases that are named by their value
+ran @R-1
+
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a, int b) { return a + b; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+class PayTest {
+  // @req(R-1)
+  @Test void adds() { assertEquals(3, Calc.add(1, 2)); }
+  @ParameterizedTest(name = "{0}") @ValueSource(strings = {"two", "three"}) void ops(String s) { assertEquals(3, Calc.add(1, 2)); }
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<testsuite name="a.PayTest" tests="3" skipped="0" failures="0" errors="0" time="0.01">
+  <testcase name="adds()" classname="a.PayTest" time="0.01"/>
+  <testcase name="two" classname="a.PayTest" time="0.01"/>
+  <testcase name="three" classname="a.PayTest" time="0.01"/>
+</testsuite>
+=== ctrf of jest: a pending row of `each` that has the title of a skipped test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require('../src/calc');
+// @req(R-1)
+test('adds two', () => { if (process.env.CI) return pending(); expect(add(1, 2)).toBe(3); });
+test.each(['adds two'])('%s', () => { expect(add(1, 2)).toBe(3); });
+@@@ report ctrf.json
+{"results":{"tool":{"name":"jest"},"summary":{"tests":2,"passed":1,"failed":0,"skipped":0,"pending":1,"other":0,"start":1,"stop":2},"tests":[{"name":"adds two","status":"pending","duration":0,"filePath":"test/a.test.js"},{"name":"adds two","status":"passed","duration":1,"filePath":"test/a.test.js"}]}}
+=== gd-1: a value of a table is written like the method that was skipped
+command gradle test
+no @R-1
+no @R-2
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+
+  // @req(R-1)
+  @Test @DisplayName("refund") void refund() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"refund","pay"}) void ops(String s) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.419">
+  <properties/>
+  <testcase name="refund" classname="a.PayTest" time="0.067">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="refund" classname="a.PayTest" time="0.165"/>
+  <testcase name="pay" classname="a.PayTest" time="0.043"/>
+</testsuite>
+=== gd-2: the name of a test that a factory makes
+command gradle test
+no @R-1
+no @R-2
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+
+  // @req(R-1)
+  @Test @DisplayName("refund") void refund() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  // @req(R-2)
+  @TestFactory java.util.stream.Stream<DynamicTest> dyn() { return java.util.stream.Stream.of("refund","pay").map(n -> DynamicTest.dynamicTest(n, () -> assertEquals(3, Calc.add(1,2)))); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.144">
+  <properties/>
+  <testcase name="refund" classname="a.PayTest" time="0.094">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="refund" classname="a.PayTest" time="0.01"/>
+  <testcase name="pay" classname="a.PayTest" time="0.001"/>
+</testsuite>
+=== gd-3: a value and a method that differ only by brackets
+command gradle test
+no @R-1
+no @R-2
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+
+  // @req(R-1)
+  @Test void refund() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"refund()","pay()"}) void ops(String s) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.139">
+  <properties/>
+  <testcase name="refund()" classname="a.PayTest" time="0.044">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="refund()" classname="a.PayTest" time="0.054"/>
+  <testcase name="pay()" classname="a.PayTest" time="0.001"/>
+</testsuite>
+=== gd-4: a table of names in a method, and a control beside it
+command gradle test
+why never observed running
+no @R-1
+ran @R-2
+ran @R-3
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @Test
+  void adds() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+  @Nested class In {
+  // @req(R-2)
+  @Test
+  void adds() {  assertEquals(3, Calc.add(1,2)); }
+  }
+  // @req(R-3)
+  @ParameterizedTest @ValueSource(ints={1}) void adds(int n) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest$In.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest$In" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.001">
+  <properties/>
+  <testcase name="adds()" classname="a.PayTest$In" time="0.001"/>
+</testsuite>
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="2" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.495">
+  <properties/>
+  <testcase name="adds()" classname="a.PayTest" time="0.096">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="[1] 1" classname="a.PayTest" time="0.185"/>
+</testsuite>
+=== gd-ctl: the same table with another value; the skip is the test's own
+command gradle test
+why never observed running
+no @R-1
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+
+  // @req(R-1)
+  @Test @DisplayName("refund") void refund() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"refunds","pay"}) void ops(String s) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.308">
+  <properties/>
+  <testcase name="refund" classname="a.PayTest" time="0.051">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="refunds" classname="a.PayTest" time="0.073"/>
+  <testcase name="pay" classname="a.PayTest" time="0.014"/>
+</testsuite>
+=== gs-csv: a column of a table is a display name
+command gradle test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @Test @DisplayName("full refund") void a1() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  @ParameterizedTest(name="{0}") @CsvSource({"full refund,1","partial refund,1"}) void a2(String w,int n) { assertEquals(3, Calc.add(n,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.199">
+  <properties/>
+  <testcase name="full refund" classname="a.PayTest" time="0.05">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="full refund" classname="a.PayTest" time="0.037"/>
+  <testcase name="partial refund" classname="a.PayTest" time="0.006"/>
+</testsuite>
+=== gs-lit: two tests with one display name
+command gradle test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @Test @DisplayName("refund") void a1() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  @Test @DisplayName("refund") void a2() { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="2" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.11">
+  <properties/>
+  <testcase name="refund" classname="a.PayTest" time="0.075">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="refund" classname="a.PayTest" time="0.026"/>
+</testsuite>
+=== gs-base: a display name that a base class has too
+command gradle test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/Base.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+abstract class Base  {
+  @Test @DisplayName("refund") void a2() { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest extends Base {
+  // @req(R-1)
+  @Test @DisplayName("refund") void a1() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="2" skipped="1" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.107">
+  <properties/>
+  <testcase name="refund" classname="a.PayTest" time="0.038"/>
+  <testcase name="refund" classname="a.PayTest" time="0.059">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+</testsuite>
+=== gp-dyn: a case without a name beside a factory
+command gradle test
+why without the name of the test
+no @R-1
+no @R-2
+
+@@@ file build.gradle
+plugins { id 'java' }
+repositories { mavenLocal() }
+dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }
+test { useJUnitPlatform(); testLogging { events "passed","skipped","failed" } }
+@@@ file settings.gradle
+rootProject.name='x'
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @ParameterizedTest @ValueSource(ints={1,2}) void one(int n) { assumeTrue(Calc.add(1,1)==3); assertEquals(n+1, Calc.add(n,1)); }
+  // @req(R-2)
+  @TestFactory java.util.stream.Stream<DynamicTest> dyn() { return java.util.stream.Stream.of("[1] 1","[2] 2").map(n -> DynamicTest.dynamicTest(n, () -> assertEquals(3, Calc.add(1,2)))); }
+
+}
+@@@ report build/test-results/test/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="a.PayTest" tests="4" skipped="2" failures="0" errors="0" timestamp="2026-10-01T10:00:00" hostname="ci" time="0.249">
+  <properties/>
+  <testcase name="[1] 1" classname="a.PayTest" time="0.019"/>
+  <testcase name="[2] 2" classname="a.PayTest" time="0.001"/>
+  <testcase name="[1] 1" classname="a.PayTest" time="0.114">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+  <testcase name="[2] 2" classname="a.PayTest" time="0.022">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+</skipped>
+  </testcase>
+</testsuite>
+=== mv-1: Surefire, a value like the skipped method
+command mvn -q test
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file pom.xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>x</artifactId><version>1</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin></plugins></build></project>
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+
+  // @req(R-1)
+  @Test @DisplayName("refund") void refund() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"refund","pay"}) void ops(String s) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report target/surefire-reports/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.PayTest" time="0.416" tests="3" errors="0" skipped="1" failures="0">
+  <testcase name="refund" classname="a.PayTest" time="0.0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+]]></skipped>
+  </testcase>
+  <testcase name="ops(String)[1]" classname="a.PayTest" time="0.087"/>
+  <testcase name="ops(String)[2]" classname="a.PayTest" time="0.017"/>
+</testsuite>
+=== mv-4: Surefire writes the method, so its cases are told apart
+command mvn -q test
+why never observed running
+no @R-1
+ran @R-2
+ran @R-3
+
+@@@ file pom.xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>x</artifactId><version>1</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin></plugins></build></project>
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @Test
+  void adds() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+  @Nested class In {
+  // @req(R-2)
+  @Test
+  void adds() {  assertEquals(3, Calc.add(1,2)); }
+  }
+  // @req(R-3)
+  @ParameterizedTest @ValueSource(ints={1}) void adds(int n) { assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report target/surefire-reports/TEST-a.PayTest$In.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.PayTest$In" time="0.01" tests="3" errors="0" skipped="1" failures="0">
+  <testcase name="adds" classname="a.PayTest" time="0.0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+]]></skipped>
+  </testcase>
+  <testcase name="adds(int)[1]" classname="a.PayTest" time="0.064"/>
+  <testcase name="adds" classname="a.PayTest$In" time="0.001"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.PayTest" time="0.291" tests="0" errors="0" skipped="0" failures="0">
+</testsuite>
+=== j-inh: control for the first: one heir runs the method and has no skip
+command mvn -q test
+why never observed running
+ran @R-1
+no @R-2
+
+@@@ file pom.xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>x</artifactId><version>1</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin></plugins></build></project>
+@@@ file src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/main/java/b/Calc.java
+package b;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/a/ATest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class ATest extends Base {
+  int three() { return 3; }
+}
+@@@ file src/test/java/a/BTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class BTest extends Base {
+  int three() { assumeTrue(Calc.add(1,1)==3); return 3; }
+}
+@@@ file src/test/java/a/Base.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+abstract class Base  {
+  abstract int three();
+  // @req(R-1)
+  @Test void adds() { assertEquals(three(), Calc.add(1,2)); }
+}
+@@@ file src/test/java/a/CTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class CTest  {
+  // @req(R-2)
+  @Test
+  void adds() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ report target/surefire-reports/TEST-a.CTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.CTest" time="0.02" tests="1" errors="0" skipped="1" failures="0">
+  <testcase name="adds" classname="a.CTest" time="0.0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+]]></skipped>
+  </testcase>
+</testsuite>
+@@@ report target/surefire-reports/TEST-a.ATest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.ATest" time="0.021" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="adds" classname="a.ATest" time="0.002"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-a.BTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.BTest" time="0.165" tests="1" errors="0" skipped="1" failures="0">
+  <testcase name="adds" classname="a.BTest" time="0.0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+]]></skipped>
+  </testcase>
+</testsuite>
+=== j-mod: control for the second: two modules have the class
+command mvn -q test
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file m1/src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file m1/src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-1)
+  @Test
+  void adds() { assumeTrue(Calc.add(1,1)==3); assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ file m2/src/main/java/a/Calc.java
+package a;
+public class Calc { public static int add(int a,int b){return a+b;} }
+@@@ file m2/src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest  {
+  // @req(R-2)
+  @Test
+  void adds() {  assertEquals(3, Calc.add(1,2)); }
+
+}
+@@@ file pom.xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>x</artifactId><version>1</version><packaging>pom</packaging><modules><module>m1</module><module>m2</module></modules><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin></plugins></build></project>
+@@@ report m2/target/surefire-reports/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.PayTest" time="0.103" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="adds" classname="a.PayTest" time="0.053"/>
+</testsuite>
+@@@ report m1/target/surefire-reports/TEST-a.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="a.PayTest" time="0.218" tests="1" errors="0" skipped="1" failures="0">
+  <testcase name="adds" classname="a.PayTest" time="0.0">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+]]></skipped>
+  </testcase>
+</testsuite>
+=== t-nunit-const-trx: NUnit, a TestName that is a constant
+why never observed running
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [Test] public void Refunds() { Assume.That(Calc.Add(1,1), Is.EqualTo(3)); Assert.That(Calc.Add(1,2), Is.EqualTo(3)); }
+ const string N = "Refunds";
+ [TestCase(1, TestName=N)] public void Many(int a) { Assert.That(Calc.Add(a,2), Is.EqualTo(3)); }
+}
+@@@ report o.trx
+<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Refunds" outcome="NotExecuted"/><UnitTestResult testId="1" testName="Refunds" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Refunds" id="0"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest><UnitTest name="Refunds" id="1"><TestMethod className="Pay.Tests.CalcTests" name="Many"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" error="0" notExecuted="1"/></ResultSummary></TestRun>
+=== t-nunit-name-trx: NUnit, a TestName that nameof gives
+why never observed running
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [Test] public void Refunds() { Assume.That(Calc.Add(1,1), Is.EqualTo(3)); Assert.That(Calc.Add(1,2), Is.EqualTo(3)); }
+ [TestCase(1, TestName="Refunds")] public void Many(int a) { Assert.That(Calc.Add(a,2), Is.EqualTo(3)); }
+}
+@@@ report o.trx
+<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Refunds" outcome="NotExecuted"/><UnitTestResult testId="1" testName="Refunds" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Refunds" id="0"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest><UnitTest name="Refunds" id="1"><TestMethod className="Pay.Tests.CalcTests" name="Many"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" error="0" notExecuted="1"/></ResultSummary></TestRun>
+=== t-nunit-src-junit: NUnit, a TestName from a source
+why a skip and a pass under its name
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [Test] public void Refunds() { Assume.That(Calc.Add(1,1), Is.EqualTo(3)); Assert.That(Calc.Add(1,2), Is.EqualTo(3)); }
+ static IEnumerable<TestCaseData> D() { yield return new TestCaseData(1).SetName("Refunds"); }
+ [TestCaseSource(nameof(D))] public void Many(int a) { Assert.That(Calc.Add(a,2), Is.EqualTo(3)); }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="t.dll"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="Pay.Tests.CalcTests" name="Refunds"><skipped/></testcase><testcase classname="Pay.Tests.CalcTests" name="Refunds"/></testsuite></testsuites>
+=== t-nunit-ctl-trx: NUnit, the control beside it: other names
+why never observed running
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [Test] public void Refunds() { Assume.That(Calc.Add(1,1), Is.EqualTo(3)); Assert.That(Calc.Add(1,2), Is.EqualTo(3)); }
+ [Test] public void Other() { Assert.That(Calc.Add(1,2), Is.EqualTo(3)); }
+}
+@@@ report o.trx
+<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Refunds" outcome="NotExecuted"/><UnitTestResult testId="1" testName="Other" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Refunds" id="0"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest><UnitTest name="Other" id="1"><TestMethod className="Pay.Tests.CalcTests" name="Other"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" error="0" notExecuted="1"/></ResultSummary></TestRun>
+=== t-xunit-disp-trx: xUnit, a DisplayName
+why never observed running
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [SkippableFact(DisplayName="refunds")] public void Refunds() { Skip.If(Calc.Add(1,1)==2); Assert.Equal(3, Calc.Add(1,2)); }
+ [Fact(DisplayName="refunds")] public void Other() { Assert.Equal(3, Calc.Add(1,2)); }
+}
+@@@ report o.trx
+<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="refunds" outcome="NotExecuted"/><UnitTestResult testId="1" testName="refunds" outcome="Passed"/></Results><TestDefinitions><UnitTest name="refunds" id="0"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest><UnitTest name="refunds" id="1"><TestMethod className="Pay.Tests.CalcTests" name="Other"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" error="0" notExecuted="1"/></ResultSummary></TestRun>
+=== t-xunit-over-trx: xUnit, two overloads
+why Other tests have the same name
+no @R-1
+
+@@@ file src/Calc.cs
+namespace Pay; public static class Calc { public static int Add(int a,int b)=>a+b; }
+@@@ file tests/CalcTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class CalcTests {
+ // @req(R-1)
+ [SkippableFact] public void Refunds() { Skip.If(Calc.Add(1,1)==2); Assert.Equal(3, Calc.Add(1,2)); }
+ [Theory] [InlineData(1)] public void Refunds(int a) { Assert.Equal(3, Calc.Add(a,2)); }
+}
+@@@ report o.trx
+<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Refunds" outcome="NotExecuted"/><UnitTestResult testId="1" testName="Refunds(a: 1)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Refunds" id="0"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest><UnitTest name="Refunds(a: 1)" id="1"><TestMethod className="Pay.Tests.CalcTests" name="Refunds"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" error="0" notExecuted="1"/></ResultSummary></TestRun>
+=== t-rspec-loop: RSpec, an example in a loop, JUnit
+why never observed running
+no @R-1
+
+@@@ file lib/calc.rb
+def add(a, b) = a + b
+@@@ file spec/calc_spec.rb
+require_relative '../lib/calc'
+RSpec.describe 'Calc' do
+  # @req(R-1)
+  it 'adds' do
+    skip 'x' if add(1,1) == 2
+    expect(add(1, 2)).to eq(3)
+  end
+  ['adds'].each do |n|
+    it n do
+      expect(add(1, 2)).to eq(3)
+    end
+  end
+end
+@@@ report o.json
+{"version": "3.13", "examples": [{"id": "0", "description": "adds", "full_description": "Calc adds", "status": "pending", "file_path": "./spec/calc_spec.rb", "line_number": 4}, {"id": "1", "description": "adds", "full_description": "Calc adds", "status": "passed", "file_path": "./spec/calc_spec.rb", "line_number": 9}], "summary": {"example_count": 2, "failure_count": 0, "pending_count": 1, "errors_outside_of_examples_count": 0}, "summary_line": ""}
+=== t-rspecj-loop: RSpec, an example in a loop, JSON
+why a skip and a pass under its name
+no @R-1
+
+@@@ file lib/calc.rb
+def add(a, b) = a + b
+@@@ file spec/calc_spec.rb
+require_relative '../lib/calc'
+RSpec.describe 'Calc' do
+  # @req(R-1)
+  it 'adds' do
+    skip 'x' if add(1,1) == 2
+    expect(add(1, 2)).to eq(3)
+  end
+  ['adds'].each do |n|
+    it n do
+      expect(add(1, 2)).to eq(3)
+    end
+  end
+end
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="spec.calc"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="spec.calc_spec" name="Calc adds" file="./spec/calc_spec.rb"><skipped/></testcase><testcase classname="spec.calc_spec" name="Calc adds" file="./spec/calc_spec.rb"/></testsuite></testsuites>
+=== t-rspecj-ctl: RSpec, the skip is the test's own
+why never observed running
+no @R-1
+
+@@@ file lib/calc.rb
+def add(a, b) = a + b
+@@@ file spec/calc_spec.rb
+require_relative '../lib/calc'
+RSpec.describe 'Calc' do
+  # @req(R-1)
+  it 'adds' do
+    skip 'x' if add(1,1) == 2
+    expect(add(1, 2)).to eq(3)
+  end
+  ['subs'].each do |n|
+    it n do
+      expect(add(1, 2)).to eq(3)
+    end
+  end
+end
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="spec.calc"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="spec.calc_spec" name="Calc adds" file="./spec/calc_spec.rb"><skipped/></testcase><testcase classname="spec.calc_spec" name="Calc subs" file="./spec/calc_spec.rb"/></testsuite></testsuites>
+=== v-loop: Vitest, a loop over objects
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+for (const r of [{t:'adds two'}]) { it(r.t, () => { expect(add(1,2)).toBe(3); }); }
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-each-s: Vitest, a row of each
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+it.each(['adds two'])('%s', () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-each-obj: Vitest, a row of each with a member
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+const rows=[{t:'adds two'}];
+it.each(rows)('$t', () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-num: Vitest, a part of the title from the row
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+it.each([['two']])('adds %s', () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-fn: Vitest, a function that makes a test
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+const mk = (t: string) => it(t, () => { expect(add(1,2)).toBe(3); });
+mk('adds two');
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-name: Vitest, a title that is a function
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+function two(){}
+it(two, () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-ext: Vitest, it.extend
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+const my = it.extend({});
+my('adds two', () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-tpl: Vitest, a template
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+const n='two';
+it(`adds ${n}`, () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-cat: Vitest, a sum with a call
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+it('adds ' + ['two'].join(), () => { expect(add(1,2)).toBe(3); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-import: Vitest, tests that another file makes
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+import { shared } from './shared';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+shared();
+@@@ file test/shared.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+export function shared() { it('adds two', () => { expect(add(1,2)).toBe(3); }); }
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-import-node: Vitest, tests that a package makes
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+import { shared } from 'testkit';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+shared();
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== v-suite: Vitest, a suite with the name of another
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+describe.each(['pay'])('%s', () => {
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+});
+describe('pay', () => { it('adds two', () => { expect(add(1,2)).toBe(3); }); });
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="pay &gt; adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="pay &gt; adds two"/></testsuite></testsuites>
+=== w-ws-exp: Vitest, tests of a package of the workspace, by its exports
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{"name":"r","private":true,"workspaces":["packages/*"]}
+@@@ file packages/testkit/package.json
+{"name":"@x/testkit","exports":{".":"./src/index.ts"}}
+@@@ file packages/testkit/src/index.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+export function shared() { it('adds two', () => { expect(add(1,2)).toBe(3); }); }
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+import { shared } from '@x/testkit';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+shared();
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== w-ws-dist: Vitest, tests of a package that is built elsewhere
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{"name":"r","private":true,"workspaces":["packages/*"]}
+@@@ file packages/testkit/package.json
+{"name":"@x/testkit","main":"dist/index.js","types":"dist/index.d.ts"}
+@@@ file packages/testkit/src/index.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+export function shared() { it('adds two', () => { expect(add(1,2)).toBe(3); }); }
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+import { shared } from '@x/testkit';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+shared();
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== w-barrel: Vitest, tests that a file passes on
+why a skip and a pass under its name
+no @R-1
+
+@@@ file package.json
+{}
+@@@ file src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file test/a.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+import { shared } from './helpers';
+// @req(R-1)
+it('adds two', (ctx) => { if (add(1,1)==2) ctx.skip(); expect(add(1,2)).toBe(3); });
+shared();
+@@@ file test/helpers/contract.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+export function shared() { it('adds two', () => { expect(add(1,2)).toBe(3); }); }
+@@@ file test/helpers/index.ts
+export * from './contract';
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="test/a.test.ts"  tests="2" failures="0" errors="0" skipped="1"><testcase classname="test/a.test.ts" name="adds two"><skipped/></testcase><testcase classname="test/a.test.ts" name="adds two"/></testsuite></testsuites>
+=== tp-loop-1-tap: node, a loop in a suite
+command node --test --test-reporter=tap
+why a skip and a pass under its name
+no @R-1
+
+@@@ file calc.js
+export const add = (a, b) => a + b;
+@@@ file package.json
+{"name":"x","type":"module"}
+@@@ file test/a.test.js
+import { test, describe, it } from 'node:test';
+import assert from 'node:assert';
+import { add } from '../calc.js';
+describe('pay', () => {
+// @req(R-1)
+  it('refunds', (t) => { if (add(1,1)==2) return t.skip('db'); assert.equal(add(1,2),3); });
+for (const op of ['refunds','voids']) it(op, () => { assert.equal(add(1,2),3); });
+});
+@@@ console
+TAP version 13
+# Subtest: pay
+    # Subtest: refunds
+    ok 1 - refunds # SKIP db
+      ---
+      duration_ms: 0.40564
+      type: 'test'
+      ...
+    # Subtest: refunds
+    ok 2 - refunds
+      ---
+      duration_ms: 0.094814
+      type: 'test'
+      ...
+    # Subtest: voids
+    ok 3 - voids
+      ---
+      duration_ms: 0.076776
+      type: 'test'
+      ...
+    1..3
+ok 1 - pay
+  ---
+  duration_ms: 1.338224
+  type: 'suite'
+  ...
+1..1
+# tests 3
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 99.447427
+=== tp-named-1-junit: node, a list with a name, in a suite
+command node --test --test-reporter=junit --test-reporter-destination=o.xml
+why a skip and a pass under its name
+no @R-1
+
+@@@ file calc.js
+export const add = (a, b) => a + b;
+@@@ file package.json
+{"name":"x","type":"module"}
+@@@ file test/a.test.js
+import { test, describe, it } from 'node:test';
+import assert from 'node:assert';
+import { add } from '../calc.js';
+describe('pay', () => {
+// @req(R-1)
+  it('refunds', (t) => { if (add(1,1)==2) return t.skip('db'); assert.equal(add(1,2),3); });
+it(function refunds(){ assert.equal(add(1,2),3); });
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="pay" time="0.001230" disabled="0" errors="0" tests="2" failures="0" skipped="1" hostname="ci">
+		<testcase name="refunds" time="0.000402" classname="test">
+			<skipped type="skipped" message="db"/>
+		</testcase>
+		<testcase name="refunds" time="0.000095" classname="test"/>
+	</testsuite>
+	<!-- tests 2 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 167.203085 -->
+</testsuites>
+=== o-mono-vitest: Vitest in two packages
+ran @R-api
+ran @R-api-each
+ran @R-api-obj
+ran @R-web
+ran @R-web-each
+ran @R-web-obj
+
+@@@ file package.json
+{"name":"root","workspaces":["packages/*"]}
+@@@ file packages/api/package.json
+{"name":"@x/api"}
+@@@ file packages/api/src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file packages/api/test/calc.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+describe('api calc', () => {
+  // @req(R-api)
+  it('adds', () => { expect(add(1,2)).toBe(3); });
+  // @req(R-api-each)
+  it.each([[1,2,3],[2,2,4]])('adds %i + %i = %i', (a,b,c) => { expect(add(a,b)).toBe(c); });
+  // @req(R-api-obj)
+  it.each([{a:1,b:2},{a:3,b:4}])('sum of $a and $b', ({a,b}) => { expect(add(a,b)).toBe(a+b); });
+});
+@@@ file packages/web/package.json
+{"name":"@x/web"}
+@@@ file packages/web/src/calc.ts
+export const add = (a, b) => a + b;
+@@@ file packages/web/test/calc.test.ts
+import { describe, it, expect } from 'vitest';
+import { add } from '../src/calc';
+describe('web calc', () => {
+  // @req(R-web)
+  it('adds', () => { expect(add(1,2)).toBe(3); });
+  // @req(R-web-each)
+  it.each([[1,2,3],[2,2,4]])('adds %i + %i = %i', (a,b,c) => { expect(add(a,b)).toBe(c); });
+  // @req(R-web-obj)
+  it.each([{a:1,b:2},{a:3,b:4}])('sum of $a and $b', ({a,b}) => { expect(add(a,b)).toBe(a+b); });
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="packages/api/test/calc.test.ts"  tests="5" failures="0" errors="0" skipped="0"><testcase classname="packages/api/test/calc.test.ts" name="api calc &gt; adds"/><testcase classname="packages/api/test/calc.test.ts" name="api calc &gt; adds 1 + 2 = 3"/><testcase classname="packages/api/test/calc.test.ts" name="api calc &gt; adds 2 + 2 = 4"/><testcase classname="packages/api/test/calc.test.ts" name="api calc &gt; sum of 1 and 2"/><testcase classname="packages/api/test/calc.test.ts" name="api calc &gt; sum of 3 and 4"/></testsuite><testsuite name="packages/web/test/calc.test.ts"  tests="5" failures="0" errors="0" skipped="0"><testcase classname="packages/web/test/calc.test.ts" name="web calc &gt; adds"/><testcase classname="packages/web/test/calc.test.ts" name="web calc &gt; adds 1 + 2 = 3"/><testcase classname="packages/web/test/calc.test.ts" name="web calc &gt; adds 2 + 2 = 4"/><testcase classname="packages/web/test/calc.test.ts" name="web calc &gt; sum of 1 and 2"/><testcase classname="packages/web/test/calc.test.ts" name="web calc &gt; sum of 3 and 4"/></testsuite></testsuites>

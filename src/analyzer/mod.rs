@@ -33,6 +33,7 @@ mod subtest_held;
 mod subtest_judge;
 mod subtest_names;
 pub(crate) mod subtests;
+pub(crate) mod table_rows;
 mod tags;
 pub(crate) mod unwritten;
 
@@ -2087,6 +2088,7 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     py_plain_cases: std::collections::BTreeSet<String>,
+    py_test_mixins: std::collections::BTreeSet<String>,
     /// See [`collected::bare_classes`].
     py_bare: std::collections::BTreeSet<String>,
     /// See [`collected::refused_classes`].
@@ -2461,6 +2463,7 @@ impl PackageIndex {
             py_coroutines,
             py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
+            py_test_mixins: helpers::python_test_mixins(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
@@ -2544,6 +2547,12 @@ impl PackageIndex {
                     );
                 }
             }
+        }
+        if file.language == Language::Python && !self.py_test_mixins.is_empty() {
+            let used = idents()
+                .iter()
+                .filter(|i| self.py_test_mixins.contains(**i));
+            out.test_mixins.extend(used.map(|i| i.to_string()));
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
             let idents = idents();

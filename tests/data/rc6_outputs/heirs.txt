@@ -209,7 +209,7 @@ public class StoreTests {
 
 === pytest: the same in a JUnit report
 no tests/test_mongo.py::test_saves
-no tests/contract.py::test_saves
+ran tests/contract.py::test_saves
 @@@ file pay.py
 class Store:
     def save(self,n):
