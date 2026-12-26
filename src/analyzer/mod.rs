@@ -2632,9 +2632,11 @@ impl PackageIndex {
         // Only a test is judged by them.
         if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
             for i in idents() {
-                let found = self.shapes.get_key_value(&format!("{of}:{i}"));
-                out.shapes
-                    .extend(found.map(|(k, s)| (k.clone(), s.clone())));
+                for key in [format!("{of}:{i}"), format!("{of}:.{i}")] {
+                    let found = self.shapes.get_key_value(&key);
+                    out.shapes
+                        .extend(found.map(|(k, s)| (k.clone(), s.clone())));
+                }
             }
         }
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {

@@ -9,7 +9,10 @@
 //! back. Such a test keeps its credit, and the report says of it that this
 //! cannot be told. It is one that calls its stand-ins, and visibly nothing of
 //! the project but constructors, and has a stand-in, or what one gave, in
-//! each of its assertions. Of all others nothing is said.
+//! each of its assertions. A method that no file of the project defines is no
+//! call of the project. Where each assertion is known to be of a stand-in
+//! already, only such a call keeps the report silent: whatever else is not
+//! read here gets the note. Of all others nothing is said.
 
 use super::node_text;
 use crate::model::FileAnalysis;
@@ -51,6 +54,8 @@ fn is_class(name: &str) -> bool {
 struct Reader<'t, 's, 'a> {
     source: &'s str,
     names: &'a dyn Names<'t>,
+    /// Whether a file of the project defines a method of that name.
+    defines: &'a dyn Fn(&str) -> bool,
     /// The variables that hold what a stand-in gave.
     given: BTreeSet<&'s str>,
     /// Those that hold what is written out, or made by the language.
@@ -68,6 +73,8 @@ struct Reader<'t, 's, 'a> {
     asserts_to: usize,
     /// The test calls a stand-in.
     calls: bool,
+    /// The test calls the code.
+    calls_code: bool,
     /// Nothing else can have run: no constructor, and no getter.
     alone: bool,
     left: Cell<usize>,
@@ -83,10 +90,14 @@ pub(super) fn says_nothing<'t, 's>(
     data: BTreeSet<&'s str>,
     asserted: impl Iterator<Item = Node<'t>> + Clone,
     names: &dyn Names<'t>,
+    defines: &dyn Fn(&str) -> bool,
+    // Each assertion is known to be of a stand-in.
+    dead: bool,
 ) -> Option<bool> {
     let mut r = Reader {
         source,
         names,
+        defines,
         given: BTreeSet::new(),
         data,
         made: BTreeSet::new(),
@@ -96,6 +107,7 @@ pub(super) fn says_nothing<'t, 's>(
         asserted: asserted.clone().map(|a| a.id()).collect(),
         asserts_to: 0,
         calls: false,
+        calls_code: false,
         alone: true,
         left: Cell::new(STEPS),
     };
@@ -103,10 +115,14 @@ pub(super) fn says_nothing<'t, 's>(
     preorder(body, |n, _| {
         let next = r.read(n);
         only &= next.is_some();
-        next.unwrap_or(Visit::Stop)
+        let go_on = dead && !r.calls_code;
+        next.unwrap_or(if go_on { Visit::Descend } else { Visit::Stop })
     });
     only &= r.calls && asserted.clone().all(|a| r.has_own(a)) && r.left.get() > 0;
-    only.then_some(r.alone)
+    match only {
+        true => Some(r.alone),
+        false => (dead && !r.calls_code).then_some(false),
+    }
 }
 
 /// Marks the tests that begin at one of `lines`.
@@ -222,6 +238,10 @@ impl<'t, 's> Reader<'t, 's, '_> {
             "function_definition" | "function_declaration" | "class_definition" => {
                 let name = field("name")?;
                 self.functions.insert(self.text(name));
+                // `def got(): return service.get(1)`
+                if field("body").is_some_and(|b| self.has_own(b)) {
+                    self.given.insert(self.text(name));
+                }
                 self.skip.insert(name.id());
             }
             "class_declaration" => self.alone = false,
@@ -258,6 +278,11 @@ impl<'t, 's> Reader<'t, 's, '_> {
             // `api.send = vi.fn()` runs nothing, `api.limit = 3` a setter.
             let made = from.and_then(|f| f.child_by_field_name("function"));
             self.alone &= made.is_some_and(|f| self.is_tool(f));
+            // `seen.order = api.get(1)`
+            let of = self.text(self.base(to));
+            if !self.is_code(of) && from.is_some_and(|f| self.has_own(f)) {
+                self.given.insert(of);
+            }
             return;
         }
         let Some(from) = from else { return };
@@ -273,6 +298,9 @@ impl<'t, 's> Reader<'t, 's, '_> {
                 self.given.remove(name);
                 self.data.remove(name);
                 self.made.remove(name);
+                if is_function && own {
+                    self.given.insert(name);
+                }
                 let of = match () {
                     _ if is_function => &mut self.functions,
                     _ if own => &mut self.given,
@@ -291,6 +319,7 @@ impl<'t, 's> Reader<'t, 's, '_> {
         // `getattr(order, "pay")()`
         let is_named = !matches!(callee.kind(), "call" | "call_expression");
         is_named.then_some(())?;
+        let has_callbacks = self.callbacks(n, callee);
         let member = member_of(callee);
         let name = self.text(member.unwrap_or(callee));
         self.alone &= n.kind() != "new_expression";
@@ -300,8 +329,9 @@ impl<'t, 's> Reader<'t, 's, '_> {
         } else if self.names.is_replaced(callee) {
             self.calls = true;
         } else if !self.is_tool(callee) {
-            is_class(name).then_some(())?;
             self.alone = false;
+            self.calls_code |= !is_class(name) && !self.is_foreign(callee, has_callbacks);
+            (!self.calls_code).then_some(())?;
         }
         match member {
             Some(_) => self.called.insert(callee.id()),
@@ -317,6 +347,42 @@ impl<'t, 's> Reader<'t, 's, '_> {
             self.skip.insert(on.id());
         }
         Some(())
+    }
+
+    /// `rows.map(…)`: a method that the project has none of, and not of a
+    /// module of it. One of a list too if it is given a function there.
+    fn is_foreign(&self, callee: Node<'t>, has_callbacks: bool) -> bool {
+        self.ends(callee).is_some_and(|(name, of)| {
+            let known = of.kind() != "identifier" || self.names.is_own(of);
+            (known || !self.is_code(self.text(of))) && (has_callbacks || !(self.defines)(name))
+        })
+    }
+
+    /// The `o` of `rows.map((o) => o.net)` is of what a stand-in gave; whether
+    /// there is one.
+    fn callbacks(&mut self, call: Node<'t>, callee: Node<'t>) -> bool {
+        let args = call.child_by_field_name("arguments");
+        let args = args.map(super::shapes::children).unwrap_or_default();
+        let (functions, others): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| {
+            matches!(
+                a.kind(),
+                "arrow_function" | "function_expression" | "lambda"
+            )
+        });
+        if functions.is_empty() {
+            return false;
+        }
+        let own = others
+            .into_iter()
+            .chain([callee])
+            .find(|n| self.has_own(*n));
+        for f in functions.into_iter().filter(|_| own.is_some()) {
+            let of = f.child_by_field_name("parameters");
+            if let Some(of) = of.or_else(|| f.child_by_field_name("parameter")) {
+                self.sets(of, own);
+            }
+        }
+        own.is_some()
     }
 
     /// `result.items`, `service.repo.find`: from its last name to its first.

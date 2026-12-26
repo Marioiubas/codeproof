@@ -484,11 +484,16 @@ pub(super) fn analyze_test_body<'a>(
         let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
         super::shapes::only_given(shapes, "js", made, &[body], source, path, before)
     };
+    let dead =
+        first_mock.filter(|_| !has_other_assertion && !(asks_a_mock && stand_ins.code_runs()));
     let all = state.assertions.iter().map(|rec| rec.node);
     let nothing = match stand_ins.is_empty() {
         true => None,
         false => {
-            super::unclear::says_nothing(body, source, BTreeSet::new(), all.clone(), stand_ins)
+            let (data, dead) = (BTreeSet::new(), dead.is_some());
+            let defines = |name: &str| super::shapes::defines(shapes, "js", name);
+            let all = all.clone();
+            super::unclear::says_nothing(body, source, data, all, stand_ins, &defines, dead)
         }
     };
     // Nothing but the stand-ins is called, and one is asked how often.
@@ -498,10 +503,7 @@ pub(super) fn analyze_test_body<'a>(
         let alone = stand_ins.is_alone() && nothing == Some(true);
         alone.then(|| (first, all.clone().all(|n| asks(&n))))
     };
-    let certain = first_mock
-        .filter(|_| !has_other_assertion && !(asks_a_mock && stand_ins.code_runs()))
-        .filter(|_| is_given())
-        .or_else(counts);
+    let certain = dead.filter(|_| is_given()).or_else(counts);
     let unclear = certain.is_none() && nothing.is_some();
     if let Some((first_mock, only_asks)) = certain {
         let what = super::plain::what(only_asks);

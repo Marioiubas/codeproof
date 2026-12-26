@@ -151,23 +151,25 @@ fn cases(subject: &str) -> (usize, u64) {
 #[test]
 fn a_test_that_reaches_the_code_is_valid() {
     let (hidden, tests) = cases("python_valid");
-    assert!(hidden == 0 && tests >= 440, "{hidden} of {tests}");
+    assert!(hidden == 0 && tests >= 450, "{hidden} of {tests}");
     let (_, tests) = cases("js_valid");
-    assert!(tests >= 270, "{tests}");
+    assert!(tests >= 285, "{tests}");
 }
 
 // `patch.object(service, "get_order", return_value=Order(1, 100))` and an
 // assertion of `get_order(1).total` passed since 1.0.0-rc.9, as an object of
 // the project was taken for the code whatever its class does; and so did one
 // that is compared, a count of the calls that the test made itself, and a test
-// that calls nothing but its own mock.
+// that calls nothing but its own mock. The first fix let such tests pass where
+// the class is an expression (`module.exports = class …`), and without a word
+// where a list of its objects was gone through (`rows.map((o) => o.n)`).
 // @req(CP-76)
 #[test]
 fn an_object_that_the_test_gives_itself_is_no_evidence() {
     let (hidden, _) = cases("python_wrong");
     assert!(hidden >= 72, "{hidden}");
     let (hidden, _) = cases("js_wrong");
-    assert!(hidden >= 32, "{hidden}");
+    assert!(hidden >= 70, "{hidden}");
 }
 
 // Between a test that is certain to say nothing of the code and one that calls
@@ -251,7 +253,7 @@ fn an_assertion_taken_out_of_its_argument_counts() {
 #[test]
 fn a_call_that_the_test_has_answered_is_its_own_in_kotlin() {
     let (hidden, tests) = cases("kotlin");
-    assert!(hidden >= 13 && tests >= 116, "{hidden} of {tests}");
+    assert!(hidden >= 13 && tests >= 120, "{hidden} of {tests}");
 }
 
 // A private constructor without a body, and what is declared for the type
