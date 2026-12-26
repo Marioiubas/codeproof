@@ -236,11 +236,14 @@ impl<'t, 's> Reader<'t, 's> {
         if !bases.map(children).unwrap_or_default().is_empty() {
             return None;
         }
-        let mut shape = Shape::default();
-        shape.by_fields = match self.above.get(&class.id()).map(Vec::as_slice) {
+        let by_fields = match self.above.get(&class.id()).map(Vec::as_slice) {
             None => false,
             Some([d]) if self.is_dataclass(*d) => true,
             Some(_) => return None,
+        };
+        let mut shape = Shape {
+            by_fields,
+            ..Shape::default()
         };
         let mut properties = BTreeSet::new();
         for n in children(class.child_by_field_name("body")?) {
@@ -292,7 +295,7 @@ impl<'t, 's> Reader<'t, 's> {
                 _ => return None,
             }
         }
-        shape.is_whole(&properties)
+        shape.without(&properties)
     }
 
     /// `@dataclass`, `@dataclass(frozen=True)`
@@ -476,7 +479,7 @@ impl<'t, 's> Reader<'t, 's> {
         if let Some(c) = constructor {
             self.js_constructor(c, &mut shape)?;
         }
-        shape.is_whole(&properties)
+        shape.without(&properties)
     }
 
     fn js_constructor(&self, f: Node<'t>, shape: &mut Shape) -> Option<()> {
@@ -511,8 +514,8 @@ impl<'t, 's> Reader<'t, 's> {
 }
 
 impl Shape {
-    /// None of what it sets is also something else.
-    fn is_whole(self, properties: &BTreeSet<String>) -> Option<Shape> {
+    /// Itself, if none of what it sets is also something else.
+    fn without(self, properties: &BTreeSet<String>) -> Option<Shape> {
         let clash = |f: &String| self.methods.contains(f) || properties.contains(f);
         (!self.fields.keys().any(clash)).then_some(self)
     }
