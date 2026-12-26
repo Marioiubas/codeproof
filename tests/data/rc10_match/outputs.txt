@@ -1028,3 +1028,83 @@ func TestAdd(t *testing.T) {
 {"Time":"2026-12-26T11:19:59.244560616Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
 {"Time":"2026-12-26T11:19:59.244564295Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
 {"Time":"2026-12-26T11:19:59.24456832Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+
+=== bun names: Bun names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { describe, expect, test } = require('bun:test');
+const { add } = require('../src/calc');
+describe('calc', () => {
+  // @req(R-1)
+  test.skipIf(!process.env.DB)('adds one', () => { expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+test/a.test.js:
+(skip) calc > adds one
+(pass) calc > adds two [0.04ms]
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [7.00ms]
+
+=== bun counts: Bun only counts, as it does for agents
+why every test that can be skipped
+no @R-1
+traced @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { describe, expect, test } = require('bun:test');
+const { add } = require('../src/calc');
+describe('calc', () => {
+  // @req(R-1)
+  test.skipIf(!process.env.DB)('adds one', () => { expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [53.00ms]
+
+=== playwright: the list of Playwright names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file tests/a.spec.js
+const { expect, test } = require('@playwright/test');
+const { add } = require('../src/calc');
+test.describe('calc', () => {
+  // @req(R-1)
+  test('adds one', () => { test.skip(!process.env.DB, 'db'); expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+
+Running 2 tests using 1 worker
+
+  -  1 tests/a.spec.js:5:3 › calc › adds one
+  ✓  2 tests/a.spec.js:7:3 › calc › adds two (15ms)
+
+  1 skipped
+  1 passed (752ms)

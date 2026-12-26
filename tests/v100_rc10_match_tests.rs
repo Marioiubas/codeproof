@@ -217,7 +217,7 @@ fn a_name_with_a_skip_and_a_pass_in_one_run_credits_nobody() {
 // @req(CP-76)
 #[test]
 fn a_skip_that_the_output_names_or_counts_is_not_credited_by_the_exit_code() {
-    check(include_str!("data/rc10_match/outputs.txt"), 29);
+    check(include_str!("data/rc10_match/outputs.txt"), 32);
 }
 
 // T5: a tag on a row was verified although the results name that row, by its
