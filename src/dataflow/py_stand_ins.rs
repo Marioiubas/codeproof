@@ -5,7 +5,6 @@
 //! the file.
 
 use super::node_text;
-use super::shapes::{Made, Shape, Shapes, computes};
 use super::stand_in::{self, Index, Kind, LOCAL, Place, SEP, Says, only_called, other_names};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -53,7 +52,7 @@ struct Scope<'t, 's> {
 
 /// What a fixture does for the tests that ask for it.
 #[derive(Debug, Default)]
-struct Fixture<'t> {
+struct Fixture {
     /// What it replaces until the test is over.
     index: Index,
     /// The class of what it gives.
@@ -61,7 +60,6 @@ struct Fixture<'t> {
     asks_for: Vec<String>,
     /// Whether it runs the code.
     runs: bool,
-    made: Made<'t>,
 }
 
 /// A call that replaces something.
@@ -93,8 +91,6 @@ pub(super) struct FileStandIns<'t, 's> {
     /// Those of them that are neither the standard library's nor of a test.
     code: BTreeSet<&'s str>,
     of_tests: BTreeSet<&'s str>,
-    /// `from shop.service import *`
-    stars: bool,
     /// The variables, functions and classes of the module.
     vars: BTreeMap<&'s str, Node<'t>>,
     functions: BTreeMap<&'s str, Node<'t>>,
@@ -103,10 +99,10 @@ pub(super) struct FileStandIns<'t, 's> {
     methods: BTreeMap<(usize, &'s str), Node<'t>>,
     /// `self.limiter = RateLimiter(3)`
     attributes: BTreeMap<(usize, &'s str), Node<'t>>,
-    /// The classes of the file that a class extends, nearest first, and how
-    /// many of them have their set-ups run for its tests too.
-    extends: BTreeMap<usize, (Vec<usize>, usize)>,
-    fixtures: BTreeMap<&'s str, (Node<'t>, Option<usize>, OnceCell<Fixture<'t>>)>,
+    /// The one class of the file that a class extends, where all that its
+    /// set-up does is to set such members.
+    bases: BTreeMap<usize, usize>,
+    fixtures: BTreeMap<&'s str, (Node<'t>, Option<usize>, OnceCell<Fixture>)>,
     /// What the module replaces as it is imported.
     top: Index,
     /// What is in place for all tests, or all of a class.
@@ -133,14 +129,9 @@ pub(super) struct FileStandIns<'t, 's> {
     returns: RefCell<BTreeMap<usize, Option<Node<'t>>>>,
     restores: RefCell<BTreeMap<usize, bool>>,
     /// What is known to be the test's own (see [`own`]), by node.
-    owns: super::shapes::Owns<'t>,
-    /// What the values that are being read are made of.
-    made: RefCell<Made<'t>>,
-    /// The same of what is in place before each test, by whose it is: that of
-    /// a class, by where it begins, or of all tests, at 0.
-    before: BTreeMap<usize, Made<'t>>,
-    /// The classes of the project.
-    shapes: &'t Shapes,
+    owns: RefCell<BTreeMap<usize, Option<bool>>>,
+    /// Where such a value makes an object of the project.
+    given: RefCell<BTreeSet<usize>>,
     roots: super::python::Roots,
 }
 
@@ -152,9 +143,6 @@ pub(super) struct TestStandIns<'f, 't, 's> {
     pub(super) given: BTreeSet<&'s str>,
     /// The last names of what is replaced.
     pub(super) names: BTreeSet<String>,
-    /// Where the first of them is put in place.
-    pub(super) first: usize,
-    made: Made<'t>,
 }
 
 fn path_of(dotted: &str) -> String {
@@ -291,7 +279,7 @@ fn puts_back(name: &str) -> bool {
 }
 
 impl<'t, 's> FileStandIns<'t, 's> {
-    pub(super) fn new(root: Node<'t>, source: &'s str, file: &str, shapes: &'t Shapes) -> Self {
+    pub(super) fn new(root: Node<'t>, source: &'s str, file: &str) -> Self {
         let mut out = Self {
             source,
             module: module_of(file),
@@ -299,13 +287,12 @@ impl<'t, 's> FileStandIns<'t, 's> {
             imports: BTreeMap::new(),
             code: BTreeSet::new(),
             of_tests: BTreeSet::new(),
-            stars: false,
             vars: BTreeMap::new(),
             functions: BTreeMap::new(),
             classes: BTreeMap::new(),
             methods: BTreeMap::new(),
             attributes: BTreeMap::new(),
-            extends: BTreeMap::new(),
+            bases: BTreeMap::new(),
             fixtures: BTreeMap::new(),
             top: Index::new(source.len()),
             everywhere: Index::new(source.len()),
@@ -319,9 +306,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             returns: RefCell::default(),
             restores: RefCell::default(),
             owns: RefCell::default(),
-            made: RefCell::default(),
-            before: BTreeMap::new(),
-            shapes,
+            given: RefCell::default(),
             roots: Default::default(),
         };
         let text = |n: Node<'_>| node_text(n, source).trim();
@@ -329,6 +314,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let mut hooks: Vec<(Node<'t>, Option<usize>, (usize, usize))> = Vec::new();
         let mut of_classes: Vec<(Node<'t>, Vec<Node<'t>>)> = Vec::new();
         let whole = (0, source.len());
+        // Classes of which more is to know than what their set-up sets.
+        let mut does_more: BTreeSet<usize> = BTreeSet::new();
         // The class a node is in, the decorators above it, and the function.
         type Range = Option<(usize, usize)>;
         type At<'t> = (Range, std::rc::Rc<Vec<Node<'t>>>, Range);
@@ -348,7 +335,16 @@ impl<'t, 's> FileStandIns<'t, 's> {
                         out.classes.insert(text(name), n);
                     }
                     if !above.is_empty() {
+                        does_more.insert(n.start_byte());
                         of_classes.push((n, above.to_vec()));
+                    }
+                    if let Some(all) = n.child_by_field_name("superclasses") {
+                        let base = all.named_child(0).filter(|_| all.named_child_count() == 1);
+                        let base = base.and_then(|b| out.classes.get(text(b)));
+                        let base = base.map(|b| b.start_byte());
+                        if let Some(b) = base.filter(|b| !does_more.contains(b)) {
+                            out.bases.insert(n.start_byte(), b);
+                        }
                     }
                     let range = (n.start_byte(), n.end_byte());
                     return Some((Some(range), none.clone(), *inside));
@@ -373,6 +369,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
                             out.fixtures.insert(name, (n, start, OnceCell::new()));
                         }
                         if every {
+                            if let (Some(c), Some(b)) = (start, n.child_by_field_name("body")) {
+                                let mut w = b.walk();
+                                let sets = b.named_children(&mut w).all(|s| {
+                                    let s = s.named_child(0).unwrap_or(s);
+                                    s.kind() == "assignment" && text(s).starts_with("self.")
+                                });
+                                does_more.extend((!sets).then_some(c));
+                            }
                             hooks.push((n, start, class.unwrap_or(whole)));
                         }
                     }
@@ -403,7 +407,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             Some((*class, none.clone(), *inside))
         });
-        out.reads_bases(&of_classes);
         // What the module itself replaces, as it is imported.
         let mut top = Scope {
             index: Index::new(source.len()),
@@ -411,7 +414,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
             ..Scope::default()
         };
         out.read(root, &mut top);
-        out.before.insert(0, out.made.take().before());
         let mut all = Index::new(source.len());
         for (class, above) in of_classes {
             let range = (class.start_byte(), class.end_byte());
@@ -425,8 +427,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     out.gives.entry(range.0).or_default().extend(given);
                 }
             }
-            let made = out.made.take().before();
-            out.before.entry(range.0).or_default().join(&made);
         }
         let runs = hooks.iter().filter(|(h, ..)| out.runs_code(*h));
         out.set_up_runs = runs.map(|(_, _, range)| range.0).collect();
@@ -437,8 +437,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
             BTreeMap::new();
         for (i, (hook, class, range)) in hooks.into_iter().enumerate() {
             let done = out.leaves_in_place(hook, class).0;
-            let made = out.made.take().before();
-            out.before.entry(range.0).or_default().join(&made);
             if done.has_links() {
                 let links = out.links.entry(range.0).or_insert_with(|| Index::new(0));
                 for a in done.named() {
@@ -475,90 +473,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
         out
     }
 
-    /// Notes what the classes of the file extend, of those of the file.
-    fn reads_bases(&mut self, decorated: &[(Node<'t>, Vec<Node<'t>>)]) {
-        let text = |n: Node<'_>| node_text(n, self.source).trim();
-        let decorated: BTreeSet<usize> = decorated.iter().map(|(c, _)| c.start_byte()).collect();
-        // Whether its own set-up takes the place of those it inherits.
-        let mut replaces = BTreeSet::new();
-        for ((class, name), method) in &self.methods {
-            if is_set_up(name) && !text(*method).contains("super") {
-                replaces.insert(*class);
-            }
-        }
-        let mut bases: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for class in self.classes.values() {
-            if let Some(all) = class.child_by_field_name("superclasses") {
-                let mut w = all.walk();
-                let known = all.named_children(&mut w);
-                let known = known.filter_map(|b| self.classes.get(text(b)));
-                let known: Vec<usize> = known.map(|c| c.start_byte()).collect();
-                if !known.is_empty() {
-                    bases.insert(class.start_byte(), known);
-                }
-            }
-        }
-        for class in bases.keys() {
-            let mut all = vec![*class];
-            let mut set_up = usize::MAX;
-            let mut next = 0;
-            while let Some(c) = all.get(next).copied().filter(|_| all.len() <= DEEP) {
-                next += 1;
-                if replaces.contains(&c) {
-                    set_up = set_up.min(all.len());
-                }
-                for b in bases.get(&c).into_iter().flatten() {
-                    if !all.contains(b) {
-                        // `@patch(…)` on a class is for its own tests.
-                        if decorated.contains(b) {
-                            set_up = set_up.min(all.len());
-                        }
-                        all.push(*b);
-                    }
-                }
-            }
-            let set_up = set_up.min(all.len());
-            self.extends.insert(*class, (all, set_up));
-        }
-    }
-
-    /// What `class` has by this name, or one it extends.
-    fn has(
-        &self,
-        what: &BTreeMap<(usize, &'s str), Node<'t>>,
-        class: usize,
-        name: &str,
-    ) -> Option<Node<'t>> {
-        let own = what.get(&(class, name));
-        let more = || (self.extends.get(&class)?.0.iter()).find_map(|c| what.get(&(*c, name)));
-        own.or_else(more).copied()
-    }
-
-    /// The classes whose set-ups run for the tests of `class`: first itself.
-    fn set_up_for(&self, class: Option<usize>) -> impl Iterator<Item = usize> {
-        let more = class.and_then(|c| self.extends.get(&c));
-        let more = more.map_or(&[][..], |(all, set_up)| &all[1..*set_up]);
-        class.into_iter().chain(more.iter().copied())
-    }
-
-    /// The class of the project that `callee` names, where one is known.
-    fn shape(&self, callee: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<&'t Shape> {
-        let place = self.place(callee, scope, at, 0)?;
-        let (module, name) = place.own.rsplit_once(SEP)?;
-        let shape = self.shapes.get(&format!("py:{name}"))?;
-        (!module.starts_with(LOCAL) && shape.is_of(module.split(SEP))).then_some(shape)
-    }
-
     /// Whether a set-up calls anything of the code.
     fn runs_code(&self, n: Node<'t>) -> bool {
         let mut found = false;
         preorder(n, |c, _| {
             found |= c.kind() == "call"
-                && c.child_by_field_name("function").is_some_and(|f| {
-                    self.code.contains(self.roots.of(f, self.source))
-                        && !(self.shape(f, &Scope::default(), f.start_byte()))
-                            .is_some_and(|s| s.quiet)
-                });
+                && c.child_by_field_name("function")
+                    .is_some_and(|f| self.code.contains(self.roots.of(f, self.source)));
             if found { Visit::Stop } else { Visit::Descend }
         });
         found
@@ -578,8 +499,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let module = n.child_by_field_name("module_name").map(text);
         let mut w = n.walk();
         let of_module: Vec<_> = n.children_by_field_name("name", &mut w).collect();
-        self.stars |= of_module.is_empty()
-            && module.is_some_and(|m| !super::python::is_python_stdlib_or_test_mod(m));
         // A module that has classes has objects too, and no modules.
         let has_classes = module.is_some_and(|m| {
             let classes = of_module.iter().map(|n| text(*n));
@@ -610,7 +529,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             let from = module.unwrap_or(what);
             if super::python::is_python_test_module(from.trim_start_matches('.')) {
                 self.of_tests.insert(local);
-            } else if !super::python::is_python_stdlib_or_test_mod(from) && !computes(from) {
+            } else if !super::python::is_python_stdlib_or_test_mod(from) {
                 self.code.insert(local);
             }
             self.imports.entry(local).or_default().push(Import {
@@ -724,7 +643,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         (done, given.and_then(|g| g.class))
     }
 
-    fn fixture(&self, name: &str) -> Option<&Fixture<'t>> {
+    fn fixture(&self, name: &str) -> Option<&Fixture> {
         let (node, class, read) = self.fixtures.get(name)?;
         if let Some(known) = read.get() {
             return Some(known);
@@ -736,16 +655,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         reading.push(name.to_string());
         drop(reading);
-        let outer = self.made.take();
         let (index, class) = self.leaves_in_place(*node, *class);
-        let made = self.made.replace(outer).before();
         self.reading.borrow_mut().pop();
         let asks_for = parameters(*node, self.source);
         Some(read.get_or_init(|| Fixture {
             index,
             class,
             runs: self.runs_code(*node),
-            made,
             asks_for: asks_for.into_iter().map(str::to_string).collect(),
         }))
     }
@@ -779,7 +695,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
         above: &[Node<'t>],
         class: Option<Node<'t>>,
     ) -> TestStandIns<'_, 't, 's> {
-        self.made.take();
         let params = parameters(function, self.source);
         let class = class.map(|c| c.start_byte());
         let end = body.end_byte();
@@ -870,26 +785,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
         self.read(body, &mut scope);
         scope.index.close();
         let names = scope.index.names();
-        let mut made = self.made.take();
-        let before = self.set_up_for(class).chain([0]);
-        before
-            .filter_map(|c| self.before.get(&c))
-            .chain((scope.fixtures.iter()).filter_map(|f| Some(&self.fixture(f)?.made)))
-            .for_each(|m| made.join(m));
-        let outside = !(given.is_empty() && scope.fixtures.is_empty())
-            || !self.everywhere.is_empty()
-            || !self.top.is_empty();
-        let first = match outside {
-            true => 0,
-            false => scope.index.first().unwrap_or(0),
-        };
         TestStandIns {
             file: self,
             scope,
             given,
             names,
-            first,
-            made,
         }
     }
 
@@ -1013,9 +913,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         at: usize,
         members: bool,
     ) -> Option<Vec<String>> {
-        let class = self
-            .set_up_for(scope.class)
-            .filter_map(|c| self.links.get(&c));
+        let class = scope.class.and_then(|c| self.links.get(&c));
         let mut indexes = vec![&scope.index, &self.top];
         indexes.extend(class.into_iter().chain(self.links.get(&0)));
         other_names(&indexes, path, at, members)
@@ -1553,7 +1451,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
     fn put_by(&self, value: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Kind {
         let kind = self.stands_in(value, scope, at, 0);
         kind.unwrap_or_else(|| match self.own(value, scope, at, 0) {
-            Some(_) if self.is_made_by_code(value) => Kind::Made,
+            Some(_) if self.is_made_by_code(value) => {
+                // In the place of a member, and not what a stand-in gives.
+                self.given.borrow_mut().remove(&value.start_byte());
+                Kind::Made
+            }
             Some(_) => Kind::Set,
             // Its class may still be known: `Client(core.url())`.
             None if value.kind() == "call" && self.is_made_by_code(value) => Kind::Made,
@@ -1860,9 +1762,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         // `self.patcher.start()`
         let name = of.child_by_field_name("attribute")?;
-        let name = node_text(name, self.source).trim();
-        let made = self.has(&self.attributes, scope.class?, name)?;
-        Some(self.patch(made, scope, at)?.targets)
+        let made = self.attribute(scope.class?, node_text(name, self.source).trim())?;
+        Some(self.patch(*made, scope, at)?.targets)
+    }
+
+    /// What a set-up of a class sets a member to, or that of its base.
+    fn attribute(&self, class: usize, name: &'s str) -> Option<&Node<'t>> {
+        let of = |c: usize| self.attributes.get(&(c, name));
+        of(class).or_else(|| of(*self.bases.get(&class)?))
     }
 
     /// What a call to `patch` or one of its relatives replaces.
@@ -2210,12 +2117,12 @@ impl<'t, 's> FileStandIns<'t, 's> {
         while let Some(m) = members.pop() {
             // `self.limiter`, made by a set-up.
             let made = match (&*place.own, scope.class) {
-                ("$self" | "$cls", Some(c)) => self.has(&self.attributes, c, m),
+                ("$self" | "$cls", Some(c)) => self.attribute(c, m),
                 _ => None,
             };
             place = place.member(m);
             if let Some(made) = made
-                && let Some(of) = self.place(made, scope, at, depth + 1)
+                && let Some(of) = self.place(*made, scope, at, depth + 1)
             {
                 match of.own.starts_with(LOCAL) {
                     true => place.class = of.class,
@@ -2433,7 +2340,7 @@ fn plain(text: &str) -> Option<&str> {
     (!inner.contains(['\\', '"', '\''])).then_some(inner)
 }
 
-fn parameters<'s>(function: Node<'_>, source: &'s str) -> Vec<&'s str> {
+pub(super) fn parameters<'s>(function: Node<'_>, source: &'s str) -> Vec<&'s str> {
     let Some(all) = function.child_by_field_name("parameters") else {
         return Vec::new();
     };
@@ -2449,7 +2356,7 @@ fn parameters<'s>(function: Node<'_>, source: &'s str) -> Vec<&'s str> {
         .collect()
 }
 
-impl<'t, 's> TestStandIns<'_, 't, 's> {
+impl<'t> TestStandIns<'_, 't, '_> {
     pub(super) fn is_empty(&self) -> bool {
         self.scope.index.is_empty()
             && self.file.everywhere.is_empty()
@@ -2478,7 +2385,9 @@ impl<'t, 's> TestStandIns<'_, 't, 's> {
 
     fn set_up_runs(&self) -> bool {
         let mut fixtures = self.scope.fixtures.iter();
-        let mut of = self.file.set_up_for(self.scope.class).chain([0]);
+        let class = self.scope.class;
+        let base = class.and_then(|c| self.file.bases.get(&c).copied());
+        let mut of = class.into_iter().chain(base).chain([0]);
         of.any(|c| self.file.set_up_runs.contains(&c))
             || fixtures.any(|f| self.file.fixture(f).is_some_and(|f| f.runs))
     }
@@ -2500,10 +2409,7 @@ impl<'t, 's> TestStandIns<'_, 't, 's> {
                 .and_then(|rest| ask(&f.index, &Place::of(format!("{GIVEN}{rest}")), at));
             given.or_else(|| ask(&f.index, &later, at))
         });
-        // A set-up it inherits is in place where its class is.
-        let inherited = self.file.set_up_for(self.scope.class).skip(1);
-        let hooks = std::iter::once(at).chain(inherited);
-        let all = of_fixtures.chain(hooks.map(|at| ask(&self.file.everywhere, &later, at)));
+        let all = of_fixtures.chain([ask(&self.file.everywhere, &later, at)]);
         let set_up = match stand_in::together(all) {
             Some(Says::Since(_)) if self.set_up_runs() => Some(Says::No),
             Some(Says::Since(_)) => Some(Says::Since(0)),
@@ -2520,89 +2426,23 @@ impl<'t, 's> TestStandIns<'_, 't, 's> {
         }
     }
 
+    /// Whether an object of the project is given to a stand-in in `range`: it
+    /// may work out what is asked of it. An error is thrown as it is.
+    pub(super) fn gives_objects(&self, range: std::ops::Range<usize>) -> bool {
+        self.file.given.borrow().range(range).next().is_some()
+    }
+
+    /// Whether nothing is in place, or was run, before the test begins.
+    pub(super) fn is_alone(&self) -> bool {
+        self.file.everywhere.is_empty()
+            && self.file.top.is_empty()
+            && self.scope.fixtures.is_empty()
+            && !self.set_up_runs()
+    }
+
     /// Whether the test is given `name` by a fixture of the file.
     pub(super) fn of_a_fixture(&self, name: &str) -> bool {
         self.scope.fixtures.contains(&name)
-    }
-
-    /// Whether what the test is given was put there by a set-up that ran the
-    /// code: what a mock recorded then is not of the test.
-    pub(super) fn is_set_up_by_code(&self) -> bool {
-        let of_set_up = !self.file.everywhere.is_empty() || !self.scope.fixtures.is_empty();
-        of_set_up && self.set_up_runs()
-    }
-
-    /// The class of the project that `callee` names, where one is known.
-    pub(super) fn shape(&self, callee: Node<'t>) -> Option<&'t Shape> {
-        self.file.shape(callee, &self.scope, callee.start_byte())
-    }
-
-    /// Whether `callee` is a builtin, or of a module of Python's library, that
-    /// runs nothing but what it is given.
-    pub(super) fn is_library(&self, callee: Node<'t>) -> bool {
-        let root = self.file.roots.of(callee, self.file.source);
-        if self.scope.locals.contains_key(root)
-            || self.scope.params.contains(root)
-            || self.file.vars.contains_key(root)
-            || self.file.functions.contains_key(root)
-        {
-            return false;
-        }
-        match self.file.imported(root, callee.start_byte()) {
-            Some(i) => {
-                let name = node_text(callee, self.source()).trim();
-                let name = name.rsplit('.').next().unwrap_or(name);
-                // While it waits, or in another process, the code may run.
-                computes(i.path.split(SEP).next().unwrap_or(""))
-                    && !matches!(name, "sleep" | "system" | "popen")
-            }
-            None => callee.kind() == "identifier" && own::BUILTINS.contains(&root),
-        }
-    }
-
-    fn source(&self) -> &'s str {
-        self.file.source
-    }
-
-    /// Since when the code may have changed what a stand-in gives.
-    pub(super) fn made_since(&self) -> usize {
-        self.made.since
-    }
-
-    /// Whether the member `name` of a value that a stand-in gives is, or may
-    /// be, the code's: a property, what a constructor works out.
-    pub(super) fn code_has(&self, name: &str) -> bool {
-        let shape = |c| self.shape_of(c);
-        !self.made.gives(name, shape, self.source())
-    }
-
-    /// Whether an object of the code may be in what a stand-in gives.
-    pub(super) fn gives_objects(&self) -> bool {
-        self.made.has_objects()
-    }
-
-    /// Whether comparing a value that a stand-in gives may run the code.
-    pub(super) fn answers_itself(&self) -> bool {
-        let shape = |c| self.shape_of(c);
-        !self.made.are(shape, |s| !s.answers_itself())
-    }
-
-    /// The class of the object that `call` makes.
-    fn shape_of(&self, call: Node<'t>) -> Option<&'t Shape> {
-        self.shape(call.child_by_field_name("function")?)
-    }
-
-    /// Whether `n`, or the member `of` it, is as good as written out beside
-    /// what a stand-in gives: `Order(1, 100)`, `FAKE`. Since when the code
-    /// may have changed it.
-    pub(super) fn is_own(&self, n: Node<'t>, member: Option<&str>) -> Option<usize> {
-        let outer = self.file.made.take();
-        let own = self.file.own(n, &self.scope, n.start_byte(), 0);
-        let made = self.file.made.replace(outer);
-        let shape = |c| self.shape_of(c);
-        let plain = made.are(shape, |s| s.quiet && !s.answers_itself())
-            && member.is_none_or(|m| made.gives(m, shape, self.source()));
-        own.filter(|_| plain).map(|_| made.since)
     }
 
     /// The function `name` of the file.
@@ -2628,6 +2468,28 @@ impl<'t, 's> TestStandIns<'_, 't, 's> {
         }
         let at = n.start_byte();
         self.any(&self.file.place(n, &self.scope, at, 0)?, at, ask)
+    }
+}
+
+impl<'t> super::plain::Around<'t> for TestStandIns<'_, 't, '_> {
+    fn is_replaced(&self, callee: Node<'t>) -> bool {
+        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn path(&self, n: Node<'t>) -> Option<String> {
+        let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
+        (!place.own.starts_with(LOCAL)).then_some(place.own)
+    }
+
+    fn is_import(&self, name: &str) -> bool {
+        self.file.imports.contains_key(name)
+            && !self.file.vars.contains_key(name)
+            && !self.scope.locals.contains_key(name)
+            && !self.scope.params.contains(name)
+    }
+
+    fn global(&self, name: &str) -> Option<Node<'t>> {
+        self.file.vars.get(name).copied()
     }
 }
 

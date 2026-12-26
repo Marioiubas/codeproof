@@ -7,7 +7,6 @@ use super::super::stand_in::{Kind, LOCAL};
 use super::{Bound, DEEP, FileStandIns, Scope, bare, is_function};
 use crate::walk::{Visit, preorder};
 use std::collections::BTreeSet;
-use std::rc::Rc;
 use tree_sitter::Node;
 
 /// What the language and its hosts have that runs nothing it is not given.
@@ -113,18 +112,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if is_one_value(n) {
             return Some(true);
         }
-        if let Some((known, made)) = self.owns.borrow().get(&n.id()) {
-            self.made.borrow_mut().join(made);
+        if let Some(known) = self.owns.borrow().get(&n.id()) {
             return *known;
         }
         // For one that calls itself.
-        let none = (Some(true), Rc::default());
-        self.owns.borrow_mut().insert(n.id(), none);
-        let outer = self.made.take();
+        self.owns.borrow_mut().insert(n.id(), Some(true));
         let found = self.judge(n, scope, at, depth);
-        let made = Rc::new(self.made.replace(outer));
-        self.made.borrow_mut().join(&made);
-        self.owns.borrow_mut().insert(n.id(), (found, made));
+        self.owns.borrow_mut().insert(n.id(), found);
         found
     }
 
@@ -183,14 +177,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     called = c.child_by_field_name("function").map_or(called, |f| f.id());
                     return Visit::Descend;
                 }
-                "new_expression" => {
-                    if self.code.contains(self.root(c)) {
-                        let mut made = self.made.borrow_mut();
-                        made.add(c);
-                        made.since = made.since.min(c.end_byte());
-                    }
-                    return Visit::Descend;
-                }
                 "assignment_expression"
                 | "update_expression"
                 | "augmented_assignment_expression" => {
@@ -198,6 +184,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
                         .child_by_field_name("left")
                         .or_else(|| c.child_by_field_name("argument"));
                     steady &= of.is_some_and(|o| around.set.contains(text(o)));
+                    return Visit::Descend;
+                }
+                "new_expression" => {
+                    let root = self.root(c);
+                    if self.code.contains(root) && !root.ends_with("Error") {
+                        self.given.borrow_mut().insert(c.start_byte());
+                    }
                     return Visit::Descend;
                 }
                 "this" => Some(false),
@@ -347,10 +340,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         });
         if let Some((when, held)) = held {
             return match held {
-                Bound::Is(v) => {
-                    self.keeps(*v, around.scope, *when);
-                    self.held(*v, around.scope, *when, called, deeper)
-                }
+                Bound::Is(v) => self.held(*v, around.scope, *when, called, deeper),
                 Bound::Other => {
                     let own = super::local(name, *when);
                     let mock = around.scope.index.is_open(&own).is_some();
@@ -361,7 +351,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         let known = self.functions.get(name).or_else(|| self.vars.get(name));
         if let Some(v) = known {
-            self.keeps(*v, &Scope::default(), 0);
             return self.held(*v, &Scope::default(), 0, called, deeper);
         }
         if self.code.contains(name) {
@@ -369,15 +358,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         let known = is_no_code(name) || is_class_name(name);
         (known || !called).then_some(known)
-    }
-
-    /// A variable holds `v` from `at` on: what can be changed, the code may
-    /// change from there.
-    fn keeps(&self, v: Node<'t>, scope: &Scope<'t, 's>, at: usize) {
-        if !is_function(bare(v)) && !self.is_fixed(v, scope, at, 0) {
-            let mut made = self.made.borrow_mut();
-            made.since = made.since.min(at);
-        }
     }
 
     /// For a variable that holds `v`.
@@ -436,7 +416,6 @@ impl<'t, 's> FileStandIns<'t, 's> {
             return of(*v, &Scope::default(), 0);
         }
         if self.code.contains(root) {
-            self.made.borrow_mut().of_class |= !called;
             return (!called && is_class_name(name)).then_some(true);
         }
         // `jest.requireActual("./auth").verify`

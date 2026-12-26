@@ -121,9 +121,7 @@ pub(super) fn visit_python_tests(
     out: &mut FileAnalysis,
 ) {
     let fam = crate::walk::Links::new(root);
-    static NONE: super::shapes::Shapes = super::shapes::Shapes::new();
-    let shapes = imports.helpers.as_ref().map_or(&NONE, |h| &h.shapes);
-    let stand_ins = super::py_stand_ins::FileStandIns::new(root, source, file, shapes);
+    let stand_ins = super::py_stand_ins::FileStandIns::new(root, source, file);
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_definition" {
             return Visit::Descend;
@@ -184,21 +182,13 @@ pub(super) struct PyTestState<'a, 'f> {
     stand_ins: &'f TestStandIns<'f, 'a, 'a>,
     /// Whether it calls something of that itself.
     calls_stand_in: bool,
-    /// Where the test makes the first object of a class that only keeps what
-    /// it is given.
-    first_object: usize,
     /// Whether it calls something that may run the code: a fixture.
     calls_unknown: bool,
     /// The names that only hold the test's own data: the columns of a table,
     /// the variable of a loop over a list. They are unknown values, but
     /// beside a stand-in's they say nothing of the code.
     data: BTreeSet<&'a str>,
-    /// What is the test's own is read as if it were written out: its data,
-    /// and an object it makes of a plain class.
-    own_is_known: std::cell::Cell<bool>,
-    /// The variables that hold what a stand-in gave: since when, and whether
-    /// that is something nothing can change.
-    mocked: BTreeMap<String, (usize, bool)>,
+    data_is_known: std::cell::Cell<bool>,
     /// Where the test calls something that may run the code, in order.
     ran: Vec<usize>,
     /// The first of these of which it is not known what it does with a mock.
@@ -220,43 +210,11 @@ impl<'a> PyTestState<'a, '_> {
         Some(match says? {
             Says::Yes => true,
             Says::No | Says::Lost => false,
-            Says::Since(from) => !self.ran_between(from, at),
+            Says::Since(from) => {
+                let next = self.ran.partition_point(|r| *r < from);
+                self.ran.get(next).is_none_or(|r| *r >= at)
+            }
         })
-    }
-
-    fn ran_between(&self, from: usize, at: usize) -> bool {
-        let next = self.ran.partition_point(|r| *r < from);
-        self.ran.get(next).is_some_and(|r| *r < at)
-    }
-
-    /// Whether what a mock recorded until `at` is certain to be the test's: no
-    /// code ran since the first stand-in was put in place. That making an
-    /// `Order` sends no mail is said of the code, where the test sends none.
-    fn only_test_called(&self, at: usize) -> bool {
-        !self.ran_between(self.stand_ins.first, at)
-            && !self.stand_ins.is_set_up_by_code()
-            && (self.calls_stand_in || self.first_object > at)
-    }
-
-    /// Whether what a stand-in gave is still the test's own at `at`, and asking
-    /// it runs nothing of the code.
-    fn is_as_given(&self, given: usize, at: usize) -> bool {
-        let since = given.min(self.stand_ins.made_since());
-        !self.ran_between(since, at)
-    }
-
-    /// Whether the variable `name` holds a value of the test's own, that a
-    /// stand-in gave, as a whole.
-    fn is_whole(&self, name: &str, at: usize) -> bool {
-        self.mocked.get(name).is_none_or(|(given, fixed)| {
-            *fixed || (self.is_as_given(*given, at) && !self.stand_ins.answers_itself())
-        })
-    }
-
-    /// The same for what a call of the stand-in `callee` gives.
-    fn gives_whole(&self, callee: Node<'a>) -> bool {
-        self.stand_ins.answers(callee) == Some(Says::Yes)
-            || self.is_as_given(usize::MAX, callee.start_byte()) && !self.stand_ins.answers_itself()
     }
 
     /// Whether a call of `callee` gives back what the test itself put there;
@@ -270,7 +228,7 @@ impl<'a> PyTestState<'a, '_> {
     fn made_its_calls(&self, n: Node<'a>, source: &str) -> bool {
         let at = n.start_byte();
         let mock = root_name(n, source);
-        let nothing_ran = self.only_test_called(at);
+        let nothing_ran = self.ran.first().is_none_or(|r| *r > at);
         if self.stand_ins.of_a_fixture(mock) {
             return false;
         }
@@ -330,48 +288,27 @@ impl<'a> PyTestState<'a, '_> {
             return Some(ValueOrigin::Unknown);
         }
         // Of a value it gave: the code may have changed that since.
+        let ran = self.ran.first().is_some_and(|r| *r < at);
         let mut of = object;
-        let mut members = vec![given];
         for _ in 0..12 {
             match of.kind() {
-                "attribute" => {
-                    members.push(of.child_by_field_name("attribute"));
-                    of = of.child_by_field_name("object")?;
-                }
+                "attribute" => of = of.child_by_field_name("object")?,
                 "subscript" => of = of.child_by_field_name("value")?,
                 _ => break,
             }
         }
-        let since = match of.kind() {
+        let mocked = match of.kind() {
             "identifier" => {
                 let name = node_text(of, source).trim();
-                let mocked = self.env.get(name) == Some(&ValueOrigin::MockedProduction);
-                mocked.then(|| self.mocked.get(name).map_or(0, |(given, _)| *given))
+                self.env.get(name) == Some(&ValueOrigin::MockedProduction)
             }
             "call" => {
                 let f = of.child_by_field_name("function");
-                f.filter(|f| self.gives_back(*f) == Some(true)).map(|_| at)
+                f.is_some_and(|f| self.gives_back(f) == Some(true))
             }
-            _ => None,
-        }?;
-        // A field that the test gave a value, or a property?
-        let of_code = |m: Node<'_>| self.stand_ins.code_has(node_text(m, source).trim());
-        let own = self.is_as_given(since, at) && !members.into_iter().flatten().any(of_code);
-        Some(match own {
-            true => ValueOrigin::MockedProduction,
-            false => ValueOrigin::Unknown,
-        })
-    }
-
-    /// Whether `n` is the test's own object beside what a stand-in gives.
-    fn is_own_object(&self, n: Node<'a>, source: &str) -> bool {
-        let (of, member) = match n.child_by_field_name("attribute") {
-            Some(m) if n.kind() == "attribute" => (n.child_by_field_name("object"), Some(m)),
-            _ => (Some(n), None),
+            _ => false,
         };
-        let member = member.map(|m| node_text(m, source).trim());
-        of.and_then(|of| self.stand_ins.is_own(of, member))
-            .is_some_and(|since| !self.ran_between(since, n.start_byte()))
+        (ran && mocked).then_some(ValueOrigin::Unknown)
     }
 }
 
@@ -394,11 +331,9 @@ pub(super) fn analyze_python_test_body<'a>(
         env: BTreeMap::new(),
         stand_ins,
         calls_stand_in: false,
-        first_object: usize::MAX,
         calls_unknown: false,
         data: table_columns(decorators, source),
-        own_is_known: Default::default(),
-        mocked: BTreeMap::new(),
+        data_is_known: Default::default(),
         ran: Vec::new(),
         ran_unknown: None,
         called_by_code: None,
@@ -436,8 +371,6 @@ pub(super) fn analyze_python_test_body<'a>(
     let mut has_non_pure_assertion = false;
     // One of something else than a stand-in: of the code, or not known.
     let mut has_other_assertion = false;
-    // `m.assert_called_once()`, when only the test called it.
-    let mut only_asks: Option<&AssertionRecord<'_>> = None;
     let mut emitted_disconnected = false;
     let mut mocked_assertions = Vec::new();
 
@@ -479,37 +412,36 @@ pub(super) fn analyze_python_test_body<'a>(
             }
             ValueOrigin::Unknown => {
                 has_non_pure_assertion = true;
-                match asks_a_mock(rec.node, source) {
-                    Some(_) if !state.only_test_called(rec.node.start_byte()) => {
-                        has_other_assertion = true;
-                    }
-                    Some(mock) => {
-                        let known = |m| stand_ins.answers(m).is_some_and(|s| s != Says::No);
-                        if state.calls_stand_in && mock.is_some_and(known) {
-                            only_asks.get_or_insert(rec);
-                        }
-                    }
-                    None => has_other_assertion = true,
-                }
+                // `m.assert_called_once()`, when only the test called it.
+                has_other_assertion |=
+                    state.called_by_code.is_some() || !asks_a_mock(rec.node, source);
             }
         }
     }
 
-    if !has_other_assertion
-        && !stand_ins.is_empty()
-        && let Some(first_mock) = mocked_assertions.first().copied().or(only_asks)
+    let first_mock = mocked_assertions.first().map(|rec| (rec.node, false));
+    let from = decorators
+        .last()
+        .map_or(body.start_byte(), |d| d.start_byte());
+    let shapes = imports.helpers.as_ref().map(|h| &h.shapes);
+    // One that calls the code may still say nothing of it.
+    let plain = || {
+        let mut params = super::py_stand_ins::parameters(func, source);
+        params.retain(|p| !matches!(*p, "self" | "cls"));
+        super::plain::judge(true, body, decorators, params, source, shapes?, stand_ins)
+    };
+    if !stand_ins.is_empty()
+        && let Some((first_mock, only_asks)) = first_mock
+            .filter(|_| !has_other_assertion)
+            .filter(|_| !stand_ins.gives_objects(from..body.end_byte()))
+            .or_else(|| stand_ins.is_alone().then(plain)?)
     {
-        let what = match mocked_assertions.is_empty() {
-            true => "calls a stand-in of its own and asserts only how that was called",
-            false => {
-                "replaces what it calls with a stand-in of its own and asserts only what that gives back"
-            }
-        };
+        let what = super::plain::what(only_asks);
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
             Severity::High,
             file,
-            first_mock.node,
+            first_mock,
             fn_name,
             format!(
                 "Python test `{fn_name}` {what}: call the real code, and replace only what it depends on"
@@ -582,29 +514,31 @@ fn table_columns<'s>(decorators: &[Node<'_>], source: &'s str) -> BTreeSet<&'s s
     out
 }
 
-/// The mock that an assertion asks for its calls; `Some(None)` for one that
-/// asks nothing at all (`pytest.fail(…)`).
-fn asks_a_mock<'t>(assertion: Node<'t>, source: &str) -> Option<Option<Node<'t>>> {
+/// Whether an assertion is one a mock makes of its own calls, or none at all
+/// (`pytest.fail(…)`).
+fn asks_a_mock(assertion: Node<'_>, source: &str) -> bool {
     let call = match assertion.kind() {
         "expression_statement" => assertion.named_child(0),
         _ => Some(assertion),
     };
-    let f = call?.child_by_field_name("function")?;
-    let name = node_text(f.child_by_field_name("attribute")?, source).trim();
-    let asks = [
-        "assert_called",
-        "assert_not_called",
-        "assert_any_",
-        "assert_has_",
-        "assert_awaited",
-        "assert_not_awaited",
-    ];
-    match name == "fail" {
-        true => Some(None),
-        false => {
-            (asks.iter().any(|p| name.starts_with(p))).then(|| f.child_by_field_name("object"))
-        }
-    }
+    call.and_then(|c| c.child_by_field_name("function"))
+        .is_some_and(|f| match f.child_by_field_name("attribute") {
+            Some(a) => {
+                let name = node_text(a, source).trim();
+                name == "fail"
+                    || [
+                        "assert_called",
+                        "assert_not_called",
+                        "assert_any_",
+                        "assert_has_",
+                        "assert_awaited",
+                        "assert_not_awaited",
+                    ]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+            }
+            None => false,
+        })
 }
 
 /// The name that an expression starts with: `client` of
@@ -803,62 +737,8 @@ fn is_plain_call<'a>(
     only
 }
 
-/// What a node of a test is part of.
-#[derive(Clone, Copy, PartialEq)]
-enum In {
-    /// What the code under test is given.
-    Code,
-    /// What a stand-in is given, or an assertion.
-    Mock,
-    /// What Python's own library is given: it may call it.
-    Library,
-    Else,
-}
-
-/// The variables that hold an object that the test makes of the code, and the
-/// class of it, where that is known.
-fn objects<'a>(
-    body: Node<'a>,
-    source: &'a str,
-    imports: &PyImportTable,
-    state: &PyTestState<'a, '_>,
-) -> BTreeMap<&'a str, Option<&'a super::shapes::Shape>> {
-    let mut out: BTreeMap<&str, Option<&super::shapes::Shape>> = BTreeMap::new();
-    crate::walk::preorder(body, |n, _| {
-        let (name, value) = match n.kind() {
-            "assignment" => (
-                n.child_by_field_name("left"),
-                n.child_by_field_name("right"),
-            ),
-            "as_pattern" => (
-                n.child_by_field_name("alias")
-                    .and_then(|a| a.named_child(0)),
-                n.named_child(0),
-            ),
-            _ => return Visit::Descend,
-        };
-        if let Some(name) = name.filter(|n| n.kind() == "identifier")
-            && let Some(f) = value
-                .filter(|v| v.kind() == "call")
-                .and_then(|v| v.child_by_field_name("function"))
-            && imports.is_code(root_name(f, source))
-            && (state.stand_ins.answers(f)).is_none_or(|s| s == Says::No)
-        {
-            let shape = state.stand_ins.shape(f);
-            let had = out.entry(node_text(name, source).trim()).or_insert(shape);
-            if *had != shape {
-                *had = None;
-            }
-        }
-        Visit::Descend
-    });
-    out
-}
-
 /// Notes who calls what in a test with patches: where the code under test
-/// runs, and which mocks the test calls, sets or hands on itself. A class that
-/// only keeps what it is given ([`super::shapes`]) runs nothing, and no more
-/// does Python's own library, unless it is handed the code.
+/// first runs, and which mocks the test calls, sets or hands on itself.
 fn note_calls<'a>(
     body: Node<'a>,
     source: &'a str,
@@ -867,53 +747,35 @@ fn note_calls<'a>(
 ) {
     let made = made_by_code(body, source, imports);
     let own = made_by_test(body, source, state);
-    let objects = objects(body, source, imports, state);
     let roots = Roots::default();
     // Identifiers that hand nothing on: `m` of `m.called` and of `m = …`.
     let mut plain: BTreeSet<usize> = BTreeSet::new();
-    let runs = |state: &mut PyTestState<'a, '_>, n: Node<'a>| {
-        // Before there is a stand-in, nothing is recorded.
-        if n.start_byte() >= state.stand_ins.first {
-            state.called_by_code.get_or_insert(n.end_byte());
-        }
-        state.ran.push(n.start_byte());
-    };
-    crate::walk::preorder_with(body, In::Else, |n, &given| {
+    // Whether a node is given to the code under test.
+    crate::walk::preorder_with(body, false, |n, &given| {
         match n.kind() {
             "call" => {
                 let f = n.child_by_field_name("function")?;
                 let root = roots.of(f, source);
                 let text = node_text(f, source).trim();
                 let leaf = text.rsplit('.').next().unwrap_or(text);
-                plain.insert(f.id());
                 if state.stand_ins.answers(f).is_some_and(|s| s != Says::No) {
                     state.calls_stand_in = true;
                     state.called_by_test.insert(root);
-                    return Some(In::Mock);
                 } else if imports.is_code(root) || made.contains(root) {
-                    match state.stand_ins.shape(f) {
-                        Some(s) if s.quiet => {
-                            state.first_object = state.first_object.min(n.start_byte())
-                        }
-                        _ => runs(state, n),
-                    }
-                    return Some(In::Code);
-                } else if leaf.starts_with("assert_") {
-                    return Some(In::Mock);
-                } else if leaf != "reset_mock" {
+                    state.called_by_code.get_or_insert(n.end_byte());
+                    state.ran.push(n.start_byte());
+                    return Some(true);
+                } else if !leaf.starts_with("assert_") && leaf != "reset_mock" {
                     state.called_by_test.insert(root);
                     if !OF_THE_TEST.contains(&root) && !leaf.starts_with("assert") {
-                        if state.stand_ins.is_library(f) {
-                            return Some(In::Library);
-                        }
-                        state.calls_unknown |= n.start_byte() >= state.stand_ins.first;
+                        state.calls_unknown = true;
                         if state.ran_unknown.is_none() && !is_plain_call(n, source, &own, state) {
                             state.ran_unknown = Some(n.start_byte());
                         }
                         state.ran.push(n.start_byte());
                     }
                 }
-                Some(In::Else)
+                Some(false)
             }
             // `send.called = True`
             "assignment" | "augmented_assignment" => {
@@ -925,61 +787,19 @@ fn note_calls<'a>(
                 Some(given)
             }
             "attribute" | "keyword_argument" | "as_pattern_target" => {
-                // `cart.total`, a property; `map(shop.price, …)`
-                let of = n.child_by_field_name("object");
-                let of = of.filter(|_| n.kind() == "attribute" && !plain.contains(&n.id()));
-                if let Some(of) = of
-                    && given != In::Code
-                    && state.stand_ins.answers(n).is_none()
-                    && state.stand_ins.holds(n).is_none()
-                {
-                    let name = node_text(of, source).trim();
-                    let member = n.child_by_field_name("attribute");
-                    let member = member.map_or("", |a| node_text(a, source).trim());
-                    let property = |s: &Option<&super::shapes::Shape>| {
-                        s.is_none_or(|s| s.other.contains(member))
-                    };
-                    if objects.get(name).is_some_and(property)
-                        || given == In::Library && is_code_itself(n, name, imports, state)
-                    {
-                        runs(state, n);
-                    }
-                }
                 let parts = ["object", "attribute", "name"];
                 let parts = parts.iter().filter_map(|p| n.child_by_field_name(p));
                 plain.extend(parts.chain(n.named_child(0)).map(|p| p.id()));
                 Some(given)
             }
             // `notify(send)`, `for f in [send]`: under another name from here.
-            "identifier" if given != In::Code && !plain.contains(&n.id()) => {
-                let name = node_text(n, source).trim();
-                let asks = |s: &Option<&super::shapes::Shape>| {
-                    s.is_none_or(super::shapes::Shape::answers_itself)
-                };
-                let object = objects.get(name).filter(|_| given != In::Mock);
-                if object.is_some_and(asks)
-                    || given == In::Library && is_code_itself(n, name, imports, state)
-                {
-                    runs(state, n);
-                }
-                state.called_by_test.insert(name);
+            "identifier" if !given && !plain.contains(&n.id()) => {
+                state.called_by_test.insert(node_text(n, source).trim());
                 None
             }
             _ => Some(given),
         }
     });
-}
-
-/// Whether `n` is a function of the code or one that may run it, handed to
-/// something that calls what it is given.
-fn is_code_itself<'a>(
-    n: Node<'a>,
-    root: &str,
-    imports: &PyImportTable,
-    state: &PyTestState<'a, '_>,
-) -> bool {
-    let stand_in = state.stand_ins.answers(n).is_some_and(|s| s != Says::No);
-    imports.is_code(root) && !stand_in && !state.stand_ins.shape(n).is_some_and(|s| s.quiet)
 }
 
 /// What a test calls that does not run the code: its tools, and Python's own.
@@ -1135,14 +955,7 @@ fn python_block<'a>(
                             } else {
                                 let mut ids = Vec::new();
                                 collect_py_identifiers(left, source, &mut ids);
-                                let fixed = (right.child_by_field_name("function"))
-                                    .and_then(|f| state.stand_ins.answers(f))
-                                    == Some(Says::Yes);
                                 for id in ids {
-                                    if origin == ValueOrigin::MockedProduction {
-                                        let at = (right.start_byte(), fixed);
-                                        state.mocked.insert(id.clone(), at);
-                                    }
                                     state.env.insert(id, origin);
                                 }
                             }
@@ -1304,23 +1117,19 @@ fn python_block<'a>(
 }
 
 /// The origin of what an assertion looks at. Beside what a stand-in gives
-/// back, the test's own data (`== want`, a column of its table) and what it
-/// makes itself (`== Order(1, 100)`) are as good as a constant.
+/// back, the test's own data (`== want`, a column of its table) is as good as
+/// a constant.
 fn asserted_origin<'a, 'f>(
     state: &PyTestState<'a, 'f>,
     eval: impl Fn(&PyTestState<'a, 'f>) -> ValueOrigin,
 ) -> ValueOrigin {
     let origin = eval(state);
-    let open = matches!(
-        origin,
-        ValueOrigin::Unknown | ValueOrigin::ProductionDerived
-    );
-    if !open || state.stand_ins.is_empty() {
+    if origin != ValueOrigin::Unknown || state.stand_ins.is_empty() || state.data.is_empty() {
         return origin;
     }
-    state.own_is_known.set(true);
+    state.data_is_known.set(true);
     let known = eval(state);
-    state.own_is_known.set(false);
+    state.data_is_known.set(false);
     match known {
         ValueOrigin::MockedProduction => known,
         _ => origin,
@@ -1380,16 +1189,10 @@ fn eval_py_step<'t>(
         "integer" | "float" | "string" | "true" | "false" | "none" => ValueOrigin::LocalPure,
         "identifier" => {
             let name = node_text(node, source).trim();
-            if state.own_is_known.get() {
-                let mocked = state.env.get(name) == Some(&ValueOrigin::MockedProduction);
-                if state.data.contains(name) || !mocked && state.is_own_object(node, source) {
-                    return ValueOrigin::LocalPure;
-                }
+            if state.data_is_known.get() && state.data.contains(name) {
+                return ValueOrigin::LocalPure;
             }
             if let Some(o) = state.env.get(name) {
-                if *o == ValueOrigin::MockedProduction && !state.is_whole(name, node.start_byte()) {
-                    return ValueOrigin::Unknown;
-                }
                 if *o == ValueOrigin::LocalPure && state.escaped.contains(name) {
                     return ValueOrigin::Unknown;
                 }
@@ -1428,12 +1231,6 @@ fn eval_py_step<'t>(
             if let Some(origin) = state.of_a_stand_in(node, source) {
                 return origin;
             }
-            if state.own_is_known.get()
-                && node.kind() == "attribute"
-                && state.is_own_object(node, source)
-            {
-                return ValueOrigin::LocalPure;
-            }
             if let Some(obj) = node
                 .child_by_field_name("object")
                 .or_else(|| node.child_by_field_name("value"))
@@ -1454,15 +1251,6 @@ fn eval_py_step<'t>(
             };
             let fn_txt = node_text(func, source).trim();
             let leaf = fn_txt.rsplit('.').next().unwrap_or(fn_txt);
-            // The text of an object is its class's to say.
-            if matches!(fn_txt, "str" | "repr")
-                && state.stand_ins.gives_objects()
-                && let Some(of) = node.child_by_field_name("arguments")
-                && (of.named_child(0))
-                    .is_some_and(|o| matches!(o.kind(), "call" | "identifier" | "await"))
-            {
-                return ValueOrigin::Unknown;
-            }
             if matches!(
                 fn_txt,
                 "len" | "str" | "int" | "float" | "bool" | "list" | "dict" | "asyncio.run"
@@ -1482,23 +1270,6 @@ fn eval_py_step<'t>(
                     ValueOrigin::LocalPure
                 };
             }
-            if state.own_is_known.get()
-                && let Some(args) = node.child_by_field_name("arguments")
-            {
-                // What it is, and not what of.
-                if fn_txt == "isinstance" {
-                    work.extend(args.named_child(0));
-                    return ValueOrigin::LocalPure;
-                }
-                if func.kind() == "identifier" && state.stand_ins.is_library(func) {
-                    let mut w = args.walk();
-                    work.extend(args.named_children(&mut w));
-                    return ValueOrigin::LocalPure;
-                }
-                if state.is_own_object(node, source) {
-                    return ValueOrigin::LocalPure;
-                }
-            }
             if asks_by_a_misspelt_check(func, source) {
                 return ValueOrigin::Unknown;
             }
@@ -1506,10 +1277,7 @@ fn eval_py_step<'t>(
             if replaced
                 .unwrap_or_else(|| state.env.get(fn_txt) == Some(&ValueOrigin::MockedProduction))
             {
-                return match replaced != Some(true) || state.gives_whole(func) {
-                    true => ValueOrigin::MockedProduction,
-                    false => ValueOrigin::Unknown,
-                };
+                return ValueOrigin::MockedProduction;
             }
             if imports.symbols.contains_key(fn_txt)
                 || fn_txt
@@ -1558,11 +1326,6 @@ pub(super) fn eval_py_call_args_origin<'a>(
         .and_then(|r| r.child_by_field_name("object"))
     {
         return eval_py_expr(record, source, imports, state);
-    }
-    if state.own_is_known.get() && asks == "self.assertIsInstance" {
-        return args.named_child(0).map_or(ValueOrigin::Unknown, |a| {
-            eval_py_expr(a, source, imports, state)
-        });
     }
     let mut w = args.walk();
     for ch in args.named_children(&mut w) {

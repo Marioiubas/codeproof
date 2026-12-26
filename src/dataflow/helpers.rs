@@ -934,7 +934,7 @@ impl FileHelpers {
 
     /// These helpers plus the package's, if any.
     pub fn with_package(mut self, package: Option<&FileHelpers>) -> FileHelpers {
-        // Of a file alone, what its classes extend is not known.
+        // Of a file alone it is not known which class a name means.
         self.shapes = package.map(|p| p.shapes.clone()).unwrap_or_default();
         if let Some(p) = package {
             self.extend(p);
