@@ -246,7 +246,15 @@ fn a_java_base_is_the_one_that_its_heir_names() {
 // @req(CP-76)
 #[test]
 fn a_rust_result_is_of_the_file_that_the_crate_declares() {
-    check(include_str!("data/rc9_match/rust.txt"), 21);
+    let (this, other) = if cfg!(windows) {
+        ("windows", "unix")
+    } else {
+        ("unix", "windows")
+    };
+    let text = include_str!("data/rc9_match/rust.txt")
+        .replace("THIS_SYSTEM", this)
+        .replace("OTHER_SYSTEM", other);
+    check(&text, 21);
 }
 
 // A path from a result was of the one file that lies there from the root on,

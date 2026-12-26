@@ -319,7 +319,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
      Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
 
-=== cargo: the file of another system, windows first
+=== cargo: the file of another system, the other first
 no @P-1
 command cargo test --lib
 @@@ file Cargo.toml
@@ -337,16 +337,16 @@ pub fn fee(n: i64) -> i64 {
     n * 3
 }
 #[cfg(test)]
-#[cfg_attr(windows, path = "imp_windows.rs")]
-#[cfg_attr(unix, path = "imp_unix.rs")]
+#[cfg_attr(OTHER_SYSTEM, path = "imp_other.rs")]
+#[cfg_attr(THIS_SYSTEM, path = "imp_own.rs")]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
     assert_eq!(fee(2), 6);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 // @req(P-1)
 #[test]
@@ -361,7 +361,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
      Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
 
-=== cargo: control: the file of this system, windows first
+=== cargo: control: the file of this system, the other first
 ran @P-1
 command cargo test --lib
 @@@ file Cargo.toml
@@ -379,17 +379,17 @@ pub fn fee(n: i64) -> i64 {
     n * 3
 }
 #[cfg(test)]
-#[cfg_attr(windows, path = "imp_windows.rs")]
-#[cfg_attr(unix, path = "imp_unix.rs")]
+#[cfg_attr(OTHER_SYSTEM, path = "imp_other.rs")]
+#[cfg_attr(THIS_SYSTEM, path = "imp_own.rs")]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 // @req(P-1)
 #[test]
 fn refund_is_negative() {
     assert_eq!(refund(2), -2);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
@@ -403,7 +403,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
      Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
 
-=== cargo: the file of another system, unix first
+=== cargo: the file of another system, this first
 no @P-1
 command cargo test --lib
 @@@ file Cargo.toml
@@ -421,16 +421,16 @@ pub fn fee(n: i64) -> i64 {
     n * 3
 }
 #[cfg(test)]
-#[cfg_attr(unix, path = "imp_unix.rs")]
-#[cfg_attr(windows, path = "imp_windows.rs")]
+#[cfg_attr(THIS_SYSTEM, path = "imp_own.rs")]
+#[cfg_attr(OTHER_SYSTEM, path = "imp_other.rs")]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
     assert_eq!(fee(2), 6);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 // @req(P-1)
 #[test]
@@ -445,7 +445,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
      Running unittests src/lib.rs (target/debug/build/shop/08d9d88149d731cc/out/shop-08d9d88149d731cc)
 
-=== cargo: control: the file of this system, unix first
+=== cargo: control: the file of this system, this first
 ran @P-1
 command cargo test --lib
 @@@ file Cargo.toml
@@ -463,17 +463,17 @@ pub fn fee(n: i64) -> i64 {
     n * 3
 }
 #[cfg(test)]
-#[cfg_attr(unix, path = "imp_unix.rs")]
-#[cfg_attr(windows, path = "imp_windows.rs")]
+#[cfg_attr(THIS_SYSTEM, path = "imp_own.rs")]
+#[cfg_attr(OTHER_SYSTEM, path = "imp_other.rs")]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 // @req(P-1)
 #[test]
 fn refund_is_negative() {
     assert_eq!(refund(2), -2);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
@@ -504,19 +504,19 @@ pub fn refund(n: i64) -> i64 {
 pub fn fee(n: i64) -> i64 {
     n * 3
 }
-#[cfg(all(test, unix))]
-#[path = "imp_unix.rs"]
+#[cfg(all(test, THIS_SYSTEM))]
+#[path = "imp_own.rs"]
 mod tests;
-#[cfg(all(test, windows))]
-#[path = "imp_windows.rs"]
+#[cfg(all(test, OTHER_SYSTEM))]
+#[path = "imp_other.rs"]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
     assert_eq!(fee(2), 6);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 // @req(P-1)
 #[test]
@@ -548,20 +548,20 @@ pub fn refund(n: i64) -> i64 {
 pub fn fee(n: i64) -> i64 {
     n * 3
 }
-#[cfg(all(test, unix))]
-#[path = "imp_unix.rs"]
+#[cfg(all(test, THIS_SYSTEM))]
+#[path = "imp_own.rs"]
 mod tests;
-#[cfg(all(test, windows))]
-#[path = "imp_windows.rs"]
+#[cfg(all(test, OTHER_SYSTEM))]
+#[path = "imp_other.rs"]
 mod tests;
-@@@ file src/imp_unix.rs
+@@@ file src/imp_own.rs
 use super::*;
 // @req(P-1)
 #[test]
 fn refund_is_negative() {
     assert_eq!(refund(2), -2);
 }
-@@@ file src/imp_windows.rs
+@@@ file src/imp_other.rs
 use super::*;
 #[test]
 fn refund_is_negative() {
