@@ -103,8 +103,38 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// The report of `verify` on a case, whose command gives what was recorded.
+/// What `verify` prints, and how many seconds all its threads have worked:
+/// other tests run at the same time.
+#[cfg(unix)]
+fn output(mut verify: Command) -> (Vec<u8>, f64) {
+    use std::io::Read;
+    #[allow(clippy::zombie_processes, reason = "`wait4` below waits for it")]
+    let mut child = verify.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: nobody else waits for this child, and zeros are a valid value.
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    let ended = unsafe { libc::wait4(pid, std::ptr::null_mut(), 0, &mut used) };
+    assert_eq!(ended, pid);
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    (out, seconds(used.ru_utime) + seconds(used.ru_stime))
+}
+
+#[cfg(not(unix))]
+fn output(mut verify: Command) -> (Vec<u8>, f64) {
+    let start = std::time::Instant::now();
+    let out = verify.output().unwrap().stdout;
+    (out, start.elapsed().as_secs_f64())
+}
+
 fn report(case: &Case) -> Value {
+    judged(case).0
+}
+
+/// The report of `verify` on a case, whose command gives what was recorded,
+/// and how long it took.
+fn judged(case: &Case) -> (Value, f64) {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     for (path, text) in &case.files {
@@ -146,14 +176,17 @@ fn report(case: &Case) -> Value {
     write(dir, "codeproof.toml", &toml);
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["add", "-A", "-f"]);
-    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+    let mut verify = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+    verify
         .args(["--color", "never", "verify", ".", "--format", "json"])
         .current_dir(dir)
-        .env_remove("GOFLAGS")
-        .output()
-        .unwrap();
-    serde_json::from_slice(&o.stdout)
-        .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
+        .env_remove("GOFLAGS");
+    let (out, took) = output(verify);
+    let report = serde_json::from_slice(&out);
+    (
+        report.unwrap_or_else(|e| panic!("{}: {e}", case.name)),
+        took,
+    )
 }
 
 /// `ran` when the test was seen passing, `no` when that is not known.
@@ -246,6 +279,82 @@ fn valid_results_in_other_shapes_are_read() {
     check(include_str!("data/rc10_match/shapes.txt"), 8);
 }
 
+// The review of O1, O3 and T5: valid work was refused for the skip of another
+// test, project, browser, framework or row, and for how a line was cut in two.
+// Each control stands beside the case that it must be told from.
+// @req(CP-76)
+#[test]
+fn a_skip_is_held_against_no_other_test_run_or_row() {
+    check(include_str!("data/rc10_match/review.txt"), 55);
+}
+
+// The events of `go test -json` for some thousand tests are more than what is
+// kept of an output: every test was said not to be known.
+// @req(CP-76)
+#[test]
+fn only_the_tests_of_the_part_that_is_left_out_are_not_known() {
+    let mut test = "package pay\n\nimport \"testing\"\n\n".to_string();
+    let mut said = String::new();
+    for i in 0..4000 {
+        let tag = match i {
+            0 | 2000 | 3998 | 3999 => format!("// @req(T-{i})\n"),
+            _ => String::new(),
+        };
+        test += &format!(
+            "{tag}func TestAdd{i}(t *testing.T) {{\n\tif Add(1, 2) != 3 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"
+        );
+        let did = if i == 3998 { "skip" } else { "pass" };
+        for action in ["run", "output", did] {
+            let output = match action {
+                "output" => format!(
+                    ",\"Output\":\"=== RUN   TestAdd{i} {}\\n\"",
+                    "x".repeat(200)
+                ),
+                _ => String::new(),
+            };
+            said += &format!(
+                "{{\"Action\":\"{action}\",\"Package\":\"example.org/pay\",\"Test\":\"TestAdd{i}\"{output}}}\n"
+            );
+        }
+    }
+    said += "{\"Action\":\"pass\",\"Package\":\"example.org/pay\",\"Elapsed\":0.1}\n";
+    assert!(said.len() > 3 << 19);
+    let report = report(&Case {
+        name: "cut",
+        tests: vec![
+            ("ran", "@T-0"),
+            ("no", "@T-2000"),
+            ("no", "@T-3998"),
+            ("ran", "@T-3999"),
+        ],
+        command: "go test -json ./...",
+        files: vec![
+            ("go.mod", "module example.org/pay\n\ngo 1.24\n".into()),
+            (
+                "pay.go",
+                "package pay\n\nfunc Add(a, b int) int { return a + b }\n".into(),
+            ),
+            ("pay_test.go", test),
+        ],
+        console: said,
+        ..Case::default()
+    });
+    let of: Vec<&str> = report["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(word)
+        .collect();
+    assert_eq!(
+        of,
+        ["ran", "no", "no", "ran"],
+        "{:#}",
+        report["requirements"]
+    );
+    let why = report["requirements"][1]["reasons"].to_string();
+    assert!(why.contains("a part in its middle is left out"), "{why}");
+}
+
 /// Eight times the parts take less than 16 times as long: see `stays_linear`
 /// in `tests/v100_rc7_outputs_tests.rs`. The whole command is measured.
 fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
@@ -253,9 +362,8 @@ fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
     let (mut few, mut many) = (f64::MAX, f64::MAX);
     for _ in 0..3 {
         for (case, best) in [(&small, &mut few), (&large, &mut many)] {
-            let start = std::time::Instant::now();
-            let report = report(case);
-            *best = best.min(start.elapsed().as_secs_f64());
+            let (report, took) = judged(case);
+            *best = best.min(took);
             for ((expected, _), r) in case
                 .tests
                 .iter()
@@ -265,7 +373,7 @@ fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
             }
         }
         eprintln!("{}: {few:.2} s for 300, {many:.2} s for 2400", small.name);
-        if many < 16.0 * few.max(0.5) {
+        if many < 16.0 * few.max(0.02) {
             return;
         }
     }
@@ -367,21 +475,26 @@ fn skips_and_rows_are_read_in_linear_time() {
             }
         });
     }
-    // A table with a tag on a row, and results that name every row.
-    stays_linear(|n| {
-        let mut rows = String::new();
-        let mut said = String::new();
-        for i in 0..n {
-            let tag = if i == 1 { "    // @req(T-0)\n" } else { "" };
-            rows += &format!("{tag}    [InlineData({i}, {})]\n", i * 2);
-            let skip = if i == 0 { "<skipped/>" } else { "" };
-            said += &format!(
-                "<testcase classname=\"Pay.PayTests\" name=\"Doubles(n: {i}, w: {})\">{skip}</testcase>\n",
-                i * 2
-            );
-        }
-        Case {
-            name: "rows",
+    // A table with a tag on one or each row, and results that name every row.
+    for each in [false, true] {
+        stays_linear(|n| {
+            let mut rows = String::new();
+            let mut said = String::new();
+            for i in 0..n {
+                let tag = match i {
+                    1 => "    // @req(T-0)\n".to_string(),
+                    _ if each => format!("    // @req(X-{i})\n"),
+                    _ => String::new(),
+                };
+                rows += &format!("{tag}    [InlineData({i}, {})]\n", i * 2);
+                let skip = if i == 0 { "<skipped/>" } else { "" };
+                said += &format!(
+                    "<testcase classname=\"Pay.PayTests\" name=\"Doubles(n: {i}, w: {})\">{skip}</testcase>\n",
+                    i * 2
+                );
+            }
+            Case {
+            name: if each { "tagged rows" } else { "rows" },
             tests: vec![("ran", "@T-0")],
             files: vec![
                 ("Pay.cs", "namespace Pay;\npublic static class Calc { public static int Twice(int n) => n * 2; }\n".into()),
@@ -390,7 +503,8 @@ fn skips_and_rows_are_read_in_linear_time() {
             reports: vec![("o.xml", format!("<testsuites><testsuite name=\"Pay.PayTests\">\n{said}</testsuite></testsuites>\n"))],
             ..Case::default()
         }
-    });
+        });
+    }
     // Classes with repeated tests that the report does not name.
     stays_linear(|n| {
         let mut files = vec![(

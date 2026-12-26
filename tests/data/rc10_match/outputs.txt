@@ -1029,8 +1029,8 @@ func TestAdd(t *testing.T) {
 {"Time":"2026-12-26T11:19:59.244564295Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
 {"Time":"2026-12-26T11:19:59.24456832Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
 
-=== bun names: Bun names it
-why the runner says that it was skipped
+=== bun names: Bun names it, and that is only counted
+why every test that can be skipped
 no @R-1
 traced @R-2
 
@@ -1083,8 +1083,8 @@ bun test v1.4.4 (38afee6c8)
  1 expect() calls
 Ran 2 tests across 1 file. [53.00ms]
 
-=== playwright: the list of Playwright names it
-why the runner says that it was skipped
+=== playwright: the list of Playwright names it, and that is only counted
+why every test that can be skipped
 no @R-1
 traced @R-2
 

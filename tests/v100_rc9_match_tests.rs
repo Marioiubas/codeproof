@@ -836,9 +836,9 @@ fn judge_in(made: &Made) -> (Vec<String>, f64) {
     let Some(observed) = observed else {
         return (vec![format!("{}: no results are read", made.name)], 0.0);
     };
-    let start = std::time::Instant::now();
+    let start = seconds();
     let matches = match_results_of(Some(dir), Some(made.command), &observed, &tests);
-    let took = start.elapsed().as_secs_f64();
+    let took = seconds() - start;
     for (i, ran) in made.ran.iter().enumerate() {
         let tag = format!("T-{i}");
         let test = tests.iter().find(|t| t.requirement_ids.contains(&tag));
@@ -1645,6 +1645,26 @@ fn a_package_that_is_not_in_the_list_can_have_made_a_result() {
     }
 }
 
+/// The time that this thread has worked: other tests run at the same time.
+#[cfg(unix)]
+fn seconds() -> f64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the clock is one that every Unix has, and `t` is written to.
+    let said = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(said, 0);
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+}
+
+#[cfg(not(unix))]
+fn seconds() -> f64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_secs_f64()
+}
+
 /// Eight times the parts take less than 16 times as long: see
 /// `stays_linear` in `tests/v100_rc7_outputs_tests.rs`.
 fn stays_linear(case: impl Fn(usize) -> Made) {
@@ -1657,7 +1677,7 @@ fn stays_linear(case: impl Fn(usize) -> Made) {
             *best = best.min(took);
         }
         eprintln!("{}: {few:.2} s for 300, {many:.2} s for 2400", small.name);
-        if many < 16.0 * few.max(0.25) {
+        if many < 16.0 * few.max(0.02) {
             return;
         }
     }
