@@ -675,6 +675,7 @@ impl<'a> Cs<'a> {
         for &list in classes.iter().rev() {
             let mut w = list.walk();
             let members: Vec<Node<'_>> = list.named_children(&mut w).collect();
+            crate::walk::count(members.len());
             for m in &members {
                 if !matches!(m.kind(), "field_declaration" | "property_declaration") {
                     continue;

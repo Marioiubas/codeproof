@@ -584,6 +584,10 @@ pub(super) fn unread(f: &Focus) -> Option<String> {
             "no check was found in {called}, and it is not known whether `{}` can fail it. Assert in the subtest, or in a function of this project that it calls by its name",
             crate::exec::redact_secrets(&what)
         ),
+        Unread::Beside(what, path) => format!(
+            "no check was found in {called} but `{}` in {path}, and it is not known whether that is a helper of the tests or a part of what they test. Assert in the subtest, or keep the helpers of the tests where test code is (`test/`, `tests/`)",
+            crate::exec::redact_secrets(&what)
+        ),
         Unread::TooMuch => format!(
             "{called} runs too much to follow, so it is not known whether it checks anything. Assert in the subtest itself"
         ),

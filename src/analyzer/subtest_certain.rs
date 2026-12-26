@@ -12,7 +12,7 @@
 use super::inert::Span;
 use super::subtest_checks::Helpers;
 use super::subtest_held::{Far, Function, Held, Is, Start, Value, Way};
-use super::subtest_judge::Judge;
+use super::subtest_judge::{Judge, Part};
 use super::subtest_names as names;
 use super::subtests::has_word;
 use crate::index::ImportKind;
@@ -37,6 +37,9 @@ pub(super) struct Contents {
     /// The functions and classes, each with its file.
     pub values: Vec<(usize, Value)>,
 }
+
+/// Calls of a file, each with the subtest that it is in.
+pub(super) type Calls = Rc<Vec<(Span, Span)>>;
 
 /// A group of a file.
 type At = (usize, u32);
@@ -63,7 +66,13 @@ pub(super) struct Found<'f> {
     contents: RefCell<HashMap<At, Rc<Contents>>>,
     of_far: RefCell<HashMap<(usize, Far<'f>), Rc<Contents>>>,
     links: RefCell<HashMap<(usize, Far<'f>), Links>>,
-    fills: RefCell<HashMap<usize, Option<usize>>>,
+    fills: RefCell<HashMap<(usize, bool), Option<usize>>>,
+    /// The calls of a file that hand a check to what is tested, and the parts
+    /// of the tests that have none.
+    pub handed_over: RefCell<HashMap<usize, Calls>>,
+    pub harmless: RefCell<HashSet<Part>>,
+    /// The files that a file imports that give something to what is tested.
+    pub givers: RefCell<HashMap<usize, Rc<Vec<usize>>>>,
     /// Whether all functions of a name are the tests', and check.
     pub checks: RefCell<HashMap<&'f str, bool>>,
     /// The groups of other files that have something of a group, and those
@@ -306,15 +315,18 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
 
     /// Where a file puts something that may check into an object that is none of
     /// the tests, by whatever name it has there: `const p = price;
-    /// p.notify = check`.
-    pub fn fills_tested(&self, helpers: &Helpers<'f>, file: usize) -> Option<usize> {
-        if let Some(known) = self.links.fills.borrow().get(&file) {
+    /// p.notify = check`. Of a file that the test only imports, `own` is not
+    /// set, and what is seen to check nothing does not count.
+    pub fn fills_tested(&self, helpers: &Helpers<'f>, file: usize, own: bool) -> Option<usize> {
+        if let Some(known) = self.links.fills.borrow().get(&(file, own)) {
             return *known;
         }
         let mut open = Vec::new();
         for (g, at) in self.held(file).filled() {
             let of = self.contents(helpers, file, Start::Here(g));
-            if !of.known || !of.values.is_empty() {
+            let may_check =
+                |(f, v): &(usize, Value)| own || self.has_check(helpers, *f, v.span, v.within);
+            if !of.known || of.values.iter().any(may_check) {
                 open.push(((file, g), at));
             }
         }
@@ -359,7 +371,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 open.extend(callers.map(|c| ((f, *c), at)));
             }
         }
-        self.links.fills.borrow_mut().insert(file, found);
+        self.links.fills.borrow_mut().insert((file, own), found);
         found
     }
 

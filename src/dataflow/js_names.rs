@@ -141,6 +141,131 @@ fn binds_assert(n: Node<'_>, source: &str) -> bool {
         })
 }
 
+/// A name that a declaration takes from a module.
+pub(crate) struct OfModule<'s> {
+    pub local: &'s str,
+    pub spec: &'s str,
+    /// The names on the way to it, `a.price`; nothing for the module itself.
+    /// `None` where that is not written: `const { ...rest } = require("./shop")`.
+    pub path: Option<String>,
+}
+
+/// The module that an expression loads by a path that is written there, and
+/// what it takes of it: `require("./shop")`, `(await import("./shop")).price`.
+pub(crate) fn module_of<'s>(n: Node<'_>, source: &'s str) -> Option<(&'s str, String)> {
+    const LOADS: &[&str] = &[
+        "require",
+        "import",
+        "module.require",
+        "jest.requireActual",
+        "vi.importActual",
+    ];
+    let mut n = n;
+    let mut path: Vec<&str> = Vec::new();
+    for _ in 0..16 {
+        n = match n.kind() {
+            "await_expression"
+            | "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => n.named_child(0)?,
+            "member_expression" => {
+                path.push(node_text(n.child_by_field_name("property")?, source).trim());
+                n.child_by_field_name("object")?
+            }
+            "call_expression" => {
+                let f = n.child_by_field_name("function")?;
+                if !LOADS.contains(&node_text(f, source).trim()) {
+                    return None;
+                }
+                let of = n.child_by_field_name("arguments")?.named_child(0)?;
+                let spec = unquote(node_text(of, source));
+                let written = of.kind() == "string"
+                    || of.kind() == "template_string" && !spec.contains(['$', '\\']);
+                path.reverse();
+                return written.then(|| (spec, path.join(".")));
+            }
+            _ => return None,
+        };
+    }
+    None
+}
+
+/// The names that `const … = require("./shop")` declares, in every form that
+/// it can have; `None` where the value is no module. All that asks what a
+/// name of a file is asks this: such a name is an import, and no variable.
+pub(crate) fn of_modules<'s>(declarator: Node<'_>, source: &'s str) -> Option<Vec<OfModule<'s>>> {
+    let field = |n: Node<'_>, f: &str| n.child_by_field_name(f).map(|c| c.id());
+    let name = declarator.child_by_field_name("name")?;
+    let (spec, of) = module_of(declarator.child_by_field_name("value")?, source)?;
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut out = Vec::new();
+    let mut open = vec![(name, Some(of))];
+    while let Some((n, path)) = open.pop() {
+        let with = |key: &str| {
+            let of = path.as_deref()?;
+            Some(match of.is_empty() {
+                true => key.to_string(),
+                false => format!("{of}.{key}"),
+            })
+        };
+        let mut w = n.walk();
+        match n.kind() {
+            "identifier" => out.push(OfModule {
+                local: text(n),
+                spec,
+                path,
+            }),
+            "shorthand_property_identifier_pattern" => out.push(OfModule {
+                local: text(n),
+                spec,
+                path: with(text(n)),
+            }),
+            "object_pattern" => {
+                open.extend(n.named_children(&mut w).map(|c| (c, path.clone())));
+            }
+            "pair_pattern" => {
+                let key = n.child_by_field_name("key");
+                let key = key.filter(|k| matches!(k.kind(), "property_identifier" | "string"));
+                let path = key.and_then(|k| with(unquote(text(k))));
+                open.extend(n.child_by_field_name("value").map(|v| (v, path)));
+            }
+            // `price = null`: what it is without the module.
+            "object_assignment_pattern" | "assignment_pattern" => {
+                open.extend(n.child_by_field_name("left").map(|l| (l, path)));
+            }
+            "type_annotation" => {}
+            _ => {
+                let own = [field(n, "right"), field(n, "key")];
+                let parts = n.named_children(&mut w);
+                open.extend(
+                    parts
+                        .filter(|c| !own.contains(&Some(c.id())))
+                        .map(|c| (c, None)),
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The function behind `price.bind(null, 2)`, which is run with nothing that
+/// it could be said to belong to.
+pub(crate) fn bound<'t>(call: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let f = call.child_by_field_name("function");
+    let f = f.filter(|f| f.kind() == "member_expression")?;
+    let binds = node_text(f.child_by_field_name("property")?, source).trim() == "bind";
+    let on = call.child_by_field_name("arguments")?.named_child(0);
+    let nothing = on.is_none_or(|a| matches!(a.kind(), "null" | "undefined"));
+    f.child_by_field_name("object").filter(|_| binds && nothing)
+}
+
+/// Whether every name that a declaration gives is one that a module has.
+pub(crate) fn is_import(declarator: Node<'_>, source: &str) -> bool {
+    declarator.kind() == "variable_declarator"
+        && of_modules(declarator, source).is_some_and(|all| all.iter().all(|of| of.path.is_some()))
+}
+
 fn unquote(text: &str) -> &str {
     text.trim().trim_matches(['"', '\'', '`'])
 }
@@ -165,6 +290,22 @@ fn member(spec: &str, name: &str) -> Option<String> {
     }
 }
 
+/// What a module has at `path`, if it asserts: `strict.equal`, `assert.ok`.
+fn at_path(spec: &str, path: &str) -> Option<String> {
+    let Some((on, name)) = path.rsplit_once('.') else {
+        return match path {
+            "" => default(spec).map(str::to_string),
+            name => member(spec, name),
+        };
+    };
+    let of = on.split('.');
+    let asserts = of
+        .clone()
+        .all(|w| matches!(w, "strict" | "default" | "assert"));
+    let is_assert = module(spec)? == "assert" || of.clone().any(|w| w == "assert");
+    member("assert", name).filter(|_| asserts && is_assert)
+}
+
 /// What the default export of a module stands for.
 fn default(spec: &str) -> Option<&'static str> {
     match spec {
@@ -181,11 +322,17 @@ fn default(spec: &str) -> Option<&'static str> {
 /// `chai` to nothing: `chai.expect` is `expect`.
 pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
+    // Those that stand for `assert` itself.
+    let modules = std::cell::RefCell::new(BTreeSet::new());
     let mut bind = |local: &str, stands_for: Option<String>| {
+        if stands_for.as_deref() == Some("assert") {
+            modules.borrow_mut().insert(local.to_string());
+        }
         if let Some(s) = stands_for.filter(|s| s != local) {
             out.insert(local.to_string(), s);
         }
     };
+    let is_assert = |name: &str| modules.borrow().contains(name);
     let text = |n: Node<'_>| node_text(n, source).trim();
     let mut w = root.walk();
     for item in root.named_children(&mut w) {
@@ -227,54 +374,46 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
             "lexical_declaration" | "variable_declaration" => {
                 let mut w2 = item.walk();
                 for d in item.named_children(&mut w2) {
+                    // `require("chai")`, `require("chai").expect`.
+                    if let Some(names) = of_modules(d, source) {
+                        for of in names {
+                            let path = of.path.as_deref();
+                            bind(of.local, path.and_then(|p| at_path(of.spec, p)));
+                        }
+                        continue;
+                    }
                     let (Some(pattern), Some(value)) = (
                         d.child_by_field_name("name"),
                         d.child_by_field_name("value"),
                     ) else {
                         continue;
                     };
-                    let v: String = node_text(value, source)
-                        .chars()
-                        .take(100)
-                        .filter(|c| !c.is_whitespace())
-                        .collect();
-                    // `require("chai")`, `require("chai").expect`.
-                    let Some((spec, of)) = v
-                        .strip_prefix("require(")
-                        .and_then(|r| r.split_once(')'))
-                        .map(|(s, of)| (unquote(s), of.strip_prefix('.')))
-                    else {
-                        continue;
-                    };
-                    if pattern.kind() == "identifier" {
-                        bind(
-                            text(pattern),
-                            match of {
-                                Some(name) => member(spec, name),
-                                None => default(spec).map(str::to_string),
-                            },
-                        );
-                        continue;
-                    }
-                    if pattern.kind() != "object_pattern" || of.is_some_and(|m| m != "strict") {
-                        continue;
-                    }
-                    let mut w3 = pattern.walk();
-                    for p in pattern.named_children(&mut w3) {
-                        match p.kind() {
-                            "shorthand_property_identifier_pattern" => {
-                                bind(text(p), member(spec, text(p)));
-                            }
-                            "pair_pattern" => {
-                                if let (Some(k), Some(v)) =
-                                    (p.child_by_field_name("key"), p.child_by_field_name("value"))
-                                    && v.kind() == "identifier"
-                                {
-                                    bind(text(v), member(spec, text(k)));
+                    // `const { ok } = assert;`, `const ok = assert.ok;`
+                    match (pattern.kind(), value.kind()) {
+                        ("object_pattern", "identifier") if is_assert(text(value)) => {
+                            let mut w3 = pattern.walk();
+                            for p in pattern.named_children(&mut w3) {
+                                let field = |f: &str| p.child_by_field_name(f).map(text);
+                                match (p.kind(), field("key"), field("value")) {
+                                    ("shorthand_property_identifier_pattern", ..) => {
+                                        bind(text(p), member("assert", text(p)));
+                                    }
+                                    ("pair_pattern", Some(key), Some(local)) => {
+                                        bind(local, member("assert", key));
+                                    }
+                                    _ => {}
                                 }
                             }
-                            _ => {}
                         }
+                        ("identifier", "member_expression") => {
+                            let field = |f: &str| value.child_by_field_name(f).map(text);
+                            if let (Some(on), Some(name)) = (field("object"), field("property"))
+                                && is_assert(on)
+                            {
+                                bind(text(pattern), member("assert", name));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

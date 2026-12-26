@@ -872,6 +872,7 @@ impl<'a> Kt<'a> {
     fn seed_scope(&self, scope: Node<'_>, st: &mut St<'_>) {
         let mut w = scope.walk();
         for p in scope.named_children(&mut w) {
+            crate::walk::count(1);
             if p.kind() != "property_declaration" {
                 continue;
             }

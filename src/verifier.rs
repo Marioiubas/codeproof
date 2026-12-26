@@ -150,7 +150,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
-    let suppressing = suppressing_lines(&analyses);
+    let suppressing = lines_of(&analyses, |a| &a.suppressing_lines);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -164,6 +164,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     });
 
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
+    let unwaited = lines_of(&analyses, |a| &a.unwaited);
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -409,6 +410,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 &scanned_files,
                 test_run.as_ref(),
             ),
+            left_out: left_out(&root, &config)?,
+            unwaited,
             focuses,
             skips,
             root: &root,
@@ -594,12 +597,14 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
         .collect()
 }
 
-/// The files and lines of the `codeproof:ignore` comments that suppressed a
-/// finding.
-fn suppressing_lines(analyses: &[crate::model::FileAnalysis]) -> BTreeSet<(String, usize)> {
+/// The files and lines that the analyses note as `which` tells.
+fn lines_of(
+    analyses: &[crate::model::FileAnalysis],
+    which: impl Fn(&crate::model::FileAnalysis) -> &[usize],
+) -> BTreeSet<(String, usize)> {
     analyses
         .iter()
-        .flat_map(|a| a.suppressing_lines.iter().map(|l| (a.path.clone(), *l)))
+        .flat_map(|a| which(a).iter().map(|l| (a.path.clone(), *l)))
         .collect()
 }
 
@@ -616,7 +621,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
     crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
-    let suppressing = suppressing_lines(&analyses);
+    let suppressing = lines_of(&analyses, |a| &a.suppressing_lines);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -1016,6 +1021,24 @@ fn dead_patterns(
     looked_for.collect()
 }
 
+/// The source files that the project's own `exclude` leaves out.
+fn left_out(root: &Path, config: &CodeProofConfig) -> Result<Vec<String>> {
+    if config.project.exclude == crate::config::default_excludes()
+        || config.requirements.iter().all(|r| r.files.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    let excludes = crate::analyzer::build_exclude_globset(&config.project.exclude)?;
+    let files = crate::artifact::project_files(root).unwrap_or_default();
+    let mut files: Vec<String> = (files.iter())
+        .filter(|f| crate::language::Language::from_path(f).is_some())
+        .map(|f| crate::paths::to_slash(f))
+        .filter(|f| excludes.is_match(f))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 /// How many entries are looked at, in all, for a pattern that nothing git
 /// knows matches: a package directory can hold any number.
 const MAX_IGNORED: usize = 200_000;
@@ -1072,6 +1095,10 @@ struct Beside<'a> {
     dead_patterns: BTreeMap<String, bool>,
     /// The same of the entries in `tests`.
     dead_names: crate::dead_names::DeadNames,
+    /// See [`left_out`].
+    left_out: Vec<String>,
+    /// The tests that check only in tasks nothing visibly waits for.
+    unwaited: BTreeSet<(String, usize)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1323,6 +1350,23 @@ fn evaluate_single_requirement(
         limitations.push(format!(
             "In `files` of this requirement, nothing in the project matches {}: name the files as they are called now.",
             dead.join(", ")
+        ));
+    }
+    // `src/**` beside an excluded `src/vendor` is meant so: what counts is a
+    // file that is named itself, or a pattern of which nothing is left.
+    let missed: Vec<&String> = (spec.files.iter())
+        .filter(|p| {
+            let itself = |f: &String| f.as_str() == p.trim_start_matches("./");
+            beside.left_out.iter().any(itself)
+                || !prod_files.iter().any(|f| path_matches_spec(f, p))
+        })
+        .collect();
+    let of_it = |f: &&String| missed.iter().any(|p| path_matches_spec(f, p));
+    let mut left_out = beside.left_out.iter().filter(of_it);
+    if let Some(first) = left_out.next() {
+        limitations.push(format!(
+            "`[project].exclude` leaves out {} source file(s) that `files` of this requirement names, so nothing in them was looked at (first: `{first}`): take them out of `exclude`, or out of `files`.",
+            left_out.count() + 1
         ));
     }
 
@@ -1589,6 +1633,12 @@ fn evaluate_single_requirement(
     for t in &active_tests {
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
+        }
+        if beside.unwaited.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only inside a task that nothing visibly waits for; if it does not end in time, its failure is not seen.",
+                t.name, t.file, t.line
+            ));
         }
     }
 

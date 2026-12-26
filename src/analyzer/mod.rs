@@ -35,6 +35,7 @@ mod subtest_names;
 pub(crate) mod subtests;
 pub(crate) mod table_rows;
 mod tags;
+mod unwaited;
 pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
@@ -1821,7 +1822,8 @@ fn analyze_files(
     with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         crate::deadline::check()?;
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-        let setup = setup::Setup::read(files, config.project.test_command.as_deref());
+        let command = config.project.test_command.as_deref();
+        let setup = setup::Setup::read(files, command).about(files, config);
         let mut packages = PackageIndex::build_for(files, jobs, cache.as_ref(), setup);
         crate::deadline::check()?;
         packages.set_packs(
@@ -1898,6 +1900,7 @@ fn analyze_files(
                     tests: Vec::new(),
                     suppressed_findings: 0,
                     suppressing_lines: Vec::new(),
+                    unwaited: Vec::new(),
                     unanalyzed: Some(u.reason.clone()),
                 });
             }
@@ -1932,7 +1935,10 @@ impl Again {
             .cache_dir
             .as_deref()
             .and_then(crate::analysis_cache::AnalysisCache::new);
-        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        let mut packages = {
+            let setup = setup::Setup::read(files, None).about(files, config);
+            PackageIndex::build_for(files, options.jobs, cache.as_ref(), setup)
+        };
         if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
             packages.set_packs(v);
         }
@@ -2033,6 +2039,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2271,6 +2278,7 @@ impl PackageIndex {
                             rel_path: &f.rel_path,
                             abs_path: &f.abs_path,
                             language: f.language,
+                            product: setup.is_product(f),
                             contribution: c,
                         }),
                         _ => keyed = false,
@@ -2279,6 +2287,7 @@ impl PackageIndex {
                         rel_path: &f.rel_path,
                         abs_path: &f.abs_path,
                         language: f.language,
+                        product: setup.is_product(f),
                         helpers: h,
                         symbols: sym,
                     })
@@ -2890,6 +2899,7 @@ fn analyze_source_with_helpers(
                 tests: Vec::new(),
                 suppressed_findings: 0,
                 suppressing_lines: Vec::new(),
+                unwaited: Vec::new(),
                 unanalyzed: Some(reason),
             });
         }
@@ -2903,6 +2913,7 @@ fn analyze_source_with_helpers(
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
 
@@ -2995,7 +3006,8 @@ fn analyze_source_with_helpers(
             (!is_test_file)
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
-        });
+        })
+        .or(analysis.unanalyzed.take());
     let tags = tags::Tags::new(language, root, source);
     tags.bind(&mut analysis.tests);
     if language != Language::JavaScript

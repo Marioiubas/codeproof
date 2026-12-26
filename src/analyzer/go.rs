@@ -850,7 +850,9 @@ fn go_assertions_at(
     {
         let fn_txt = node_text(func, source).trim();
         let is_testing_failure = names.is_failure_call(fn_txt);
-        let is_assert_lib = names.is_assert_call(fn_txt);
+        let is_assert_lib = names.is_assert_call(fn_txt)
+            // `assert := fake{}` is what the project says it is.
+            && h.verdict(node).is_none_or(|v| v.asserts);
         let first_arg = node
             .child_by_field_name("arguments")
             .and_then(|a| a.named_child(0))

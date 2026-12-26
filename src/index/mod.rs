@@ -40,6 +40,9 @@ pub use tsconfig::strip_jsonc;
 
 use crate::analyzer::node_text;
 use crate::dataflow::helpers::FileHelpers;
+use crate::dataflow::helpers::as_written;
+use crate::dataflow::owners::LONGEST;
+use crate::dataflow::{js_names, py_names};
 use crate::language::Language;
 use crate::walk::Links;
 use serde::{Deserialize, Serialize};
@@ -106,7 +109,7 @@ pub struct Import {
     pub line: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ImportKind {
     /// One definition of the module, by its name there.
     Name(String),
@@ -135,10 +138,12 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
     let fam = &fam;
     let mut s = FileSymbols::default();
     let mut binds: BTreeMap<String, usize> = BTreeMap::new();
+    // Python: `import_module` is a function of the file, not `importlib`'s.
+    let own_loader = language == Language::Python && source.contains("def import_module(");
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         match language {
-            Language::Python => python_node(n, fam, source, &mut s, &mut binds),
+            Language::Python => python_node(n, fam, source, own_loader, &mut s, &mut binds),
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 js_node(n, fam, source, &mut s, &mut binds)
             }
@@ -152,8 +157,13 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    // `const { price } = require("./shop")` in two tests binds one thing.
+    let mut same = BTreeSet::new();
     for imp in &s.imports {
-        if !imp.local.is_empty() && matches!(imp.kind, ImportKind::Name(_) | ImportKind::Module) {
+        if !imp.local.is_empty()
+            && matches!(imp.kind, ImportKind::Name(_) | ImportKind::Module)
+            && same.insert((&imp.local, &imp.spec, &imp.kind))
+        {
             *binds.entry(imp.local.clone()).or_default() += 1;
         }
     }
@@ -300,9 +310,11 @@ fn python_node<'t>(
     n: Node<'t>,
     fam: &Links<'t>,
     source: &str,
+    own_loader: bool,
     s: &mut FileSymbols,
     binds: &mut BTreeMap<String, usize>,
 ) {
+    let loaded = |n: Node<'_>| py_names::of_module(n, source).filter(|_| !own_loader);
     match n.kind() {
         "function_definition" | "class_definition" => {
             if let Some(name) = n.child_by_field_name("name") {
@@ -315,7 +327,15 @@ fn python_node<'t>(
         }
         "parameters" | "lambda_parameters" => bind_targets(n, source, binds),
         "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
-            if let Some(l) = n.child_by_field_name("left") {
+            // `shop = importlib.import_module("shop")`
+            if let Some((local, spec)) = loaded(n) {
+                s.imports.push(Import {
+                    local: local.to_string(),
+                    spec: spec.to_string(),
+                    kind: ImportKind::Module,
+                    line: line_of(n),
+                });
+            } else if let Some(l) = n.child_by_field_name("left") {
                 bind_targets(l, source, binds);
             }
         }
@@ -405,10 +425,16 @@ fn python_node<'t>(
         "call" => {
             if let Some(f) = n.child_by_field_name("function") {
                 let t = node_text(f, source).trim();
+                // One that gives a name to a module is counted there.
+                let named = || {
+                    let of = fam.parent(n).filter(|p| p.kind() == "assignment");
+                    of.is_some_and(|p| loaded(p).is_some())
+                };
                 if matches!(
                     t,
                     "importlib.import_module" | "__import__" | "import_module"
-                ) {
+                ) && !named()
+                {
                     s.imports.push(Import {
                         local: String::new(),
                         spec: node_text(n, source).trim().chars().take(80).collect(),
@@ -474,76 +500,29 @@ fn js_node<'t>(
                 bind_targets(name, source, binds);
                 return;
             };
-            let is_require = value.kind() == "call_expression"
-                && value
-                    .child_by_field_name("function")
-                    .is_some_and(|f| node_text(f, source).trim() == "require");
-            // A `require` binding is counted as an import below.
-            if !is_require {
-                bind_targets(name, source, binds);
-            }
-            if js_is_function(value) && name.kind() == "identifier" {
-                if top_level(n, fam) {
-                    s.defined.insert(node_text(name, source).trim().to_string());
+            // `const {a, b: c} = require('./m')`, `= await import('./m')`: its
+            // names are counted as imports.
+            if let Some(names) = js_names::of_modules(n, source) {
+                for of in names {
+                    let Some(path) = of.path else {
+                        bind(binds, of.local);
+                        continue;
+                    };
+                    s.imports.push(Import {
+                        local: of.local.to_string(),
+                        spec: of.spec.to_string(),
+                        kind: match path.is_empty() {
+                            true => ImportKind::Module,
+                            false => ImportKind::Name(path),
+                        },
+                        line: line_of(n),
+                    });
                 }
                 return;
             }
-            // `const x = require('./m')`, `const {a, b: c} = require('./m')`
-            if value.kind() == "call_expression"
-                && value
-                    .child_by_field_name("function")
-                    .is_some_and(|f| node_text(f, source).trim() == "require")
-            {
-                let arg = value
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0));
-                let Some(arg) = arg.filter(|a| a.kind() == "string") else {
-                    s.imports.push(Import {
-                        local: String::new(),
-                        spec: node_text(value, source).trim().chars().take(80).collect(),
-                        kind: ImportKind::Dynamic,
-                        line: line_of(n),
-                    });
-                    return;
-                };
-                let spec = unquote(node_text(arg, source));
-                match name.kind() {
-                    "identifier" => s.imports.push(Import {
-                        local: node_text(name, source).trim().to_string(),
-                        spec,
-                        kind: ImportKind::Module,
-                        line: line_of(n),
-                    }),
-                    "object_pattern" => {
-                        let mut w = name.walk();
-                        for p in name.named_children(&mut w) {
-                            let (imported, local) = match p.kind() {
-                                "shorthand_property_identifier_pattern" => {
-                                    let t = node_text(p, source).trim().to_string();
-                                    (t.clone(), t)
-                                }
-                                "pair_pattern" => match (
-                                    p.child_by_field_name("key"),
-                                    p.child_by_field_name("value"),
-                                ) {
-                                    (Some(k), Some(v)) if v.kind() == "identifier" => (
-                                        node_text(k, source).trim().to_string(),
-                                        node_text(v, source).trim().to_string(),
-                                    ),
-                                    _ => continue,
-                                },
-                                _ => continue,
-                            };
-                            s.imports.push(Import {
-                                local,
-                                spec: spec.clone(),
-                                kind: ImportKind::Name(imported),
-                                line: line_of(n),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
+            bind_targets(name, source, binds);
+            if js_is_function(value) && name.kind() == "identifier" && top_level(n, fam) {
+                s.defined.insert(node_text(name, source).trim().to_string());
             }
         }
         "assignment_expression" => {
@@ -570,6 +549,18 @@ fn js_node<'t>(
             };
             let spec = unquote(node_text(src, source));
             let mut w = n.walk();
+            // `import "./setup"` runs it, and names nothing.
+            if !n
+                .named_children(&mut w)
+                .any(|c| c.kind() == "import_clause")
+            {
+                s.imports.push(Import {
+                    local: String::new(),
+                    spec: spec.clone(),
+                    kind: ImportKind::Module,
+                    line: line_of(n),
+                });
+            }
             for clause in n.named_children(&mut w) {
                 if clause.kind() != "import_clause" {
                     continue;
@@ -678,14 +669,25 @@ fn js_node<'t>(
                 });
             }
         }
+        "member_expression" => {
+            // `require("./shop").price(2)`: named by what is written there.
+            let on = n.child_by_field_name("object");
+            s.imports.extend(on.and_then(|on| loaded(on, source)));
+        }
+        // `require("./setup")` alone runs it as well.
+        "expression_statement" => {
+            let of = n.named_child(0).and_then(|of| loaded(of, source));
+            s.imports.extend(of.map(|of| Import {
+                local: String::new(),
+                ..of
+            }));
+        }
         "call_expression" => {
             // `import(x)` and `require(x)` outside a declaration.
             if let Some(f) = n.child_by_field_name("function") {
+                s.imports.extend(loaded(f, source));
                 let t = node_text(f, source).trim();
-                let arg = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0));
-                if (t == "import" || t == "require") && arg.is_none_or(|a| a.kind() != "string") {
+                if (t == "import" || t == "require") && js_names::module_of(n, source).is_none() {
                     s.imports.push(Import {
                         local: String::new(),
                         spec: node_text(n, source).trim().chars().take(80).collect(),
@@ -697,6 +699,19 @@ fn js_node<'t>(
         }
         _ => {}
     }
+}
+
+/// What is written where a module is used that has no name:
+/// `(await import("./shop")).price(2)`.
+fn loaded(n: Node<'_>, source: &str) -> Option<Import> {
+    let (spec, of) = js_names::module_of(n, source)?;
+    let local = as_written(node_text(n, source));
+    (of.is_empty() && local.len() <= LONGEST).then(|| Import {
+        local,
+        spec: spec.to_string(),
+        kind: ImportKind::Module,
+        line: line_of(n),
+    })
 }
 
 fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
@@ -1070,6 +1085,8 @@ pub struct IndexInput<'a> {
     /// The file's absolute path (to find Go's `go.mod`).
     pub abs_path: &'a Path,
     pub language: Language,
+    /// A requirement is about it.
+    pub product: bool,
     pub helpers: &'a FileHelpers,
     pub symbols: &'a FileSymbols,
 }
@@ -2025,10 +2042,17 @@ fn is_script(input: &IndexInput<'_>) -> bool {
 
 /// Whether a file is a test, or in a directory for what tests share. Unless
 /// `any` is set, a name that packages of production code have too (`shop/spec`,
-/// `internal/test`) is one only at the top, and `spec` there in JavaScript;
+/// `internal/test`) is one only at the top, and `spec` there in JavaScript, and
+/// none is one for a file that a requirement is about;
 /// [`Language::is_test_file`] knows where else each language keeps its tests.
 fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
     if Language::is_test_file(Path::new(input.rel_path)) {
+        return true;
+    }
+    if input.product && !any {
+        return false;
+    }
+    if !input.product && is_beside_the_source(input) {
         return true;
     }
     let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
@@ -2060,6 +2084,30 @@ fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
                 // Gradle's `src/testFixtures/…`.
                 | "testfixtures"
         )
+    })
+}
+
+/// Whether a file is in a directory beside the source whose name is made of
+/// words of testing alone: `test-utils`, `crates/test_support`. Below a source
+/// directory such a name can be what the product does, and with any other word
+/// in it as well: `load-test-tools`, `openapi_spec_utils`.
+fn is_beside_the_source(input: &IndexInput<'_>) -> bool {
+    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let dirs = dirs.to_ascii_lowercase();
+    let dirs: Vec<&str> = dirs.split('/').collect();
+    // Any directory of Python's can be a package, and hold its source.
+    let beside = match input.language {
+        Language::Python => 1,
+        _ => {
+            let source = |d: &&str| matches!(*d, "src" | "lib" | "app");
+            dirs.iter().position(source).unwrap_or(dirs.len())
+        }
+    };
+    dirs[..beside].iter().any(|name| {
+        let words: Vec<&str> = name.split(['-', '_']).collect();
+        let tests = |w: &&str| matches!(*w, "test" | "tests" | "testing");
+        let with = |w: &&str| matches!(*w, "support" | "helpers" | "utils" | "fixtures");
+        words.len() > 1 && words.iter().any(tests) && words.iter().all(|w| tests(w) || with(w))
     })
 }
 

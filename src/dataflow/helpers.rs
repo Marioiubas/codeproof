@@ -1008,11 +1008,13 @@ impl FileHelpers {
     }
 
     /// JavaScript: whether the project itself defines the `assert` or `expect`
-    /// that `call`, or the chain it ends, starts with, and left it empty.
+    /// that `call`, or the chain it ends, starts with, and left it empty: also
+    /// `const assert = require("./fakes")`.
     pub fn emptied(&self, call: Node<'_>) -> bool {
         if self.calls_to.is_empty() {
             return false;
         }
+        let empty = |n| self.verdict(n).is_some_and(|v| !v.asserts && !v.fails);
         let mut n = call;
         // Longer than any chain that is written.
         for _ in 0..64 {
@@ -1020,17 +1022,18 @@ impl FileHelpers {
                 return false;
             };
             if f.kind() == "identifier" {
-                return self.verdict(n).is_some_and(|v| !v.asserts && !v.fails);
+                return empty(n);
             }
             // `expect(x).not.toBe(3)`
             let mut of = f;
             while let Some(o) = of.child_by_field_name("object") {
                 of = o;
             }
-            if of.kind() != "call_expression" {
-                return false;
+            match of.kind() {
+                "call_expression" => n = of,
+                "identifier" => return empty(n),
+                _ => return false,
             }
-            n = of;
         }
         false
     }

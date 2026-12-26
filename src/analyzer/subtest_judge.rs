@@ -17,6 +17,13 @@
 //! test's handle; and for an object of which it is not certain that it holds no
 //! check ([`super::subtest_held`], [`super::subtest_certain`]).
 //!
+//! A name that is bound to one definition of the project is that definition,
+//! however it was bound: imported, required and taken apart, given another
+//! name, held by a constant or a method of an instance. Where the file does not
+//! say in full what a name holds, [`Definitions`] are asked for that one. Only
+//! a name that has none here (a package from outside, a computed name) or more
+//! than one is unknown.
+//!
 //! What is test code is what it is for whole tests
 //! ([`crate::index::is_judged_as_test_code`]). All else is what is tested: that
 //! it throws, or that something in it cannot be followed, is no check, as a
@@ -27,6 +34,7 @@ use super::ScannedFile;
 use super::inert::Span;
 use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, Follow, Runs};
+use super::subtest_changes::{FILE, Nested};
 use super::subtest_checks::{Call, Code, Helpers, Says, Value};
 use super::subtest_fakes as fakes;
 use super::subtest_held::{Start, Use};
@@ -36,6 +44,7 @@ use crate::dataflow::helpers::says_it_checks;
 use crate::dataflow::nearest::Definitions;
 use crate::index::SymbolIndex;
 use crate::language::Language;
+use crate::walk::count;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -504,10 +513,15 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     fn function(
         &self,
         helpers: &Helpers<'f>,
-        (path, (from, to)): (&str, (u32, u32)),
+        (path, (from, to), name): (&str, (u32, u32), &str),
     ) -> Option<Part> {
         let file = *self.by_path.get(path)?;
-        Some(self.part(helpers, file, (from as usize, to as usize)))
+        let part = self.part(helpers, file, (from as usize, to as usize));
+        // Whatever the tests call it: `const { assertValid: v } = …`.
+        Some(Part {
+            said: says_it_checks(name),
+            ..part
+        })
     }
 
     fn part(&self, helpers: &Helpers<'f>, file: usize, span: Span) -> Part {
@@ -572,12 +586,18 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let found = self.lookup().definitions.named(path, place(call), name);
             match found.and_then(|d| self.function(helpers, d)) {
                 Some(part) => out.push(Part {
-                    said: said || says_it_checks(name),
+                    said: said || says_it_checks(name) || from.is != Is::Tested && part.said,
                     ..part
                 }),
                 None => match self.variable_of_package(file, name) {
                     Some(part) => out.push(part),
-                    None => runs.open = true,
+                    None => match self.tested(helpers, file, name) {
+                        Some(all) => {
+                            let said = said || says_it_checks(name);
+                            out.extend(all.into_iter().map(|p| Part { said, ..p }));
+                        }
+                        None => runs.open = true,
+                    },
                 },
             }
         }
@@ -596,6 +616,31 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             ..part
         }));
         out
+    }
+
+    /// Go: the functions that `price := Price`, `price := shop.Price` can be,
+    /// if all of that name are tested, as for a call of it: the definitions
+    /// have those that only the tests can see.
+    fn tested(&self, helpers: &Helpers<'f>, file: usize, name: &str) -> Option<Vec<Part>> {
+        if helpers.language != Language::Go {
+            return None;
+        }
+        let (of, last) = name.rsplit_once('.').unwrap_or(("", name));
+        let all = helpers.product(last)?;
+        // `conformance.Refund`, of a package from outside.
+        if helpers.packages(file).contains_key(of) {
+            let path = &self.files[file].rel_path;
+            let imports = self.lookup().definitions.imports(path, of);
+            let here = |f: &usize| {
+                let path = self.files[*f].rel_path.as_str();
+                imports.iter().any(|i| i.files.contains(&path))
+            };
+            if !all.iter().all(|(f, _)| here(f)) {
+                return None;
+            }
+        }
+        let all = all.into_iter();
+        Some(all.map(|(f, span)| self.part(helpers, f, span)).collect())
     }
 
     /// Go: the other files of the package.
@@ -679,7 +724,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let mut left = MOST_CALLS;
         // The first thing that is not known.
         let mut unknown: Option<Unread> = None;
-        let mut runs_tested = false;
+        let (mut runs_tested, mut too_much) = (false, false);
         while let Some(part) = open.pop() {
             if !done.insert(part) {
                 continue;
@@ -720,7 +765,15 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let code = &self.code(part.file).code;
             let source = &self.files[part.file].source;
             let mut note = |at: usize| {
-                unknown.get_or_insert_with(|| Unread::Within(called(source, at)));
+                unknown.get_or_insert_with(|| {
+                    let what = called(source, at);
+                    let last = what.rsplit('.').next().unwrap_or(&what);
+                    let asserts = what.starts_with("assert") || names::is_known_assertion(last);
+                    match part.is == Is::Tested && asserts {
+                        true => Unread::Beside(what, self.files[part.file].rel_path.clone()),
+                        false => Unread::Within(what),
+                    }
+                });
             };
             if part.is != Is::Tested {
                 match self.check_in(helpers, &part, &out) {
@@ -753,7 +806,12 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 if let Some(at) = within(&handed.unknown) {
                     note(at);
                 }
-                open.extend(handed.parts.iter().filter(|p| !done.contains(p)));
+                // A check in one of them is none for certain, and with this
+                // many the end is not reached.
+                match handed.parts.len() > MOST_FUNCTIONS {
+                    true => too_much = true,
+                    false => open.extend(handed.parts.iter().filter(|p| !done.contains(p))),
+                }
             }
             for (at, ty) in code.made.embeds(part.span) {
                 if !out(*at) && !helpers.declares(ty) {
@@ -775,6 +833,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                     return Checks::Unknown(Unread::TooMuch);
                 }
                 self.left.set(of_all - 1);
+                count(1);
                 let row = row.filter(|_| of_row == Some(part.file));
                 let language = self.files[part.file].language;
                 if is_dead
@@ -790,6 +849,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 }
             }
         }
+        if too_much {
+            return Checks::Unknown(Unread::TooMuch);
+        }
         // `price.notify = (n) => assert.equal(n, 4)`
         let reached = first.filter(|_| unknown.is_none() && runs_tested);
         if let Some(at) = reached.and_then(|f| self.reached(helpers, f, &done)) {
@@ -798,9 +860,50 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         unknown.map_or(Checks::Nothing, Checks::Unknown)
     }
 
-    /// What the tests of a file change that is none of theirs, so that all
-    /// that is tested can come to it; but not in what was read of `done`.
+    /// What the tests give to what is tested, outside of what was read of
+    /// `done`, so that whatever runs that can come to it: they change something
+    /// that is none of theirs, or hand over something that checks. The file
+    /// does so itself, or one that it imports.
     fn reached(&self, helpers: &Helpers<'f>, file: usize, done: &HashSet<Part>) -> Option<Unread> {
+        let by = |f: usize| Some((f, self.gives(helpers, f, f == file, done)?));
+        let found = by(file).or_else(|| self.givers(helpers, file).iter().find_map(|f| by(*f)));
+        found.map(|(f, at)| Unread::Within(called(&self.files[f].source, at)))
+    }
+
+    /// The files that a file imports, directly or not, that give something to
+    /// what is tested: asked once, not for each subtest.
+    fn givers(&self, helpers: &Helpers<'f>, file: usize) -> Rc<Vec<usize>> {
+        if let Some(known) = self.links.givers.borrow().get(&file) {
+            return known.clone();
+        }
+        let (mut open, mut seen) = (vec![file], HashSet::from([file]));
+        let mut out = Vec::new();
+        while let Some(f) = open.pop() {
+            if f != file && self.gives(helpers, f, false, &HashSet::new()).is_some() {
+                out.push(f);
+            }
+            let of = self.index.imports_of(&self.files[f].rel_path);
+            let of = of.into_iter().flatten();
+            let of = of.filter_map(|p| self.by_path.get(p.as_str()));
+            open.extend(of.filter(|f| self.is_for_tests(helpers, **f) && seen.insert(**f)));
+        }
+        let out = Rc::new(out);
+        self.links.givers.borrow_mut().insert(file, out.clone());
+        out
+    }
+
+    /// Whether a file is test code, or may be by its name: `support/arm.js`.
+    fn is_for_tests(&self, helpers: &Helpers<'f>, file: usize) -> bool {
+        helpers.is_test_code(file) || names::may_be_for_tests(&self.files[file].rel_path)
+    }
+
+    fn gives(
+        &self,
+        helpers: &Helpers<'f>,
+        file: usize,
+        own: bool,
+        done: &HashSet<Part>,
+    ) -> Option<usize> {
         let mut all = self.code(file).code.changes.reached().iter();
         let direct = all.find(|(name, at)| {
             let read = |p: &Part| p.file == file && p.span.0 <= *at && *at < p.span.1;
@@ -808,11 +911,102 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let mut theirs = helpers.declared_in_tests(name).iter();
             theirs.all(|(f, _)| *f == file) && !done.iter().any(read)
         });
-        let at = match direct {
-            Some((_, at)) => *at,
-            None => self.fills_tested(helpers, file)?,
+        if let Some((_, at)) = direct {
+            return Some(*at);
+        }
+        self.fills_tested(helpers, file, own).or_else(|| {
+            // Nor is it told by a call that the subtest is in itself.
+            let near = |s: &Span, p: &Part| {
+                p.file == file
+                    && (p.span.0 <= s.0 && s.1 <= p.span.1 || s.0 <= p.span.0 && p.span.1 <= s.1)
+            };
+            let all = self.handed_over(helpers, file);
+            let calls = &self.code(file).code.calls;
+            let is_called = |name: &str| calls.iter().any(|c| c.name == name);
+            let runs = |at: usize| !own || !self.held(file).is_idle(at, is_called);
+            let mut other = all.iter().filter(|(s, subtest)| {
+                let at = |p: &Part| subtest.0 <= p.span.0 && p.span.0 < subtest.1;
+                let inside = |p: &Part| p.file == file && at(p);
+                !done.iter().any(|p| near(s, p)) && (!own || done.iter().any(inside))
+            });
+            other.find(|(s, _)| runs(s.0)).map(|(s, _)| s.0)
+        })
+    }
+
+    /// The calls of a file that hand a function or an object of the tests that
+    /// checks to what is tested: `setLogger({ log: (v) => assert.equal(v, 4)
+    /// })`. It may keep that, and run it in whatever subtest comes next. Each
+    /// with the subtest that it is in: what one hands over is not for others.
+    fn handed_over(&self, helpers: &Helpers<'f>, file: usize) -> super::subtest_certain::Calls {
+        if let Some(known) = self.links.handed_over.borrow().get(&file) {
+            return known.clone();
+        }
+        let language = self.files[file].language;
+        let calls = self.code(file).code.calls.iter();
+        let calls = calls.filter(|c| !c.args.iter().all(|a| matches!(a, Expr::Data)));
+        let tested = calls.filter(|c| match self.called(helpers, file, (c.at, c.end)) {
+            Some(of) => of.is == Is::Tested && of.file != file,
+            None => !names::is_harmless(language, c) && helpers.product(c.name).is_some(),
+        });
+        let checks = tested.map(|c| (c.at, c.end));
+        let checks = checks.filter(|call| self.has_check(helpers, file, *call, FILE));
+        let subtests = Nested::new(self.code(file).spans.iter().map(|(s, _)| *s).collect());
+        let within = |s: Span| (s, subtests.innermost(s.0, s.1).unwrap_or(FILE));
+        let out: super::subtest_certain::Calls = Rc::new(checks.map(within).collect());
+        self.links
+            .handed_over
+            .borrow_mut()
+            .insert(file, out.clone());
+        out
+    }
+
+    /// Whether something that a part of the tests has or runs may check.
+    pub(super) fn has_check(
+        &self,
+        helpers: &Helpers<'f>,
+        file: usize,
+        span: Span,
+        within: Span,
+    ) -> bool {
+        let part = Part {
+            within,
+            ..self.part(helpers, file, span)
         };
-        Some(Unread::Within(called(&self.files[file].source, at)))
+        let (mut open, mut done) = (vec![part], HashSet::new());
+        // What a parameter holds is not told apart from the function that has
+        // it: `price(n)` does not hand over what it is in.
+        let around = |p: &Part| p.file == file && p.span.0 <= span.0 && span.1 <= p.span.1;
+        let mut skipped = false;
+        while let Some(part) = open.pop() {
+            if !done.is_empty() && around(&part) {
+                skipped = true;
+                continue;
+            }
+            let known = part.is == Is::Tested && !self.is_for_tests(helpers, part.file)
+                || self.links.harmless.borrow().contains(&part);
+            if known || !done.insert(part) {
+                continue;
+            }
+            let code = &self.code(part.file).code;
+            let within = |at: usize| part.span.0 <= at && at < part.span.1;
+            let from = code.throws.partition_point(|at| *at < part.span.0);
+            if done.len() > MOST_FUNCTIONS
+                || code.throws.get(from).is_some_and(|at| within(*at))
+                || self.check_in(helpers, &part, &|_| false).is_some()
+            {
+                return true;
+            }
+            open.extend(self.handed(helpers, &part, None).parts.iter());
+            let from = code.calls.partition_point(|c| c.at < part.span.0);
+            for c in code.calls[from..].iter().take_while(|c| within(c.at)) {
+                count(1);
+                self.does(helpers, &part, code, c, None, &mut open);
+            }
+        }
+        if !skipped {
+            self.links.harmless.borrow_mut().extend(done);
+        }
+        false
     }
 
     /// Gives `add` where the tests declare the class that `m` names in a part,
@@ -937,6 +1131,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let held = self.held(file);
         let suites = &self.code(file).code.suites;
         let (mut unknown, mut known) = (Vec::new(), HashSet::new());
+        let mut given = HashSet::new();
         for u in held.uses(part.span) {
             let start = held.start(u, part.span);
             // `s.T()`: what a suite has from its library says nothing of it.
@@ -959,7 +1154,17 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 .values
                 .iter()
                 .filter(|(f, v)| Some((*f, v.owner)) != class);
-            others.for_each(|(f, v)| add(*f, v.span, v.within));
+            for (f, v) in others {
+                // With more it is not known what the subtest does, and each of
+                // the many functions of a file may hold them all.
+                if given.len() > MOST_FUNCTIONS + 1 {
+                    break;
+                }
+                if given.insert((*f, v.span, v.within)) {
+                    count(1);
+                    add(*f, v.span, v.within);
+                }
+            }
         }
         unknown
     }
@@ -1126,7 +1331,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             };
         }
         // The reading knows each of these that counts.
-        let known = matches!(c.root, "assert" | "expect" | "require" | "should");
+        // `require("./kit").settle(4)` is no `require` of testify's.
+        let known = matches!(c.root, "assert" | "expect" | "should") || c.root == "require" && go;
         if !tested && known || c.vain {
             return Does::Nothing;
         }
@@ -1146,20 +1352,25 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             });
             return Does::Nothing;
         }
+        let one = self.called(helpers, part.file, call);
         // `run(t)`, `tt.run(t)`: what a variable or a field holds.
         let held = !c.made && code.holders.contains(c.name) && value.is_some();
         if bare || held && c.direct {
             let member = (!bare).then_some(c.name);
             if let Some(runs) = Follow::name(code, row, params, c.root, member, c.at) {
                 let (found, known) = follow(runs);
-                open.extend(given(found));
-                return if_known(known);
+                // What the file does not say of it, the definitions can know.
+                if known || one.is_none() {
+                    open.extend(given(found));
+                    return if_known(known);
+                }
             }
         }
-        if held || bare && value.is_some() {
+        if one.is_none() && (held || bare && value.is_some()) {
             return Does::Unknown;
         }
-        if let Some(mut found) = self.called(helpers, part.file, call) {
+        if let Some(mut found) = one {
+            found.said &= !tested;
             if go && self.is_receiver_only(helpers, part, call) {
                 found.gives = Gives::Receiver;
             }
@@ -1182,13 +1393,21 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return Does::Unknown;
         }
         // `e.execute()`
-        if c.direct
-            && names::is_of_a_function(c.name)
-            && let Some(runs) = Follow::name(code, row, params, c.root, None, c.at)
-        {
-            let (found, known) = follow(runs);
-            open.extend(given(found));
-            return if_known(known);
+        if c.direct && names::is_of_a_function(c.name) {
+            if let Some(runs) = Follow::name(code, row, params, c.root, None, c.at) {
+                let (found, known) = follow(runs);
+                open.extend(given(found));
+                return if_known(known);
+            }
+            // `price.call(null, 2)`, of one that is imported.
+            let at = (call.0 as u32, call.1 as u32);
+            let path = &self.files[part.file].rel_path;
+            let found = self.lookup().definitions.named(path, at, c.root);
+            if let Some(found) = found.and_then(|d| self.function(helpers, d)) {
+                let said = found.said && !tested;
+                open.extend(given(vec![Part { said, ..found }]));
+                return if_known(!given_handle || found.is != Is::Tested);
+            }
         }
         if names::ends_the_run(language, c, text) {
             return match tested && !part.said {
@@ -1227,9 +1446,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if names::can_throw(language, c, text) {
             return Does::Unknown;
         }
-        // Kotlin has no word for it: `Fake(4)`.
-        let made =
-            c.made || language == Language::Kotlin && bare && helpers.is_class_of_tests(c.name);
+        // Kotlin and Python have no word for it: `Fake(4)`.
+        let is_class = || match language {
+            Language::Kotlin => helpers.is_class_of_tests(c.name),
+            Language::Python => {
+                let (path, at) = (&self.files[part.file].rel_path, (c.at as u32, c.end as u32));
+                self.lookup().definitions.class(path, at, c.name).is_some()
+            }
+            _ => false,
+        };
+        let made = c.made || bare && value.is_none() && is_class();
         if made {
             let of_tests = helpers.is_class_of_tests(c.name) && !helpers.makes_plainly(c.name);
             // What its constructor and its fields do is read with all of it.

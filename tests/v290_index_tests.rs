@@ -223,12 +223,25 @@ fn cases() -> Vec<Case> {
             assertionless: true,
         },
         Case {
-            name: "py: a dynamic import is never resolved",
+            // Since 1.0.0-rc.10: which module it is, is written there.
+            name: "py: an import by a name that is written there is resolved",
             files: &[
                 ("tests/support/checks.py", PY_CHECKS),
                 (
                     "tests/unit/test_a.py",
                     "import importlib\n\ndef test_a():\n    h = importlib.import_module('tests.support.checks')\n    h.assert_ok(1)\n",
+                ),
+            ],
+            test: "tests/unit/test_a.py",
+            assertionless: false,
+        },
+        Case {
+            name: "py: a dynamic import is never resolved",
+            files: &[
+                ("tests/support/checks.py", PY_CHECKS),
+                (
+                    "tests/unit/test_a.py",
+                    "import importlib\n\nNAME = 'tests.support.checks'\n\ndef test_a():\n    h = importlib.import_module(NAME)\n    h.assert_ok(1)\n",
                 ),
             ],
             test: "tests/unit/test_a.py",
