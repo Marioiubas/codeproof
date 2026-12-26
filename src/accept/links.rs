@@ -39,6 +39,15 @@ fn key(path: &str) -> String {
     as_seen(path, false).to_lowercase()
 }
 
+/// An absolute path as [`Links::follow`] writes it.
+fn spelled(path: &Path) -> String {
+    let slash = crate::paths::to_slash(path);
+    slash
+        .trim_start_matches("//?")
+        .trim_matches('/')
+        .to_string()
+}
+
 /// Whether `key` is `dir` or lies below it; all do below `""`, the top.
 fn within(key: &str, dir: &str) -> bool {
     dir.is_empty()
@@ -243,9 +252,8 @@ impl Links {
         sides.dedup();
         let mut tops: Vec<String> = Vec::new();
         for top in [std::path::absolute(top).ok(), top.canonicalize().ok()] {
-            let slash = top.map(|t| crate::paths::to_slash(&t));
-            let slash = slash.map(|t| t.trim_start_matches("//?").trim_matches('/').to_string());
-            tops.extend(slash.filter(|t| !tops.contains(t)));
+            let top = top.map(|t| spelled(&t));
+            tops.extend(top.filter(|t| !tops.contains(t)));
         }
         let mut found = Self {
             tops,
@@ -345,6 +353,21 @@ impl Links {
         self.deciding.get(&key(path)).map(String::as_str)
     }
 
+    /// Whether `at`, outside, is the top of the repository, by whatever name:
+    /// on macOS, `/tmp` and `/var` are links themselves.
+    fn is_top(&self, at: &str) -> bool {
+        let real = || {
+            let at = match cfg!(windows) {
+                true => at.to_string(),
+                false => format!("/{at}"),
+            };
+            std::fs::canonicalize(at).is_ok_and(|t| self.tops.contains(&spelled(&t)))
+        };
+        // No deeper than anyone keeps a repository: a target can go through
+        // `/proc/self/root` a thousand times.
+        self.tops.iter().any(|t| t == at) || at.matches('/').count() < MAX_LINKS && real()
+    }
+
     /// The links on the way that the link at `path` takes, itself first, and
     /// where it ends.
     fn follow(&self, side: &Side, path: &str) -> (Vec<String>, End) {
@@ -377,7 +400,7 @@ impl Links {
                 return (passed, End::Unknown);
             }
             if outside {
-                if self.tops.contains(&at) {
+                if self.is_top(&at) {
                     (at, outside) = (String::new(), false);
                 }
                 continue;

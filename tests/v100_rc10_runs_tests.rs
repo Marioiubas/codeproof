@@ -814,6 +814,8 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
             "pytest",
             "mvn",
             "sudo",
+            // macOS has none.
+            "timeout",
             "xvfb-run",
         ] {
             std::fs::copy(d.path("bin/python3"), d.path(&format!("bin/{name}"))).unwrap();

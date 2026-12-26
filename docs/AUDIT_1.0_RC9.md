@@ -136,6 +136,12 @@ pytest; …`), and so was `playwright install; playwright test`. These, and thre
 low findings, were fixed last; the reviewers' own cases were run again on them,
 but nobody else has reviewed those few lines.
 
+The tests on macOS found one more gap, which Linux has too: an absolute link that
+names the repository by another way to it (`/var/…` for `/private/var/…`) was
+reported as leading outside, and what it leads to was not protected. The
+directory itself is compared now, not only its name. Nobody else has reviewed
+this either.
+
 **The same mistake as in rc.9, in three areas.** The first fixes tried to
 decide what cannot be decided from the text: whether a counted skip is that of the
 mapped test, whether anything waits for a task, whether the tested code worked on

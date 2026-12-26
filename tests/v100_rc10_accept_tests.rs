@@ -513,6 +513,16 @@ fn a_link_that_is_not_followed_is_said() {
     assert!(!since_base(&d).warnings.contains("link"));
     edit(&d, &[("shared/v.json", "2\n")]);
     assert_eq!(since_base(&d).hits, ["shared/v.json"]);
+    // The same by another name of the repository: macOS has one for all that
+    // is in `/tmp` and `/var`.
+    std::os::unix::fs::symlink("repo", d.path("alias")).unwrap();
+    let alias = format!("-> {}", d.path("alias/shared/v.json").display());
+    edit(&d, &[("golden/a.json", &alias)]);
+    d.commit();
+    d.git(&["tag", "-f", "base"]);
+    assert!(!since_base(&d).warnings.contains("link"));
+    edit(&d, &[("shared/v.json", "3\n")]);
+    assert_eq!(since_base(&d).hits, ["shared/v.json"]);
 }
 
 /// A pattern without a fixed beginning was followed through a link to another
