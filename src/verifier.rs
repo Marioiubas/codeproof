@@ -1469,10 +1469,16 @@ fn evaluate_single_requirement(
         }
         // Any of those that failed can be the one that is mapped.
         if !unlisted.is_empty() && beside.outcome.failed.is_some() {
-            reasons.push(format!(
-                "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {}. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) or results files",
-                unlisted.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
-            ));
+            let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
+            let names = names.join(", ");
+            reasons.push(match beside.outcome.is_silent() {
+                true => format!(
+                    "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
+                ),
+                false => format!(
+                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) or results files"
+                ),
+            });
             force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {

@@ -477,6 +477,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 ";
 
+const CARGO_GREEN: &str = "
+running 1 test
+test test_add ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+";
+
 // Runs that did not end, and sums that were not read: those that count only
 // errors (`1 error in 0.05s`: a file that cannot be imported), the last line
 // of unittest alone, and those of Jasmine and .NET.
@@ -531,6 +539,29 @@ fn a_run_that_crashed_or_counts_only_errors_does_not_pass() {
         ("dotnet test", "Bestanden!   – Fehler:     0, erfolgreich:     1, übersprungen:     0, gesamt:     1, Dauer: 5 ms - x.dll (net8.0)\n".into(), "", false),
         ("dotnet test", "Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n".into(), "", true),
         ("dotnet test", "Test run summary: Passed!\n  total: 2\n  failed: 0\n  succeeded: 2\n".into(), "", false),
+        ("dotnet test", "Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 5 ms - x.dll (net8.0)\n".into(), "", true),
+        ("dotnet test", "Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 5 ms - x.dll (net8.0)\n".into(), "", false),
+        // Has the form, and is no sum.
+        ("make test", after("Done! - Rows: 3, Cols: 4, Cells: 12, Files: 1, ok\n"), "", false),
+        // A crash is not made good by the sum of a later run, only by that of
+        // its own.
+        ("make test", format!("Fatal Python error: Segmentation fault\n{green}"), "", true),
+        ("make test", format!("{START}Fatal Python error: Segmentation fault\n===== 1 passed in 0.01s =====\n"), "", false),
+        ("pytest -v", green.clone(), "Fatal Python error: Segmentation fault\n", false),
+        ("make test", format!("error: could not compile `a` (lib test) due to 1 previous error\n{CARGO_GREEN}"), "", true),
+        ("make test", CARGO_GREEN.into(), "", false),
+        ("make test", "TAP version 13\n1..1\nnot ok 1 - x\nTAP version 13\nok 1 - test_add\n# pass 1\n# fail 0\n".into(), "", true),
+        ("make test", "TAP version 13\nok 1 - x\n# pass 1\n# fail 0\nTAP version 13\nok 1 - test_add\n# pass 1\n# fail 0\n".into(), "", false),
+        // Either stream counts: a target that prints no sum of its own, a
+        // reporter that goes to the other one.
+        ("cargo test --no-fail-fast", CARGO_GREEN.into(), "error: test failed, to rerun pass `--test ui`\nerror: 1 target failed:\n    `--test ui`\n", true),
+        ("cargo test --no-fail-fast", CARGO_GREEN.into(), "    Finished `test` profile target(s) in 0.1s\n", false),
+        ("jest", "Tests:       1 failed, 1 total\n".into(), "Tests:       1 passed, 1 total\n", true),
+        ("jest", "Tests:       1 passed, 1 total\n".into(), "Tests:       1 passed, 1 total\n", false),
+        // Maven with the level of a line and without. In a class, a test
+        // prints the latter: see the table of the green runs.
+        ("mvn test", "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n".into(), "", true),
+        ("mvn test", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n".into(), "", false),
         ("dotnet test", "Total tests: 2\n     Passed: 1\n     Failed: 1\n Total time: 1.0 Seconds\n".into(), "", true),
     ];
     let mut wrong = Vec::new();
@@ -545,6 +576,134 @@ fn a_run_that_crashed_or_counts_only_errors_does_not_pass() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+// A runner that crashed before it printed anything passed, if the command hid
+// its exit code: `python3 test_a.py || true` with a module that cannot be
+// imported. Where the exit code is the runner's, a silent one is believed.
+// @req(CP-76)
+#[test]
+fn a_hidden_run_without_a_sum_does_not_pass() {
+    const TRACE: &str =
+        "Traceback (most recent call last):\nModuleNotFoundError: No module named 'osx'\n";
+    const OK: &str = "Ran 1 test in 0.000s\n\nOK\n";
+    let mut wrong = Vec::new();
+    for (command, err, silent) in [
+        ("python3 test_a.py || true", TRACE, true),
+        ("python3 test_a.py; echo done", TRACE, true),
+        ("python3 test_a.py | tee log", TRACE, true),
+        ("python3 test_a.py && echo ok || true", TRACE, true),
+        ("(python3 test_a.py) || true", TRACE, true),
+        ("python3 test_a.py || exit 0", TRACE, true),
+        ("ruby test_a.rb || true", "", true),
+        ("node a.test.js || true", "", true),
+        ("jest || true", "Validation Error\n", true),
+        ("pytest -q || true", "", true),
+        ("mvn -q test || true", "", true),
+        // Two runs, one sum.
+        (
+            "python3 test_a.py || true; python3 test_a.py >&2; cat out.txt",
+            OK,
+            false,
+        ),
+        (
+            "python3 -m unittest a | tee log; true | python3 -m unittest b",
+            OK,
+            false,
+        ),
+        ("pytest -q || true; python3 test_a.py", OK, true),
+        // Controls: a sum is there.
+        ("python3 test_a.py || true", OK, false),
+        ("python3 test_a.py || true", "1 passed in 0.01s\n", false),
+        ("jest || true", "Tests:       1 passed, 1 total\n", false),
+        // Nothing is hidden: as before.
+        ("python3 test_a.py", TRACE, false),
+        ("cd . && python3 test_a.py", TRACE, false),
+        ("echo a; python3 test_a.py", TRACE, false),
+        ("set -e; python3 test_a.py; echo done", TRACE, false),
+        ("set -o pipefail; python3 test_a.py | cat", TRACE, false),
+        ("python3 test_a.py || exit 1", TRACE, false),
+        ("python3 test_a.py || { echo bad; exit 1; }", TRACE, false),
+        ("python3 test_a.py || (echo bad; exit 1)", TRACE, false),
+        (
+            "python3 test_a.py; rc=$?; echo done; exit $rc",
+            TRACE,
+            false,
+        ),
+        ("python3 test_a.py 2>&1", TRACE, false),
+        ("mvn -q test", "", false),
+        // No run of tests.
+        ("pytest --version; python3 test_a.py", OK, false),
+        ("mvn -q clean; python3 test_a.py", OK, false),
+        ("./tool || true", "", false),
+    ] {
+        // Of these runners, only the output counts here.
+        let d = printing("python3", "", err, None);
+        for name in ["ruby", "node", "jest", "pytest", "mvn"] {
+            std::fs::copy(d.path("bin/python3"), d.path(&format!("bin/{name}"))).unwrap();
+        }
+        d.write("tool", "#!/bin/sh\n");
+        let whole = format!("PATH=\"$PWD/bin:$PATH\"; {command}");
+        d.write(
+            "codeproof.toml",
+            &format!("{}{}", config(&whole, ""), requirement("\"test_add\"")),
+        );
+        let r = d.report(&[]);
+        let said = gates(&r).contains("hides the exit code of");
+        if said != silent || silent && r["verdict"] != "inconclusive" {
+            wrong.push(format!("{command}: {} {}", r["verdict"], gates(&r)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A complete results file of this run stands in for the sum.
+    let green = junit(&case("test_add", ""), 0);
+    let r = printing("jest --silent || true", "", "", Some(&green)).report(&[]);
+    assert_eq!(r["verdict"], "pass", "{}", gates(&r));
+}
+
+// `mvn test || mvn test` was refused after a green second try. What stands
+// before the end of the build that failed is of the first one.
+// @req(CP-76)
+#[test]
+fn a_build_that_is_run_again_is_judged_by_its_last_try() {
+    let module = |n: usize| format!("[INFO] Tests run: 1, Failures: {n}, Errors: 0, Skipped: 0\n");
+    let first = format!("{}[INFO] BUILD FAILURE\n", module(1));
+    let green = format!("{}[INFO] BUILD SUCCESS\n", module(0));
+    // With `testFailureIgnore`, the last try succeeds, too.
+    let ignored = format!("{}{green}", module(1));
+    for (command, out, passes) in [
+        ("mvn test || mvn test", format!("{first}{green}"), true),
+        ("mvn test || mvn test", format!("{first}{first}"), false),
+        ("mvn test || mvn test", format!("{first}{ignored}"), false),
+        ("mvn test || mvn test", ignored.clone(), false),
+        ("mvn test; mvn test", format!("{first}{green}"), false),
+        ("mvn test || mvn test -o", format!("{first}{green}"), false),
+    ] {
+        let d = printing("mvn test", &out, "", None);
+        // `PATH=… mvn` would be another setting than that of the second try.
+        let whole = format!("PATH=\"$PWD/bin:$PATH\"; {command}");
+        let more = requirement("\"test_add\"");
+        d.write("codeproof.toml", &format!("{}{more}", config(&whole, "")));
+        let r = d.report(&[]);
+        assert_eq!(
+            r["verdict"] == "pass",
+            passes,
+            "{command}: {}\n{out}",
+            gates(&r)
+        );
+        let again = r["limitations"].to_string().contains("run again");
+        assert_eq!(again, passes, "{command}\n{out}");
+    }
+    // What can be done is named: a filter, and the setting of Gradle.
+    let cut = "===== test session starts =====\ncollected 1 item\n";
+    let r = printing("pytest | head -5", cut, "", None).report(&[]);
+    assert!(gates(&r).contains("a filter"), "{}", gates(&r));
+    let twice = junit(&(case("test_add", FAILS) + &case("test_add", "")), 1);
+    let r = printing("gradle test", GRADLE, "", Some(&twice)).report(&[]);
+    assert!(gates(&r).contains("mergeReruns"), "{}", gates(&r));
+    let once = junit(&case("test_add", FAILS), 1);
+    let r = printing("gradle test", GRADLE, "", Some(&once)).report(&[]);
+    assert!(!gates(&r).contains("mergeReruns"), "{}", gates(&r));
 }
 
 const NODE_SPEC: &str = "\
@@ -710,8 +869,8 @@ fn a_green_run_that_prints_the_failures_of_others_stays_green() {
         ("python3 test_a.py", "", UNITTEST),
         ("python3 manage.py test", "", UNITTEST),
         ("mvn test", SUREFIRE, ""),
-        ("make test", &SUREFIRE.replace("1 failed in 0.1s\n", ""), ""),
-        ("sh ci.sh", &SUREFIRE.replace("1 failed in 0.1s\n", ""), ""),
+        ("make test", SUREFIRE, ""),
+        ("sh ci.sh", SUREFIRE, ""),
     ];
     for (command, out, err) in cases {
         let r = printing(command, out, err, None).report(&[]);

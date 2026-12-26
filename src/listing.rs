@@ -299,6 +299,87 @@ pub(crate) fn shape(command: &str) -> Shape {
     }
 }
 
+/// A program that a command starts in any case.
+pub(crate) struct Start {
+    pub words: Vec<String>,
+    /// The command goes on without its exit code: `x || true`, `x; y`, `x |
+    /// tee log`.
+    pub hidden: bool,
+}
+
+/// What a command starts, but for what only lists tests, what is run if
+/// another one failed, and what stands in a block. Nothing of a command that
+/// repeats a runner: its last try has the say.
+pub(crate) fn starts(command: &str) -> Vec<Start> {
+    if command.contains('`') || command.contains("$(") || matches!(shape(command), Shape::Again(_))
+    {
+        return Vec::new();
+    }
+    let parts = split(command).unwrap_or_default();
+    let mut all = Vec::new();
+    let (mut strict, mut piped) = (false, false);
+    for (i, p) in parts.iter().enumerate() {
+        let settings = p.words.iter().take_while(|w| setting(w).is_some()).count();
+        let words: Vec<String> = p.words[settings..].iter().map(|w| w.text.clone()).collect();
+        let Some(first) = words.first() else { continue };
+        if first == "set" {
+            let short = |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('e');
+            strict |= words.iter().any(|w| short(w) || w == "errexit");
+            piped |= words.iter().any(|w| w == "pipefail");
+        }
+        let if_failed = i > 0 && parts[i - 1].end == End::Or;
+        let plan = part(&p.words, &mut Place::new(None));
+        let runs = plan.other || !plan.scripts.is_empty();
+        if runs && !if_failed && !QUIET.contains(&name_of(first)) {
+            let hidden = hides(&parts[i..], strict, piped);
+            all.push(Start { words, hidden });
+        }
+    }
+    all
+}
+
+/// Whether the exit code of the first of these gets lost.
+fn hides(parts: &[Part], strict: bool, piped: bool) -> bool {
+    let word = |p: &Part, i: usize| p.words.get(i).map_or(String::new(), |w| w.text.clone());
+    // `exit $?`, `test $rc = 0`. With `exit` alone, it is that of the last.
+    let reads = |p: &Part| {
+        matches!(word(p, 0).as_str(), "exit" | "return" | "test" | "[" | "[[")
+            && (p.words.len() == 1 || p.words.iter().any(|w| w.text.contains('$')))
+    };
+    let mut direct = true;
+    for (i, p) in parts.iter().enumerate() {
+        let rest = &parts[i + 1..];
+        match p.end {
+            End::Pipe if piped => {}
+            End::And => direct = false,
+            End::Open | End::Close => {}
+            End::Pipe => return !rest.iter().any(reads),
+            End::Next => {
+                let is_last = rest.iter().all(|p| p.words.is_empty());
+                return !(is_last || strict && direct || rest.iter().any(reads));
+            }
+            // `|| exit 1`, `|| { cat log; exit 1; }`, `|| false`
+            End::Or => {
+                let block = rest.iter().position(|p| match word(&rest[0], 0).as_str() {
+                    "{" => word(p, 0) == "}",
+                    "" => p.end == End::Close,
+                    _ => true,
+                });
+                let fails = |p: &Part| {
+                    let at = usize::from(word(p, 0) == "{");
+                    match word(p, at).as_str() {
+                        "exit" | "return" => word(p, at + 1) != "0",
+                        name => name == "false",
+                    }
+                };
+                let block = &rest[..block.map_or(rest.len(), |i| i + 1)];
+                return !(block.iter().any(fails) || rest.iter().any(reads));
+            }
+        }
+    }
+    false
+}
+
 /// The words of a line that is no command, such as the options in a file.
 pub(crate) fn words_of(line: &str) -> Vec<Word> {
     let parts = split(line).unwrap_or_default();

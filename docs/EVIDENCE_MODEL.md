@@ -51,16 +51,17 @@ The other way round, one run is refused that may have tested something: a recipe
 
 - A mapped test that the results name as failed: the requirement is `Failed`. A pass of the same name beside it changes nothing: that is another configuration, another row, or a second test with that title.
 - Another test that failed, or failures that are only counted (`1 failed, 1 passed`, `1 error in 0.05s`): `INCONCLUSIVE`, with the test or the line. Let the command keep the exit code of the runner.
-- A run that began and has no sum crashed, or its last lines are cut off: `INCONCLUSIVE`. The same for `BUILD FAILURE` and `BUILD FAILED`.
-- A failure is only taken back by what shows that this test was run again: the runner's own mark (`RERUN` of pytest-rerunfailures, `flaky` of nextest and Playwright, `flakyFailure` in a results file), or a command that does nothing but repeat a runner with the same settings (`pytest || pytest --lf`), which the report notes. Gradle's test-retry marks it with `mergeReruns = true`.
+- A run that began and has no sum crashed, or a filter (`| head -5`, `| grep -v`) cut its last lines off: `INCONCLUSIVE`. The same for `BUILD FAILURE` and `BUILD FAILED`. The sum of a later run makes no crash good.
+- A runner that is known, whose exit code the command hides (`||`, `;`, a pipe without `pipefail`) and that printed no sum: `INCONCLUSIVE`, since nobody would know if it crashed (`python3 test_a.py || true` with a module that cannot be imported). A complete results file of this run stands in for the sum, if the command starts nothing else.
+- A failure is only taken back by what shows that this test was run again: the runner's own mark (`RERUN` of pytest-rerunfailures, `flaky` of nextest and Playwright, `flakyFailure` in a results file), or a command that does nothing but repeat a runner with the same settings (`pytest || pytest --lf`), which the report notes. Gradle's test-retry marks it with `mergeReruns = true`. No rerun is what cannot be told from another run: a loop, a `sleep` between the tries, other options or settings, a script that is started twice, `;` in place of `||`.
 - What was expected to fail (`xfail`, `todo`) is no failure, and nor is a line of a log.
 
-Whose sum it is, the command tells. Where it starts one runner that is known (`pytest`, `npm test` with `jest` in it, `python test_a.py`), a sum of another one is printed by a test. A complete results file of this run then stands in for a runner that prints no sum; it never outweighs a red one. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle) each counts. Where it is not known what is started (`make test`, `sh ci.sh`), **every** sum counts, also one that a test may have printed, unless it stands between the first and the last line of a run of pytest or Cargo, or in an open test of Go: name the runner itself in `test_command`.
+Whose sum it is, the command tells. Where it starts one runner that is known (`pytest`, `npm test` with `jest` in it, `python test_a.py`), a sum of another one is printed by a test. A complete results file of this run then stands in for a runner that prints no sum; it never outweighs a red one. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle) each counts. Where it is not known what is started (`make test`, `sh ci.sh`), **every** sum counts, also one that a test may have printed, unless it stands between the first and the last line of a run of pytest or Cargo, in an open test of Go, or in a class of Maven: name the runner itself in `test_command`.
 
 There is no setting for a quarantined suite (`pytest quarantine || true`): run it in a step of its own, outside the test command. An exit code other than 0 is a failure as before. Not judged:
 
-- a runner that prints no sum and names no failure (a silent reporter), also if it crashed, and the command that collects coverage;
-- a runner whose sum is not known: Ginkgo, gotestsum, WebdriverIO, Cypress, sbt, Flutter, Pester, Catch2, Zig, Foundry, and .NET's new test platform in another language than English;
+- a runner that prints no sum and names no failure (a silent reporter), also if it crashed, where the command does not show that its exit code is hidden: in a script or a Makefile (`make test`, `sh ci.sh`), which are not read, in an `if` or a loop, or behind `$(…)`; and the command that collects coverage;
+- a runner whose sum is not known: Ginkgo, gotestsum, WebdriverIO, Cypress, sbt, Flutter, Pester, Catch2, Zig, Foundry, and .NET in another language than English and German (its new test platform: than English);
 - two runs whose lines are mixed (`make -j`): a red sum between the first and the last line of another run is taken for one that a test printed;
 - a run that began before the part that is left out of a very long output, and crashed in it.
 
@@ -72,7 +73,7 @@ There is no setting for a quarantined suite (`pytest quarantine || true`): run i
 
 - `PASS` (**exit `0`**): `threshold_failures` is empty AND `inconclusive_gates` is empty.
 - `FAIL` (**exit `1`**): At least one observed failure in `threshold_failures` (failed baseline tests, blocker findings above max threshold, conclusive mutation score below `min_mutation_score`, or `Failed`/`Weak` required requirement).
-- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, zero-test baseline run, or a test command that exits 0 although its runner reports failures).
+- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, zero-test baseline run, or a test command that exits 0 although its runner reports failures, or hides the exit code of one that prints no sum).
 - Error (**exit `2`**): Invalid CLI arguments, missing config file, blocked `ExecutionPolicy`, or internal I/O failure.
 
 ## 3. Orthogonal Mutation Metrics
