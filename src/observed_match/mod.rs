@@ -735,7 +735,8 @@ fn match_listed(
         let all = by_test.iter().enumerate();
         unsure.extend(all.filter_map(|(i, s)| (*s == Observation::Ambiguous).then_some(i)));
     }
-    for t in unnamed_invocations(obs, tests, &langs, &tree, &mut by_test) {
+    let (unnamed, of) = unnamed_invocations(obs, tests, &langs, &tree, &mut by_test);
+    for t in unnamed {
         why.entry(t).or_insert_with(|| UNNAMED_CASES.to_string());
     }
     let missing: Vec<usize> = (0..tests.len())
@@ -777,7 +778,15 @@ fn match_listed(
                 own[t].weak.extend(rs);
             }
         }
+        let mut at: HashMap<Place<'_>, Vec<usize>> = HashMap::new();
+        for (i, r) in seen.iter().enumerate().filter(|_| !of.is_empty()) {
+            // A repetition has no values.
+            if r.name.starts_with('[') && case_number(r.name).is_some() {
+                at.entry((r.file, r.within)).or_default().push(i);
+            }
+        }
         let results = subtests::Results {
+            cases: Unnamed { of, at },
             seen: &seen,
             hollow: &hollow,
             paths,
@@ -1419,23 +1428,23 @@ fn passes_of(members: &[usize], rs: &[usize], seen: &[Seen<'_>], tests: &[TestCa
 /// run the same class write two reports, and what is missing in one is not
 /// made up for by the other. A class that runs several times has a first case
 /// each time: that says nothing where it has more than one such test. Returns
-/// the tests of which that is all that is known.
-fn unnamed_invocations(
-    obs: &ObservedTests,
+/// the tests of which that is all that is known, and where each has its cases.
+fn unnamed_invocations<'a>(
+    obs: &'a ObservedTests,
     tests: &[TestCase],
     langs: &[Option<Language>],
     tree: &Tree<'_>,
     by_test: &mut [Observation],
-) -> Vec<usize> {
-    type Place<'a> = (&'a str, &'a [String]);
+) -> (Vec<usize>, BTreeMap<usize, Vec<Place<'a>>>) {
     let mut places: BTreeMap<Place<'_>, bool> = BTreeMap::new();
     for r in &obs.located {
         if case_number(&r.name).is_some() {
             *places.entry((&r.file, &r.within)).or_default() |= r.outcome == "failed";
         }
     }
+    let mut cases: BTreeMap<usize, Vec<Place<'_>>> = BTreeMap::new();
     if places.is_empty() {
-        return Vec::new();
+        return (Vec::new(), cases);
     }
     let mut classes: BTreeMap<Place<'_>, Vec<usize>> = BTreeMap::new();
     let mut files: BTreeMap<&[String], BTreeSet<&str>> = BTreeMap::new();
@@ -1517,6 +1526,7 @@ fn unnamed_invocations(
             Observation::Ambiguous
         };
         for (_, t) in members {
+            cases.entry(t).or_default().push(place);
             let said = said.entry(t).or_insert(here);
             if here == Observation::Failed || *said == Observation::Ambiguous {
                 *said = here;
@@ -1530,7 +1540,17 @@ fn unnamed_invocations(
         }
         new && *said == Observation::Ambiguous
     });
-    said.into_keys().collect()
+    (said.into_keys().collect(), cases)
+}
+
+/// The file and the class of a result.
+type Place<'a> = (&'a str, &'a [String]);
+
+/// The cases that Gradle reports without their test: which can be of one, by
+/// their place, and what there is at each.
+struct Unnamed<'a> {
+    of: BTreeMap<usize, Vec<Place<'a>>>,
+    at: HashMap<Place<'a>, Vec<usize>>,
 }
 
 /// The number of a case that is reported without its test: `[1] 5, 10`,

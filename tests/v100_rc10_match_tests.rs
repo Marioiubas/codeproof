@@ -854,3 +854,70 @@ fn a_tag_at_a_row_that_the_source_skips_is_not_fulfilled() {
         assert_eq!(tagged("tests/a.rs", &source), want, "{gives}");
     }
 }
+
+// A tagged row that Gradle names without its test, `[2] "2", "4"`, was credited
+// when it was skipped; so was one of a `[TestMethod]`, and one that stands for
+// a source of rows. Rows that all have a condition were taken as skipped, and
+// so was one with a mark in a comment, or that the results show to have run.
+// @req(CP-76)
+#[test]
+fn a_tagged_row_has_the_result_that_names_its_values() {
+    check(include_str!("data/rc10_match/joint.txt"), 61);
+}
+
+// The cases that Gradle reports without their test are looked at for each test
+// and each row of a class.
+// @req(CP-76)
+#[test]
+fn cases_without_a_test_are_read_in_linear_time() {
+    for one in [false, true] {
+        stays_linear(|n| {
+            let method = |i: usize, rows: &str| {
+                format!(
+                    "  @ParameterizedTest\n  @CsvSource({{\n{rows}  }})\n  void t{i}(int n, int w) {{ Assertions.assertEquals(w, Calc.twice(n)); }}\n"
+                )
+            };
+            let (mut test, mut rows, mut said) = (String::new(), String::new(), String::new());
+            for i in 0..n {
+                let row = format!("    // @req(T-{i})\n    \"{i}, {}\",\n", i * 2);
+                match one {
+                    true => rows += &row,
+                    false => test += &method(i, &format!("    \"-1, -2\",\n{row}")),
+                }
+                let skip = if i == 1 { "<skipped/>" } else { "" };
+                let first = if one {
+                    ""
+                } else {
+                    "<testcase classname=\"a.PayTest\" name=\"[1] -1, -2\"/>\n"
+                };
+                said += &format!(
+                    "{first}<testcase classname=\"a.PayTest\" name=\"[{}] {i}, {}\">{skip}</testcase>\n",
+                    if one { i + 1 } else { 2 },
+                    i * 2
+                );
+            }
+            if one {
+                test = method(0, &rows);
+            }
+            Case {
+                name: if one { "one table" } else { "tables" },
+                tests: vec![("ran", "@T-0"), ("no", "@T-1")],
+                files: vec![
+                    (
+                        "src/main/java/a/Calc.java",
+                        "package a;\npublic class Calc { public static int twice(int n) { return n * 2; } }\n".into(),
+                    ),
+                    (
+                        "src/test/java/a/PayTest.java",
+                        format!("package a;\nimport org.junit.jupiter.api.*;\nclass PayTest {{\n{test}}}\n"),
+                    ),
+                ],
+                reports: vec![(
+                    "o.xml",
+                    format!("<testsuites><testsuite name=\"a.PayTest\">\n{said}</testsuite></testsuites>\n"),
+                )],
+                ..Case::default()
+            }
+        });
+    }
+}
