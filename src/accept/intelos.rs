@@ -258,8 +258,8 @@ pub struct ExportOptions {
     pub subject: Option<String>,
     /// Task name for a model subject (`<task>/<model>`).
     pub task: Option<String>,
-    /// Repository to bind with `binds.git`: the commit the evidence is for,
-    /// or `HEAD` when it names none.
+    /// Repository to bind with `binds.git`: the commit that was judged, or
+    /// `HEAD`, with a limitation, when none is recorded.
     pub repo: Option<PathBuf>,
     /// Extra files to bind (tests, contracts, eval sets).
     pub bind_files: Vec<PathBuf>,
@@ -337,15 +337,23 @@ impl Binds {
 struct About<'a> {
     subjects: &'a [Subject],
     sources: &'a [SourceRef],
+    /// The commit that the gate had checked out, whatever the subjects are.
+    judged: Option<String>,
+    /// Its parents when it is a merge.
+    parents: &'a [String],
     /// It was made with changes that no commit holds.
     uncommitted: bool,
 }
 
 impl<'a> About<'a> {
     fn report(r: &'a AcceptanceReport) -> Self {
+        let outcome = r.checks.iter().find(|c| c.id == "remediation.outcome");
+        let judged = outcome.and_then(|c| c.attributes.get(super::remediation::JUDGED_COMMIT));
         Self {
             subjects: std::slice::from_ref(&r.subject),
             sources: &r.sources,
+            judged: judged.map(|c| c.trim().to_ascii_lowercase()),
+            parents: &[],
             uncommitted: r.has_uncommitted(),
         }
     }
@@ -361,6 +369,7 @@ impl<'a> About<'a> {
             .filter_map(|s| s.version.as_deref())
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| crate::accept::gate::is_commit_id(v))
+            .chain(self.judged.clone())
             .collect()
     }
 
@@ -548,6 +557,12 @@ fn files_of_report(report: &AcceptanceReport) -> Vec<JudgedFile<'_>> {
 /// was made for is about that one still: bound to `HEAD`, a stale report was
 /// fresh again (1.0.0-rc.6 audit).
 ///
+/// The rule, for every kind of subject: the commit is the one that the gate
+/// had checked out, or that the evidence names. `HEAD` of `--repo` stands for
+/// it only when neither is recorded, and a limitation then says so. Only the
+/// versions of software counted once, so that a model's decision about one
+/// commit was a pass for the next (1.0.0-rc.9 audit).
+///
 /// Intelligence OS compares `binds.files` with the SHA-256 of each file's
 /// bytes. A `judged` file without such a digest is left out, with a
 /// limitation, unless `--bind` names it and it still holds what was judged.
@@ -572,14 +587,16 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
             }
             let head = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
             let mut others = about.commits();
+            let known = !others.is_empty();
             let at_head = others.remove(&head);
             if !others.is_empty() {
                 let of_submodules = submodule_commits(&abs);
                 others.retain(|c| !of_submodules.contains(c));
             }
-            let commit = match others.first() {
-                Some(c) if !at_head => c.clone(),
-                _ => head.clone(),
+            let judged = about.judged.as_ref().filter(|c| others.contains(*c));
+            let commit = match judged.or(others.first().filter(|_| !at_head)) {
+                Some(c) => c.clone(),
+                None => head.clone(),
             };
             if !others.is_empty() {
                 elsewhere = true;
@@ -588,12 +605,28 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
                     "the evidence is for commit {}, but the repository is at {head}: a pass is exported as inconclusive (export at the commit that was judged, or make the evidence again)",
                     ids.join(", ")
                 ));
+                if let (Some(c), false) = (judged, about.parents.is_empty()) {
+                    limitations.push(format!(
+                        "{c}, which the gate judged, is a merge; one that CI made for a pull request is in no later checkout: export in the job of the gate, from the same checkout, or run both the gate and the export at the head of the pull request (actions/checkout with `ref: ${{{{ github.event.pull_request.head.sha }}}}`)"
+                    ));
+                }
             }
+            let names = match (&about.judged, known) {
+                (Some(_), _) => "the one that the gate had checked out",
+                (None, true) => "the one that the other evidence is for",
+                (None, false) => "the one the repository was at when it was exported",
+            };
+            let limits = limitations.len();
             for s in about.without_commit() {
                 limitations.push(format!(
-                    "the evidence about {} does not say which commit it is for; binds.git names the one the repository was at when it was exported",
+                    "the evidence about {} does not say which commit it is for; binds.git names {names}",
                     s.name
                 ));
+            }
+            if !known && limitations.len() == limits {
+                limitations.push(
+                    "no commit is recorded for what was judged: binds.git only names the one the repository was at when this was exported".into(),
+                );
             }
             value.insert(
                 "git".into(),
@@ -620,7 +653,20 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
 
     let mut altered = false;
     let mut files: BTreeMap<String, String> = BTreeMap::new();
-    let (of_file, mut conflicts, replaced) = by_file(judged);
+    // Judge reports up to 1.0.0-rc.8 name no file for the labels that they
+    // compared. Those are not one file with different contents.
+    let named: Vec<JudgedFile> = judged
+        .iter()
+        .filter(|f| !f.path.trim().is_empty())
+        .copied()
+        .collect();
+    if named.len() < judged.len() {
+        limitations.push(format!(
+            "{} judged file(s) are not bound: the evidence has a digest and no path for them, so Intelligence OS cannot mark this record stale when they change",
+            judged.len() - named.len()
+        ));
+    }
+    let (of_file, mut conflicts, replaced) = by_file(&named);
     let mut to_bind = BTreeSet::new();
     for path in &opts.bind_files {
         let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
@@ -1300,6 +1346,12 @@ fn decision_base(
     let about = About {
         subjects: &decision.subjects,
         sources: &decision.sources,
+        judged: decision
+            .protection
+            .changed_paths_head
+            .as_deref()
+            .map(|c| c.trim().to_ascii_lowercase()),
+        parents: &decision.protection.changed_paths_parents,
         uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
     };
     let binds = build_binds(opts, &judged, &about)?;

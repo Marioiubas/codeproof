@@ -577,16 +577,13 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
-    let (changed_paths_base, changed_paths_head) = match &a.diff {
-        Some(base) => (
-            Some(codeproof::git::resolve_commit(&a.repo, base)?),
-            codeproof::git::resolve_commit(&a.repo, "HEAD").ok(),
-        ),
-        None => (None, None),
+    let changed_paths_base = match &a.diff {
+        Some(base) => Some(codeproof::git::resolve_commit(&a.repo, base)?),
+        None => None,
     };
-    let changed_paths_parents = match &changed_paths_head {
-        Some(head) => gate::merge_parents(&a.repo, head)?,
-        None => vec![],
+    let (changed_paths_head, changed_paths_parents) = match &changed_paths {
+        Some(_) => gate::judged_commit(&a.repo)?,
+        None => (None, vec![]),
     };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
