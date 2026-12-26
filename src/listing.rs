@@ -363,7 +363,11 @@ pub(crate) fn starts(command: &str) -> Vec<Start> {
         let plan = part(words, &mut Place::new(None));
         let runs = plan.other || !plan.scripts.is_empty();
         // `} 2>&1`
-        let is_none = QUIET.contains(&first) || first == "trap" || first.contains(['}', '>']);
+        // `command -v pytest` looks for it.
+        let looks_up = p.words[block..].iter().find(|w| setting(w).is_none());
+        let looks_up = looks_up.is_some_and(|w| w.text == "command") && has_lookup(&p.words);
+        let is_none =
+            QUIET.contains(&first) || looks_up || first == "trap" || first.contains(['}', '>']);
         if !runs || if_failed || is_none {
             continue;
         }
@@ -379,6 +383,37 @@ pub(crate) fn starts(command: &str) -> Vec<Start> {
         }
     }
     all
+}
+
+fn has_lookup(words: &[Word]) -> bool {
+    let after = words.iter().skip_while(|w| w.text != "command").nth(1);
+    after.is_some_and(|w| matches!(w.text.as_str(), "-v" | "-V"))
+}
+
+/// Whether the exit code of the block that ends in these gets lost, if there
+/// is one: `(x || exit 1) | tee log`, `{ x; exit $?; } | tee log`.
+fn block_hides(parts: &[Part], strict: bool, piped: bool) -> bool {
+    let mut depth = 0;
+    for (i, p) in parts.iter().enumerate() {
+        match p.text(0) {
+            "{" => depth += 1,
+            // An `exit` in it leaves the shell, but for in a pipe.
+            "}" if depth == 0 => {
+                if p.end == End::Pipe {
+                    return hides(&parts[i..], strict, piped);
+                }
+            }
+            "}" => depth -= 1,
+            _ => {}
+        }
+        match p.end {
+            End::Open => depth += 1,
+            End::Close if depth == 0 => return hides(&parts[i + 1..], strict, piped),
+            End::Close => depth -= 1,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether the exit code of the first of these gets lost.
@@ -398,12 +433,13 @@ fn hides(parts: &[Part], strict: bool, piped: bool) -> bool {
                 // Of what stands in the pipe, `$?` is only the last.
                 let end = rest.iter().position(|p| p.end != End::Pipe);
                 let behind = end.map_or(&[][..], |i| &rest[i + 1..]);
-                return !passes_on(behind, "PIPESTATUS");
+                return !passes_on(behind, "PIPESTATUS") || block_hides(rest, strict, piped);
             }
             End::Next => {
                 let is_last = rest.iter().all(|p| p.words.is_empty());
                 let ends = rest.first().is_some_and(|p| p.bare() == ["exit"]);
-                return !(is_last || ends || strict && direct || passes_on(rest, "$?"));
+                return !(is_last || ends || strict && direct || passes_on(rest, "$?"))
+                    || block_hides(rest, strict, piped);
             }
             // `|| exit 1`, `|| { cat log; exit 1; }`, `|| false`
             End::Or => {
@@ -412,17 +448,22 @@ fn hides(parts: &[Part], strict: bool, piped: bool) -> bool {
                     "" => p.end == End::Close,
                     _ => true,
                 });
-                let fails = |p: &Part| match p.bare().as_slice() {
-                    ["exit" | "return", code, ..] => *code != "0",
-                    [name, ..] => matches!(*name, "exit" | "return" | "false"),
-                    [] => false,
-                };
                 let block = &rest[..block.map_or(rest.len(), |i| i + 1)];
-                return !(block.iter().any(fails) || passes_on(rest, ""));
+                return !(block.iter().any(fails) || passes_on(rest, ""))
+                    || block_hides(rest, strict, piped);
             }
         }
     }
     false
+}
+
+/// `exit 1`, `false`
+fn fails(p: &Part) -> bool {
+    match p.bare().as_slice() {
+        ["exit" | "return", code, ..] => *code != "0",
+        [name, ..] => matches!(*name, "exit" | "return" | "false"),
+        [] => false,
+    }
 }
 
 /// Whether what comes next looks at the exit code, which is `code` only right
@@ -432,15 +473,24 @@ fn passes_on(parts: &[Part], code: &str) -> bool {
     let Some(next) = parts.first() else {
         return false;
     };
-    let looks = |p: &Part, at: &dyn Fn(&str) -> bool| {
-        let words = p.bare();
-        let asks = matches!(
-            words.first(),
-            Some(&("exit" | "return" | "test" | "[" | "[["))
-        );
-        asks && words.iter().any(|w| at(w))
+    let looks = |i: usize, at: &dyn Fn(&str) -> bool| {
+        let words = parts[i].bare();
+        let passes = match words.first() {
+            Some(&("exit" | "return")) => true,
+            // It is the last word, or something fails for it: `[ $? -eq 0 ] &&
+            // echo ok`, `if [ $? -ne 0 ]; then exit 1; fi`.
+            Some(&("test" | "[" | "[[")) => {
+                let rest = parts[i..].iter().take_while(|p| p.end == End::And);
+                let last = i + rest.count();
+                let ends = parts.iter().skip(last + 1).all(|p| p.words.is_empty());
+                let sets = |p: &Part| p.words.iter().any(|w| setting(w).is_some());
+                ends || parts[i + 1..].iter().any(|p| fails(p) || sets(p))
+            }
+            _ => false,
+        };
+        passes && words.iter().any(|w| at(w))
     };
-    if !code.is_empty() && looks(next, &|w| w.contains(code)) {
+    if !code.is_empty() && looks(0, &|w| w.contains(code)) {
         return true;
     }
     let saved = next.words.iter().filter_map(setting);
@@ -455,7 +505,7 @@ fn passes_on(parts: &[Part], code: &str) -> bool {
             saved.contains(&&w[..end.unwrap_or(w.len())])
         })
     };
-    parts[1..].iter().any(|p| looks(p, &reads))
+    (1..parts.len()).any(|i| looks(i, &reads))
 }
 
 /// The words of a line that is no command, such as the options in a file.

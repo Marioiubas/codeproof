@@ -234,7 +234,10 @@ fn value_of(code: &str, name: &str) -> Option<usize> {
     let mut starts = ['(', ',']
         .into_iter()
         .filter_map(|c| Some(code.find(&format!("{c}{name}="))? + name.len() + 2));
-    starts.find(|&at| !(code[at..].starts_with("null") || code[at..].starts_with("false")))
+    starts.find(|&at| {
+        let word = code[at..].split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        !matches!(word.into_iter().next(), Some("null" | "false"))
+    })
 }
 
 /// What `attribute` says: `TestCase(1, Ignore = "flaky")`.

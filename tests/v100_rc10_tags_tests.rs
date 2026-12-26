@@ -132,7 +132,7 @@ const SHOP_CLASS: &str = "class Shop { price(n) { return n * 2; } }\n";
 // imported by its name, and evidence if it was taken out of a `require`: each
 // of these forms passed. A name that is bound to one definition of the project
 // is that definition, however it is bound.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_javascript_name_is_its_definition_however_it_is_bound() {
     let class = |export: &str| format!("{SHOP_CLASS}{export}\n");
@@ -299,7 +299,7 @@ fn a_javascript_name_is_its_definition_however_it_is_bound() {
 
 // What asserts keeps its credit under each of those forms, and what has no
 // definition here, or more than one, stays what is not known.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_assertion_counts_however_its_name_is_bound() {
     let shop = "const { price } = require('./shop');";
@@ -383,7 +383,7 @@ fn an_assertion_counts_however_its_name_is_bound() {
 // The README promises a note where the tests hand something that checks to what
 // they test. It was missing where that happens outside the subtest: a setter
 // may keep it, and the tested code calls it in the subtest.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_check_that_the_tested_code_was_given_is_told() {
     let shop = "let hook = () => {};\nexports.gw = { charge(n) { return n; } };\nexports.onCharge = (f) => { hook = f; };\nexports.configure = (o) => { hook = o.charge || hook; };\nexports.price = (n) => { hook(n * 2); exports.gw.charge(n * 2); return n * 2; };\n";
@@ -487,7 +487,7 @@ fn a_check_that_the_tested_code_was_given_is_told() {
 
 // A function of what is tested that throws, and whose name says that it checks,
 // gets a note; under another name of the tests' it got none.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_validator_keeps_its_note_under_another_name() {
     let shop = "exports.assertValid = (o) => { if (!o.n) throw new Error('bad'); };\nexports.price = (o) => { if (!o.n) throw new Error('bad'); return o.n; };\n";
@@ -534,7 +534,7 @@ fn a_validator_keeps_its_note_under_another_name() {
 
 // `assert` is a library's by its name, but not where the file binds it to
 // something of the project: that is judged by its body.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_assert_of_the_project_is_judged_by_its_body() {
     let throws = "(a, b) { if (a !== b) throw new Error('differs'); }";
@@ -645,7 +645,7 @@ fn an_assert_of_the_project_is_judged_by_its_body() {
 
 // The groups of a Ruby file are gone through up to a number of steps. What was
 // not judged after it was reported nowhere.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_ruby_file_that_is_too_much_is_told() {
     let of = |n: usize| {
@@ -677,7 +677,7 @@ fn a_ruby_file_that_is_too_much_is_told() {
 // The note on `settle` of `h.js` said that it is not known whether
 // `assert.equal` can fail the subtest, which it can. What is not known is
 // whose assertion it is.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_assertion_beside_the_tests_is_named_with_its_file() {
     let files = vec![
@@ -706,7 +706,7 @@ const XML: &str = "<?xml version=\"1.0\"?><testsuites><testsuite name=\"pytest\"
 
 // Python: a module that is imported by a call, and a function with some of its
 // arguments given.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_python_name_is_its_definition_however_it_is_bound() {
     let shop = "def price(n):\n    return n * 2\n\n\nclass Shop:\n    def price(self, n):\n        return n * 2\n\n\ndef check(n):\n    return n\n";
@@ -794,7 +794,7 @@ fn a_python_name_is_its_definition_however_it_is_bound() {
 
 // `shop = import_module("shop")` was taken for an import also where the file has
 // a function of its own with that name, which gives what it likes.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_module_is_loaded_by_the_library_alone() {
     let resolved = |top: &str| {
@@ -820,7 +820,7 @@ fn a_module_is_loaded_by_the_library_alone() {
 }
 
 // Go: a function that a variable holds.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_go_name_is_its_definition_however_it_is_bound() {
     let shop = "package pay\n\nfunc Price(n int) int { return n * 2 }\n\ntype Shop struct{}\n\nfunc (s Shop) Total(n int) int { return n * 2 }\n";
@@ -928,7 +928,7 @@ const SYNC: &str = "#[test]\n";
 // An assertion in a task or a thread fails the test only if somebody waits for
 // it. Where nothing does so visibly, that was not said; and it cannot be told
 // from a test that waits by a helper, so it is a note and no finding.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_check_in_a_task_that_nothing_visibly_waits_for_is_told() {
     let task = "tokio::spawn(async { assert_eq!(aprice(2).await, 4); })";
@@ -988,7 +988,7 @@ fn a_check_in_a_task_that_nothing_visibly_waits_for_is_told() {
 // A later use of anything that the task has too was taken for waiting, so that
 // 17 of these dead tasks counted without a word; and 10 of the live ones, which
 // wait by a helper, were a finding.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_dead_task_is_never_silent_and_a_live_one_no_new_finding() {
     let dead = reviewed("dead_tasks");
@@ -1009,7 +1009,7 @@ fn a_dead_task_is_never_silent_and_a_live_one_no_new_finding() {
 
 // Tagged subtests of a review that check something, and what 1.0.0-rc.9 said of
 // each: none is worth less than it was.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_subtest_that_checks_is_credited_as_it_was() {
     let texts = reviewed("texts");
@@ -1081,7 +1081,7 @@ fn rust_helper(krate: &str, helper: &str, product: &str) -> Vec<String> {
 // `test-utils`. A directory beside the source is test code if all of its name
 // says so, in any language. An assertion of product code is no check of a test:
 // not below a source directory, nor where a requirement names the file.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_helper_is_test_code_if_its_path_says_so() {
     let asserts = "pub fn settle(n: u32, want: u32) { assert_eq!(n, want); }\n";
@@ -1183,7 +1183,7 @@ fn a_helper_is_test_code_if_its_path_says_so() {
 
 // Go: an array has its elements without any that is written. C#: a scope by
 // its full name is one, and collects what fails until somebody disposes of it.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_array_is_not_empty_and_a_scope_has_a_full_name() {
     let go = [
@@ -1243,7 +1243,7 @@ fn an_array_is_not_empty_and_a_scope_has_a_full_name() {
 
 // A requirement whose file the project's `exclude` leaves out was looked at no
 // further, and said so nowhere but among the notes on the whole project.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_requirement_says_that_its_file_is_left_out() {
     let notes = |exclude: &str, files: &str| -> Vec<String> {
@@ -1321,7 +1321,7 @@ fn all(n: usize, line: impl Fn(usize) -> String) -> String {
 // An object of a test with n methods that call each other was gone through for
 // each of n subtests, and what an outer group of a specification says for each
 // group in it.
-// @req(CP-76)
+// @req(CP-77)
 #[cfg(debug_assertions)]
 #[test]
 fn what_many_share_is_read_once() {

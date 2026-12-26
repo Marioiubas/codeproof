@@ -147,7 +147,7 @@ fn cases(subject: &str) -> (usize, u64) {
 // one, however much of it the test made itself: 1.0.0-rc.8 refused some, and
 // so did the first fix of what follows: a property that calls the mock, an
 // extension function on it, an object that was changed before it was given.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_test_that_reaches_the_code_is_valid() {
     let (hidden, tests) = cases("python_valid");
@@ -163,7 +163,7 @@ fn a_test_that_reaches_the_code_is_valid() {
 // that calls nothing but its own mock. The first fix let such tests pass where
 // the class is an expression (`module.exports = class …`), and without a word
 // where a list of its objects was gone through (`rows.map((o) => o.n)`).
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_object_that_the_test_gives_itself_is_no_evidence() {
     let (hidden, _) = cases("python_wrong");
@@ -176,7 +176,7 @@ fn an_object_that_the_test_gives_itself_is_no_evidence() {
 // it nothing was said: 32 of 52 usual forms of the first kind passed without a
 // word. The note is one line for a requirement, names three tests at most, and
 // is for no test that calls anything of the project but a constructor.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_test_that_may_say_nothing_is_noted_with_its_requirement() {
     let repo = Repo::new();
@@ -231,7 +231,7 @@ fn a_test_that_may_say_nothing_is_noted_with_its_requirement() {
 
 // `expect<number>(x).toBe(4)` was no assertion, and
 // `vi.importActual<typeof import("./a")>("./a")` no import of the original.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn type_arguments_change_nothing() {
     cases("type_arguments");
@@ -239,7 +239,7 @@ fn type_arguments_change_nothing() {
 
 // `test("t", async ({ is }) => is(…))`: tap, tape and ava hand their
 // assertions over one by one as well.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_assertion_taken_out_of_its_argument_counts() {
     let (hidden, tests) = cases("destructured_checks");
@@ -249,7 +249,7 @@ fn an_assertion_taken_out_of_its_argument_counts() {
 // MockK's `spyk`, `mockkObject`, `mockkStatic` and `mockkConstructor` were
 // read as the code even for the very call that the test had answered, and
 // `verify` of a call that the test made itself as evidence.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_call_that_the_test_has_answered_is_its_own_in_kotlin() {
     let (hidden, tests) = cases("kotlin");
@@ -258,7 +258,7 @@ fn a_call_that_the_test_has_answered_is_its_own_in_kotlin() {
 
 // A private constructor without a body, and what is declared for the type
 // checker alone, are no placeholders; Turbine's `awaitItem()` fails a test.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn what_is_whole_as_it_is_written_is_not_flagged() {
     cases("written_as_meant");
@@ -267,7 +267,7 @@ fn what_is_whole_as_it_is_written_is_not_flagged() {
 // The place of a word in the lowered sentence was used in the sentence itself:
 // a docstring with letters that change their length stopped the scan with a
 // panic, or was not read.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_docstring_is_read_whatever_its_letters() {
     for (doc, says) in [
@@ -341,7 +341,7 @@ fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
 
 // Each test in a group of its own was set up from the whole file: 8,000
 // contexts of Kotest took 13 s, and 4,000 of RSpec longer.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn many_groups_of_one_test_are_linear() {
     scales("kotest, contexts", 1000, |repo, n| {
@@ -384,7 +384,7 @@ fn many_groups_of_one_test_are_linear() {
 // `a1 = [a0, a0]`, `a2 = [a1, a1]`: each asked again of all that is in it, so
 // that 31 such lines took 32 s, and 60 would have taken years. So deep a list
 // is not judged; one that is not is.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_list_that_holds_another_twice_is_asked_once() {
     for (n, is_found) in [(3, true), (60, false)] {
@@ -408,7 +408,7 @@ fn a_list_that_holds_another_twice_is_asked_once() {
 
 // What is asked of the classes of a project, of the objects a stand-in gives
 // and of the answers in a test, is asked once, or looked up.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn objects_and_answers_are_linear() {
     scales("python, objects", 300, |repo, n| {

@@ -135,7 +135,7 @@ fn passing(kind: &str, version: Option<&str>) -> Value {
 // or an agent, or one with a list of changed files, was a pass for whatever
 // commit was checked out when it was exported: also for one that changed a
 // protected file, which the gate had never seen.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_decision_is_exported_for_the_commit_that_was_judged() {
     let (d, base, x) = Dir::repository();
@@ -231,7 +231,7 @@ fn a_decision_is_exported_for_the_commit_that_was_judged() {
 
 // The same where no commit is on record: the export bound the one of the day
 // and did not say that nobody had judged it.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_export_says_when_no_commit_is_known() {
     let (d, _, x) = Dir::repository();
@@ -286,7 +286,7 @@ fn an_export_says_when_no_commit_is_known() {
 // In a pull request the gate judges a merge that GitHub makes for the run.
 // Exported at the head of the pull request it was a pass for that commit; now
 // it is not, and the record says what to do.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_export_beside_a_merge_that_ci_made_says_what_to_do() {
     let (d, base, x) = Dir::repository();
@@ -315,7 +315,7 @@ fn an_export_beside_a_merge_that_ci_made_says_what_to_do() {
 
 // A decision that was made in a submodule, exported for the repository around
 // it, was a pass for a commit of that one, which nobody had judged.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_commit_judged_in_a_submodule_is_bound_or_named() {
     let (d, base, x) = Dir::repository();
@@ -429,7 +429,7 @@ fn a_commit_judged_in_a_submodule_is_bound_or_named() {
 
 // With `--changed-files` from a checkout of the base, the record was said to
 // be about "the evidence", and the help named `--repo` for `--diff` only.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_list_judged_beside_a_base_says_what_was_checked_out() {
     let (d, base, x) = Dir::repository();
@@ -471,7 +471,7 @@ fn a_list_judged_beside_a_base_says_what_was_checked_out() {
 
 // A remediation report about a model did not say which commit its fresh
 // decision had judged.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_remediation_is_exported_for_the_commit_of_its_fresh_decision() {
     let (d, base, x) = Dir::repository();
@@ -510,7 +510,7 @@ fn a_remediation_is_exported_for_the_commit_of_its_fresh_decision() {
 // Judge reports up to 1.0.0-rc.8 have the digests of two files of labels and
 // no path. Both were taken for one file with different contents, and a valid
 // pass was exported as inconclusive.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn files_without_a_path_are_not_one_file() {
     let (d, base, _) = Dir::repository();
@@ -552,7 +552,7 @@ fn files_without_a_path_are_not_one_file() {
 // Whether a witness key was valid when it signed was looked up at the first
 // signature in the file under its id, and another one then verified. Nobody
 // signs that list, so whoever can edit the file chose the time.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_witness_counts_by_the_time_that_it_signed() {
     let d = Dir::new();
@@ -654,7 +654,7 @@ fn a_witness_counts_by_the_time_that_it_signed() {
 
 // `--key` without `--checkpoint` checked nothing, also when there was no such
 // file, and the answer was VALID.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_key_that_would_check_nothing_is_refused() {
     let d = Dir::new();
@@ -687,7 +687,7 @@ fn a_key_that_would_check_nothing_is_refused() {
 // A key id in groups with `_` was not taken for one beside a list that was
 // read, so that nobody was told that the key is still trusted. What only
 // contains such groups is none.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_key_in_groups_is_seen_whatever_is_between_them() {
     let d = Dir::new();
@@ -768,7 +768,7 @@ fn logged(d: &Dir, dir: &str, name: &str, verdicts: &[&str]) {
 
 // With the newest report gone, `fleet report --log` showed the pass before it
 // as the latest, although the log names the one that is missing.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_fleet_report_names_what_the_log_has_and_the_directory_has_not() {
     let summary = |d: &Dir, repos: &str| {
@@ -848,7 +848,7 @@ fn a_fleet_report_names_what_the_log_has_and_the_directory_has_not() {
 // Any newer report that was missing made a pass inconclusive, also one of a
 // pull request that was accepted, and one that a decision over several
 // reports did not accept was not named at all.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_missing_report_counts_by_what_its_decision_said() {
     // Each decision with the files it cites and their verdicts; what is done
@@ -1098,7 +1098,7 @@ fn a_missing_report_counts_by_what_its_decision_said() {
 
 // A policy can accept a report that is FAIL itself. With its file gone, the
 // note said that this changes no result.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_note_says_what_the_log_does_not_know() {
     let d = Dir::new();
@@ -1140,7 +1140,7 @@ fn a_note_says_what_the_log_does_not_know() {
 }
 
 // The missing reports of a long log are looked up once for all repositories.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_fleet_report_grows_with_the_log_and_not_with_its_square() {
     let time = |n: usize| {
@@ -1207,7 +1207,7 @@ fn wilson(p: f64, n: f64) -> (f64, f64) {
 // The mean over several trials was rounded to whole items before the
 // interval was computed: 92.5 of 100 became 93, whose lower bound passed a
 // threshold that the measured share does not reach.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn the_interval_of_several_trials_is_that_of_the_measured_share() {
     let d = Dir::new();
@@ -1299,7 +1299,7 @@ fn measured(estimates: &[Value]) -> Value {
 // at all for a share that is none of whole items: its interval alone let pass
 // what the exact test does not (0.94 of 10), and refused what it lets pass
 // (0.923 of 300 beside another).
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_corrected_bound_is_exact_for_every_share() {
     let d = Dir::new();
@@ -1434,7 +1434,7 @@ fn a_corrected_bound_is_exact_for_every_share() {
 // Drift between shares was computed on the nearest whole numbers, then by
 // another method for a share of none: both said something else than the
 // interval of the shares that were reported.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn drift_is_that_of_the_reported_shares() {
     let d = Dir::new();
@@ -1482,7 +1482,7 @@ fn drift_is_that_of_the_reported_shares() {
 
 // `eval sample-size --p 1` said that one item is enough for ±0.05. Now it is
 // the smallest number that the sentence beside it is true for.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_sample_size_is_the_smallest_with_that_half_width() {
     let half = |p: f64, n: usize| {
@@ -1517,7 +1517,7 @@ fn a_sample_size_is_the_smallest_with_that_half_width() {
 
 // A copy of a predictions file was a second trial, without a word. It may be
 // the answer of a model without randomness as well, so it is no error.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn trials_that_are_the_same_are_named() {
     let d = Dir::new();
@@ -1581,7 +1581,7 @@ mod limited {
     // A limit on the size of files, or a full disk, cut the name in the lock
     // file. With a part of a name it belonged to somebody unknown: this
     // writer waited for itself, and nobody could write to the log again.
-    // @req(CP-76)
+    // @req(CP-77)
     #[test]
     fn a_lock_file_that_was_cut_locks_nobody_out() {
         for bytes in [0_u64, 1, 20, 40, 57, 90, 1024] {

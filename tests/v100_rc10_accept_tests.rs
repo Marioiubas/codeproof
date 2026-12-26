@@ -209,7 +209,7 @@ fn with_approval(d: &Dir) -> Said {
 /// that everyone reads as `golden/a.json` passed: git names `shared/v.json`
 /// alone. The same for every other way in which a protected name leads to a
 /// content elsewhere, and however the gate is told what changed.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_change_of_what_a_protected_link_leads_to_is_one_of_the_link() {
     let golden = r#""golden/**""#;
@@ -412,7 +412,7 @@ fn a_change_of_what_a_protected_link_leads_to_is_one_of_the_link() {
 
 /// Two links whose names differ only in case are two links where a system
 /// tells them apart.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn links_that_differ_in_case_are_all_followed() {
     let links: [Edit; 2] = [
@@ -432,7 +432,7 @@ fn links_that_differ_in_case_are_all_followed() {
 
 /// A submodule is one entry of the repository: what a link into it leads to
 /// changes with its commit.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_link_into_a_submodule_counts_when_that_moves() {
     let d = repository(
@@ -466,7 +466,7 @@ fn a_link_into_a_submodule_counts_when_that_moves() {
 
 /// What cannot be followed is said and refuses nothing: before, nothing at
 /// all was said of it. No link makes everything protected, and none hangs.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_link_that_is_not_followed_is_said() {
     let outside = "out of the repository";
@@ -519,7 +519,7 @@ fn a_link_that_is_not_followed_is_said() {
 /// directory only. One to a directory above it, or to nothing, was passed over
 /// in silence (`m/golden -> .` for `**/golden/*.json`), and with two links to
 /// one directory the second was not followed to the end.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn patterns_are_followed_through_links_of_any_direction() {
     let glob = r#""**/golden/*.json""#;
@@ -766,7 +766,7 @@ fn patterns_are_followed_through_links_of_any_direction() {
 /// Packages of one repository that link each other, as package managers lay
 /// them out: every way through these links was gone, more than can be
 /// counted, and then all of it was protected.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn packages_that_link_each_other_are_not_protected_for_it() {
     let took = |n: usize, all: bool| {
@@ -805,7 +805,7 @@ fn packages_that_link_each_other_are_not_protected_for_it() {
 /// A pattern of many `?` has more to match than can be gone through in a
 /// repository whose directories link each other: the gate took minutes and a
 /// gigabyte, and then refused a policy that 1.0.0-rc.9 took.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_pattern_that_can_match_in_too_many_ways_is_said() {
     let names = ["core", "api", "ui", "utils", "web", "db", "auth", "cli"];
@@ -873,7 +873,7 @@ fn a_pattern_that_can_match_in_too_many_ways_is_said() {
 /// then nothing behind any link was protected: two dozen of them into a deep
 /// directory were enough for an ordinary pattern, and the next change of the
 /// protected file passed.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn links_that_a_change_adds_do_not_end_the_protection() {
     let deep = |n: usize| (0..n).map(|i| format!("/d{i}")).collect::<String>();
@@ -906,7 +906,7 @@ fn links_that_a_change_adds_do_not_end_the_protection() {
 /// Where a change makes a pattern one that cannot be gone through, it is not
 /// known what the change does to the protected files. One that was so before
 /// is not the fault of the change, and would refuse every one from then on.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_change_that_makes_a_pattern_too_wide_needs_approval() {
     let names = ["core", "api", "ui", "utils", "web", "db", "auth", "cli"];
@@ -955,7 +955,7 @@ fn a_change_that_makes_a_pattern_too_wide_needs_approval() {
 
 /// A file whose name a glob protects became a directory, and its approval
 /// bound that the file is gone: what came to lie in the directory later passed.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_directory_whose_files_are_not_protected_is_not_approved_for_a_file() {
     // (case, what is protected, at the base, whether an approval can cover it)
@@ -991,7 +991,7 @@ fn a_directory_whose_files_are_not_protected_is_not_approved_for_a_file() {
 
 /// A link that a change replaces by a directory was a directory to bind, which
 /// cannot be done, so nobody could approve that change.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_link_that_becomes_a_directory_can_be_approved() {
     let v: Edit = ("one/v", "1\n");
@@ -1046,7 +1046,7 @@ fn a_link_that_becomes_a_directory_can_be_approved() {
 
 /// The lines that an approval binds are parted by line ends, and a file name
 /// can have one: the approval of one such file held for two others.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_approval_of_a_name_with_a_line_end_is_one_of_that_file() {
     let odd = format!("golden/a\tsha256:{}\ngolden/b", sha256("bad\n"));
@@ -1071,7 +1071,7 @@ fn an_approval_of_a_name_with_a_line_end_is_one_of_that_file() {
 
 /// `approve` named five links and how many more there were: the approver is
 /// told of each.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn approve_names_every_link() {
     let d = repository(r#""golden/**""#, &[]);
@@ -1094,7 +1094,7 @@ fn approve_names_every_link() {
 /// An approval of a link bound its target's name and not its content, which
 /// a later commit could change, and the approver was shown a path as of any
 /// file.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_approval_of_a_link_binds_what_it_leads_to() {
     let link: Edit = ("golden/a.json", "-> ../data/v.json");
@@ -1212,7 +1212,7 @@ fn approve_as_before(d: &Dir, lines: &[String]) {
 
 /// An approval that 1.0.0-rc.9 made for a link says nothing of what it leads
 /// to, and is refused with that reason. One for a file holds.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_approval_of_the_release_before_holds_for_files_and_not_for_links() {
     let target = "../data/v.json";
@@ -1240,7 +1240,7 @@ fn an_approval_of_the_release_before_holds_for_files_and_not_for_links() {
 
 /// `.gitattributes` and `.lfsconfig` that are links were compared by the name
 /// of their target: a change of the text behind it was none.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn attributes_behind_a_link_count_as_attributes() {
     let pointer = pointer("golden\n");
@@ -1303,7 +1303,7 @@ fn attributes_behind_a_link_count_as_attributes() {
 }
 
 /// Every link is followed once, whatever the number of files and links.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn many_links_are_followed_in_reasonable_time() {
     let took = |n: usize| {
@@ -1342,7 +1342,7 @@ fn many_links_are_followed_in_reasonable_time() {
 /// A base layer that is silent about confidence asks for 80%, and a rule of
 /// the repository with a tiny `min_confidence` answered that: it was merged
 /// as a tightening.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_layer_does_not_lower_the_confidence_that_the_base_asks_for() {
     let rule = |id: &str, checks: &str, more: &str| {
@@ -1488,7 +1488,7 @@ fn a_layer_does_not_lower_the_confidence_that_the_base_asks_for() {
 /// `git replace` gives a commit another content for every git command of a
 /// clone, and a test of the change can run it: the gate then compared the
 /// change with itself. A graft does the same for its parents.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn what_a_clone_puts_in_place_of_the_base_is_not_read() {
     let replace = |what: &str| {
@@ -1549,7 +1549,7 @@ fn project(d: &Dir, at: &str, name: &str) {
 /// where the repository is now, as in a container. Of a report on sources that
 /// are not here it was said that it is not about the whole, which nobody knows.
 /// A copy of the sources that is tested in another way counted as the top.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_report_of_a_directory_says_which() {
     let d = repository(r#""golden/**""#, &[]);
@@ -1656,7 +1656,7 @@ fn a_report_of_a_directory_says_which() {
 /// A bad `Rollout` beside a good `Deployment` was counted as "other object"
 /// and the file passed; so were the items of a `DeploymentList`, which need
 /// not say what they are.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn containers_in_a_kind_that_is_not_known_are_not_passed() {
     let digest = "a".repeat(64);
@@ -1812,7 +1812,7 @@ fn pointer(text: &str) -> String {
 
 /// An approval that was made where the content of a Git LFS file was fetched
 /// did not cover the same commit where it was not, and the other way round.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_approval_of_an_lfs_file_holds_whether_it_was_fetched_or_not() {
     let (one, two) = ("one\n", "two\n");

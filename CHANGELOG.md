@@ -1,5 +1,68 @@
 # Changelog
 
+## [1.0.0-rc.10] - 2026-12-26
+
+Eighth audit closure. The follow-up audit of rc.9, over the same four areas and with every finding re-checked by an independent verifier, confirmed seven high-severity defects. **rc.9 did not meet the first 1.0 criterion.** All seven are fixed with regression tests; the medium and low findings are fixed or documented. One of the seven came with the fixes in rc.9, two came with them in part, four are older. Findings, method and what is not covered: [docs/AUDIT_1.0_RC9.md](docs/AUDIT_1.0_RC9.md). The fixes are new code, so the criterion stays open until an audit of rc.10 finds no high-severity issue. The soak and the external review have not started.
+
+### Changed
+These can change a verdict or an exit code.
+
+**Test runs**
+- **A command that exits 0 although its runner says that tests failed is no pass** (`|| true`, `| tee log`, `-` in a Makefile, `testFailureIgnore`). The mapped test that failed is `Failed`; any other failure, a run without its last sum, and a known runner that printed no sum and whose exit code the command hides are inconclusive (exit 3). **Upgrade note:** let the command keep the runner's exit code (`set -o pipefail`, `|| exit 1`), and run a suite whose failures are known in a step of its own; there is no setting for one. [docs/EVIDENCE_MODEL.md](docs/EVIDENCE_MODEL.md) says what counts as run again.
+- **A name in `tests` that no test has is told.** The requirement is inconclusive if the output names every test that ran and this one is not among them.
+- **`go test -json` is read.** CodeProof recommended it and did not read it.
+- **Skips count for every runner that is read.** A test that the output names only as skipped is not verified; one that may be among skips that are only counted has a note.
+- **One name with a skip and a pass in one suite credits nobody.** Rows, repeated tests and computed titles can have the name of a test that was skipped. **Upgrade note:** a report that merges two projects or browsers into one suite is inconclusive when one of them skipped the test.
+- **A tag on a row of a table is about that row,** in the source and in the results. A row that was skipped does not satisfy it.
+
+**Static analysis**
+- **A tag on a subtest that only calls the code and checks nothing** was satisfied when its body was imported, wrapped or a method. Names are followed now, and what cannot be followed is said.
+- **CP013 sees stand-ins that give back objects,** and one check that a stand-in was called no longer silences it for the whole test. A test between certain and valid has a note and no finding.
+- **Directories such as `test-utils` and `test_support`** beside the source are test code.
+- **`expect<T>(…)`,** checks taken from the context of tap, tape and ava, and checks in a callback that is handed over are seen.
+- **Rust:** a requirement whose checks all stand in tasks that nothing visibly waits for has a note.
+
+**Acceptance**
+- **A protected path stands for what it leads to.** A change behind a symbolic link, or behind a linked directory, is a change of the protected file, and an approval binds the content that was reached. **Upgrade note:** approve links again, and files whose names hold control characters. A pattern such as `**/???*` that would have to look at too much behind links gives a warning.
+- **`git replace` and grafts in the clone are ignored.**
+- **The gate says which directory a report is about,** and warns when none is about the top of the repository.
+- **A policy layer cannot accept a confidence below 80%** where its base does not.
+- **Kubernetes objects of other kinds that hold containers** (Argo `Rollout`, Knative `Service`, `PodTemplate`) are inconclusive. `--skip unknown_kind` leaves them out.
+- **A share that is no whole number of items** counts as the next one down for a minimum: 0.93 of 20 is 18.
+- **`eval sample-size`** gives the number that a Wilson interval needs.
+- **`fleet report --log`** names a report that the log has and the directory has not. If the decision about it did not accept, an older pass is inconclusive.
+- **`audit verify-log --key` without `--checkpoint`** is refused. It checked nothing.
+- **A contract's `method` and address** may not hold control characters.
+
+### Added
+- **The limitations of a requirement stand in every output:** terminal, Markdown, HTML, SARIF, converted evidence, the gate and its decision. They were in the JSON only.
+- Requirement CP-77 and its tests: `tests/v100_rc10_{accept,log,runs,match,static,tags}_tests.rs`.
+
+### Fixed
+- **`export intelos` bound a decision to the commit of the export** instead of the one that was judged. Where no commit is known, a limitation says so.
+- **A test that passed was "never observed running"** when tests printed text without a line end (`--nocapture`), with `--include-ignored`, for Python mixins, and for two crates with a test of the same path.
+- **Inherited `@ParameterizedTest` and `@RepeatedTest`** under Gradle; the message says what to write where its report cannot tell them apart.
+- **Tests that a helper package of the workspace makes** are seen; their pass was credited to a skipped test of the same name.
+- **An approval of a Git LFS file** was refused when the file was not fetched.
+- **A witness's key was held against the time of another signature.**
+- **Certain letters in a docstring** (`İ`) ended the scan of the file.
+- **Time that grew with the square** of the size: nested groups in Ruby, Kotlin and C#, and JavaScript objects whose methods call each other.
+- **Valid tests that were flagged:** Kotlin's `spyk`, `mockkObject` and Turbine, functions under `TYPE_CHECKING`, private constructors.
+- A table test in Go over a fixed array, a qualified `AssertionScope`, and `exclude` over a file that a requirement names.
+- **Three fields of a report were printed unescaped** when somebody else's report was rendered (`source_tree_hash`, `formats`, `diff_base`).
+- **`remote --cmesh` with a relative path** never started.
+- A test that passed only on a second try has a note.
+
+### Known limits
+- **A runner inside a script, a Makefile, an `if`, a loop or `$(…)`** whose exit code is hidden there and that ends without a sum still passes at the level `traced`: CodeProof does not read those. Name the runner in `test_command`.
+- **Summaries that are not read:** Ginkgo, gotestsum, WebdriverIO, Cypress, sbt, Flutter, Pester, Catch2, Zig, Foundry.
+- **Node's `dot` reporter behind a hidden exit code** is inconclusive, also when all is well.
+- **Links inside a submodule** are not followed.
+- **Stand-ins from `conftest.py`, a base class or a helper** are not seen.
+- All others are in [docs/AUDIT_1.0_RC9.md](docs/AUDIT_1.0_RC9.md#known-limitations).
+
+Test suite growth: 731 to @@N@@ tests (+@@P@@%) in @@B@@ binaries, almost all of it regression tests for the eight audits and the reviews of their fixes.
+
 ## [1.0.0-rc.9] - 2026-12-25
 
 Seventh audit closure. The follow-up audit of rc.8, over the same four areas and with every finding re-checked by an independent verifier, confirmed nine high-severity defects. **rc.8 did not meet the first 1.0 criterion.** All nine are fixed with regression tests, and so are those that the reviews of the fixes found in rc.8 as well. None of the nine came with rc.8: one came with the fixes in rc.7, eight are older. Findings, method and what is not covered: [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md). The fixes are new code, so the criterion stays open until an audit of rc.9 finds no high-severity issue.

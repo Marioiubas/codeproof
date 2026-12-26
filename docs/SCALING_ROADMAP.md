@@ -1054,7 +1054,26 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The first fixes refused valid work in four areas,** because "no check was recognised" was taken for "there is no check". The rule is now the other way round: refused only when it is certain, credited without a remark only when a check was found, and everything between keeps its credit with a limitation.
 - **Not audited this time:** HTTP contracts and the host checks of `remote`.
 - **Behaviour that is stricter than in rc.8** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file, `* text=auto` as a change of protected files, and `--decision-out` left empty by a gate that fails.
-- **Follow-up audit of rc.9, soak and external review:** not started.
+- **Follow-up audit of rc.9:** done; it did not meet criterion 1 either (rc.10). Soak and external review: not started.
+
+### v1.0.0-rc.10: Eighth audit closure
+
+**Theme.** Close the follow-up audit of rc.9 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.9, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of each set of fixes, and one of all of them together.
+
+**Acceptance criteria.** Requirement CP-77 and [AUDIT_1.0_RC9.md](AUDIT_1.0_RC9.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.9 did not meet criterion 1.** Seven highs were confirmed. One came with the fixes in rc.9, two in part; four are older.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9, 7,** and the reviews found two more that rc.9 has. Another audit should be expected to find more.
+- **The fixes are large:** more than 10,000 lines of source. New code is where a part of each audit's findings came from.
+- **T4 is fixed in part.** Whether anything waits for a Rust task cannot be told from the text; there is a note where nothing visibly does.
+- **Behaviour that is stricter than in rc.9** is listed under "Changed" in the changelog. The ones most likely to need action: commands that hide the exit code of a failing runner, approvals of links, and reports that merge several projects into one suite.
+- **Follow-up audit of rc.10, soak and external review:** not started.
 
 ### 1.0 criterion → version
 

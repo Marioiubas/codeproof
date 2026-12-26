@@ -178,7 +178,7 @@ BUILD SUCCESSFUL in 1s
 // E1: a command that exits 0 although tests failed (`|| true`, `| tee`,
 // `; echo`, Maven's and Gradle's own settings) passed: only the exit code
 // decided, whatever the runner said at its end.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_run_that_reports_a_failure_does_not_pass_by_its_exit_code() {
     // The command, what it prints on standard output and on standard error,
@@ -366,7 +366,7 @@ fn a_run_that_reports_a_failure_does_not_pass_by_its_exit_code() {
 // E1, what must not be read as a failure: one that was expected, one of
 // another runner that a test started, a word in a log, and one that a later
 // run of the same test took back.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_failure_that_the_runner_does_not_count_changes_nothing() {
     let session = |lines: &str, sum: &str| {
@@ -411,7 +411,7 @@ fn in_turn(command: &str, first: &str, then: &str, mapped: &str) -> Dir {
 // A failure was washed out by any later pass of the same name: of another
 // configuration, of a second test with that title. It is one that was run
 // again only where the command does nothing but repeat the runner.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_failure_is_taken_back_only_by_a_run_that_repeats_it() {
     let session = |fee: &str, sum: &str| {
@@ -488,7 +488,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 // Runs that did not end, and sums that were not read: those that count only
 // errors (`1 error in 0.05s`: a file that cannot be imported), the last line
 // of unittest alone, and those of Jasmine and .NET.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_run_that_crashed_or_counts_only_errors_does_not_pass() {
     const START: &str = "===== test session starts =====\ncollected 1 item\n\n";
@@ -581,7 +581,7 @@ fn a_run_that_crashed_or_counts_only_errors_does_not_pass() {
 // A runner that crashed before it printed anything passed, if the command hid
 // its exit code: `python3 test_a.py || true` with a module that cannot be
 // imported. Where the exit code is the runner's, a silent one is believed.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_hidden_run_without_a_sum_does_not_pass() {
     const TRACE: &str =
@@ -650,6 +650,31 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
             true,
         ),
         ("python3 test_a.py || true; test -n \"$PATH\"", TRACE, true),
+        // The exit code is looked at, and nothing comes of it.
+        (
+            "python3 test_a.py; if [ $? -ne 0 ]; then echo failed; fi",
+            TRACE,
+            true,
+        ),
+        (
+            "python3 test_a.py; [ $? -eq 0 ] || echo failed",
+            TRACE,
+            true,
+        ),
+        (
+            "python3 test_a.py; [ $? -eq 0 ] && echo ok; echo done",
+            TRACE,
+            true,
+        ),
+        // It is passed on in a block that loses it.
+        ("(python3 test_a.py || exit 1) 2>&1 | tee log", TRACE, true),
+        ("(python3 test_a.py || exit 1); echo done", TRACE, true),
+        (
+            "{ python3 test_a.py; rc=$?; echo done; exit $rc; } 2>&1 | tee log",
+            TRACE,
+            true,
+        ),
+        ("{ (python3 test_a.py || exit 1); } | tee log", TRACE, true),
         // Go prints a sum for each of its packages.
         ("python3 test_a.py || true; go test ./...", TRACE, true),
         ("go test ./... | tee log; pytest -q || true", TRACE, true),
@@ -743,7 +768,33 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
         ),
         ("python3 test_a.py 2>&1", TRACE, false),
         ("mvn -q test", "", false),
+        ("python3 test_a.py; [ $? -eq 0 ] && echo ok", TRACE, false),
+        (
+            "python3 test_a.py; if [ $? -ne 0 ]; then bad=1; fi; exit $bad",
+            TRACE,
+            false,
+        ),
+        ("(python3 test_a.py || exit 1)", TRACE, false),
+        ("(python3 test_a.py || exit 1) && echo ok", TRACE, false),
+        (
+            "{ python3 test_a.py; rc=$?; echo done; exit $rc; }; echo no",
+            TRACE,
+            false,
+        ),
+        (
+            "set -o pipefail; (python3 test_a.py || exit 1) 2>&1 | tee log",
+            TRACE,
+            false,
+        ),
         // No run of tests.
+        ("command -v pytest || true; python3 test_a.py", OK, false),
+        ("command -V jest; python3 test_a.py", OK, false),
+        ("playwright install || true; python3 test_a.py", OK, false),
+        ("playwright install; playwright test || true", "", true),
+        ("jest --version; python3 test_a.py", OK, false),
+        ("jest --clearCache || true; python3 test_a.py", OK, false),
+        ("mocha --help | cat; python3 test_a.py", OK, false),
+        ("which pytest; python3 test_a.py", OK, false),
         ("pytest --version; python3 test_a.py", OK, false),
         ("mvn -q clean; python3 test_a.py", OK, false),
         ("./tool || true", "", false),
@@ -754,7 +805,17 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
             "bin/go",
             "#!/bin/sh\nprintf 'ok  \\tx/a\\t0.1s\\nok  \\tx/b\\t0.1s\\n'\n",
         );
-        for name in ["ruby", "node", "jest", "pytest", "mvn", "sudo", "xvfb-run"] {
+        for name in [
+            "ruby",
+            "node",
+            "jest",
+            "mocha",
+            "playwright",
+            "pytest",
+            "mvn",
+            "sudo",
+            "xvfb-run",
+        ] {
             std::fs::copy(d.path("bin/python3"), d.path(&format!("bin/{name}"))).unwrap();
         }
         d.write("tool", "#!/bin/sh\n");
@@ -780,7 +841,7 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
 
 // `mvn test || mvn test` was refused after a green second try. What stands
 // before the end of the build that failed is of the first one.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_build_that_is_run_again_is_judged_by_its_last_try() {
     let module = |n: usize| format!("[INFO] Tests run: 1, Failures: {n}, Errors: 0, Skipped: 0\n");
@@ -964,7 +1025,7 @@ Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
 
 // The outputs of green runs whose tests print those of other runners, as they
 // were recorded: by the runner itself, and by what starts it.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_green_run_that_prints_the_failures_of_others_stays_green() {
     let echoed = format!("3 errors in 0 files\nnode --test\n{NODE_TAP}");
@@ -1035,7 +1096,7 @@ fn case(name: &str, inner: &str) -> String {
 // failure if the file marks it as such. A pass of the same name beside the
 // failure is another test: a row of a data provider, a second configuration.
 // `rerunFailure` without a last result tells nothing.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_results_file_decides_by_what_it_lists_as_failed() {
     let ok = case("test_add", "");
@@ -1105,7 +1166,7 @@ fn a_results_file_decides_by_what_it_lists_as_failed() {
 
 // E1: the same run was judged otherwise by each command that reads it. The
 // remote runner's result, the evidence and `compare` said that it passed.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn every_path_judges_such_a_run_the_same() {
     let red = printing("pytest -v", PYTEST_V, "", None);
@@ -1162,7 +1223,7 @@ esac
 
 // E2: `--cmesh ./bin/cmesh`, or a relative entry of PATH, never started: the
 // program was looked for from the staging directory. E1 on that path, too.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_remote_run_finds_its_program_and_judges_what_it_prints() {
     let path = std::env::var("PATH").unwrap();
@@ -1204,7 +1265,7 @@ fn a_remote_run_finds_its_program_and_judges_what_it_prints() {
 
 // Side defect of E1: node's `spec` output under `|| true` had the failed test
 // among the skipped ones. One that fails after `skip()` is skipped to node.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_failed_test_of_node_is_not_called_skipped() {
     let files = [
@@ -1248,7 +1309,7 @@ const LIMIT: &str = "nothing in the project matches `gone.py`";
 
 // T1b: the limitations of a requirement stood in the JSON only. Everything
 // that people read shows them now, once, and no verdict changes.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn every_output_shows_the_limitations() {
     let build = |files: &str| {
@@ -1317,7 +1378,7 @@ fn every_output_shows_the_limitations() {
 }
 
 // T1b for the gate: what it prints and what it records.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn the_gate_warns_of_the_limitations() {
     let d = Dir::new(&PY);
@@ -1360,7 +1421,7 @@ fn the_gate_warns_of_the_limitations() {
 
 // T2: a name in `tests` that matches nothing was not told, and the other
 // names kept the requirement VERIFIED although the test was gone.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_name_that_matches_no_test_is_told() {
     const GONE: &str = "are not found";
@@ -1545,7 +1606,7 @@ fn with_contract(id: &str, path: &str, more: &str) -> Dir {
 
 // E3: a line break in the path or the method of a contract wrote headers of
 // its own, or a second request. In a header it was left out already.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_contract_sends_one_request_as_it_is_written() {
     let (port, got) = server();
@@ -1589,7 +1650,7 @@ fn a_contract_sends_one_request_as_it_is_written() {
 // E4: a contract for a requirement that is not configured counted for none,
 // and one with an address of its own did not ask the server that was given
 // with `--contract-base-url`. Neither was told.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_contract_that_counts_for_nothing_or_asks_another_server_is_told() {
     let (port, _got) = server();

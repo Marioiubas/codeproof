@@ -300,7 +300,10 @@ impl Links {
             let mut reached = Reached::new();
             // The states of a pattern that is spent are no more use.
             let each = protected.each()?;
-            let spent = Walk::new(self, &rest, &mut reached).all(&each, &mut BTreeSet::new());
+            let mut walk = Walk::new(self, &rest, &mut reached);
+            // As far as with the files of the change.
+            walk.size = now.0.len();
+            let spent = walk.all(&each, &mut BTreeSet::new());
             wide_before = spent.into_iter().map(String::from).collect();
         }
         let grown = wide.iter().copied();
@@ -571,6 +574,8 @@ impl<'a> Dirs<'a> {
 struct Walk<'a> {
     links: &'a Links,
     side: &'a Side,
+    /// How many files the limit is made for.
+    size: usize,
     reached: &'a mut Reached,
     /// The links that were followed to all they lead to.
     seen: HashSet<String>,
@@ -584,6 +589,7 @@ impl<'a> Walk<'a> {
         Self {
             links,
             side,
+            size: side.0.len(),
             reached,
             seen: HashSet::new(),
             searched: HashSet::new(),
@@ -714,7 +720,7 @@ impl<'a> Walk<'a> {
         way: &dyn Fn(&str) -> &'w Way<'w>,
     ) -> Option<Vec<String>> {
         let side = self.side;
-        let mut looks = MOST_LOOKS + 8 * side.0.len();
+        let mut looks = MOST_LOOKS + 8 * self.size;
         let mut left = Vec::new();
         // A link is named if it has a part in what the pattern matches: for
         // `*.lock` every link would have to be.

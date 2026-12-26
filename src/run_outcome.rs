@@ -573,7 +573,8 @@ fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
         "mocha" => By::Mocha,
         "rspec" => By::Rspec,
         "phpunit" => By::Phpunit,
-        "playwright" => By::Playwright,
+        // `playwright install`
+        "playwright" if given.any(|w| w == "test") => By::Playwright,
         "mvn" | "mvnw" => By::Surefire,
         "gradle" | "gradlew" => By::Gradle,
         "cargo" => match given.find(|w| !w.starts_with(['-', '+'])) {

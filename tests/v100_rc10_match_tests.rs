@@ -244,7 +244,7 @@ fn check(text: &str, least: usize) {
 // O4: a pass of a case or of another test that has the name of a skipped one
 // in the same suite was taken for its own: a value, a title from a loop or a
 // function's name are not in the source as a title.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_name_with_a_skip_and_a_pass_in_one_run_credits_nobody() {
     check(include_str!("data/rc10_match/both.txt"), 40);
@@ -252,7 +252,7 @@ fn a_name_with_a_skip_and_a_pass_in_one_run_credits_nobody() {
 
 // O1: a test that the output names as skipped was credited by the exit code,
 // and so was one that a count of skips must be about.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_skip_that_the_output_names_or_counts_is_not_credited_by_the_exit_code() {
     check(include_str!("data/rc10_match/outputs.txt"), 32);
@@ -260,7 +260,7 @@ fn a_skip_that_the_output_names_or_counts_is_not_credited_by_the_exit_code() {
 
 // T5: a tag on a row was verified although the results name that row, by its
 // values, as skipped, or the row is marked as skipped in the source.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_tag_on_a_row_is_about_that_row() {
     check(include_str!("data/rc10_match/rows.txt"), 20);
@@ -269,7 +269,7 @@ fn a_tag_on_a_row_is_about_that_row() {
 // O6: repeated and inherited parameterized tests were refused, and a method
 // beside one of its name with parameters. The report has no name for them, but
 // it shows that all of them ran.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn cases_without_a_name_are_credited_when_all_of_them_ran() {
     check(include_str!("data/rc10_match/cases.txt"), 8);
@@ -278,7 +278,7 @@ fn cases_without_a_name_are_credited_when_all_of_them_ran() {
 // O3: results that were not read, or read by chance: behind what a test
 // prints, of `#[ignore]` tests that ran, of a mixin, with a letter as a
 // number, and of two crates that have the same test.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn valid_results_in_other_shapes_are_read() {
     check(include_str!("data/rc10_match/shapes.txt"), 8);
@@ -287,7 +287,7 @@ fn valid_results_in_other_shapes_are_read() {
 // The review of O1, O3 and T5: valid work was refused for the skip of another
 // test, project, browser, framework or row, and for how a line was cut in two.
 // Each control stands beside the case that it must be told from.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_skip_is_held_against_no_other_test_run_or_row() {
     check(include_str!("data/rc10_match/review.txt"), 55);
@@ -297,7 +297,7 @@ fn a_skip_is_held_against_no_other_test_run_or_row() {
 // mark in the source, a class that Maven gives a line, a name that is there in
 // each run, or a pass of another package. And a row was taken as run for the
 // mark of a row that ran, or that is no code.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_output_that_shows_a_skip_says_so_of_each_test_that_it_can_be() {
     check(include_str!("data/rc10_match/notes.txt"), 64);
@@ -306,7 +306,7 @@ fn an_output_that_shows_a_skip_says_so_of_each_test_that_it_can_be() {
 // Of an output that is cut, only events behind other events are results: the
 // line of `go test -v` before one that a test printed can be in the part that
 // is left out.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn an_event_behind_the_cut_of_another_output_is_no_result() {
     let test = |name| {
@@ -353,7 +353,7 @@ fn an_event_behind_the_cut_of_another_output_is_no_result() {
 
 // The events of `go test -json` for some thousand tests are more than what is
 // kept of an output: every test was said not to be known.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn only_the_tests_of_the_part_that_is_left_out_are_not_known() {
     let mut test = "package pay\n\nimport \"testing\"\n\n".to_string();
@@ -445,7 +445,7 @@ fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
 
 // Each result, each line of an output and each row of a table is looked at
 // once.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn skips_and_rows_are_read_in_linear_time() {
     // One suite in which each name has a skip and a pass.
@@ -659,7 +659,7 @@ fn skips_and_rows_are_read_in_linear_time() {
 
 // What is looked up for each skip: the fixtures of pytest, the classes of
 // Maven, and the marked rows of a table.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn the_places_of_skips_are_read_in_linear_time() {
     stays_linear(|n| {
@@ -749,7 +749,7 @@ fn the_places_of_skips_are_read_in_linear_time() {
 
 // A tag at one row of a test's data was fulfilled by the other rows when the
 // source says that this one is skipped.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_tag_at_a_row_that_the_source_skips_is_not_fulfilled() {
     let tagged = |path: &'static str, source: &str| {
@@ -780,6 +780,15 @@ fn a_tag_at_a_row_that_the_source_skips_is_not_fulfilled() {
         (
             "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4)]\n  [InlineData(3, 6, Skip = \"later\")]",
             true,
+        ),
+        // A reason that only begins like `null`.
+        (
+            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = nullReason)]",
+            false,
+        ),
+        (
+            "[InlineData(1, 2)]\n  // @req(PAY-02)\n  [InlineData(2, 4, Skip = falseAlarm)]",
+            false,
         ),
         // Above all of them it is about the test.
         (
@@ -859,7 +868,7 @@ fn a_tag_at_a_row_that_the_source_skips_is_not_fulfilled() {
 // when it was skipped; so was one of a `[TestMethod]`, and one that stands for
 // a source of rows. Rows that all have a condition were taken as skipped, and
 // so was one with a mark in a comment, or that the results show to have run.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn a_tagged_row_has_the_result_that_names_its_values() {
     check(include_str!("data/rc10_match/joint.txt"), 61);
@@ -867,7 +876,7 @@ fn a_tagged_row_has_the_result_that_names_its_values() {
 
 // The cases that Gradle reports without their test are looked at for each test
 // and each row of a class.
-// @req(CP-76)
+// @req(CP-77)
 #[test]
 fn cases_without_a_test_are_read_in_linear_time() {
     for one in [false, true] {
