@@ -28,9 +28,10 @@ pub fn analyze_ruby_tests(
     }
     let cx = Rb::new(root, source, h);
     let links = crate::walk::Links::new(root);
+    let definitions = definitions(root, source);
     for t in tests {
         let mut st = St::default();
-        cx.seed_enclosing(t.node, &links, &mut st);
+        cx.seed_enclosing(t.node, &links, &definitions, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
         cx.body(t.body, &mut st);
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
@@ -69,6 +70,35 @@ struct Rb<'a> {
     /// What [`Rb::seed_enclosing`] found for the groups around an example,
     /// by those groups.
     seeds: std::cell::RefCell<BTreeMap<Vec<usize>, Seed>>,
+}
+
+/// By group: what it defines for its examples, and not the examples and
+/// groups in it, of which there may be thousands.
+type Definitions<'t> = std::collections::HashMap<usize, Vec<Node<'t>>>;
+
+fn definitions<'t>(root: Node<'t>, source: &str) -> Definitions<'t> {
+    let mut out = Definitions::new();
+    crate::walk::preorder(root, |n, _| {
+        if matches!(n.kind(), "body_statement" | "block_body") {
+            let mut w = n.walk();
+            let all = n.named_children(&mut w);
+            let defines = all.filter(|c| match c.kind() {
+                "call" => call_parts(*c, source).is_some_and(|(m, r)| {
+                    r.is_none() && matches!(m, "let" | "let!" | "subject" | "subject!" | "before")
+                }),
+                "method" => c
+                    .child_by_field_name("name")
+                    .is_some_and(|n| text(n, source) == "setup"),
+                _ => false,
+            });
+            let defines: Vec<_> = defines.collect();
+            if !defines.is_empty() {
+                out.insert(n.id(), defines);
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    out
 }
 
 /// The bindings an example starts from (see [`Rb::seed_enclosing`]).
@@ -615,7 +645,13 @@ impl<'a> Rb<'a> {
     /// `let`/`subject` definitions and `before`/`setup` assignments of
     /// the groups around an example: production objects and doubles it
     /// can use. Anything else stays unknown.
-    fn seed_enclosing<'t>(&self, test: Node<'t>, links: &crate::walk::Links<'t>, st: &mut St<'_>) {
+    fn seed_enclosing<'t>(
+        &self,
+        test: Node<'t>,
+        links: &crate::walk::Links<'t>,
+        definitions: &Definitions<'t>,
+        st: &mut St<'_>,
+    ) {
         let mut bodies: Vec<Node<'t>> = links
             .ancestors(test)
             .filter(|p| matches!(p.kind(), "body_statement" | "block_body"))
@@ -641,7 +677,8 @@ impl<'a> Rb<'a> {
             }
             return;
         }
-        self.seed_groups(&bodies, st);
+        let known = bodies.iter().filter_map(|b| definitions.get(&b.id()));
+        self.seed_groups(&known.map(Vec::as_slice).collect::<Vec<_>>(), st);
         self.seeds.borrow_mut().insert(
             key,
             Seed {
@@ -654,13 +691,12 @@ impl<'a> Rb<'a> {
         );
     }
 
-    fn seed_groups(&self, bodies: &[Node<'_>], st: &mut St<'_>) {
+    fn seed_groups(&self, bodies: &[&[Node<'_>]], st: &mut St<'_>) {
         let source = self.source;
         // Lets are lazy and may name each other: two passes.
         for _ in 0..2 {
             for body in bodies {
-                let mut w = body.walk();
-                for c in body.named_children(&mut w) {
+                for c in body.iter().copied() {
                     let Some((m, None)) = call_parts(c, source) else {
                         continue;
                     };
@@ -700,8 +736,7 @@ impl<'a> Rb<'a> {
         // `before { allow(x).to receive(:m) }`, `before { @calc = … }`,
         // and Minitest's `def setup`.
         for body in bodies {
-            let mut w = body.walk();
-            for c in body.named_children(&mut w) {
+            for c in body.iter().copied() {
                 let hook = match c.kind() {
                     "call" => call_parts(c, source)
                         .filter(|(m, r)| r.is_none() && *m == "before")

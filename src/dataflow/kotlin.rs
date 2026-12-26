@@ -42,6 +42,7 @@ pub fn analyze_kotlin_tests(
     let (stubs_placed, real_placed) = (placed(&cx.stubs), placed(&cx.real));
     let members_positions: Vec<usize> = cx.members.iter().map(|(_, _, pos)| *pos).collect();
     let members_placed = Placed::new(&members_positions, &bodies);
+    let shared = mocks_for_tests(root, source, tests);
     for (t, body) in tests.iter().zip(&bodies) {
         let mut st = St::default();
         let applies = |list: &[(String, usize)], placed: &Placed| -> BTreeSet<String> {
@@ -66,6 +67,7 @@ pub fn analyze_kotlin_tests(
         }
         cx.seed_enclosing(t.node, &links, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
+        st.own_questions = cx.own_questions(t.body, &shared);
         cx.body(t.body, &mut st);
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
         if st.budget.exceeded() {
@@ -117,6 +119,9 @@ struct Kt<'a> {
     chains: crate::analyzer::common::ChainMemo,
 }
 
+/// How deep the scopes are nested of which each has its seed kept.
+const KEPT_SCOPES: usize = 32;
+
 /// The environment and the mocks a test starts from, and whether working
 /// them out went past the depth bound (see [`MAX_EVAL_DEPTH`]).
 type Seed = (BTreeMap<String, ValueOrigin>, BTreeSet<String>, bool);
@@ -137,6 +142,18 @@ struct St<'a> {
     spies: BTreeMap<String, BTreeSet<String>>,
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
+    /// The calls the test has given a value of its own, as they are written
+    /// (see [`Kt::written`]), and where: that call then answers what the
+    /// test said, be it of a mock, a spy, an object or a function.
+    given: BTreeMap<String, usize>,
+    /// Where each name was last bound.
+    bound_at: BTreeMap<String, usize>,
+    /// Names bound to `C(…)`, and that class.
+    made: BTreeMap<String, String>,
+    /// How many branches and loops the statement is in.
+    branches: usize,
+    /// See [`Kt::own_questions`].
+    own_questions: BTreeSet<usize>,
     flow: Flow<'a>,
     budget: Budget,
 }
@@ -465,6 +482,83 @@ const STUBBING: &[&str] = &[
     "openMocks",
     "initMocks",
 ];
+
+/// `verify { … }` and its kind: how a mock was called.
+pub(super) fn asks_a_mock(name: &str) -> bool {
+    ["verify", "coVerify", "confirmVerified"]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+/// `verify(exactly = 1)` of `verify(exactly = 1) { … }`, which the grammar
+/// takes for a call of what the first gives back.
+fn asked<'t>(n: Node<'t>, source: &str) -> Node<'t> {
+    let of = n.child(0).filter(|_| n.kind() == "call_expression");
+    of.filter(|c| call_parts(*c, source).is_some_and(|(f, r)| r.is_none() && asks_a_mock(f)))
+        .unwrap_or(n)
+}
+
+/// What MockK and Mockito compare an argument with.
+const MATCHERS: &[&str] = &[
+    "any",
+    "anyInt",
+    "anyLong",
+    "anyString",
+    "atLeast",
+    "atLeastOnce",
+    "atMost",
+    "eq",
+    "isNull",
+    "less",
+    "more",
+    "neq",
+    "never",
+    "ofType",
+    "range",
+    "refEq",
+    "times",
+];
+
+/// Where a name stands in a test (see [`Kt::own_questions`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Test,
+    /// In a call that runs its lambda as part of the test.
+    Inline,
+    /// In a function that somebody else may call.
+    Others,
+    /// Where a mock is told what to do, or asked what was done.
+    Mock,
+}
+
+/// The mocks declared outside of the tests of a file that are not named there
+/// again: nothing but a test can hand them to the code.
+fn mocks_for_tests(root: Node<'_>, source: &str, tests: &[DfTest<'_>]) -> BTreeSet<String> {
+    let bodies: BTreeSet<usize> = tests.iter().map(|t| t.body.id()).collect();
+    let mut mocks = Vec::new();
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        if bodies.contains(&n.id()) {
+            return Visit::Skip;
+        }
+        if n.kind() == "property_declaration"
+            && let (names, Some(v)) = property_parts(n, source)
+            && is_mock_creation(v, source)
+            // What it overrides may be used where that is declared.
+            && !n.child(0).is_some_and(|m| {
+                m.kind() == "modifiers" && node_text(m, source).contains("override")
+            })
+        {
+            mocks.extend(names);
+        }
+        if n.kind() == "identifier" {
+            *named.entry(node_text(n, source).trim()).or_default() += 1;
+        }
+        Visit::Descend
+    });
+    mocks.retain(|m| named.get(m.as_str()) == Some(&1));
+    mocks.into_iter().collect()
+}
 
 /// Calls creating a mock (not a spy: a spy runs the real code).
 fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
@@ -822,60 +916,58 @@ impl<'a> Kt<'a> {
                 st.budget.abstain();
             }
         }
-        let Some(innermost) = pending.first().copied() else {
-            return;
-        };
-        self.seed_scopes(&pending, st);
-        self.seeds
-            .borrow_mut()
-            .entry(behaviour)
-            .or_default()
-            .insert(
-                innermost.id(),
-                (st.env.clone(), st.mocks.clone(), st.budget.exceeded()),
-            );
+        // The seed of each scope is kept: of tests that each have a
+        // `context` to themselves, all share the scope around those. Of the
+        // scopes nested deeper than any that is written, only the last.
+        for (i, scope) in pending.iter().rev().enumerate() {
+            self.seed_scope(*scope, st);
+            if i < KEPT_SCOPES || i + 1 == pending.len() {
+                let seed = (st.env.clone(), st.mocks.clone(), st.budget.exceeded());
+                let mut seeds = self.seeds.borrow_mut();
+                let known = seeds.entry(behaviour.clone()).or_default();
+                known.insert(scope.id(), seed);
+            }
+        }
     }
 
-    fn seed_scopes(&self, scopes: &[Node<'_>], st: &mut St<'_>) {
-        for &scope in scopes.iter().rev() {
-            let mut w = scope.walk();
-            for p in scope.named_children(&mut w) {
-                if p.kind() != "property_declaration" {
-                    continue;
+    fn seed_scope(&self, scope: Node<'_>, st: &mut St<'_>) {
+        let mut w = scope.walk();
+        for p in scope.named_children(&mut w) {
+            if p.kind() != "property_declaration" {
+                continue;
+            }
+            let (names, value) = property_parts(p, self.source);
+            let anns = annotations_of(p, self.source);
+            for name in &names {
+                if anns.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "MockK" | "RelaxedMockK" | "Mock" | "MockBean" | "MockkBean"
+                    )
+                }) {
+                    st.mocks.insert(name.clone());
+                } else if anns
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "InjectMockKs" | "InjectMocks"))
+                {
+                    st.env.insert(name.clone(), ValueOrigin::ProductionDerived);
                 }
-                let (names, value) = property_parts(p, self.source);
-                let anns = annotations_of(p, self.source);
-                for name in &names {
-                    if anns.iter().any(|a| {
-                        matches!(
-                            a.as_str(),
-                            "MockK" | "RelaxedMockK" | "Mock" | "MockBean" | "MockkBean"
-                        )
-                    }) {
-                        st.mocks.insert(name.clone());
-                    } else if anns
-                        .iter()
-                        .any(|a| matches!(a.as_str(), "InjectMockKs" | "InjectMocks"))
-                    {
-                        st.env.insert(name.clone(), ValueOrigin::ProductionDerived);
-                    }
-                }
-                let Some(v) = value else { continue };
-                if is_mock_creation(v, self.source) {
-                    st.mocks.extend(names);
-                    continue;
-                }
-                if !is_val(p) {
-                    continue;
-                }
-                let o = self.eval(v, st);
-                if matches!(
-                    o,
-                    ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
-                ) {
-                    for n in names {
-                        st.env.insert(n, o);
-                    }
+            }
+            let Some(v) = value else { continue };
+            if is_mock_creation(v, self.source) {
+                st.mocks.extend(names);
+                continue;
+            }
+            if !is_val(p) {
+                continue;
+            }
+            let o = self.eval(v, st);
+            if matches!(
+                o,
+                ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+            ) {
+                for n in names {
+                    st.env.insert(n, o);
                 }
             }
         }
@@ -950,8 +1042,17 @@ impl<'a> Kt<'a> {
                 } else {
                     self.eval(v, st)
                 };
+                let class = match call_parts(v, source) {
+                    Some((c, None)) if c.starts_with(|c: char| c.is_ascii_uppercase()) => Some(c),
+                    _ => None,
+                };
                 for name in names {
                     st.mocks.remove(&name);
+                    st.bound_at.insert(name.clone(), n.start_byte());
+                    match class {
+                        Some(c) => st.made.insert(name.clone(), c.to_string()),
+                        None => st.made.remove(&name),
+                    };
                     st.bound.push(name.clone());
                     st.env.insert(name, origin);
                 }
@@ -973,6 +1074,8 @@ impl<'a> Kt<'a> {
                         ValueOrigin::Unknown
                     };
                     st.bound.push(name.clone());
+                    st.made.remove(&name);
+                    st.bound_at.insert(name.clone(), n.start_byte());
                     st.env.insert(name, o);
                 }
             }
@@ -989,6 +1092,7 @@ impl<'a> Kt<'a> {
                     n.named_children(&mut w).any(|c| c.kind() == "catch_block")
                 };
                 let mut first_block = true;
+                st.branches += 1;
                 for c in branch_parts(n) {
                     match c.kind() {
                         "block" => self.body(c, st),
@@ -1010,6 +1114,7 @@ impl<'a> Kt<'a> {
                         first_block = false;
                     }
                 }
+                st.branches -= 1;
                 // A name bound under a condition, a loop or a `try` holds a
                 // value that depends on which way the code under test went.
                 for name in st.bound.split_off(bound_mark) {
@@ -1034,8 +1139,9 @@ impl<'a> Kt<'a> {
         'a: 't,
     {
         let source = self.source;
-        if self.is_assertion(n) {
-            self.record_assertion(n, n, st);
+        let asked = asked(n, source);
+        if asked.id() != n.id() || self.is_assertion(n) {
+            self.record_assertion(asked, n, st);
             return;
         }
         if let Some(callee) = written_callee(n, source)
@@ -1044,6 +1150,7 @@ impl<'a> Kt<'a> {
             self.record_unknown_assertion(n, st);
             return;
         }
+        self.note_given(n, st);
         if n.kind() != "call_expression" {
             // `every { … } returns x`, `x shouldNotBe y` read above.
             if n.kind() == "infix_expression"
@@ -1083,6 +1190,270 @@ impl<'a> Kt<'a> {
             collect_identifiers(n, source, &mut ids);
             st.flow.ignored.push((n, sym, ids));
         }
+    }
+
+    /// `every { CALL } returns 7`, `whenever(CALL).thenReturn(7)`: from
+    /// here on, `CALL` answers that.
+    fn note_given(&self, n: Node<'_>, st: &mut St<'_>) {
+        let source = self.source;
+        let mut own = st.branches == 0;
+        let mut cur = n;
+        let stub = loop {
+            if cur.kind() == "infix_expression" {
+                let mut w = cur.walk();
+                let kids: Vec<Node<'_>> = cur.named_children(&mut w).collect();
+                let [l, op, r] = kids.as_slice() else { return };
+                own &= matches!(
+                    node_text(*op, source).trim(),
+                    "returns" | "returnsMany" | "andThen"
+                ) && self.eval(*r, st) == ValueOrigin::LocalPure;
+                cur = *l;
+                continue;
+            }
+            let Some((name, recv)) = call_parts(cur, source) else {
+                return;
+            };
+            let (args, lambda) = call_args(cur);
+            // `every { CALL }` by itself says nothing.
+            let alone = cur.id() == n.id();
+            match (name.trim_matches('`'), recv) {
+                ("every" | "coEvery" | "whenever" | "when" | "given", _) if alone => return,
+                ("every" | "coEvery", None) => {
+                    break lambda.and_then(|l| match statements(l).as_slice() {
+                        [one] => Some(*one),
+                        _ => None,
+                    });
+                }
+                ("whenever" | "when" | "given", _) => break args.first().copied(),
+                (_, Some(_)) => {
+                    own &= matches!(name, "thenReturn" | "willReturn" | "doReturn")
+                        && args
+                            .iter()
+                            .all(|a| self.eval(*a, st) == ValueOrigin::LocalPure);
+                    let Some(r) = cur.child(0).and_then(|c| c.child(0)) else {
+                        return;
+                    };
+                    cur = r;
+                }
+                // `unmockkAll()`, `clearMocks(repo)`: as before the test.
+                (_, None) => {
+                    if name.starts_with("unmockk") || name.starts_with("clear") {
+                        st.given.clear();
+                    }
+                    return;
+                }
+            }
+        };
+        match stub.and_then(|c| self.written(c)) {
+            Some(call) if own => {
+                st.given.insert(call, n.start_byte());
+            }
+            // Which calls run the real code again is not followed.
+            _ => st.given.clear(),
+        }
+    }
+
+    /// A call as it is written: `repo.find(1)`, `getOrder(1)`, and
+    /// `Repo().find(1)` for that of any `Repo`, however made.
+    fn written(&self, call: Node<'_>) -> Option<String> {
+        let args = |list: &[Node<'_>]| {
+            let list = list.iter().map(|a| node_text(*a, self.source).trim());
+            list.collect::<Vec<_>>().join(",")
+        };
+        let (name, recv) = call_parts(call, self.source)?;
+        let (list, None) = call_args(call) else {
+            return None;
+        };
+        let on = match recv {
+            None => String::new(),
+            Some(r) => {
+                let on = call.child(0)?.child(0)?;
+                match call_parts(on, self.source) {
+                    Some(("anyConstructed", None)) => {
+                        let class = r.trim().strip_prefix("anyConstructed<")?;
+                        format!("{}().", class.strip_suffix(">()")?)
+                    }
+                    Some((c, None)) if c.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                        format!("{c}().")
+                    }
+                    Some(_) => return None,
+                    None => {
+                        let r = r.trim();
+                        format!("{}.", r.strip_prefix("this.").unwrap_or(r))
+                    }
+                }
+            }
+        };
+        Some(format!("{on}{name}({})", args(&list)))
+    }
+
+    /// Whether the test has said what this very call answers, and none of
+    /// the names in it were bound since.
+    fn is_given(&self, call: Node<'_>, st: &St<'_>) -> bool {
+        if st.given.is_empty() {
+            return false;
+        }
+        let Some(text) = self.written(call) else {
+            return false;
+        };
+        let since = |text: &str| st.given.get(text).copied();
+        let mut names = Vec::new();
+        collect_identifiers(call, self.source, &mut names);
+        let bound = |but: &str| {
+            let at = names.iter().filter(|n| *n != but);
+            at.filter_map(|n| st.bound_at.get(n)).max().copied()
+        };
+        let any = |text: &str| {
+            let (head, _) = text.split_once('(').unwrap_or((text, ""));
+            let (args, _) = call_args(call);
+            format!("{head}({})", vec!["any()"; args.len()].join(","))
+        };
+        // Of a `Repo()`, the brackets before the name are its own.
+        let own = text.split_once("().").filter(|(c, _)| !c.contains('('));
+        let anys = match own {
+            Some((class, rest)) => format!("{class}().{}", any(rest)),
+            None => any(&text),
+        };
+        if let Some(at) = since(&text).or_else(|| since(&anys)) {
+            return bound("").is_none_or(|b| b < at);
+        }
+        // `val repo = Repo()`, made after `anyConstructed<Repo>()` was given
+        // its answer.
+        let Some((on, class)) = text
+            .split_once('.')
+            .and_then(|(on, _)| Some((on, st.made.get(on)?)))
+        else {
+            return false;
+        };
+        let of_any = |t: &str| t.replacen(on, &format!("{class}()"), 1);
+        since(&of_any(&text))
+            .or_else(|| since(&of_any(&anys)))
+            .is_some_and(|at| {
+                st.bound_at.get(on).is_some_and(|b| *b > at) && bound(on).is_none_or(|b| b < at)
+            })
+    }
+
+    /// The `verify` calls of a test that ask only how it called a mock itself:
+    /// one that it hands to nobody, so that nobody else can have called it.
+    /// `shared` are the mocks of the class that nothing outside of its tests
+    /// has a use for.
+    fn own_questions(&self, body: Node<'_>, shared: &BTreeSet<String>) -> BTreeSet<usize> {
+        let source = self.source;
+        let mut st = St::default();
+        let mut own = shared.clone();
+        let (mut called, mut lost) = (BTreeSet::new(), BTreeSet::new());
+        let mut asks: Vec<(usize, BTreeSet<String>)> = Vec::new();
+        let mut plain: BTreeSet<usize> = BTreeSet::new();
+        let mut chain = usize::MAX;
+        crate::walk::preorder_with(body, Place::Test, |n, &place| {
+            // Only what is right in the call is.
+            let within = match place {
+                Place::Inline => Place::Test,
+                other => other,
+            };
+            match n.kind() {
+                "variable_declaration" => None,
+                "annotated_lambda" => Some(match place {
+                    Place::Test => Place::Others,
+                    _ => within,
+                }),
+                "anonymous_function" | "object_literal" | "function_declaration" => {
+                    Some(Place::Others)
+                }
+                "property_declaration" => {
+                    if let (names, Some(v)) = property_parts(n, source) {
+                        if is_mock_creation(v, source) {
+                            own.extend(names);
+                        } else if self.eval(v, &st) == ValueOrigin::LocalPure {
+                            let pure = names.into_iter().map(|n| (n, ValueOrigin::LocalPure));
+                            st.env.extend(pure);
+                        }
+                    }
+                    Some(within)
+                }
+                "call_expression" => {
+                    let whole = std::mem::replace(&mut chain, n.start_byte()) != n.start_byte();
+                    let question = asked(n, source);
+                    if whole
+                        && within == Place::Test
+                        && let names = self.chain_names(question)
+                        && names.last().is_some_and(|f| asks_a_mock(f))
+                    {
+                        if let Some(mocks) = self.asks_of(n, &st) {
+                            asks.push((n.id(), mocks));
+                        }
+                        return Some(Place::Mock);
+                    }
+                    let Some((name, recv)) = call_parts(n, source) else {
+                        return Some(within);
+                    };
+                    if recv.is_none() && self.declared.contains(name) {
+                        lost.extend(shared.iter().cloned());
+                    }
+                    if STUBBING.contains(&name.trim_matches('`')) {
+                        return Some(Place::Mock);
+                    }
+                    if let Some(r) = n.child(0).and_then(|c| c.child(0))
+                        && r.kind() == "identifier"
+                        && within == Place::Test
+                    {
+                        let (args, lambda) = call_args(n);
+                        let mut args = args.into_iter();
+                        if lambda.is_none()
+                            && args.all(|a| self.eval(a, &st) == ValueOrigin::LocalPure)
+                        {
+                            called.insert(node_text(r, source).trim().to_string());
+                            plain.insert(r.id());
+                        }
+                    }
+                    let inline = INLINE_SCOPES.contains(&name) && within == Place::Test;
+                    Some(if inline { Place::Inline } else { within })
+                }
+                "identifier" if within != Place::Mock && !plain.contains(&n.id()) => {
+                    lost.insert(node_text(n, source).trim().to_string());
+                    None
+                }
+                _ => Some(within),
+            }
+        });
+        let own = |m: &String| own.contains(m) && called.contains(m) && !lost.contains(m);
+        asks.retain(|(_, mocks)| !mocks.is_empty() && mocks.iter().all(own));
+        asks.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The mocks that `verify { … }` asks; `None` where what it compares with
+    /// may be of the code, which it says something of then.
+    fn asks_of(&self, question: Node<'_>, st: &St<'_>) -> Option<BTreeSet<String>> {
+        let source = self.source;
+        let mut mocks = BTreeSet::new();
+        for d in crate::analyzer::common::descendants(question) {
+            let Some((f, recv)) = call_parts(d, source) else {
+                continue;
+            };
+            let (args, _) = call_args(d);
+            match recv {
+                None if asks_a_mock(f) => {
+                    // `verify(repo).find(1)`, `confirmVerified(repo)`
+                    let names = args.iter().filter(|a| a.kind() == "identifier");
+                    mocks.extend(names.map(|a| node_text(*a, source).trim().to_string()));
+                    continue;
+                }
+                None if MATCHERS.contains(&f) || PURE_FUNCTIONS.contains(&f) => {}
+                None => return None,
+                Some(r) if r.starts_with("verify") => {}
+                Some(r) => {
+                    mocks.insert(r.trim().to_string());
+                }
+            }
+            let known = |a: &Node<'_>| {
+                call_parts(*a, source).is_some_and(|(f, r)| r.is_none() && MATCHERS.contains(&f))
+                    || self.eval(*a, st) == ValueOrigin::LocalPure
+            };
+            if !args.iter().all(known) {
+                return None;
+            }
+        }
+        Some(mocks)
     }
 
     /// The names of the calls of a chain, outermost last.
@@ -1178,7 +1549,9 @@ impl<'a> Kt<'a> {
         st.flow.asserted_identifiers.extend(ids);
         // A helper of the project's own (`assertLog()`, `assertParses("x")`)
         // checks whatever it computes from its arguments: unknown.
-        let origin = if self.library_assertion(n) {
+        let origin = if st.own_questions.contains(&at.id()) {
+            ValueOrigin::MockedProduction
+        } else if self.library_assertion(n) {
             self.assertion_origin(n, st)
         } else {
             ValueOrigin::Unknown
@@ -1471,6 +1844,9 @@ impl<'a> Kt<'a> {
         let Some((name, recv)) = call_parts(n, source) else {
             return ValueOrigin::Unknown;
         };
+        if self.is_given(n, st) {
+            return ValueOrigin::MockedProduction;
+        }
         let (args, lambda) = call_args(n);
         let join_args = |init: ValueOrigin| {
             if lambda.is_some() {

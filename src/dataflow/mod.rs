@@ -469,6 +469,14 @@ fn report_flow(
         }
     }
     if !has_other && let Some(first) = mocked.first() {
+        let asks = |r: &&AssertionRecord<'_>| {
+            family == assertion::Family::Kotlin && kotlin::asks_a_mock(r.text)
+        };
+        let what = if mocked.iter().all(asks) {
+            "calls a mock of its own and asserts only how that was called"
+        } else {
+            "stubs a mock and asserts only the values the mock returns"
+        };
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
             Severity::High,
@@ -476,7 +484,7 @@ fn report_flow(
             first.node,
             test_name,
             format!(
-                "{language} test `{test_name}` stubs a mock and asserts only the values the mock returns, without evidence from unmocked production code"
+                "{language} test `{test_name}` {what}, without evidence from unmocked production code"
             ),
             source,
         );
