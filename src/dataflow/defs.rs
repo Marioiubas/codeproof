@@ -143,6 +143,8 @@ pub(crate) const PARAM: &str = "@";
 /// Before the name of an object that is written out: `#page` for `const page =
 /// { … }`. No other value can be meant.
 pub(crate) const OBJECT: char = '#';
+/// The name of the object that a JavaScript file gives out: `module.exports = {`.
+pub(crate) const EXPORTS: &str = "#exports";
 /// Before a type: a variable that is declared as one, and given a value later.
 const LATER: char = '=';
 
@@ -402,6 +404,8 @@ struct At {
     into: Option<u32>,
     /// It is exported under `given`, not declared.
     exported: bool,
+    /// So it is, whatever name it has itself.
+    unnamed: bool,
     /// Kotlin: the call the next lambda is given to.
     call: Option<Rc<[String]>>,
     alone: bool,
@@ -688,6 +692,7 @@ impl Defs {
             given: None,
             into: None,
             exported: false,
+            unnamed: false,
             call: None,
             alone: false,
             entered: false,
@@ -927,6 +932,18 @@ impl<'s> Reader<'s> {
             unsure: at.unsure,
             ..Def::default()
         }
+    }
+
+    /// Whether an object is what a file gives out, or is held by that.
+    fn is_exported(&self, mut scope: u32) -> bool {
+        for _ in 0..DEEPEST {
+            let s = &self.d.scopes[scope as usize];
+            if s.name == EXPORTS || s.kind != Kind::Type || scope == 0 {
+                return s.name == EXPORTS;
+            }
+            scope = s.parent;
+        }
+        false
     }
 
     fn variable(&mut self, scope: u32, name: &str, value: String) {
@@ -1547,7 +1564,11 @@ impl<'s> Reader<'s> {
                 let all = all.map(|(p, i)| (p.to_string(), (of, i..i + 1)));
                 self.params.insert(inner, all.collect());
             }
-            if at.exported && own.is_none() {
+            if at.exported && (own.is_none() || at.unnamed) {
+                let name = match at.unnamed {
+                    true => "default".to_string(),
+                    false => name,
+                };
                 let id = self.d.defs.len() as u32;
                 self.d.defs.push(def);
                 self.d.exports.insert(name, vec![id]);
@@ -1583,6 +1604,7 @@ impl<'s> Reader<'s> {
             given: None,
             into: None,
             exported: false,
+            unnamed: false,
             decorators: None,
             alone: false,
             entered: false,
@@ -1728,6 +1750,8 @@ impl<'s> Reader<'s> {
                 let names: Vec<String> = names.collect();
                 self.d.reassigned.extend(names);
             }
+            // `shop = importlib.import_module("shop")` is an import.
+            "assignment" if super::py_names::of_module(n, self.source).is_some() => {}
             "assignment" => {
                 let (Some(l), Some(r)) = (
                     n.child_by_field_name("left"),
@@ -2002,6 +2026,7 @@ impl<'s> Reader<'s> {
                 let own = n.child_by_field_name("name").map(|c| self.text(c));
                 let inner = self.function(n, body, at.scope, at);
                 if at.exported
+                    && !at.unnamed
                     && let Some(own) = own
                     && let Some(given) = &at.given
                 {
@@ -2095,6 +2120,13 @@ impl<'s> Reader<'s> {
                 };
                 let name = self.text(l);
                 let value = n.child_by_field_name("value");
+                // `const {check} = require("./helpers")` is an import.
+                if let Some(names) = super::js_names::of_modules(n, self.source) {
+                    for of in names.iter().filter(|of| of.path.is_none()) {
+                        self.variable(at.scope, of.local, String::new());
+                    }
+                    return Some(down);
+                }
                 if l.kind() != "identifier" {
                     let mut names = Vec::new();
                     crate::walk::preorder(l, |c, _| {
@@ -2106,9 +2138,7 @@ impl<'s> Reader<'s> {
                         }
                         Visit::Descend
                     });
-                    // `const {check} = require("./helpers")` is an import.
-                    let imported = value.is_some_and(|v| self.text(v).starts_with("require("));
-                    for name in names.into_iter().filter(|_| !imported) {
+                    for name in names {
                         self.variable(at.scope, name, String::new());
                     }
                     return Some(down);
@@ -2125,7 +2155,13 @@ impl<'s> Reader<'s> {
                         down.given = Some(name.into());
                         self.variable(at.scope, name, format!("{OBJECT}{name}"));
                     }
-                    Some(v) if self.text(v).starts_with("require(") && at.scope == 0 => {}
+                    // `price.bind(null, 2)`
+                    Some(v) if super::js_names::bound(v, self.source).is_some() => {
+                        let of = super::js_names::bound(v, self.source).unwrap_or(v);
+                        self.variable(at.scope, name, short(self.text(v)));
+                        let def = self.alias(at, self.text(of));
+                        self.declare(at.scope, name, def);
+                    }
                     Some(v) if matches!(v.kind(), "identifier" | "member_expression") => {
                         let def = self.alias(at, self.text(v));
                         self.declare(at.scope, name, def);
@@ -2151,7 +2187,8 @@ impl<'s> Reader<'s> {
                 if at.exported && at.given.is_none() {
                     self.exported_object(n, at);
                 }
-                let name = at.given.as_deref().unwrap_or("");
+                let whole = if at.exported { EXPORTS } else { "" };
+                let name = at.given.as_deref().unwrap_or(whole);
                 down.scope = self.open(Kind::Type, name, at.scope, Vec::new());
                 self.d.scopes[down.scope as usize].unclear = at.unsure;
                 let mut w = n.walk();
@@ -2169,6 +2206,10 @@ impl<'s> Reader<'s> {
                 let key = self.field(n, "key").trim_matches(['"', '\'']);
                 match n.child_by_field_name("value") {
                     Some(v) if is_function(v) => down.given = Some(key.into()),
+                    // `module.exports = { cart: { price() { … } } }`
+                    Some(v) if v.kind() == "object" && self.is_exported(at.scope) => {
+                        down.given = Some(key.into());
+                    }
                     Some(v) if matches!(v.kind(), "identifier" | "member_expression") => {
                         let outer = At {
                             scope: self.d.scopes[at.scope as usize].parent,
@@ -2201,7 +2242,12 @@ impl<'s> Reader<'s> {
                         self.export(if whole { "default" } else { name }, self.text(r), at);
                     } else if !whole {
                         down.exported = false;
+                        // `exports.cart = { price() { … } }`
+                        down.given = (r.kind() == "object").then(|| name.into());
                     }
+                    // `module.exports = function price(n) { … }`: that name is
+                    // known only within it.
+                    down.unnamed = whole && r.kind() == "function_expression";
                 } else if let Some(name) = left.strip_prefix("this.") {
                     if let Some(t) = self.around(at.scope)
                         && !name.contains('.')

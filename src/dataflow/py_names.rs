@@ -48,6 +48,35 @@ const LIBRARIES: [&str; 15] = [
     "jax",
 ];
 
+/// The module that a call loads by a name that is written there:
+/// `importlib.import_module("shop")`.
+pub(crate) fn module_of<'s>(call: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let text = |n: Node<'_>| source.get(n.start_byte()..n.end_byte()).unwrap_or("");
+    let f = call.child_by_field_name("function")?;
+    let loads = matches!(
+        text(f),
+        "importlib.import_module" | "import_module" | "__import__"
+    );
+    let args = call.child_by_field_name("arguments").filter(|_| loads)?;
+    let of = args
+        .named_child(0)
+        .filter(|_| args.named_child_count() == 1)?;
+    let name = text(of).trim_matches(['"', '\'']);
+    let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    // `__import__("a.b")` is `a`.
+    let whole = text(f) != "__import__" || !name.contains('.');
+    let named = of.kind() == "string" && !name.is_empty() && !name.starts_with('.');
+    (named && whole && name.chars().all(plain)).then_some(name)
+}
+
+/// The name that an assignment gives to such a module, and the module.
+pub(crate) fn of_module<'s>(assignment: Node<'_>, source: &'s str) -> Option<(&'s str, &'s str)> {
+    let left = assignment.child_by_field_name("left")?;
+    let name = (left.kind() == "identifier").then(|| node_text(left, source).trim())?;
+    let right = assignment.child_by_field_name("right")?;
+    Some((name, module_of(right, source)?))
+}
+
 /// The names a file imports from the libraries, wherever it does so.
 pub fn imported(root: Node<'_>, source: &str) -> Names {
     let mut out = BTreeMap::new();

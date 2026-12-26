@@ -86,6 +86,9 @@ pub(crate) enum Unread {
     Body,
     /// This, in it or in what it calls.
     Within(String),
+    /// This assertion, in this file, which is no test code by its path: a
+    /// helper of the tests, or what they test and only checks its input.
+    Beside(String, String),
     /// It runs more than is looked at.
     TooMuch,
 }

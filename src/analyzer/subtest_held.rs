@@ -24,6 +24,7 @@ use super::inert::{Span, is_closure, named, span};
 use super::subtest_changes::{FILE, is_environment};
 use super::subtest_checks::Code;
 use super::subtest_names as names;
+use crate::dataflow::{js_names, py_names};
 use crate::language::Language;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -1554,6 +1555,10 @@ impl<'s, 't> Reader<'_, 's, 't> {
             self.declare_all(s, left, false);
             return;
         };
+        // `shop = importlib.import_module("shop")` is an import.
+        if py_names::of_module(n, self.source).is_some() && self.language == Language::Python {
+            return;
+        }
         let place = self.text(left);
         // What the environment has is text.
         if is_environment(place) {
@@ -1753,8 +1758,9 @@ impl<'s, 't> Reader<'_, 's, 't> {
             }
             _ => {
                 let (name, value) = (field("name"), field("value"));
-                // `const mail = require("../src/mail")` is an import.
-                if value.is_some_and(|v| self.brings(name, v)) {
+                // `const mail = require("../src/mail")` is an import: the
+                // index has it.
+                if js_names::is_import(n, self.source) {
                     return;
                 }
                 let java = self.marked.remove(&n.id());
@@ -1770,51 +1776,6 @@ impl<'s, 't> Reader<'_, 's, 't> {
                 self.give(s, name, value, g);
             }
         }
-    }
-
-    /// Whether a value is another file: `require("./fakes.js")`.
-    fn brings(&mut self, name: Option<Node<'t>>, mut value: Node<'t>) -> bool {
-        while matches!(
-            value.kind(),
-            "await_expression" | "parenthesized_expression"
-        ) {
-            let Some(of) = value.named_child(0) else {
-                return false;
-            };
-            value = of;
-        }
-        if value.kind() != "call_expression" {
-            return false;
-        }
-        let of = value.child_by_field_name("function").map(|f| self.text(f));
-        let args = value.child_by_field_name("arguments").map(named);
-        let path = args.and_then(|a| a.first().copied());
-        let Some(path) = path.filter(|p| p.kind() == "string") else {
-            return false;
-        };
-        match of {
-            // The index has it.
-            Some("require") => return true,
-            Some("import") => {}
-            _ => return false,
-        }
-        let path = self.text(path).trim_matches(['"', '\'', '`']);
-        let Some(name) = name else { return true };
-        if is_identifier(name) {
-            self.out.brought.push((self.text(name), None, path));
-            return true;
-        }
-        for c in named(name) {
-            let (there, here) = match c.kind() {
-                "pair_pattern" => (c.child_by_field_name("key"), c.child_by_field_name("value")),
-                _ => (Some(c), Some(c)),
-            };
-            if let Some((there, here)) = there.zip(here) {
-                let there = Some(self.text(there));
-                self.out.brought.push((self.text(here), there, path));
-            }
-        }
-        true
     }
 
     /// `for (const row of rows)`, `for _, tt := range tests`, `for r in rows`.
@@ -2418,6 +2379,16 @@ impl<'s, 't> Reader<'_, 's, 't> {
                 self.push(s, a, to);
             }
             c.on.into_iter().for_each(|o| self.push(s, o, To::Read));
+            return;
+        }
+        // `partial(shop.price, 2)`, `price.bind(null, 2)`: it is that function,
+        // and has what it will be given.
+        let partial = self.language == Language::Python && c.name == "partial";
+        if partial || js_names::bound(n, self.source).is_some() {
+            let on = c.on.filter(|_| !partial);
+            on.into_iter()
+                .chain(rev(c.args))
+                .for_each(|a| self.push(s, a, s.to));
             return;
         }
         let g = self.result(s);

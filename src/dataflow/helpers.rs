@@ -2840,11 +2840,15 @@ pub fn package_scope(
                     Some(i) => parts[..=i].join("/"),
                     None => dir.to_string(),
                 };
-                let share = if name.contains("test") {
-                    Share::All
-                } else {
-                    Share::Macros
-                };
+                // `latest.rs` is no file of tests.
+                let stem = name.trim_end_matches(".rs").to_ascii_lowercase();
+                let word = |w: &str| matches!(w, "test" | "tests");
+                let share =
+                    if stem.split('_').any(word) || crate::index::names_test_code(&stem, true) {
+                        Share::All
+                    } else {
+                        Share::Macros
+                    };
                 Some((format!("rust:{scope}"), share))
             }
         }

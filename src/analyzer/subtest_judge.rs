@@ -17,6 +17,13 @@
 //! test's handle; and for an object of which it is not certain that it holds no
 //! check ([`super::subtest_held`], [`super::subtest_certain`]).
 //!
+//! A name that is bound to one definition of the project is that definition,
+//! however it was bound: imported, required and taken apart, given another
+//! name, held by a constant or a method of an instance. Where the file does not
+//! say in full what a name holds, [`Definitions`] are asked for that one. Only
+//! a name that has none here (a package from outside, a computed name) or more
+//! than one is unknown.
+//!
 //! What is test code is what it is for whole tests
 //! ([`crate::index::is_judged_as_test_code`]). All else is what is tested: that
 //! it throws, or that something in it cannot be followed, is no check, as a
@@ -36,6 +43,7 @@ use crate::dataflow::helpers::says_it_checks;
 use crate::dataflow::nearest::Definitions;
 use crate::index::SymbolIndex;
 use crate::language::Language;
+use crate::walk::count;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -577,7 +585,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 }),
                 None => match self.variable_of_package(file, name) {
                     Some(part) => out.push(part),
-                    None => runs.open = true,
+                    None => match self.tested(helpers, file, name) {
+                        Some(all) => out.extend(all),
+                        None => runs.open = true,
+                    },
                 },
             }
         }
@@ -596,6 +607,31 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             ..part
         }));
         out
+    }
+
+    /// Go: the functions that `price := Price`, `price := shop.Price` can be,
+    /// if all of that name are tested, as for a call of it: the definitions
+    /// have those that only the tests can see.
+    fn tested(&self, helpers: &Helpers<'f>, file: usize, name: &str) -> Option<Vec<Part>> {
+        if helpers.language != Language::Go {
+            return None;
+        }
+        let (of, last) = name.rsplit_once('.').unwrap_or(("", name));
+        let all = helpers.product(last)?;
+        // `conformance.Refund`, of a package from outside.
+        if helpers.packages(file).contains_key(of) {
+            let path = &self.files[file].rel_path;
+            let imports = self.lookup().definitions.imports(path, of);
+            let here = |f: &usize| {
+                let path = self.files[*f].rel_path.as_str();
+                imports.iter().any(|i| i.files.contains(&path))
+            };
+            if !all.iter().all(|(f, _)| here(f)) {
+                return None;
+            }
+        }
+        let all = all.into_iter();
+        Some(all.map(|(f, span)| self.part(helpers, f, span)).collect())
     }
 
     /// Go: the other files of the package.
@@ -679,7 +715,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let mut left = MOST_CALLS;
         // The first thing that is not known.
         let mut unknown: Option<Unread> = None;
-        let mut runs_tested = false;
+        let (mut runs_tested, mut too_much) = (false, false);
         while let Some(part) = open.pop() {
             if !done.insert(part) {
                 continue;
@@ -720,7 +756,15 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let code = &self.code(part.file).code;
             let source = &self.files[part.file].source;
             let mut note = |at: usize| {
-                unknown.get_or_insert_with(|| Unread::Within(called(source, at)));
+                unknown.get_or_insert_with(|| {
+                    let what = called(source, at);
+                    let last = what.rsplit('.').next().unwrap_or(&what);
+                    let asserts = what.starts_with("assert") || names::is_known_assertion(last);
+                    match part.is == Is::Tested && asserts {
+                        true => Unread::Beside(what, self.files[part.file].rel_path.clone()),
+                        false => Unread::Within(what),
+                    }
+                });
             };
             if part.is != Is::Tested {
                 match self.check_in(helpers, &part, &out) {
@@ -753,7 +797,12 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 if let Some(at) = within(&handed.unknown) {
                     note(at);
                 }
-                open.extend(handed.parts.iter().filter(|p| !done.contains(p)));
+                // A check in one of them is none for certain, and with this
+                // many the end is not reached.
+                match handed.parts.len() > MOST_FUNCTIONS {
+                    true => too_much = true,
+                    false => open.extend(handed.parts.iter().filter(|p| !done.contains(p))),
+                }
             }
             for (at, ty) in code.made.embeds(part.span) {
                 if !out(*at) && !helpers.declares(ty) {
@@ -775,6 +824,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                     return Checks::Unknown(Unread::TooMuch);
                 }
                 self.left.set(of_all - 1);
+                count(1);
                 let row = row.filter(|_| of_row == Some(part.file));
                 let language = self.files[part.file].language;
                 if is_dead
@@ -789,6 +839,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                     Does::Nothing => {}
                 }
             }
+        }
+        if too_much {
+            return Checks::Unknown(Unread::TooMuch);
         }
         // `price.notify = (n) => assert.equal(n, 4)`
         let reached = first.filter(|_| unknown.is_none() && runs_tested);
@@ -937,6 +990,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let held = self.held(file);
         let suites = &self.code(file).code.suites;
         let (mut unknown, mut known) = (Vec::new(), HashSet::new());
+        let mut given = HashSet::new();
         for u in held.uses(part.span) {
             let start = held.start(u, part.span);
             // `s.T()`: what a suite has from its library says nothing of it.
@@ -959,7 +1013,17 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 .values
                 .iter()
                 .filter(|(f, v)| Some((*f, v.owner)) != class);
-            others.for_each(|(f, v)| add(*f, v.span, v.within));
+            for (f, v) in others {
+                // With more it is not known what the subtest does, and each of
+                // the many functions of a file may hold them all.
+                if given.len() > MOST_FUNCTIONS + 1 {
+                    break;
+                }
+                if given.insert((*f, v.span, v.within)) {
+                    count(1);
+                    add(*f, v.span, v.within);
+                }
+            }
         }
         unknown
     }
@@ -1126,7 +1190,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             };
         }
         // The reading knows each of these that counts.
-        let known = matches!(c.root, "assert" | "expect" | "require" | "should");
+        // `require("./kit").settle(4)` is no `require` of testify's.
+        let known = matches!(c.root, "assert" | "expect" | "should") || c.root == "require" && go;
         if !tested && known || c.vain {
             return Does::Nothing;
         }
@@ -1146,20 +1211,24 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             });
             return Does::Nothing;
         }
+        let one = self.called(helpers, part.file, call);
         // `run(t)`, `tt.run(t)`: what a variable or a field holds.
         let held = !c.made && code.holders.contains(c.name) && value.is_some();
         if bare || held && c.direct {
             let member = (!bare).then_some(c.name);
             if let Some(runs) = Follow::name(code, row, params, c.root, member, c.at) {
                 let (found, known) = follow(runs);
-                open.extend(given(found));
-                return if_known(known);
+                // What the file does not say of it, the definitions can know.
+                if known || one.is_none() {
+                    open.extend(given(found));
+                    return if_known(known);
+                }
             }
         }
-        if held || bare && value.is_some() {
+        if one.is_none() && (held || bare && value.is_some()) {
             return Does::Unknown;
         }
-        if let Some(mut found) = self.called(helpers, part.file, call) {
+        if let Some(mut found) = one {
             if go && self.is_receiver_only(helpers, part, call) {
                 found.gives = Gives::Receiver;
             }
@@ -1182,13 +1251,20 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return Does::Unknown;
         }
         // `e.execute()`
-        if c.direct
-            && names::is_of_a_function(c.name)
-            && let Some(runs) = Follow::name(code, row, params, c.root, None, c.at)
-        {
-            let (found, known) = follow(runs);
-            open.extend(given(found));
-            return if_known(known);
+        if c.direct && names::is_of_a_function(c.name) {
+            if let Some(runs) = Follow::name(code, row, params, c.root, None, c.at) {
+                let (found, known) = follow(runs);
+                open.extend(given(found));
+                return if_known(known);
+            }
+            // `price.call(null, 2)`, of one that is imported.
+            let at = (call.0 as u32, call.1 as u32);
+            let path = &self.files[part.file].rel_path;
+            let found = self.lookup().definitions.named(path, at, c.root);
+            if let Some(found) = found.and_then(|d| self.function(helpers, d)) {
+                open.extend(given(vec![found]));
+                return if_known(!given_handle || found.is != Is::Tested);
+            }
         }
         if names::ends_the_run(language, c, text) {
             return match tested && !part.said {
@@ -1227,9 +1303,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if names::can_throw(language, c, text) {
             return Does::Unknown;
         }
-        // Kotlin has no word for it: `Fake(4)`.
-        let made =
-            c.made || language == Language::Kotlin && bare && helpers.is_class_of_tests(c.name);
+        // Kotlin and Python have no word for it: `Fake(4)`.
+        let is_class = || match language {
+            Language::Kotlin => helpers.is_class_of_tests(c.name),
+            Language::Python => {
+                let (path, at) = (&self.files[part.file].rel_path, (c.at as u32, c.end as u32));
+                self.lookup().definitions.class(path, at, c.name).is_some()
+            }
+            _ => false,
+        };
+        let made = c.made || bare && value.is_none() && is_class();
         if made {
             let of_tests = helpers.is_class_of_tests(c.name) && !helpers.makes_plainly(c.name);
             // What its constructor and its fields do is read with all of it.
