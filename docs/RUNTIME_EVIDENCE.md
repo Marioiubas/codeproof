@@ -132,6 +132,10 @@ Valid tests that are not credited, or not matched:
 - a test with subtests under TAP that does not write the `type` of each result, when a suite of the project has its title;
 - a test in a package with its own pytest configuration, in a report whose paths a file at the root has too, also when the command names the package (`pytest svc`): use `cd svc && pytest`.
 
+### The last result of a test decides (`1.0.0-rc.10`)
+
+A test that is in the results as failed and then as passed was run again: `flakyFailure` of Maven and nextest, a second `testcase` of the same name in one report (Gradle's test-retry), `RERUN` of pytest-rerunfailures. It counts as passed, with a note. A `rerunFailure` without a last result makes the report unusable for passes. When the command exits 0 although tests failed, see [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md).
+
 ## Diff Invalidation Rule (`CP014`)
 
 When `--diff <REF>` is passed, `collect_diff_invalidation_findings` cross-checks modified production files mapped to requirements:

@@ -47,11 +47,24 @@ The other way round, one run is refused that may have tested something: a recipe
 
 **`files` of a requirement that match nothing** (1.0.0-rc.9). Findings in the code count for a requirement by its `files`, so without a match there is nothing to find, and renaming a file made a pass of a failure. If no pattern matches a file in the project, one that git ignores included, the requirement is `Inconclusive`; if only some do not, it says which. A pattern is a file, a directory, `.` for all, or a glob with `*`, `?`, `[ab]` or `{a,b}` (the last two also mean a file of that very name). Of what git ignores, at most 200,000 files and directories are looked at: begin the pattern with the directory if the reason says that not all was.
 
+**A command that exits 0 although tests failed** (1.0.0-rc.10). `|| true`, `| tee`, `; echo`, `-` in a Makefile, or `testFailureIgnore` of Maven hide the exit code of the runner. Then its own last sum and the results files decide, the same for `verify`, `evidence`, `compare` and `remote`:
+
+- A mapped test that the results name as failed, and not as passed later: the requirement is `Failed`.
+- Another test that failed, or failures that are only counted (`1 failed, 1 passed`): `INCONCLUSIVE`, with the test or the line. Let the command keep the exit code of the runner.
+- A test that failed and passed when it was run again counts as passed, mapped or not, and the report says so. So does a second run of the same runner (`pytest || pytest --lf`).
+- What was expected to fail (`xfail`, `todo`) is no failure, and nor is a line of a log. What a test prints of another runner is not the sum of the run: that is the last one of the runner that the command starts. Of runners that print one sum for each package or binary (Cargo, Go, Maven, Gradle), and of several runners, each counts.
+
+There is no setting for a quarantined suite (`pytest quarantine || true`): run it in a step of its own, outside the test command. An exit code other than 0 is a failure as before. Not judged: a runner that prints no sum and names no failure (`pytest -qq`, a silent reporter), a runner that is not known, and the command that collects coverage.
+
+**Names in `tests` that match nothing** (1.0.0-rc.10). Each entry that no test has is told. The requirement is `Inconclusive` if it is certain that the test is gone: the entry is a plain name (no glob, path, `file::name`, or an id such as `AUTH-01`), the runner named the tests that passed and none like it, or named none and the name stands nowhere in the sources, and it stands in no file that is not analysed, such as one in another language or of a workspace member. Otherwise it is a limitation.
+
+**Limitations** of a requirement, and those of the report that are about this project, stand in every output: terminal, Markdown, HTML, SARIF (as notes), `compare`, the reasons of converted evidence (`Limitation: …`), and the warnings of the gate and its decision (1.0.0-rc.10). They change no verdict. What is true of every report is in the JSON only.
+
 ## 2. Three-State Policy Verdict (`Verdict`) & Exit Codes
 
 - `PASS` (**exit `0`**): `threshold_failures` is empty AND `inconclusive_gates` is empty.
 - `FAIL` (**exit `1`**): At least one observed failure in `threshold_failures` (failed baseline tests, blocker findings above max threshold, conclusive mutation score below `min_mutation_score`, or `Failed`/`Weak` required requirement).
-- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, or zero-test baseline run).
+- `INCONCLUSIVE` (**exit `3`**): No observed failures, but at least one required gate lacks conclusive evidence (e.g., `--skip-tests` when requirements exist, `min_mutation_score` configured without `--mutate` or with 0 conclusive mutants, zero-test baseline run, or a test command that exits 0 although its runner reports failures).
 - Error (**exit `2`**): Invalid CLI arguments, missing config file, blocked `ExecutionPolicy`, or internal I/O failure.
 
 ## 3. Orthogonal Mutation Metrics
