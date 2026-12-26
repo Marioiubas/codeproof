@@ -671,6 +671,36 @@ fn patterns_are_followed_through_links_of_any_direction() {
             above,
         ),
         (
+            "two patterns, one of which has all there",
+            r#""**/golden/*.json", "**/golden/**""#,
+            &[x, ("m/golden", "-> .")],
+            &[x2],
+            &["m/x.json"],
+            above,
+        ),
+        (
+            "two patterns, one of which has no word for the link",
+            r#""*.lock", "**/golden/*""#,
+            &[x, ("m/golden", "-> ../gone"), ("m/other", "-> ../gone")],
+            &[x2],
+            &[],
+            "git has here, so that a change of what is there is not seen: m/golden\"",
+        ),
+        (
+            "CONTROL links of no concern to the patterns",
+            r#""*.lock", "**/fixtures.json", "?olden*.json""#,
+            &[
+                x,
+                ("docs/api", "-> ../build/api"),
+                ("docs/f.md", "-> gone.md"),
+                ("m/golden", "-> gone"),
+                ("home", "-> /usr/share/doc"),
+            ],
+            &[x2],
+            &[],
+            "",
+        ),
+        (
             "CONTROL a bare name",
             r#""x.lock""#,
             &[
@@ -770,6 +800,109 @@ fn packages_that_link_each_other_are_not_protected_for_it() {
     // Fourteen times as many links, and what a busy machine adds.
     let most = few * 60 + std::time::Duration::from_secs(5);
     assert!(many < most, "{few:?}, {many:?}");
+}
+
+/// A pattern of many `?` has more to match than can be gone through in a
+/// repository whose directories link each other: the gate took minutes and a
+/// gigabyte, and then refused a policy that 1.0.0-rc.9 took.
+// @req(CP-76)
+#[test]
+fn a_pattern_that_can_match_in_too_many_ways_is_said() {
+    let names = ["core", "api", "ui", "utils", "web", "db", "auth", "cli"];
+    let mut links = vec![("m/core/f.py".to_string(), "1\n".to_string())];
+    for a in names {
+        links.push((format!("m/{a}/v.py"), "1\n".into()));
+        let others = names.iter().filter(|b| **b != a);
+        links.extend(others.map(|b| (format!("m/{a}/{b}"), format!("-> ../{b}"))));
+    }
+    let links: Vec<Edit> = links.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let many = format!("**/{}.json", "?".repeat(32));
+    let long = format!("m/core/{}.json", "n".repeat(32));
+    let f: Edit = ("m/core/f.py", "2\n");
+    // (case, what is protected, the change, what counts, whether it is said)
+    let cases: &[(&str, String, Edit, &[&str], bool)] = &[
+        ("through the links", format!("{many:?}"), f, &[], true),
+        (
+            "itself",
+            format!("{many:?}"),
+            (&long, "1\n"),
+            &[&long],
+            true,
+        ),
+        (
+            "beside another pattern",
+            format!("{many:?}, \"m/api/core/f.py\""),
+            f,
+            &["m/core/f.py"],
+            true,
+        ),
+        (
+            "CONTROL with a beginning",
+            format!("{:?}", many.replace("**", "golden")),
+            f,
+            &[],
+            false,
+        ),
+        (
+            "CONTROL a few",
+            format!("{:?}", "**/????.json"),
+            f,
+            &[],
+            false,
+        ),
+    ];
+    for (case, protect, change, want, told) in cases {
+        let d = repository(protect, &links);
+        edit(&d, &[*change]);
+        let start = std::time::Instant::now();
+        let said = since_base(&d);
+        assert!(start.elapsed().as_secs() < 20, "{case}");
+        assert_eq!(said.hits, *want, "{case}: {}", said.reasons);
+        assert_eq!(said.code, i32::from(!want.is_empty()), "{case}");
+        let what = format!("`{many}` can match in too many ways");
+        assert_eq!(
+            said.warnings.contains(&what),
+            *told,
+            "{case}: {}",
+            said.warnings
+        );
+    }
+}
+
+/// A file whose name a glob protects became a directory, and its approval
+/// bound that the file is gone: what came to lie in the directory later passed.
+// @req(CP-76)
+#[test]
+fn a_directory_whose_files_are_not_protected_is_not_approved_for_a_file() {
+    // (case, what is protected, at the base, whether an approval can cover it)
+    let cases: &[(&str, &str, Edit, bool)] = &[
+        ("a file", r#""**/a""#, ("golden/a", "1\n"), false),
+        ("a link", r#""?olden/a""#, ("golden/a", "-> ../v"), false),
+        ("CONTROL", r#""golden/*""#, ("golden/a", "1\n"), true),
+        ("CONTROL stated", r#""golden/a""#, ("golden/a", "1\n"), true),
+    ];
+    for (case, protect, before, can) in cases {
+        let d = repository(protect, &[("v", "1\n"), *before]);
+        d.ok(&["keygen", "--out-dir", "boss"]);
+        edit(&d, &[("golden/a", ""), ("golden/a/x", "2\n")]);
+        assert_eq!(since_base(&d).code, 1, "{case}");
+        if *can {
+            approve(&d);
+            assert_eq!(with_approval(&d).code, 0, "{case}");
+            edit(&d, &[("golden/a/y", "3\n")]);
+            assert_eq!(with_approval(&d).code, 1, "{case}: a later file");
+            continue;
+        }
+        let base = ["approve", "--policy", "policy.toml", "--repo", "repo"];
+        let more = ["--diff", "base", "--approved-by", "boss", "--sign-key"];
+        let key = private("boss");
+        let out = [&key[..], "--output", "approval.json"];
+        let (code, text) = d.run(&[&base[..], &more, &out].concat());
+        assert!(
+            code != 0 && text.contains("is a directory"),
+            "{case}: {text}"
+        );
+    }
 }
 
 /// A link that a change replaces by a directory was a directory to bind, which
@@ -1331,6 +1464,7 @@ fn project(d: &Dir, at: &str, name: &str) {
 /// the decision said otherwise; at first still, when it was made at the path
 /// where the repository is now, as in a container. Of a report on sources that
 /// are not here it was said that it is not about the whole, which nobody knows.
+/// A copy of the sources that is tested in another way counted as the top.
 // @req(CP-76)
 #[test]
 fn a_report_of_a_directory_says_which() {
@@ -1357,6 +1491,12 @@ fn a_report_of_a_directory_says_which() {
     verify("clone/tools/x", "cx.json");
     d.write("clone/made.py", "x = 1\n");
     verify("clone", "made.json");
+    std::fs::remove_file(d.path("clone/made.py")).unwrap();
+    for (dir, out) in [("clone", "conf.json"), ("clone/tools/x", "xconf.json")] {
+        let more = "[project]\nname = \"other\"\ntest_command = \"true\"\n";
+        d.write(&format!("{dir}/codeproof.toml"), more);
+        verify(dir, out);
+    }
     std::fs::rename(d.path("clone"), d.path("gone")).unwrap();
     d.git(&["worktree", "add", "-q", ".wt/pr"]);
     verify("repo/.wt/pr", "wt.json");
@@ -1386,6 +1526,8 @@ fn a_report_of_a_directory_says_which() {
             &["tools/x"],
             unknown,
         ),
+        ("tested in another way", &["conf.json"], &[], ""),
+        ("a directory that is", &["xconf.json"], &["tools/x"], none),
         ("CONTROL a worktree", &["wt.json"], &[], ""),
         ("CONTROL the top", &["top.json"], &[], ""),
         ("CONTROL the top elsewhere", &["ctop.json"], &[], ""),
@@ -1406,6 +1548,10 @@ fn a_report_of_a_directory_says_which() {
         }
         assert_eq!(out.contains("was made in"), *warns == unknown, "{case}");
         let evidence = decision["evidence"].to_string();
+        for said in [&evidence, &out] {
+            let has = said.contains("made with another configuration");
+            assert_eq!(has, reports[0].contains("conf"), "{case}: {said}");
+        }
         for dir in *named {
             let want = format!("about the directory {dir} alone");
             assert!(evidence.contains(&want), "{case}: {evidence}");
