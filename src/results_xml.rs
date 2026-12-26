@@ -133,12 +133,41 @@ pub(crate) fn attr(tag: &str, name: &str) -> Option<String> {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // The longest is `&#x10FFFF;`.
+        let end = rest.bytes().take(12).position(|b| b == b';');
+        let known = end.and_then(|end| Some((entity(&rest[1..end])?, end + 1)));
+        let (c, len) = known.unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `quot`, `#39`, `#x27`
+fn entity(name: &str) -> Option<char> {
+    let number = match name.strip_prefix('#') {
+        Some(n) => match n.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => n.parse(),
+        },
+        None => {
+            return Some(match name {
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "amp" => '&',
+                _ => return None,
+            });
+        }
+    };
+    char::from_u32(number.ok()?)
 }
 
 #[cfg(test)]
