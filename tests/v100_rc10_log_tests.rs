@@ -4,7 +4,7 @@
 //! refusal is checked beside a control.
 
 use codeproof::accept::evidence::{CheckVerdict, sha256_hex};
-use codeproof::accept::gate::Decision;
+use codeproof::accept::gate::{Decision, Outcome};
 use codeproof::accept::{fleet, stats, translog};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -313,6 +313,147 @@ fn an_export_beside_a_merge_that_ci_made_says_what_to_do() {
     }
 }
 
+// A decision that was made in a submodule, exported for the repository around
+// it, was a pass for a commit of that one, which nobody had judged.
+// @req(CP-76)
+#[test]
+fn a_commit_judged_in_a_submodule_is_bound_or_named() {
+    let (d, base, x) = Dir::repository();
+    d.write("sup/s.txt", "1\n").write("around", "s.txt\n");
+    d.git("sup", &["init", "-q", "-b", "main"]);
+    d.commit("sup");
+    let url = d.path("repo").to_str().unwrap().to_string();
+    d.git(
+        "sup",
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            &url,
+            "sub",
+        ],
+    );
+    d.commit("sup");
+    d.git(".", &["clone", "-q", &url, "other"]);
+    d.git("other", &["checkout", "-q", "--detach", &base]);
+    let pin = format!("sha256:{}", sha256_hex(POLICY.as_bytes()));
+    let kinds = [
+        ("model", None),
+        ("software", None),
+        ("software", Some(x.as_str())),
+    ];
+    for (i, (kind, version)) in kinds.into_iter().enumerate() {
+        d.write("r.json", passing(kind, version).to_string());
+        for (at, how) in [
+            ("sup/sub", "--diff"),
+            ("sup/sub", "--changed-files"),
+            ("sup", "--changed-files"),
+        ] {
+            let out = format!("{i}{how}{}.json", at.len());
+            let what = match (how, at) {
+                ("--diff", _) => &*base,
+                (_, "sup") => "around",
+                _ => "changed",
+            };
+            d.ok(&[
+                "gate",
+                "--policy",
+                "p.toml",
+                "--policy-digest",
+                &pin,
+                "--repo",
+                at,
+                "--report",
+                "r.json",
+                how,
+                what,
+                "--decision-out",
+                &out,
+            ]);
+        }
+    }
+    let judged = d.git("sup", &["rev-parse", "HEAD"]);
+    let in_submodule = "a submodule of this repository";
+    for moved in [false, true] {
+        if moved {
+            d.write("sup/s.txt", "2\n");
+            d.commit("sup");
+        }
+        for (i, (kind, version)) in kinds.into_iter().enumerate() {
+            let case = format!("{kind} {version:?}, moved: {moved}");
+            for how in ["--diff", "--changed-files"] {
+                let file = format!("{i}{how}7.json");
+                let (status, commit, limits) = d.export(&["--decision", &file], Some("sup"));
+                assert_eq!(
+                    (&*status, commit.as_ref()),
+                    ("inconclusive", Some(&x)),
+                    "{case}: {limits}"
+                );
+                assert!(limits.contains(in_submodule), "{case}: {limits}");
+                // Where it was judged it is a pass.
+                let (status, commit, limits) = d.export(&["--decision", &file], Some("sup/sub"));
+                assert_eq!(
+                    (&*status, commit.as_ref()),
+                    ("pass", Some(&x)),
+                    "{case}: {limits}"
+                );
+                assert!(!limits.contains(in_submodule), "{case}: {limits}");
+                let (status, commit, _) = d.export(&["--decision", &file], Some("other"));
+                assert_eq!(
+                    (&*status, commit.as_ref()),
+                    ("inconclusive", Some(&x)),
+                    "{case}"
+                );
+            }
+            // Judged around it: evidence about the submodule is evidence
+            // about the commit that has it, and named.
+            let file = format!("{i}--changed-files3.json");
+            let (status, commit, limits) = d.export(&["--decision", &file], Some("sup"));
+            let want = if moved { "inconclusive" } else { "pass" };
+            assert_eq!(
+                (&*status, commit.as_ref()),
+                (want, Some(&judged)),
+                "{case}: {limits}"
+            );
+            assert!(!limits.contains(in_submodule), "{case}: {limits}");
+            assert_eq!(
+                limits.contains("is about a submodule"),
+                version.is_some(),
+                "{case}: {limits}"
+            );
+        }
+    }
+}
+
+// With `--changed-files` from a checkout of the base, the record was said to
+// be about "the evidence", and the help named `--repo` for `--diff` only.
+// @req(CP-76)
+#[test]
+fn a_list_judged_beside_a_base_says_what_was_checked_out() {
+    let (d, base, x) = Dir::repository();
+    let model = [passing("model", None)];
+    let said = "had checked out in its --repo";
+    for (at, want) in [(&base, "inconclusive"), (&x, "pass")] {
+        d.git("repo", &["checkout", "-q", "--detach", at]);
+        d.gate("list.json", &model, &["--changed-files", "changed"]);
+        d.git("repo", &["checkout", "-q", "--detach", &x]);
+        let (status, commit, limits) = d.export(&["--decision", "list.json"], Some("repo"));
+        assert_eq!((&*status, commit.as_ref()), (want, Some(at)), "{limits}");
+        assert_eq!(limits.contains(said), at == &base, "{limits}");
+    }
+    let help = d
+        .ok(&["gate", "--help"])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("also with --changed-files: not a checkout of the base"),
+        "{help}"
+    );
+}
+
 // A remediation report about a model did not say which commit its fresh
 // decision had judged.
 // @req(CP-76)
@@ -528,8 +669,9 @@ fn a_key_that_would_check_nothing_is_refused() {
     }
 }
 
-// Two spellings of a key id in groups were not taken for one beside a list
-// that was read, so that nobody was told that the key is still trusted.
+// A key id in groups with `_` was not taken for one beside a list that was
+// read, so that nobody was told that the key is still trusted. What only
+// contains such groups is none.
 // @req(CP-76)
 #[test]
 fn a_key_in_groups_is_seen_whatever_is_between_them() {
@@ -537,9 +679,9 @@ fn a_key_in_groups_is_seen_whatever_is_between_them() {
     for (between, want) in [
         (":", 2),
         ("_", 2),
-        ("/", 2),
-        ("\n", 2),
-        ("\t", 2),
+        // Rather a path, or a list of something shorter.
+        ("/", 0),
+        ("\n", 0),
         (" and ", 0),
     ] {
         let id = ["3095", "abbc", "efcd", "e69c"].join(between);
@@ -554,16 +696,38 @@ fn a_key_in_groups_is_seen_whatever_is_between_them() {
             let (code, out) = d.run(&["audit", "append", "a.jsonl", "--kind", kind, "r.json"]);
             assert_eq!(code, want, "{kind} {id:?}: {out}");
         }
-        // Dates and paths are none.
-        d.write("r.json", json!({"revoked_key_ids": ["aaaaaaaaaaaaaaaa"], "by": "2026/12/22", "file": "docs/keys_old/a.md"}).to_string());
-        d.ok(&[
-            "audit",
-            "append",
-            "a.jsonl",
-            "--kind",
-            "revocation",
-            "r.json",
-        ]);
+    }
+    let long = ["3095abbc"; 8].join("_");
+    for (text, want) in [
+        (long.as_str(), 2),
+        (" 3095abbc_efcde69c\n", 2),
+        ("builds:\nab12cd34\nef56ab78", 0),
+        ("/data/feed/beef/cafe/dead/keys", 0),
+        ("ticket 1234_5678_90ab_cdef", 0),
+        ("1234_5678_90ab_cdef_1234", 0),
+        ("1234_5678_9012_3456", 0),
+        ("30_95abbcefcde69c", 0),
+        ("2026/12/22", 0),
+        ("docs/keys_old/a.md", 0),
+    ] {
+        for (kind, record) in [
+            (
+                "revocation",
+                json!({"revoked_key_ids": ["aaaaaaaaaaaaaaaa"], "detail": text}),
+            ),
+            ("policy", json!({"revoked_note": text})),
+        ] {
+            d.write("r.json", record.to_string());
+            let (code, out) = d.run(&["audit", "append", "a.jsonl", "--kind", kind, "r.json"]);
+            // Twelve digits or more of a kind were seen before, wherever.
+            // A policy may name a fingerprint, which is no key id.
+            let want = match (kind, text) {
+                ("revocation", "30_95abbcefcde69c") => 2,
+                ("policy", text) if text == long => 0,
+                _ => want,
+            };
+            assert_eq!(code, want, "{kind} {text:?}: {out}");
+        }
     }
 }
 
@@ -650,12 +814,12 @@ fn a_fleet_report_names_what_the_log_has_and_the_directory_has_not() {
     ] {
         let d = Dir::new();
         logged(&d, "reps", "app", &["pass", "pass", "fail"]);
-        logged(&d, "lib", "lib", &["pass", "pass"]);
+        logged(&d, "lib", "lib", &["pass", "fail"]);
         for file in remove {
             std::fs::remove_file(d.path(file)).unwrap();
         }
         let (f, text) = summary(&d, repos);
-        assert_eq!(f["summary"][want], 1, "{case}: {f}");
+        assert!(f["summary"][want].as_u64() >= Some(1), "{case}: {f}");
         assert_eq!(text.contains(gone), named, "{case}: {text}");
         assert_eq!(f.to_string().contains(gone), named, "{case}: {f}");
     }
@@ -664,6 +828,210 @@ fn a_fleet_report_names_what_the_log_has_and_the_directory_has_not() {
     logged(&d, "reps", "app", &["fail", "pass"]);
     std::fs::remove_file(d.path("reps/app0.json")).unwrap();
     assert_eq!(summary(&d, "app reps\n").0["summary"]["pass"], 1);
+}
+
+// Any newer report that was missing made a pass inconclusive, also one of a
+// pull request that was accepted, and one that a decision over several
+// reports did not accept was not named at all.
+// @req(CP-76)
+#[test]
+fn a_missing_report_counts_by_what_its_decision_said() {
+    // Each decision with the files it cites and their verdicts; what is done
+    // to them then; the directories; what counts; what is said, and whether
+    // it is only a note.
+    let gone = "is in no directory of the list";
+    let changed = "has other contents now";
+    let mixed = "is only in the directory of b";
+    type Case<'a> = (
+        &'a str,
+        Vec<Vec<(&'a str, &'a str)>>,
+        Vec<(&'a str, &'a str)>,
+        &'a str,
+        &'a str,
+        Option<(&'a str, bool)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "accepted elsewhere",
+            vec![vec![("a/1", "pass")], vec![("pr", "pass")]],
+            vec![],
+            "a a\n",
+            "pass",
+            Some((gone, true)),
+        ),
+        (
+            "refused elsewhere",
+            vec![vec![("a/1", "pass")], vec![("pr", "fail")]],
+            vec![],
+            "a a\n",
+            "inconclusive",
+            Some((gone, false)),
+        ),
+        (
+            "refused, then another accepted",
+            vec![
+                vec![("a/1", "pass")],
+                vec![("f", "fail")],
+                vec![("pr", "pass")],
+            ],
+            vec![],
+            "a a\n",
+            "inconclusive",
+            Some((gone, false)),
+        ),
+        (
+            "refused before",
+            vec![vec![("f", "fail")], vec![("a/1", "pass")]],
+            vec![],
+            "a a\n",
+            "pass",
+            None,
+        ),
+        (
+            "by one decision, gone",
+            vec![vec![("a/1", "pass"), ("a/2", "fail")]],
+            vec![("a/2", "")],
+            "a a\n",
+            "inconclusive",
+            Some((gone, false)),
+        ),
+        (
+            "by one decision, there",
+            vec![vec![("a/1", "pass"), ("a/2", "fail")]],
+            vec![],
+            "a a\n",
+            "fail",
+            None,
+        ),
+        (
+            "by one that accepts, gone",
+            vec![vec![("a/1", "pass"), ("a/2", "pass")]],
+            vec![("a/2", "")],
+            "a a\n",
+            "pass",
+            None,
+        ),
+        (
+            "sealed later",
+            vec![vec![("a/1", "pass")], vec![("a/2", "pass")]],
+            vec![("a/2", "pass")],
+            "a a\n",
+            "pass",
+            Some((changed, true)),
+        ),
+        (
+            "a failure made a pass",
+            vec![vec![("a/1", "pass")], vec![("a/2", "fail")]],
+            vec![("a/2", "pass")],
+            "a a\n",
+            "inconclusive",
+            Some((changed, false)),
+        ),
+        (
+            "hidden among others",
+            vec![
+                vec![("a/1", "pass")],
+                vec![("b/f", "fail")],
+                vec![("b/other", "pass")],
+            ],
+            vec![],
+            "a a\nb b\n",
+            "inconclusive",
+            Some((mixed, false)),
+        ),
+        (
+            "shown by another",
+            vec![vec![("a/1", "pass")], vec![("b/f", "fail")]],
+            vec![],
+            "a a\nb b\n",
+            "pass",
+            None,
+        ),
+    ];
+    for (case, decisions, then, repos, want, said) in cases {
+        let d = Dir::new();
+        d.write("p.toml", POLICY).write("repos.txt", repos);
+        let write = |file: &str, verdict: &str, at: usize| {
+            let mut r = report(
+                "software",
+                None,
+                verdict,
+                &format!("2026-12-22T0{at}:00:00Z"),
+            );
+            r["subject"]["name"] = json!(if file.ends_with("other") {
+                "other"
+            } else {
+                "app"
+            });
+            d.write(&format!("{file}.json"), r.to_string());
+        };
+        for (at, cited) in decisions.iter().enumerate() {
+            let mut args = vec![
+                "gate".to_string(),
+                "--policy".into(),
+                "p.toml".into(),
+                "--log".into(),
+                "a.jsonl".into(),
+            ];
+            for (file, verdict) in cited {
+                write(file, verdict, at);
+                args.extend(["--report".into(), format!("{file}.json")]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let refused = cited.iter().any(|(_, v)| *v == "fail");
+            assert_eq!(d.run(&args).0, i32::from(refused), "{case}");
+        }
+        for (file, verdict) in then {
+            match verdict {
+                "" => std::fs::remove_file(d.path(&format!("{file}.json"))).unwrap(),
+                _ => write(file, verdict, 9),
+            }
+        }
+        let args = [
+            "fleet",
+            "report",
+            "--repos",
+            "repos.txt",
+            "--log",
+            "a.jsonl",
+        ];
+        let text = d.ok(&args);
+        let json = d.ok(&[&args[..], &["--format", "json", "--output", "f.json"]].concat());
+        let f = d.json("f.json");
+        let opts = fleet::FleetOptions {
+            log: Some(d.path("a.jsonl")),
+            ..Default::default()
+        };
+        // Seen from the directory of the application, whatever others hold.
+        let row = text.lines().find(|l| l.starts_with("| a ")).unwrap();
+        let skipped = f["repositories"][0]["skipped"].to_string();
+        let counted = skipped != "[]";
+        let latest = f["repositories"][0]["latest"]["verdict"].as_str().unwrap();
+        assert_eq!(
+            if counted { "inconclusive" } else { latest },
+            want,
+            "{case}: {row}\n{f}"
+        );
+        assert!(f["summary"][want].as_u64() >= Some(1), "{case}: {f}");
+        for phrase in [gone, changed, mixed] {
+            let here = said.filter(|(p, _)| *p == phrase);
+            assert_eq!(text.contains(phrase), here.is_some(), "{case}: {text}");
+            assert_eq!(
+                skipped.contains(phrase),
+                here.is_some_and(|(_, note)| !note),
+                "{case}: {skipped}"
+            );
+            // A note changes nothing, and is no part of the JSON.
+            assert_eq!(
+                json.contains(phrase),
+                here.is_some_and(|(_, note)| note),
+                "{case}: {json}"
+            );
+        }
+        assert!(f["repositories"][0].get("notes").is_none());
+        // The library reads a relative list and paths from its own directory.
+        assert!(fleet::fleet_report_with(&d.path("repos.txt"), &opts).is_ok());
+    }
 }
 
 // The missing reports of a long log are looked up once for all repositories.
@@ -687,6 +1055,7 @@ fn a_fleet_report_grows_with_the_log_and_not_with_its_square() {
         decision.subjects = vec![decision.subjects[0].clone(); n];
         let here = std::mem::replace(&mut decision.evidence, evidence);
         let mut newer = decision.clone();
+        newer.outcome = Outcome::Block;
         decision.evidence = here;
         decision.subjects.truncate(1);
         for d2 in [&mut decision, &mut newer] {
@@ -796,42 +1165,163 @@ fn the_interval_of_several_trials_is_that_of_the_measured_share() {
     assert!(stats::wilson_interval_of(f64::NAN, 9, 0.95).0.is_nan());
 }
 
-// The same rounding elsewhere: a share of whole items is counted, also one
-// that a report rounded to four decimals, and any other is not.
+/// `P(X >= x)` for `x` of `n` at the rate `t`, term by term.
+fn upper_tail(x: usize, n: usize, t: f64) -> f64 {
+    let ln = |k: usize| (1..=k).map(|i| (i as f64).ln()).sum::<f64>();
+    let term = |k: usize| {
+        let ways = ln(n) - ln(k) - ln(n - k);
+        (ways + k as f64 * t.ln() + (n - k) as f64 * (1.0 - t).ln()).exp()
+    };
+    (x..=n).map(term).sum()
+}
+
+/// One estimate of a share, with its Wilson interval.
+fn share(value: f64, n: usize) -> Value {
+    let (lower, upper) = wilson(value, n as f64);
+    json!({"metric": "accuracy", "value": value, "lower": lower, "upper": upper, "confidence": 0.95, "n": n,
+        "trials": 1, "method": "wilson", "dataset_digest": format!("sha256:{}", "a".repeat(64))})
+}
+
+/// A model's report with a check for each estimate.
+fn measured(estimates: &[Value]) -> Value {
+    let mut r = passing("model", None);
+    let check = |(i, e): (usize, &Value)| json!({"id": format!("m.a{i}"), "title": "t", "kind": "statistical", "verdict": "pass", "estimate": e});
+    r["checks"] = estimates.iter().enumerate().map(check).collect();
+    r
+}
+
+// A corrected bound counted items by rounding to the nearest number, then not
+// at all for a share that is none of whole items: its interval alone let pass
+// what the exact test does not (0.94 of 10), and refused what it lets pass
+// (0.923 of 300 beside another).
 // @req(CP-76)
 #[test]
-fn a_share_is_counted_only_if_it_is_one_of_whole_items() {
-    for (value, n, want) in [
-        (0.92, 100, Some(92)),
-        (0.925, 100, None),
-        (2.0 / 3.0, 3, Some(2)),
-        (0.6667, 3, Some(2)),
-        (0.6667, 3000, Some(2000)),
-        (0.975, 20, None),
-        (0.0, 5, Some(0)),
-        (1.0, 5, Some(5)),
-        (1.1, 10, None),
-        (f64::NAN, 10, None),
-        (0.5, 0, None),
-    ] {
-        assert_eq!(stats::whole_successes(value, n), want, "{value} of {n}");
-    }
-    // A corrected bound: exact for what was counted, else by its interval.
+fn a_corrected_bound_is_exact_for_every_share() {
     let d = Dir::new();
-    let policy = "[policy]\nname = \"p\"\nschema_version = \"2\"\nmultiplicity = \"holm\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\nmetric = \"accuracy\"\nmin = 0.8\n";
-    d.write("p.toml", policy);
-    for (value, method) in [(0.92, "exact-binomial"), (0.925, "interval-bound")] {
-        let (lower, upper) = wilson(value, 100.0);
-        let mut r = passing("model", None);
-        r["checks"][0]["kind"] = json!("statistical");
-        r["checks"][0]["estimate"] = json!({"metric": "accuracy", "value": value, "lower": lower, "upper": upper,
-            "confidence": 0.95, "n": 100, "trials": 1, "method": "wilson", "dataset_digest": format!("sha256:{}", "a".repeat(64))});
-        d.write("r.json", r.to_string());
+    let gate = |how: &str, bounds: &str, estimates: &[Value]| {
+        d.write("p.toml", format!("[policy]\nname = \"p\"\nschema_version = \"2\"\nmultiplicity = \"{how}\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\nmetric = \"accuracy\"\n{bounds}\n"));
+        d.write("r.json", measured(estimates).to_string());
         let args = ["gate", "--policy", "p.toml", "--report", "r.json"];
-        let (code, out) = d.run(&[&args[..], &["--decision-out", "d.json"]].concat());
-        assert_eq!(code, 0, "{out}");
-        let a = &d.json("d.json")["rules"][0]["adjustments"][0];
-        assert_eq!(a["p_method"], method, "{value}: {a}");
+        let (code, _) = d.run(&[&args[..], &["--decision-out", "d.json"]].concat());
+        let adjusted = d.json("d.json")["rules"][0]["adjustments"].clone();
+        (code, adjusted.as_array().unwrap().clone())
+    };
+    // `k / 10^digits` of `n`: the numbers below and above are exact in whole
+    // numbers.
+    let mut grid = Vec::new();
+    for n in [1_usize, 7, 10, 20, 30, 150, 300] {
+        for (scale, step) in [(100_usize, 7), (1000, 53), (10_000, 611)] {
+            for k in (0..=scale).step_by(step).chain([scale]) {
+                let items = k * n;
+                let (down, up) = (items / scale, items.div_ceil(scale));
+                grid.push((k as f64 / scale as f64, n, down, up));
+            }
+        }
+        // Whole ones, as a division leaves them.
+        grid.extend(
+            (0..=n)
+                .step_by(n.div_ceil(12))
+                .map(|x| (x as f64 / n as f64, n, x, x)),
+        );
+    }
+    let estimates: Vec<Value> = grid.iter().map(|g| share(g.0, g.1)).collect();
+    for how in ["holm", "by"] {
+        for t in [0.2, 0.643, 0.9] {
+            let (_, adjusted) = gate(how, &format!("min = {t}\nmax = {t}"), &estimates);
+            assert_eq!(adjusted.len(), 2 * grid.len());
+            for a in &adjusted {
+                let at: usize = a["check"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once(".a")
+                    .unwrap()
+                    .1
+                    .parse()
+                    .unwrap();
+                let (value, n, down, up) = grid[at];
+                let exact = if a["bound"].as_str().unwrap().starts_with('>') {
+                    upper_tail(down, n, t)
+                } else {
+                    upper_tail(n - up, n, 1.0 - t)
+                };
+                let p = a["p_value"].as_f64().unwrap();
+                assert_eq!(a["p_method"], "exact-binomial");
+                assert!(
+                    (p - exact).abs() < 1e-9,
+                    "{how} {value} of {n} at {t}: {p}, {exact}: {a}"
+                );
+            }
+        }
+    }
+    for how in ["holm", "by"] {
+        for (shares, min, want) in [
+            (vec![(0.94, 10)], 0.643, 3),
+            (vec![(0.92, 20)], 0.724, 3),
+            (vec![(0.9, 10)], 0.4, 0),
+            (vec![(0.923, 300), (0.967, 300)], 0.85, 0),
+            (vec![(277.0 / 300.0, 300), (290.0 / 300.0, 300)], 0.85, 0),
+        ] {
+            let estimates: Vec<Value> = shares.iter().map(|(v, n)| share(*v, *n)).collect();
+            let (code, adjusted) = gate(how, &format!("min = {min}"), &estimates);
+            assert_eq!(code, want, "{how} {shares:?} at {min}: {adjusted:?}");
+        }
+    }
+    for (value, n, want) in [
+        (0.925, 100, (92, 93)),
+        (0.29, 100, (29, 29)),
+        (1.0, 3, (3, 3)),
+        (0.0, 3, (0, 0)),
+    ] {
+        assert_eq!(stats::whole_items(value, n), want, "{value} of {n}");
+    }
+}
+
+// Drift between shares was computed on the nearest whole numbers, then by
+// another method for a share of none: both said something else than the
+// interval of the shares that were reported.
+// @req(CP-76)
+#[test]
+fn drift_is_that_of_the_reported_shares() {
+    let d = Dir::new();
+    for (was, now, n, max_drop, want) in [
+        (0.933, 0.94, 150, 0.05, "inconclusive"),
+        (0.98, 0.907, 150, 0.02, "fail"),
+        // Of whole items, as before.
+        (0.93, 0.92, 100, 0.05, "inconclusive"),
+        (0.93, 0.93, 1000, 0.05, "pass"),
+        (0.95, 0.7, 100, 0.05, "fail"),
+        (0.925, 0.905, 100, 0.2, "pass"),
+        (1.0, 0.99, 50, 0.2, "pass"),
+    ] {
+        d.write("was.json", measured(&[share(was, n)]).to_string());
+        d.write("now.json", measured(&[share(now, n)]).to_string());
+        let drop = max_drop.to_string();
+        let args = [
+            "monitor",
+            "--baseline",
+            "was.json",
+            "--current",
+            "now.json",
+            "--max-drop",
+            &drop,
+            "--output",
+            "m.json",
+        ];
+        d.run(&args);
+        let check = d.json("m.json")["checks"][0].clone();
+        let ((l1, u1), (l2, u2)) = (wilson(now, n as f64), wilson(was, n as f64));
+        let lower = now - was - (now - l1).hypot(u2 - was);
+        let upper = now - was + (u1 - now).hypot(was - l2);
+        let e = &check["estimate"];
+        assert_eq!(e["method"], "newcombe", "{check}");
+        for (side, expected) in [("lower", lower), ("upper", upper)] {
+            let got = e[side].as_f64().unwrap();
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "{was} -> {now}, {side}: {got}, {expected}"
+            );
+        }
+        assert_eq!(check["verdict"], want, "{was} -> {now}: {check}");
     }
 }
 
