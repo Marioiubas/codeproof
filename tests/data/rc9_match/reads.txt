@@ -1,0 +1,613 @@
+=== reads: control: names of files, basename
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+for (const f of fs.readdirSync(dir)) test(path.basename(f, ".txt"), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: names of files, replace
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+for (const f of fs.readdirSync(dir)) test(f.replace(".txt", ""), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: names of files, slice
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+for (const f of fs.readdirSync(dir)) test(f.slice(0, -".txt".length), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: names of files, a template
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+for (const f of fs.readdirSync(dir)) test(`fixture ${f}`, () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: fixture one.txt
+ok 2 - fixture one.txt
+  ---
+  type: 'test'
+  ...
+# Subtest: fixture two.txt
+ok 3 - fixture two.txt
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: names of files, split
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+for (const f of fs.readdirSync(dir)) test(f.split(".txt")[0], () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: names of files that end so
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+const names = fs.readdirSync(dir).filter((f) => f.endsWith(".txt")).map((f) => f.slice(0, -4));
+names.forEach((name) => test(name, () => { assert.equal(fee(2), 6); }));
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: one
+ok 2 - one
+  ---
+  type: 'test'
+  ...
+# Subtest: two
+ok 3 - two
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: a static table of a class
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+class Method {
+  static all = ["get", "post"];
+}
+for (const m of Method.all) test(m, () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: get
+ok 2 - get
+  ---
+  type: 'test'
+  ...
+# Subtest: post
+ok 3 - post
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: control: a method of a class
+ran @P-1
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+class Rule {
+  constructor(id) { this.id = id; }
+  title() { return "rule " + this.id; }
+}
+for (const r of [new Rule(1), new Rule(2)]) test(r.title(), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: rule 1
+ok 2 - rule 1
+  ---
+  type: 'test'
+  ...
+# Subtest: rule 2
+ok 3 - rule 2
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: a file that is not there
+no @P-1
+why line 8 of test/b.test.mjs
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import fs from "node:fs";
+import path from "node:path";
+const dir = path.join(import.meta.dirname, "fx");
+const rows = fs.existsSync("rows.json") ? JSON.parse(fs.readFileSync("rows.json", "utf8")) : ["zero"];
+for (const n of rows) test(n, () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: zero
+ok 2 - zero
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: a command by another name
+no @P-1
+why line 6 of test/b.test.mjs
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import { execSync as sh } from "node:child_process";
+const run = (c) => sh(c).toString().trim();
+test(run("echo zero"), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: zero
+ok 2 - zero
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: a command by the name of its module
+no @P-1
+why line 6 of test/b.test.mjs
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import * as cp from "node:child_process";
+const { execSync: sh } = cp;
+test(String(sh("echo zero")).trim(), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: zero
+ok 2 - zero
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== reads: a command, and a title that is computed from the source
+no @P-1
+why line 7 of test/b.test.mjs
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("adds a fee", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import { execSync } from "node:child_process";
+const pad = (s) => s + "!";
+test(pad("zero"), () => { assert.equal(fee(2), 6); });
+test(execSync("echo zero").toString().trim(), () => { assert.equal(fee(2), 6); });
+@@@ file test/fx/one.txt
+1
+@@@ file test/fx/two.txt
+2
+@@@ console
+TAP version 13
+# Subtest: adds a fee
+ok 1 - adds a fee
+  ---
+  type: 'test'
+  ...
+# Subtest: zero!
+ok 2 - zero!
+  ---
+  type: 'test'
+  ...
+# Subtest: zero
+ok 3 - zero
+  ---
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1

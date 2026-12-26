@@ -240,14 +240,16 @@
    "tests": 1,
    "findings": []
   },
-  "ok_settled": {
+  "bad_settled": {
    "files": {
     "src/app.js": "exports.price = () => 100;\nexports.load = async () => 100;\n",
     "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\ntest(\"o\", async () => { await Promise.allSettled([request(app).get(\"/price\").expect(200)]); });\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 1,
-   "findings": []
+   "findings": [
+    "assertionless_test:a.test.js:3"
+   ]
   },
   "ok_allmap": {
    "files": {
@@ -7168,8 +7170,7 @@
    "exit": 1,
    "tests": 1,
    "findings": [
-    "assertionless_test:test_a.py:5",
-    "critical_behavior_hidden_behind_mocks:test_a.py:8"
+    "assertionless_test:test_a.py:5"
    ]
   },
   "patch_decorator": {

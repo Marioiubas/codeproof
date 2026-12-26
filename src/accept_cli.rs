@@ -9,6 +9,7 @@ use codeproof::accept::gate::{
     self, Approval, Decision, GateOptions, changed_paths_since, render_decision,
 };
 use codeproof::accept::intelos::{self, ExportOptions};
+use codeproof::accept::limits::Limit;
 use codeproof::accept::policy::Policy;
 use codeproof::accept::trust::TrustFiles;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
@@ -150,11 +151,12 @@ pub struct GateArgs {
     #[arg(long = "min-layer-version", value_parser = parse_named_serial)]
     pub min_layer_versions: Vec<(String, u64)>,
     /// Keyring (TOML): every key the gate uses must hold the role for its
-    /// use (evidence, approval, decision, layer:<name>) and be inside its
+    /// use (evidence, approval, decision, log, layer:<name>) and be inside its
     /// validity window
     #[arg(long)]
     pub keyring: Option<PathBuf>,
-    /// Key revocation list: the gate refuses to use a revoked key
+    /// Key revocation list: the gate refuses to use a revoked key, that of
+    /// --log-key included
     #[arg(long)]
     pub revoked: Option<PathBuf>,
     /// Append the decision record to this transparency log. Keys revoked in
@@ -373,6 +375,14 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     if let (Some(log), Some(out)) = (&a.log, &a.decision_out) {
         translog::refuse_as_output(log, out)?;
     }
+    // Those given as options were compared before the command was run.
+    let not_out = |what: &str, input: &Path| match &a.decision_out {
+        Some(out) => codeproof::output::refuse_input("--decision-out", out, what, input),
+        None => Ok(()),
+    };
+    for layer in &a.base_policies {
+        not_out("the attestation of a --base-policy", &default_att(layer))?;
+    }
     let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let (changed_paths, changed_submodules) = match (&a.diff, &a.changed_files) {
         (Some(base), _) => (
@@ -420,6 +430,9 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     for (what, k) in &configured {
         refuse_revoked(&revoked, what, Some(k))?;
     }
+    // Not one of `configured`: what the log says of the key that signs its
+    // own checkpoints is worth as much as that key (as for `verify-log`).
+    refuse_revoked(&revoked, "--log-key", a.log_key.as_deref())?;
     // The log is the trust anchor for revocation and rollback: read it
     // before anything is decided, and refuse a log that does not verify.
     let mut logged_serial = Default::default();
@@ -491,7 +504,10 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         *m = (*m).max(*v);
     }
     let keyring = match &a.keyring {
-        Some(p) => Some(keys::Keyring::load_from(p, &|what, f| trust.file(what, f))?),
+        Some(p) => Some(keys::Keyring::load_from(p, &|what, f| {
+            not_out(what, f)?;
+            trust.file(what, f)
+        })?),
         None => None,
     };
     if let Some(ring) = &keyring {
@@ -499,6 +515,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             ("evidence", a.evidence_key.as_deref()),
             ("approval", a.approver_key.as_deref()),
             ("decision", a.sign_key.as_deref()),
+            ("log", a.log_key.as_deref()),
         ] {
             if let Some(k) = k {
                 ring.check_file(k, role)?;
@@ -575,6 +592,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
     };
+    let levels = codeproof::accept::policy::confidence_levels(&policy.policy, &reports);
     let mut decision = gate::decide(
         &policy,
         &reports,
@@ -585,6 +603,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             policy_repo_path: gate::policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             changed_paths_base,
+            checkout_base: None,
             changed_paths_head,
             changed_paths_parents,
             approval,
@@ -605,25 +624,52 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     if !layer_refs.is_empty() {
         decision.policy.layers = layer_refs;
     }
+    // From here on, a gate that does not write its decision, or not log it,
+    // leaves none: the older one is gone before anything can take long (a
+    // signer, the log), also if this gate is killed.
+    let removed = std::cell::Cell::new(false);
+    if let Some(p) = &a.decision_out {
+        let emptied = match &a.log {
+            Some(log) => translog::refuse_as_output(log, p)
+                .and_then(|()| codeproof::output::empty_older(p))
+                .context("the decision was not logged"),
+            None => codeproof::output::empty_older(p),
+        };
+        removed.set(emptied?);
+    }
+    let say_removed = |e: anyhow::Error| {
+        match &a.decision_out {
+        Some(p) if removed.get() => e.context(format!(
+            "an older decision at {} was removed, and none is written (an empty file there is no decision)",
+            p.display()
+        )),
+        _ => e,
+    }
+    };
     // The digest covers the warnings too.
-    decision.seal()?;
+    decision.seal().map_err(say_removed)?;
     if let Some(key) = &a.sign_key {
-        decision.sign(key)?;
+        decision.sign(key).map_err(say_removed)?;
     }
     let json = serde_json::to_string_pretty(&decision)?;
+    let written = format!("{json}\n");
+    // Where the decision is, once it is logged.
+    let mut logged = None;
     if let Some(log) = &a.log {
-        // Nobody finds a decision there that is not in the log: neither that
-        // of an earlier run nor, if this one is killed, its own. And a file
-        // that cannot be written is found before the decision is logged.
-        // (A pipe would end for its reader.)
-        let out = a
-            .decision_out
-            .as_deref()
-            .filter(|p| fs::metadata(p).map_or(true, |m| m.is_file() || m.is_dir()));
-        if let Some(p) = out {
-            write_file(p, "")?;
-        }
-        let logged = translog::append_if(log, "decision", json.as_bytes(), |entries| {
+        // Nobody finds a decision there that is not in the log, not even if
+        // this gate is killed. And a full disk is found before the decision
+        // is logged. A pipe is opened before the log is taken and written
+        // after it is given back: its reader may take long, and other gates
+        // wait for the log.
+        let prepare = |p: &Path| {
+            codeproof::output::prepare(p, written.clone().into_bytes())
+                .context("the decision was not logged")
+        };
+        let is_stream = |p: &&PathBuf| codeproof::output::is_stream(p);
+        let stream = a.decision_out.as_ref().filter(is_stream);
+        let file = a.decision_out.as_ref().filter(|_| stream.is_none());
+        let stream = stream.map(|p| prepare(p)).transpose()?;
+        let allowed = |entries: &[translog::Entry]| {
             // Another gate may have logged a newer layer, or a revocation,
             // since this one read the log.
             let known = seen.as_ref().map_or(0, |(n, _)| *n);
@@ -636,28 +682,68 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 );
             }
             policy_layers::refuse_older(&decision.policy.layers, &floors(log, &entries[known..])?)
-        });
-        if let (Err(_), Some(p)) = (&logged, out)
-            && fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
-        {
-            let _ = fs::remove_file(p);
-        }
-        let e = logged?;
-        let place = codeproof::term::sanitize(&log.display().to_string());
-        // It is in the log, whether or not anybody can be told.
-        let _ = writeln!(
-            std::io::stderr(),
-            "logged decision as entry {} of {place} ({})",
+        };
+        // Everything else about the place happens while the log is this
+        // gate's: of two gates with one --decision-out, the file has the
+        // decision that was logged last.
+        let place = |p: &Path| {
+            // What it leads to may be another file by now, or hold the
+            // decision of a gate that was faster.
+            let newer = translog::refuse_as_output(log, p)
+                .and_then(|()| codeproof::output::empty_older(p))
+                .context("the decision was not logged")?;
+            removed.set(removed.get() || newer);
+            prepare(p)
+        };
+        let ready = |entries: &[translog::Entry]| {
+            let allowed = allowed(entries);
+            let hold =
+                codeproof::interrupt::hold().context("interrupted: the decision was not logged")?;
+            // A refused gate leaves no decision, an older one neither.
+            let file = file.map(|p| place(p)).transpose();
+            allowed.and(file).map(|file| (file, hold))
+        };
+        let (e, put) = translog::append_then(
+            &translog::Disk::REAL,
+            log,
+            "decision",
+            json.as_bytes(),
+            ready,
+            |_, (file, _hold)| file.map_or(Ok(()), |file| file.put()),
+        )
+        .map_err(say_removed)?;
+        let entry = format!(
+            "entry {} of {} ({})",
             e.seq,
+            codeproof::term::sanitize(&log.display().to_string()),
             e.hash
         );
-    }
-    if let Some(p) = &a.decision_out {
-        write_file(p, format!("{json}\n"))?;
+        // It is in the log, whether or not anybody can be told.
+        eprintln!("logged decision as {entry}");
+        let put = put.and_then(|()| stream.map_or(Ok(()), |to| to.put()));
+        put.with_context(|| format!("the decision is logged as {entry}, but only there"))?;
+        logged = Some(entry);
+    } else if let Some(p) = &a.decision_out {
+        // Entirely or not at all, also behind a link.
+        codeproof::output::prepare(p, written.into_bytes())
+            .and_then(|file| file.put())
+            .map_err(say_removed)?;
     }
     match a.format {
-        GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
+        GateFormat::Terminal => {
+            print!("{}", crate::term::paint(&render_decision(&decision)));
+            // At which level is in the evidence, and it decides how much a
+            // bound that holds is worth.
+            if let Some(line) = levels.line() {
+                say!("  {line}");
+            }
+        }
         GateFormat::Json => println!("{}", crate::term::json_visible(&json)),
+    }
+    if let (Some(entry), Some(e)) = (&logged, codeproof::term::stdout_error()) {
+        anyhow::bail!(
+            "the decision is logged as {entry}, but cannot be written to standard output: {e}"
+        );
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))
 }
@@ -691,20 +777,23 @@ pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
         anyhow::bail!("--layer-key and --layer-key-for apply to --base-policy layers");
     }
     protect_layer_files(&mut policy.policy, &root, &a.base_policies)?;
-    let hits = gate::protected_hits(
+    let base = codeproof::git::resolve_commit(&a.repo, &a.diff)?;
+    let found = gate::ProtectedChanges::find(
         &policy.policy.protect.paths,
         gate::policy_repo_path(&root, &a.policy)?.as_deref(),
         Some(&root),
         &changed,
         &gate::changed_submodules_since(&a.repo, &a.diff)?,
+        Some(&base),
     )?;
+    let hits = &found.paths;
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");
     }
     if a.valid_for == 0 {
         anyhow::bail!("--valid-for must be at least 1 hour");
     }
-    let cd = gate::content_changes_digest(&root, &hits)?;
+    let cd = found.digest(&root)?;
     let expires_at = jiff::Timestamp::now()
         .checked_add(jiff::SignedDuration::from_hours(i64::from(a.valid_for)))
         .context("--valid-for is out of range")?;
@@ -728,6 +817,10 @@ pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
         hits.len(),
         hits.join(", ")
     );
+    // What the approver would not find in the diff of those files.
+    for note in found.approval_notes(&root) {
+        note!("note: {note}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1089,10 +1182,10 @@ pub struct EvalPerturbArgs {
     pub predictions: PathBuf,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
     /// Correct predictions with a `confidence` below this are near misses
-    #[arg(long, default_value_t = 0.6)]
+    #[arg(long, default_value_t = 0.6, value_parser = limit(Limit::Stated), allow_negative_numbers = true)]
     pub near_miss_confidence: f64,
     /// Perturbation to apply; repeatable (default: all of case, whitespace,
     /// punctuation, typo, distractor, injection)
@@ -1130,11 +1223,11 @@ pub struct EvalTrialsArgs {
     pub predictions: Vec<PathBuf>,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
-    #[arg(long, requires = "min_samples")]
+    #[arg(long, requires = "min_samples", value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub min_score: Option<f64>,
     #[arg(long, requires = "min_score")]
     pub min_samples: Option<usize>,
@@ -1148,12 +1241,12 @@ pub struct EvalTrialsArgs {
 #[derive(Debug, Args)]
 pub struct SampleSizeArgs {
     /// Expected proportion (use 0.5 when unknown: the most conservative)
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.5, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub p: f64,
     /// Largest acceptable half-width of the interval
-    #[arg(long)]
+    #[arg(long, value_parser = limit(Limit::HalfWidth), allow_negative_numbers = true)]
     pub margin: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
 }
 
@@ -1190,7 +1283,7 @@ pub struct EvalJudgeArgs {
     #[arg(long, default_value = "pass")]
     pub pass_label: String,
     /// Required judge–human agreement (Cohen's κ)
-    #[arg(long)]
+    #[arg(long, value_parser = limit(Limit::Agreement), allow_negative_numbers = true)]
     pub min_agreement: Option<f64>,
     /// Fewest calibration items that can support a PASS
     #[arg(long, default_value_t = 30)]
@@ -1247,12 +1340,12 @@ pub struct EvalModelArgs {
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
     /// Absolute tolerance for the numeric scorer
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// Pass only when the interval's lower bound is at least this score
-    #[arg(long, requires = "min_samples")]
+    #[arg(long, requires = "min_samples", value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub min_score: Option<f64>,
     /// ...and at least this many items were scored
     #[arg(long, requires = "min_score")]
@@ -1285,7 +1378,7 @@ pub struct EndpointArgs {
     /// System prompt sent before each item
     #[arg(long, requires = "endpoint")]
     pub system: Option<String>,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub temperature: f64,
     #[arg(long)]
     pub max_tokens: Option<u64>,
@@ -1296,10 +1389,10 @@ pub struct EndpointArgs {
     #[arg(long, default_value_t = 120)]
     pub request_timeout: u64,
     /// Price per million input tokens, to fill cost_usd
-    #[arg(long, requires = "usd_per_mtok_out")]
+    #[arg(long, requires = "usd_per_mtok_out", value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub usd_per_mtok_in: Option<f64>,
     /// Price per million output tokens
-    #[arg(long, requires = "usd_per_mtok_in")]
+    #[arg(long, requires = "usd_per_mtok_in", value_parser = limit(Limit::Amount), allow_negative_numbers = true)]
     pub usd_per_mtok_out: Option<f64>,
 }
 
@@ -1320,12 +1413,12 @@ pub struct EvalCompareArgs {
     pub baseline_name: String,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Tolerance), allow_negative_numbers = true)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// Largest tolerated drop in score, e.g. 0.02
-    #[arg(long, value_parser = parse_margin, allow_negative_numbers = true)]
+    #[arg(long, value_parser = limit(Limit::Drop), allow_negative_numbers = true)]
     pub max_regression: Option<f64>,
     /// Fewest paired items that can support PASS or FAIL
     #[arg(long, default_value_t = 30)]
@@ -1367,8 +1460,8 @@ pub struct EvalDatasetArgs {
     /// Word n-gram length for the overlap check
     #[arg(long, default_value_t = 8)]
     pub ngram: usize,
-    /// Largest acceptable share of overlapping items
-    #[arg(long, default_value_t = 0.0)]
+    /// Largest acceptable share of overlapping items, from 0 to 1
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub max_overlap: f64,
     /// Embeddings of the dataset items (JSONL: id, vector, model?, text_sha256?)
     #[arg(long, requires = "corpus_embeddings")]
@@ -1377,10 +1470,10 @@ pub struct EvalDatasetArgs {
     #[arg(long = "corpus-embeddings", requires = "embeddings")]
     pub corpus_embeddings: Vec<PathBuf>,
     /// Cosine similarity at or above which an item counts as contaminated
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Cosine), allow_negative_numbers = true)]
     pub similarity: f64,
-    /// Largest acceptable share of semantically contaminated items
-    #[arg(long, default_value_t = 0.0)]
+    /// Largest acceptable share of semantically contaminated items, from 0 to 1
+    #[arg(long, default_value_t = 0.0, value_parser = limit(Limit::Share), allow_negative_numbers = true)]
     pub max_semantic_overlap: f64,
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -1425,30 +1518,23 @@ fn predictions_path(output: Option<&Path>, model: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A tolerated drop in a score between 0 and 1. A larger one than 1 (`5`
-/// for 5%) tolerates everything, so no regression would ever fail.
-fn parse_margin(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if (0.0..=1.0).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!(
-            "{s} is not in [0, 1]: scores are fractions, so 5 points are 0.05"
-        ))
-    }
-}
-
-/// A confidence level strictly between 0 and 1.
-fn parse_confidence(s: &str) -> std::result::Result<f64, String> {
-    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
-    if v > 0.0 && v < 1.0 {
-        Ok(v)
-    } else {
-        Err(format!("{s} is not a confidence level in (0, 1)"))
-    }
+/// Reads a number of the command line that sets a bar.
+fn limit(kind: Limit) -> impl Fn(&str) -> std::result::Result<f64, String> + Clone {
+    move |s| kind.parse(s)
 }
 
 fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
+    write_report(report, output)?;
+    note!("verdict: {}", report.verdict.label());
+    Ok(ExitCode::from(match report.verdict {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Fail => 1,
+        CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
+    }))
+}
+
+/// Writes the report, and what each of its checks says.
+fn write_report(report: &AcceptanceReport, output: Option<&Path>) -> Result<()> {
     write_or_print(&format!("{}\n", report.to_json()?), output)?;
     for c in &report.checks {
         note!(
@@ -1458,12 +1544,7 @@ fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> 
             c.reasons.first().map(String::as_str).unwrap_or("")
         );
     }
-    note!("verdict: {}", report.verdict.label());
-    Ok(ExitCode::from(match report.verdict {
-        CheckVerdict::Pass => 0,
-        CheckVerdict::Fail => 1,
-        CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
-    }))
+    Ok(())
 }
 
 pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
@@ -1697,9 +1778,6 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         EvalCommand::SampleSize(a) => {
-            if !(a.margin > 0.0 && a.margin < 1.0) || !(0.0..=1.0).contains(&a.p) {
-                anyhow::bail!("--margin must be in (0, 1) and --p in [0, 1]");
-            }
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
@@ -1945,17 +2023,18 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             commit: a.commit,
         },
     )?;
-    let code = finish(&report, a.output.as_deref())?;
     // An inventory (every check `info`) is a successful import, not an
     // inconclusive one: release policies decide on its counts.
-    if report
-        .checks
-        .iter()
-        .all(|c| c.verdict == CheckVerdict::Info)
-    {
+    let mut verdicts = report.checks.iter().map(|c| c.verdict);
+    if !report.checks.is_empty() && verdicts.all(|v| v == CheckVerdict::Info) {
+        write_report(&report, a.output.as_deref())?;
+        note!(
+            "imported: an inventory, which says neither pass nor fail (verdict {} in the report); a rule with a `metric` decides on its counts",
+            report.verdict.label()
+        );
         return Ok(ExitCode::SUCCESS);
     }
-    Ok(code)
+    finish(&report, a.output.as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -2032,10 +2111,10 @@ pub struct MonitorArgs {
     #[arg(long)]
     pub current: PathBuf,
     /// Largest tolerated drop in a proportion metric
-    #[arg(long, default_value_t = 0.02, value_parser = parse_margin, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.02, value_parser = limit(Limit::Drop), allow_negative_numbers = true)]
     pub max_drop: f64,
     /// Confidence level of the drift intervals
-    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
+    #[arg(long, default_value_t = 0.95, value_parser = limit(Limit::Confidence), allow_negative_numbers = true)]
     pub confidence: f64,
     /// This run's 1-based index in a series of monitoring runs against the
     /// same baseline; widens the interval so the series stays at
@@ -2753,6 +2832,13 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             let e = translog::append(&log, &kind, &bytes)?;
             // It is in the log, whether or not anybody can be told.
             let _ = writeln!(std::io::stdout(), "appended entry {} ({})", e.seq, e.hash);
+            if kind == "revocation" {
+                let record: serde_json::Value = serde_json::from_slice(&bytes)?;
+                note!("revoked: {}", translog::revoked_ids(&record).join(", "));
+                for (field, id) in keys::named_only(&record).iter().take(20) {
+                    note!("not revoked by this record: {id}, named in {field:?}");
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         AuditCommand::VerifyLog {
@@ -2851,6 +2937,19 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                         .map(|c| format!(", checkpoint {c} holds"))
                         .unwrap_or_default()
                 );
+                // Of a release that logged what `append` refuses now.
+                let entries = translog::read(&log)?;
+                let revoked = translog::revocations(&entries).into_keys();
+                let revoked = revoked.filter(|id| keys::is_key_id(id)).collect();
+                for e in entries.iter().filter(|e| e.kind == "revocation") {
+                    let record = serde_json::from_str(&e.record).unwrap_or_default();
+                    if let Some(field) = keys::unread(&record, &revoked) {
+                        note!(
+                            "entry {} has in {field:?} what may be a key, and no entry revokes it: append a revocation if it is one",
+                            e.seq
+                        );
+                    }
+                }
                 Ok(ExitCode::SUCCESS)
             } else {
                 say!("INVALID: {}", v.reason.unwrap_or_default());
@@ -2964,10 +3063,11 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
                     policy_layers::merge_all(&all)?
                 }
             };
-            if merged.policy.correcting_rules.is_some() {
+            if merged.policy.correcting_rules.is_some() || !merged.policy.correcting_for.is_empty()
+            {
                 // The policy format has no field for it.
                 note!(
-                    "warning: gate with --base-policy, not with this output: a base layer sets both `multiplicity` and `require_all_checks_pass`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
+                    "warning: gate with --base-policy, not with this output: a base layer sets `multiplicity`, and with it `require_all_checks_pass` or a rule without a `metric`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
                 );
             }
             let text = toml::to_string_pretty(&merged)?;

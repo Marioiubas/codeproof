@@ -86,14 +86,16 @@ pub(super) fn is_java_assertion_call(
                 Some(o) if o.kind() == "method_invocation" => true,
                 Some(o) => is_java_assertion_library(node_text(o, source).trim(), source),
             };
-            // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`.
-            let on_checker = (name.starts_with("verify") || name.starts_with("expect"))
-                && c.child_by_field_name("object").is_some_and(|o| {
-                    let o = node_text(o, source).trim();
-                    let o = o.strip_prefix("this.").unwrap_or(o);
-                    helpers.checkers.contains(o)
-                        || helpers.checkers.contains(&format!("{o}.{name}"))
-                });
+            // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`,
+            // `collector.checkThat(x, is(3))`.
+            let on_checker = c.child_by_field_name("object").is_some_and(|o| {
+                let o = node_text(o, source).trim();
+                let o = o.strip_prefix("this.").unwrap_or(o);
+                o.len() <= super::owners::LONGEST
+                    && ((name.starts_with("verify") || name.starts_with("expect"))
+                        && helpers.checkers.contains(o)
+                        || helpers.checkers.contains(&format!("{o}.{name}")))
+            });
             // BDDMockito's `then(mock).should().call()` and AssertJ's
             // `then(x).isEqualTo(y)`: not `then(x)` alone.
             let bdd = c.id() != call.id()
@@ -260,6 +262,17 @@ fn is_java_assertion_library(receiver: &str, source: &str) -> bool {
         )
 }
 
+/// The local that `a`, an argument, hands over: by itself, or as the object
+/// of a method (`bus.subscribe(seen::add)`), which its receiver can then call.
+fn handed_local<'s>(a: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let of = match a.kind() {
+        "identifier" => Some(a),
+        "method_reference" => a.named_child(0).filter(|o| o.kind() == "identifier"),
+        _ => None,
+    };
+    of.map(|n| node_text(n, source).trim())
+}
+
 /// Collects identifiers that escape or are mutated within a test body.
 pub(super) fn collect_java_escaped_locals(
     node: Node<'_>,
@@ -316,9 +329,7 @@ pub(super) fn collect_java_escaped_locals(
                 if let Some(args) = node.child_by_field_name("arguments") {
                     let mut w = args.walk();
                     for a in args.named_children(&mut w) {
-                        if a.kind() == "identifier" {
-                            out.insert(node_text(a, source).trim().to_string());
-                        }
+                        out.extend(handed_local(a, source).map(str::to_string));
                     }
                 }
             }
@@ -326,9 +337,7 @@ pub(super) fn collect_java_escaped_locals(
                 if let Some(args) = node.child_by_field_name("arguments") {
                     let mut w = args.walk();
                     for a in args.named_children(&mut w) {
-                        if a.kind() == "identifier" {
-                            out.insert(node_text(a, source).trim().to_string());
-                        }
+                        out.extend(handed_local(a, source).map(str::to_string));
                     }
                 }
             }

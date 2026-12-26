@@ -179,7 +179,7 @@ fn default(spec: &str) -> Option<&'static str> {
 /// 'node:assert'` binds `ok` to `assert`, `import { expect as e } from
 /// 'chai'` binds `e` to `expect`, and `import * as chai from 'chai'` binds
 /// `chai` to nothing: `chai.expect` is `expect`.
-fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> {
+pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut bind = |local: &str, stands_for: Option<String>| {
         if let Some(s) = stands_for.filter(|s| s != local) {

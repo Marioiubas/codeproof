@@ -1,0 +1,1137 @@
+=== names: control: a test by a function of a script
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+import { hostname } from "node:os";
+const name = () => "on " + hostname().slice(0, 0);
+// @req(P-1)
+test(name(), () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: on
+ok 2 - on
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a suite by joined
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe(["pay", "fees"].join("."), () => {
+  // @req(P-1)
+  test("works", () => { assert.equal(fee(2), 6); });
+});
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: pay.fees
+    # Subtest: works
+    ok 1 - works
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 2 - pay.fees
+  ---
+  type: 'suite'
+  ...
+1..2
+# tests 2
+# suites 2
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: a test by joined
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test(["pay", "fees"].join("."), () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: pay.fees
+ok 2 - pay.fees
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a suite by the version of node
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("node " + process.version.slice(0, 1), () => {
+  // @req(P-1)
+  test("works", () => { assert.equal(fee(2), 6); });
+});
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: node v
+    # Subtest: works
+    ok 1 - works
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 2 - node v
+  ---
+  type: 'suite'
+  ...
+1..2
+# tests 2
+# suites 2
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: a test by the version of node
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("node " + process.version.slice(0, 1), () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: node v
+ok 2 - node v
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a test by the environment
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test(process.env.PAY_NAME || "local", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: local
+ok 2 - local
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a suite by a tag of a template
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+const dedent = (s) => s.raw[0].trim();
+describe(dedent` pays `, () => {
+  // @req(P-1)
+  test("works", () => { assert.equal(fee(2), 6); });
+});
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: pays
+    # Subtest: works
+    ok 1 - works
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 2 - pays
+  ---
+  type: 'suite'
+  ...
+1..2
+# tests 2
+# suites 2
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a test by a tag of a template
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+describe("other", () => {
+  // @req(P-2)
+  test("adds", () => { assert.equal(fee(2), 6); });
+});
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+const dedent = (s) => s.raw[0].trim();
+// @req(P-1)
+test(dedent` pays `, () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: other
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 1 - other
+  ---
+  type: 'suite'
+  ...
+# Subtest: pays
+ok 2 - pays
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 1
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: a test without a name that did not run, and all results are explained
+no @P-1
+ran @P-2
+why never observed running
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+if (process.env.PAY_DB) test(["pays", "fees"].join("."), () => { assert.equal(fee(2), 6); });
+// @req(P-1)
+if (process.env.PAY_DB) test(["pays"].join("."), () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  type: 'test'
+  ...
+# Subtest: test/b.test.mjs
+ok 2 - test/b.test.mjs
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: escapes
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("a \u00e9 \u{1F600} \x62", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  type: 'test'
+  ...
+# Subtest: a é 😀 b
+ok 2 - a é 😀 b
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: escapes, in JUnit
+ran @P-1
+ran @P-2
+command node --test --test-reporter=junit --test-reporter-destination=out.xml test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("a \u00e9 \u{1F600} \x62", () => { assert.equal(fee(2), 6); });
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="adds" time="0.001" classname="test"/>
+	<testcase name="a é 😀 b" time="0.001" classname="test"/>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 1 -->
+</testsuites>
+
+=== names: control: a line that goes on
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("pays \
+  fees", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  type: 'test'
+  ...
+# Subtest: pays   fees
+ok 2 - pays   fees
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a line that goes on, in JUnit
+ran @P-1
+ran @P-2
+command node --test --test-reporter=junit --test-reporter-destination=out.xml test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("pays \
+  fees", () => { assert.equal(fee(2), 6); });
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="adds" time="0.001" classname="test"/>
+	<testcase name="pays   fees" time="0.001" classname="test"/>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 1 -->
+</testsuites>
+
+=== names: control: a tab and a new line
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("pays\tfees\n", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  type: 'test'
+  ...
+# Subtest: pays\\tfees\\n
+ok 2 - pays\\tfees\\n
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: a tab and a new line, in JUnit
+ran @P-1
+ran @P-2
+command node --test --test-reporter=junit --test-reporter-destination=out.xml test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("pays\tfees\n", () => { assert.equal(fee(2), 6); });
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="adds" time="0.001" classname="test"/>
+	<testcase name="pays	fees" time="0.001" classname="test"/>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 1 -->
+</testsuites>
+
+=== names: control: quotes
+ran @P-1
+ran @P-2
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("a <b> & \"c\" \'d\'", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  type: 'test'
+  ...
+# Subtest: a <b> & "c" 'd'
+ok 2 - a <b> & "c" 'd'
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: control: quotes, in JUnit
+ran @P-1
+ran @P-2
+command node --test --test-reporter=junit --test-reporter-destination=out.xml test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("adds", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+test("a <b> & \"c\" \'d\'", () => { assert.equal(fee(2), 6); });
+@@@ report out.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="adds" time="0.001" classname="test"/>
+	<testcase name="a &lt;b> &amp; &amp;quot;c&amp;quot; 'd'" time="0.001" classname="test"/>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 2 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 1 -->
+</testsuites>
+
+=== names: control: an escape that another file writes out
+no @P-1
+no @P-2
+why do not tell which of them ran
+command node --test --test-reporter=tap test/*.test.mjs
+@@@ file package.json
+{"type":"module"}
+@@@ file fee.mjs
+export const fee = (n) => n * 3;
+@@@ file test/a.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-2)
+test("pays é", () => { assert.equal(fee(2), 6); });
+@@@ file test/b.test.mjs
+import test, { describe, it } from "node:test";
+import assert from "node:assert";
+import { fee } from "../fee.mjs";
+// @req(P-1)
+if (process.env.PAY_DB) test("pays \u00e9", () => { assert.equal(fee(2), 6); });
+@@@ console
+TAP version 13
+# Subtest: pays é
+ok 1 - pays é
+  ---
+  type: 'test'
+  ...
+# Subtest: test/b.test.mjs
+ok 2 - test/b.test.mjs
+  ---
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== names: JUnit: a constant
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  static final String N = "charges a fee";
+  // @req(P-1)
+  @Test @DisplayName(N)
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="charges a fee"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: a constant, and it did not run
+no @P-1
+ran @P-2
+why never observed running
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  static final String N = "charges a fee";
+  // @req(P-1)
+  @Test @DisplayName(N)
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: two texts
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test @DisplayName("charges " + "a fee")
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="charges a fee"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: two texts, and it did not run
+no @P-1
+ran @P-2
+why never observed running
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test @DisplayName("charges " + "a fee")
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: an escape
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test @DisplayName("charges \u00e9")
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="charges é"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: an escape, and it did not run
+no @P-1
+ran @P-2
+why never observed running
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test @DisplayName("charges \u00e9")
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: a name for each case
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @ParameterizedTest(name = "{0} pays {1}") @CsvSource({"a,b"})
+  void pays(String a, String b) { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="a pays b"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: a name for each case, and it did not run
+no @P-1
+ran @P-2
+why never observed running
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @ParameterizedTest(name = "{0} pays {1}") @CsvSource({"a,b"})
+  void pays(String a, String b) { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: JUnit: a factory
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @TestFactory
+  java.util.stream.Stream<DynamicTest> pays() { return java.util.stream.Stream.of(1).map(i -> DynamicTest.dynamicTest("n" + i, () -> assertEquals(6, Shop.fee(2)))); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="n1"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: control: JUnit: a plain name, and a result that nothing explains
+no @P-1
+ran @P-2
+why never observed running
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="charges"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: control: JUnit: a plain display name
+ran @P-1
+ran @P-2
+command mvn test
+@@@ file src/test/java/com/shop/PayTest.java
+package com.shop;
+
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PayTest {
+  // @req(P-1)
+  @Test @DisplayName("charges a fee")
+  void pays() { assertEquals(6, Shop.fee(2)); }
+  // @req(P-2)
+  @Test
+  void other() { assertEquals(6, Shop.fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="com.shop.PayTest"><testcase classname="com.shop.PayTest" name="charges a fee"/><testcase classname="com.shop.PayTest" name="other()"/></testsuite>
+
+=== names: xUnit: a name of its own
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command dotnet test
+@@@ file PayTests.cs
+using Xunit;
+using NUnit.Framework;
+namespace Shop;
+public class PayTests
+{
+    // @req(P-1)
+    [Fact(DisplayName = "charges" + Tail)]
+    public void Pays() { Assert.Equal(6, Shop.Fee(2)); }
+    // @req(P-2)
+    [Fact]
+    public void Other() { Assert.Equal(6, Shop.Fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="Shop.PayTests"><testcase classname="Shop.PayTests" name="charges a fee"/><testcase classname="Shop.PayTests" name="Other"/></testsuite>
+
+=== names: NUnit: a name of its own
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command dotnet test
+@@@ file PayTests.cs
+using Xunit;
+using NUnit.Framework;
+namespace Shop;
+public class PayTests
+{
+    // @req(P-1)
+    [TestCase(TestName = "charges a fee")]
+    public void Pays() { Assert.Equal(6, Shop.Fee(2)); }
+    // @req(P-2)
+    [Test]
+    public void Other() { Assert.Equal(6, Shop.Fee(2)); }
+}
+@@@ report results.xml
+<testsuite name="Shop.PayTests"><testcase classname="Shop.PayTests" name="charges a fee"/><testcase classname="Shop.PayTests" name="Other"/></testsuite>
+
+=== names: parameterized: each case has a name
+no @P-1
+ran @P-2
+why does not know the name that it is reported by
+command pytest
+@@@ file test_pay.py
+import unittest
+from parameterized import parameterized
+from pay import fee
+
+
+class TestPay(unittest.TestCase):
+    # @req(P-1)
+    @parameterized.expand([("one", 1)])
+    def test_fee(self, _, n):
+        self.assertEqual(fee(n), 3 * n)
+
+    # @req(P-2)
+    def test_other(self):
+        self.assertEqual(fee(2), 6)
+@@@ file pay.py
+def fee(n):
+    return n * 3
+@@@ report results.xml
+<testsuite name="test_pay.TestPay"><testcase classname="test_pay.TestPay" name="test_fee_0_one"/><testcase classname="test_pay.TestPay" name="test_other"/></testsuite>

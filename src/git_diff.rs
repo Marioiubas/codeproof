@@ -1,3 +1,4 @@
+use crate::git::OpenIndex;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,10 @@ impl DiffScope {
 /// Computes changed line ranges in `root` relative to `base_ref` using `git diff`.
 pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     let base_commit = crate::git::resolve_base(root, base_ref)?;
-    let output = crate::git::hardened_git(root)
+    let index = open_index(root)?;
+    let mut git = crate::git::hardened_git(root);
+    index.use_in(&mut git);
+    let output = git
         .args([
             "diff",
             // Paths relative to the project root, not the git toplevel, so they
@@ -81,7 +85,7 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     // That is a new and untracked file, a submodule, and any file git calls
     // binary: `-diff` in the change's own `.gitattributes`, or one NUL byte,
     // is enough for "Binary files differ". Only a changed mode is no change.
-    let same_content = mode_only_changes(root, &base_commit)?;
+    let same_content = mode_only_changes(root, &base_commit, &index)?;
     for file in changed_files(root, base_ref)? {
         if !same_content.contains(&file) && std::fs::symlink_metadata(root.join(&file)).is_ok() {
             scope
@@ -93,10 +97,24 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     Ok(scope)
 }
 
+/// The index without the marks (`--assume-unchanged`, `--skip-worktree`) that
+/// tell git not to look at a file: an edit of one was not in the change, and
+/// its findings were called old ones.
+fn open_index(root: &Path) -> Result<OpenIndex> {
+    let top = crate::git::top_and_prefix(root).map(|(top, _)| top);
+    OpenIndex::new(top.as_deref().unwrap_or(root))
+}
+
 /// The changed files (relative to `root`) whose content is the same: git
 /// counts no added and no deleted line, and not `-` as for a binary file.
-fn mode_only_changes(root: &Path, base_commit: &str) -> Result<std::collections::BTreeSet<String>> {
-    let output = crate::git::hardened_git(root)
+fn mode_only_changes(
+    root: &Path,
+    base_commit: &str,
+    index: &OpenIndex,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut git = crate::git::hardened_git(root);
+    index.use_in(&mut git);
+    let output = git
         .args([
             "diff",
             "--relative",
@@ -294,6 +312,7 @@ fn changed_in(
     relative: &str,
 ) -> Result<std::collections::BTreeSet<String>> {
     let base_commit = crate::git::resolve_base(root, base_ref)?;
+    let index = open_index(root)?;
     let mut files = std::collections::BTreeSet::new();
     for args in [
         vec![
@@ -310,7 +329,9 @@ fn changed_in(
         ],
         vec!["ls-files", "-z", "--others", "--exclude-standard"],
     ] {
-        let output = crate::git::hardened_git(root)
+        let mut git = crate::git::hardened_git(root);
+        index.use_in(&mut git);
+        let output = git
             .args(&args)
             .output()
             .with_context(|| format!("Failed to invoke `git {}`", args[0]))?;

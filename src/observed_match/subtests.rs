@@ -1,7 +1,7 @@
 //! What the results say of the subtests that a tag is about.
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
-use crate::analyzer::subtests::{Focus, Path, Row, Subtest, go_name};
+use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
 use crate::language::Language;
 use crate::observed::Observation;
 use std::cell::RefCell;
@@ -75,9 +75,14 @@ fn joined(path: &[Option<String>], go: bool) -> Option<String> {
     Some(parts?.join(&SEP.to_string()))
 }
 
+/// What Go calls a subtest with an empty name, the first in its test.
+const NAMELESS: &str = "#00";
+
 /// A `/` in a name looks like a subtest of a subtest in Go.
 fn reported_as(name: &str, go: bool) -> String {
-    if go {
+    if go && name.is_empty() {
+        NAMELESS.to_string()
+    } else if go {
         go_name(name).replace('/', &SEP.to_string())
     } else {
         name.to_string()
@@ -90,7 +95,11 @@ fn without_numbers(path: &str) -> String {
         let number = p
             .rsplit_once('#')
             .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        number.map_or(p, |(name, _)| name).to_string()
+        match number {
+            Some(("", _)) => NAMELESS.to_string(),
+            Some((name, _)) => name.to_string(),
+            None => p.to_string(),
+        }
     };
     path.split(SEP)
         .map(part)
@@ -153,6 +162,9 @@ fn add_those_around(of: &mut Vec<Reported>) {
 impl Children {
     /// Makes the lists of names, for the paths that the source writes.
     fn index(&mut self, written: &[Path], go: bool) {
+        for path in written.iter().filter_map(|p| joined(p, go)) {
+            *self.times.entry(path).or_default() += 1;
+        }
         for (i, c) in self.of.iter().enumerate() {
             let mut add = |key: String| {
                 let of = self.exact.entry(key).or_default();
@@ -162,15 +174,17 @@ impl Children {
             };
             add(c.path.clone());
             if go && c.path.contains('#') {
-                add(without_numbers(&c.path));
+                // `t.Run("a#01")` is no second `a`, unless there are two.
+                let name = without_numbers(&c.path);
+                let twice = self.times.get(&name).is_some_and(|n| *n > 1);
+                if twice || !self.times.contains_key(&c.path) {
+                    add(name);
+                }
             }
             let loose = letters(&c.path);
             if !loose.is_empty() {
                 self.loose.entry(loose).or_default().push(i);
             }
-        }
-        for path in written.iter().filter_map(|p| joined(p, go)) {
-            *self.times.entry(path).or_default() += 1;
         }
         self.written = vec![false; self.of.len()];
         for (path, times) in &self.times {
@@ -428,13 +442,38 @@ fn called(f: &Focus) -> String {
 
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
-    (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Some(false)))
+    (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Checks::Nothing))
         .then(|| {
             format!(
                 "no check was found in {}. Assert in the subtest or in a helper that it calls, or put the tag above the test when the test checks the result",
                 called(f)
             )
         })
+}
+
+/// What is not known of the subtests of a tag: whether one that counts for it
+/// can fail at all.
+pub(super) fn unread(f: &Focus) -> Option<String> {
+    let of = |s: &Subtest| match (&s.checks, &s.outside) {
+        (Checks::Unknown(what), _) => Some(what.clone()),
+        // Its own subtests can all have been skipped.
+        (Checks::Found, Some(Checks::Unknown(what))) if s.may_skip => Some(what.clone()),
+        _ => None,
+    };
+    let what = f.of.iter().find_map(of)?;
+    let called = called(f);
+    Some(match what {
+        Unread::Body => format!(
+            "what {called} runs was not found, so it is not known whether it checks anything. Write its body in the subtest, or name one function of this project there"
+        ),
+        Unread::Within(what) => format!(
+            "no check was found in {called}, and it is not known whether `{}` can fail it. Assert in the subtest, or in a function of this project that it calls by its name",
+            crate::exec::redact_secrets(&what)
+        ),
+        Unread::TooMuch => format!(
+            "{called} runs too much to follow, so it is not known whether it checks anything. Assert in the subtest itself"
+        ),
+    })
 }
 
 fn says(
@@ -454,10 +493,11 @@ fn says(
         );
         Some((Observation::Ambiguous, why))
     };
-    let checked = || f.of.iter().filter(|s| s.checks != Some(false));
+    let checked = || f.of.iter().filter(|s| s.checks != Checks::Nothing);
     // One whose own subtests were all skipped did what it checks itself.
-    let passed =
-        |s: &Subtest, c: &Reported| c.outcome == Outcome::Passed && !(c.hollow && s.only_holds);
+    let passed = |s: &Subtest, c: &Reported| {
+        c.outcome == Outcome::Passed && !(c.hollow && s.outside == Some(Checks::Nothing))
+    };
     let at = |path: &[Option<String>], computed: bool| match joined(path, go) {
         Some(path) => children.called(&path),
         None => children.computed(path, computed, go),
@@ -465,6 +505,7 @@ fn says(
     // The row of a table that says its name.
     let mut of_row: Vec<(&Subtest, &Reported)> = Vec::new();
     let (name, names) = match &f.row {
+        Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
         Row::Unknown => ("", Vec::new()),
@@ -535,7 +576,7 @@ fn says(
         // letters that it may write in another way proves nothing.
         let told = || {
             (!children.numbered || s.nth.is_some())
-                && s.path.iter().flatten().all(|n| children.tells(n))
+                && (s.path.iter().flatten()).all(|n| go && n.is_empty() || children.tells(n))
         };
         gone &= !of.is_empty() || (children.all && told()) || below_a_skip(s);
         // Two that the source gives the same name.

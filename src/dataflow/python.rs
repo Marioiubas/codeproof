@@ -1,5 +1,7 @@
 //! Python test data-flow (CP009, CP012, CP013).
 
+use super::py_stand_ins::TestStandIns;
+use super::stand_in::Says;
 use super::*;
 
 // ============================================================================
@@ -119,6 +121,7 @@ pub(super) fn visit_python_tests(
     out: &mut FileAnalysis,
 ) {
     let fam = crate::walk::Links::new(root);
+    let stand_ins = super::py_stand_ins::FileStandIns::new(root, source, file);
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_definition" {
             return Visit::Descend;
@@ -134,6 +137,7 @@ pub(super) fn visit_python_tests(
             return Visit::Descend;
         };
         let mut decorators = Vec::new();
+        let mut above = Vec::new();
         if let Some(parent) = fam.parent(node)
             && parent.kind() == "decorated_definition"
         {
@@ -141,6 +145,8 @@ pub(super) fn visit_python_tests(
             for ch in parent.children(&mut dw) {
                 if ch.kind() == "decorator" {
                     decorators.push(helpers::python_decorator(ch, source).to_string());
+                    let mut w = ch.walk();
+                    above.extend(ch.named_children(&mut w).find(|c| c.kind() != "comment"));
                 }
             }
         }
@@ -149,29 +155,44 @@ pub(super) fn visit_python_tests(
             .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"))
             || helpers::python_unconditional_skip(node, &fam, source).is_some();
         if !is_skipped {
+            // The class of a method: its body, perhaps a decoration between.
+            let class = fam
+                .ancestors(node)
+                .find(|a| matches!(a.kind(), "class_definition" | "function_definition"))
+                .filter(|a| a.kind() == "class_definition");
+            // The nearest first, as they are applied.
+            above.reverse();
+            let stand_ins = stand_ins.test(node, body, &above, class);
             analyze_python_test_body(
-                node,
-                body,
-                source,
-                file,
-                &fn_name,
-                &decorators,
-                imports,
-                out,
+                node, body, source, file, &fn_name, &above, &stand_ins, imports, out,
             );
         }
         Visit::Skip
     });
 }
 
-pub(super) struct PyTestState<'a> {
+pub(super) struct PyTestState<'a, 'f> {
     /// Locals assigned or mutated where this analysis does not follow
     /// (nested functions and lambdas, loops, branches, `try`): their value
     /// may come from production code (`cleanup.append(exc)` in a teardown
     /// callback the app calls).
     escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
-    patched_symbols: BTreeSet<String>,
+    /// What the test replaces.
+    stand_ins: &'f TestStandIns<'f, 'a, 'a>,
+    /// Whether it calls something of that itself.
+    calls_stand_in: bool,
+    /// Whether it calls something that may run the code: a fixture.
+    calls_unknown: bool,
+    /// The names that only hold the test's own data: the columns of a table,
+    /// the variable of a loop over a list. They are unknown values, but
+    /// beside a stand-in's they say nothing of the code.
+    data: BTreeSet<&'a str>,
+    data_is_known: std::cell::Cell<bool>,
+    /// Where the test calls something that may run the code, in order.
+    ran: Vec<usize>,
+    /// The first of these of which it is not known what it does with a mock.
+    ran_unknown: Option<usize>,
     /// Where the test first calls the code under test: what its mocks
     /// recorded before that is the test's own.
     called_by_code: Option<usize>,
@@ -183,6 +204,114 @@ pub(super) struct PyTestState<'a> {
     budget: Budget,
 }
 
+impl<'a> PyTestState<'a, '_> {
+    /// Whether what a stand-in says at `at` is certain to be the test's own.
+    fn certain(&self, says: Option<Says>, at: usize) -> Option<bool> {
+        Some(match says? {
+            Says::Yes => true,
+            Says::No | Says::Lost => false,
+            Says::Since(from) => {
+                let next = self.ran.partition_point(|r| *r < from);
+                self.ran.get(next).is_none_or(|r| *r >= at)
+            }
+        })
+    }
+
+    /// Whether a call of `callee` gives back what the test itself put there;
+    /// `None` where nothing is replaced.
+    fn gives_back(&self, callee: Node<'a>) -> Option<bool> {
+        self.certain(self.stand_ins.answers(callee), callee.start_byte())
+    }
+
+    /// Whether the record `n` is the test's own, though the code ran, too: the
+    /// test called the mock or wrote the record, or nothing ran before.
+    fn made_its_calls(&self, n: Node<'a>, source: &str) -> bool {
+        let at = n.start_byte();
+        let mock = root_name(n, source);
+        let nothing_ran = self.ran.first().is_none_or(|r| *r > at);
+        if self.stand_ins.of_a_fixture(mock) {
+            return false;
+        }
+        nothing_ran
+            || (self.called_by_test.contains(mock) && self.ran_unknown.is_none_or(|r| r > at))
+    }
+
+    /// The origin of a member of something the test replaced: what it set
+    /// there itself. What else a mock has, the code may have put there, and
+    /// how it was called is not known here.
+    fn of_a_stand_in(&self, member: Node<'a>, source: &str) -> Option<ValueOrigin> {
+        if self.stand_ins.is_empty() {
+            return None;
+        }
+        let at = member.start_byte();
+        if self.certain(self.stand_ins.holds(member), at) == Some(true) {
+            return Some(ValueOrigin::MockedProduction);
+        }
+        let object = member
+            .child_by_field_name("object")
+            .or_else(|| member.child_by_field_name("value"))?;
+        // `m.called`, or a part of a record: `m.call_args.args`.
+        let mut of = member;
+        for _ in 0..12 {
+            if is_call_record(of, source) {
+                return Some(if reads_calls_of_test(of, source, self) {
+                    ValueOrigin::MockedProduction
+                } else if reads_calls_of_code(of, source, self) {
+                    ValueOrigin::ProductionDerived
+                } else if self.made_its_calls(of, source) {
+                    // As good as the mock itself.
+                    let mock = self.env.get(root_name(of, source))?;
+                    if *mock != ValueOrigin::MockedProduction {
+                        return None;
+                    }
+                    ValueOrigin::MockedProduction
+                } else {
+                    ValueOrigin::Unknown
+                });
+            }
+            match of
+                .child_by_field_name("object")
+                .or_else(|| of.child_by_field_name("value"))
+            {
+                Some(o) => of = o,
+                None => break,
+            }
+        }
+        // `result == verify.return_value`
+        let given = member.child_by_field_name("attribute");
+        if given.is_some_and(|a| node_text(a, source) == "return_value")
+            && self.gives_back(member) == Some(true)
+        {
+            return Some(ValueOrigin::MockedProduction);
+        }
+        if self.stand_ins.answers(object).is_some() {
+            return Some(ValueOrigin::Unknown);
+        }
+        // Of a value it gave: the code may have changed that since.
+        let ran = self.ran.first().is_some_and(|r| *r < at);
+        let mut of = object;
+        for _ in 0..12 {
+            match of.kind() {
+                "attribute" => of = of.child_by_field_name("object")?,
+                "subscript" => of = of.child_by_field_name("value")?,
+                _ => break,
+            }
+        }
+        let mocked = match of.kind() {
+            "identifier" => {
+                let name = node_text(of, source).trim();
+                self.env.get(name) == Some(&ValueOrigin::MockedProduction)
+            }
+            "call" => {
+                let f = of.child_by_field_name("function");
+                f.is_some_and(|f| self.gives_back(f) == Some(true))
+            }
+            _ => false,
+        };
+        (ran && mocked).then_some(ValueOrigin::Unknown)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_python_test_body<'a>(
     func: Node<'a>,
@@ -190,22 +319,23 @@ pub(super) fn analyze_python_test_body<'a>(
     source: &'a str,
     file: &str,
     fn_name: &str,
-    decorators: &[String],
+    decorators: &[Node<'a>],
+    stand_ins: &TestStandIns<'_, 'a, 'a>,
     imports: &PyImportTable,
     out: &mut FileAnalysis,
 ) {
-    let mut patched_symbols = BTreeSet::new();
-    for dec in decorators {
-        extract_python_patched_targets(dec, &mut patched_symbols);
-    }
-    extract_python_monkeypatch_targets(node_text(body, source), &mut patched_symbols);
-
     let mut escaped = BTreeSet::new();
     collect_py_escaped(body, source, false, &mut escaped);
     let mut state = PyTestState {
         escaped,
         env: BTreeMap::new(),
-        patched_symbols,
+        stand_ins,
+        calls_stand_in: false,
+        calls_unknown: false,
+        data: table_columns(decorators, source),
+        data_is_known: Default::default(),
+        ran: Vec::new(),
+        ran_unknown: None,
         called_by_code: None,
         called_by_test: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
@@ -219,10 +349,7 @@ pub(super) fn analyze_python_test_body<'a>(
         for p in params.named_children(&mut pw) {
             if p.kind() == "identifier" {
                 let p_name = node_text(p, source).trim().to_string();
-                let origin = if p_name.starts_with("mock_")
-                    || (!state.patched_symbols.is_empty()
-                        && decorators.iter().any(|d| d.contains("patch")))
-                {
+                let origin = if stand_ins.given.contains(p_name.as_str()) {
                     ValueOrigin::MockedProduction
                 } else {
                     ValueOrigin::Unknown
@@ -232,7 +359,7 @@ pub(super) fn analyze_python_test_body<'a>(
         }
     }
 
-    if !state.patched_symbols.is_empty() {
+    if !stand_ins.is_empty() {
         note_calls(body, source, imports, &mut state);
     }
     analyze_python_block(body, source, imports, &mut state);
@@ -242,7 +369,8 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 
     let mut has_non_pure_assertion = false;
-    let mut has_real_prod_assertion = false;
+    // One of something else than a stand-in: of the code, or not known.
+    let mut has_other_assertion = false;
     let mut emitted_disconnected = false;
     let mut mocked_assertions = Vec::new();
 
@@ -254,8 +382,7 @@ pub(super) fn analyze_python_test_body<'a>(
                     continue;
                 }
                 // That says nothing of what the other calls give back.
-                let mocks = &state.patched_symbols;
-                let of = || super::py_filled::Filled::new(body, source, mocks, imports);
+                let of = || super::py_filled::Filled::new(body, source, stand_ins, imports);
                 if filled.get_or_init(of).checks(rec.node) {
                     continue;
                 }
@@ -277,7 +404,7 @@ pub(super) fn analyze_python_test_body<'a>(
             }
             ValueOrigin::ProductionDerived => {
                 has_non_pure_assertion = true;
-                has_real_prod_assertion = true;
+                has_other_assertion = true;
             }
             ValueOrigin::MockedProduction => {
                 has_non_pure_assertion = true;
@@ -285,12 +412,15 @@ pub(super) fn analyze_python_test_body<'a>(
             }
             ValueOrigin::Unknown => {
                 has_non_pure_assertion = true;
+                // `m.assert_called_once()`, when only the test called it.
+                has_other_assertion |=
+                    state.called_by_code.is_some() || !asks_a_mock(rec.node, source);
             }
         }
     }
 
-    if !has_real_prod_assertion
-        && !state.patched_symbols.is_empty()
+    if !has_other_assertion
+        && !stand_ins.is_empty()
         && let Some(first_mock) = mocked_assertions.first()
     {
         let mut finding = make_finding(
@@ -300,7 +430,7 @@ pub(super) fn analyze_python_test_body<'a>(
             first_mock.node,
             fn_name,
             format!(
-                "Python test `{fn_name}` patches the target behavior and asserts only patched/mocked results without unmocked production evidence"
+                "Python test `{fn_name}` replaces what it calls with a stand-in of its own and asserts only what that gives back: call the real code, and replace only what it depends on"
             ),
             source,
         );
@@ -340,6 +470,63 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 }
 
+/// The columns of the tables of a test: `code` and `want` of
+/// `@pytest.mark.parametrize("code, want", …)`.
+fn table_columns<'s>(decorators: &[Node<'_>], source: &'s str) -> BTreeSet<&'s str> {
+    let mut out = BTreeSet::new();
+    for d in decorators {
+        let (Some(f), Some(args)) = (
+            d.child_by_field_name("function"),
+            d.child_by_field_name("arguments"),
+        ) else {
+            continue;
+        };
+        if !node_text(f, source).ends_with("parametrize")
+            // Given to a fixture of that name, which may do anything.
+            || node_text(args, source).contains("indirect")
+        {
+            continue;
+        }
+        if let Some(names) = args.named_child(0) {
+            crate::walk::preorder(names, |n, _| {
+                if n.kind() == "string" {
+                    let all = node_text(n, source).trim_matches(['"', '\'']).split(',');
+                    out.extend(all.map(str::trim).filter(|n| !n.is_empty()));
+                }
+                Visit::Descend
+            });
+        }
+    }
+    out
+}
+
+/// Whether an assertion is one a mock makes of its own calls, or none at all
+/// (`pytest.fail(…)`).
+fn asks_a_mock(assertion: Node<'_>, source: &str) -> bool {
+    let call = match assertion.kind() {
+        "expression_statement" => assertion.named_child(0),
+        _ => Some(assertion),
+    };
+    call.and_then(|c| c.child_by_field_name("function"))
+        .is_some_and(|f| match f.child_by_field_name("attribute") {
+            Some(a) => {
+                let name = node_text(a, source).trim();
+                name == "fail"
+                    || [
+                        "assert_called",
+                        "assert_not_called",
+                        "assert_any_",
+                        "assert_has_",
+                        "assert_awaited",
+                        "assert_not_awaited",
+                    ]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+            }
+            None => false,
+        })
+}
+
 /// The name that an expression starts with: `client` of
 /// `client.get("/").json()`.
 pub(super) fn root_name<'s>(mut n: Node<'_>, source: &'s str) -> &'s str {
@@ -355,6 +542,27 @@ pub(super) fn root_name<'s>(mut n: Node<'_>, source: &'s str) -> &'s str {
     match n.kind() {
         "identifier" => node_text(n, source).trim(),
         _ => "",
+    }
+}
+
+/// [`root_name`] for each call of a tree: those of a chain begin at one place,
+/// and with one name, which is looked for once.
+#[derive(Default)]
+pub(super) struct Roots(std::cell::Cell<Option<(usize, usize)>>);
+
+impl Roots {
+    pub(super) fn of<'s>(&self, n: Node<'_>, source: &'s str) -> &'s str {
+        let at = n.start_byte();
+        let link = matches!(n.kind(), "attribute" | "call" | "identifier");
+        if let Some((_, end)) = self.0.get().filter(|(last, _)| link && *last == at) {
+            return &source[at..end];
+        }
+        let root = root_name(n, source);
+        // Not in brackets.
+        if link && source[at..].starts_with(root) {
+            self.0.set(Some((at, at + root.len())));
+        }
+        root
     }
 }
 
@@ -400,15 +608,132 @@ pub(super) fn made_by_code<'s>(
     made
 }
 
+/// Whether each name in `n` is a stand-in or in `made`; what is called there is
+/// looked at by itself.
+fn only_stand_ins<'a>(
+    n: Node<'a>,
+    source: &str,
+    made: &BTreeSet<&str>,
+    state: &PyTestState<'a, '_>,
+) -> bool {
+    let mut only = true;
+    crate::walk::preorder(n, |n, _| match n.kind() {
+        "call" => Visit::Skip,
+        "identifier" | "attribute" => {
+            only &= made.contains(root_name(n, source))
+                || (state.stand_ins.answers(n)).is_some_and(|s| s != Says::No);
+            Visit::Skip
+        }
+        "lambda" => {
+            only = false;
+            Visit::Stop
+        }
+        _ => Visit::Descend,
+    });
+    only
+}
+
+/// The variables of `body` that hold only lists of stand-ins, what is in them,
+/// or what a stand-in gave.
+fn made_by_test<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    state: &PyTestState<'a, '_>,
+) -> BTreeSet<&'a str> {
+    let mut made: BTreeSet<&str> = BTreeSet::new();
+    let mut other: BTreeSet<&str> = BTreeSet::new();
+    crate::walk::preorder(body, |n, _| {
+        if matches!(n.kind(), "assignment" | "for_statement" | "for_in_clause")
+            && let Some(name) = n
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "identifier")
+        {
+            let own = n
+                .child_by_field_name("right")
+                .is_some_and(|r| match r.kind() {
+                    "list" | "tuple" => only_stand_ins(r, source, &made, state),
+                    "identifier" => made.contains(node_text(r, source).trim()),
+                    "call" => r.child_by_field_name("function").is_some_and(|f| {
+                        (state.stand_ins.answers(f)).is_some_and(|s| s != Says::No)
+                    }),
+                    _ => false,
+                });
+            let to = if own { &mut made } else { &mut other };
+            to.insert(node_text(name, source).trim());
+        }
+        Visit::Descend
+    });
+    made.retain(|n| !other.contains(n));
+    made
+}
+
+/// Whether it is plain what a call that is not one of the code does with a
+/// mock: it calls what the test made, or a builtin or a function of the file
+/// that only calls what it is given, and that is nothing but stand-ins.
+fn is_plain_call<'a>(
+    call: Node<'a>,
+    source: &str,
+    made: &BTreeSet<&str>,
+    state: &PyTestState<'a, '_>,
+) -> bool {
+    let (Some(f), Some(args)) = (
+        call.child_by_field_name("function"),
+        call.child_by_field_name("arguments"),
+    ) else {
+        return false;
+    };
+    if !only_stand_ins(args, source, made, state) {
+        return false;
+    }
+    if made.contains(root_name(f, source)) {
+        return true;
+    }
+    if f.kind() != "identifier" {
+        return false;
+    }
+    let name = node_text(f, source).trim();
+    let Some(helper) = state.stand_ins.helper(name) else {
+        return matches!(
+            name,
+            "all" | "any" | "filter" | "map" | "next" | "sorted" | "tuple"
+        );
+    };
+    let mut given: BTreeSet<&str> = BTreeSet::new();
+    let mut only = true;
+    crate::walk::preorder(helper, |n, _| {
+        match n.kind() {
+            "parameters" => {
+                let mut w = n.walk();
+                given.extend(n.named_children(&mut w).map(|p| {
+                    let p = p.child_by_field_name("name").unwrap_or(p);
+                    node_text(p, source).trim()
+                }));
+                return Visit::Skip;
+            }
+            "call" => {
+                let root = n
+                    .child_by_field_name("function")
+                    .map_or("", |f| root_name(f, source));
+                only &= given.contains(root) || OF_THE_TEST.contains(&root);
+            }
+            _ => {}
+        }
+        if only { Visit::Descend } else { Visit::Stop }
+    });
+    only
+}
+
 /// Notes who calls what in a test with patches: where the code under test
 /// first runs, and which mocks the test calls, sets or hands on itself.
 fn note_calls<'a>(
     body: Node<'a>,
     source: &'a str,
     imports: &PyImportTable,
-    state: &mut PyTestState<'a>,
+    state: &mut PyTestState<'a, '_>,
 ) {
     let made = made_by_code(body, source, imports);
+    let own = made_by_test(body, source, state);
+    let roots = Roots::default();
     // Identifiers that hand nothing on: `m` of `m.called` and of `m = …`.
     let mut plain: BTreeSet<usize> = BTreeSet::new();
     // Whether a node is given to the code under test.
@@ -416,16 +741,25 @@ fn note_calls<'a>(
         match n.kind() {
             "call" => {
                 let f = n.child_by_field_name("function")?;
-                let root = root_name(f, source);
+                let root = roots.of(f, source);
                 let text = node_text(f, source).trim();
                 let leaf = text.rsplit('.').next().unwrap_or(text);
-                if state.patched_symbols.contains(leaf) || state.patched_symbols.contains(root) {
-                    state.called_by_test.extend([leaf, root]);
+                if state.stand_ins.answers(f).is_some_and(|s| s != Says::No) {
+                    state.calls_stand_in = true;
+                    state.called_by_test.insert(root);
                 } else if imports.is_code(root) || made.contains(root) {
                     state.called_by_code.get_or_insert(n.end_byte());
+                    state.ran.push(n.start_byte());
                     return Some(true);
                 } else if !leaf.starts_with("assert_") && leaf != "reset_mock" {
                     state.called_by_test.insert(root);
+                    if !OF_THE_TEST.contains(&root) && !leaf.starts_with("assert") {
+                        state.calls_unknown = true;
+                        if state.ran_unknown.is_none() && !is_plain_call(n, source, &own, state) {
+                            state.ran_unknown = Some(n.start_byte());
+                        }
+                        state.ran.push(n.start_byte());
+                    }
                 }
                 Some(false)
             }
@@ -454,8 +788,31 @@ fn note_calls<'a>(
     });
 }
 
+/// What a test calls that does not run the code: its tools, and Python's own.
+pub(super) const OF_THE_TEST: &[&str] = &[
+    "AsyncMock",
+    "MagicMock",
+    "Mock",
+    "call",
+    "dict",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "mock",
+    "mocker",
+    "monkeypatch",
+    "patch",
+    "print",
+    "pytest",
+    "range",
+    "repr",
+    "str",
+    "unittest",
+];
+
 /// What a mock keeps of its calls.
-const CALL_RECORDS: &[&str] = &[
+pub(super) const CALL_RECORDS: &[&str] = &[
     "await_args",
     "await_args_list",
     "await_count",
@@ -475,17 +832,32 @@ fn is_call_record(node: Node<'_>, source: &str) -> bool {
 /// Whether `node` reads how the code under test called a mock (`m.called`,
 /// `m.call_args[0]`): what a mock returns is the test's own, how it was
 /// called is not, unless the test called it.
-fn reads_calls_of_code(node: Node<'_>, source: &str, state: &PyTestState<'_>) -> bool {
+fn reads_calls_of_code(node: Node<'_>, source: &str, state: &PyTestState<'_, '_>) -> bool {
     if !is_call_record(node, source) || state.called_by_code.is_none_or(|at| at > node.start_byte())
     {
         return false;
     }
     // A mock under a parameter's name: which patch it is of is not known.
-    let patched = state
-        .patched_symbols
-        .iter()
-        .any(|p| state.called_by_test.contains(p.as_str()));
+    let patched = state.calls_stand_in
+        || (state.stand_ins.names.iter()).any(|p| state.called_by_test.contains(p.as_str()));
     !patched && !state.called_by_test.contains(root_name(node, source))
+}
+
+/// `m.called_once_with(3)`: an attribute like any other, meant for a check.
+fn asks_by_a_misspelt_check(node: Node<'_>, source: &str) -> bool {
+    node.child_by_field_name("attribute")
+        .is_some_and(|a| crate::analyzer::hollow::looks_like_a_check(node_text(a, source).trim()))
+}
+
+/// Whether `node` reads how a stand-in was called that only the test calls.
+fn reads_calls_of_test<'a>(node: Node<'a>, source: &str, state: &PyTestState<'a, '_>) -> bool {
+    is_call_record(node, source)
+        && state.calls_stand_in
+        && state.called_by_code.is_none()
+        && !state.calls_unknown
+        && node
+            .child_by_field_name("object")
+            .is_some_and(|o| state.gives_back(o) == Some(true))
 }
 
 /// `send.called is not None`, `send.called in (True, False)`: what is asked
@@ -533,7 +905,7 @@ pub(super) fn analyze_python_block<'a>(
     block: Node<'a>,
     source: &'a str,
     imports: &PyImportTable,
-    state: &mut PyTestState<'a>,
+    state: &mut PyTestState<'a, '_>,
 ) {
     if !state.budget.enter() {
         return;
@@ -546,7 +918,7 @@ fn python_block<'a>(
     block: Node<'a>,
     source: &'a str,
     imports: &PyImportTable,
-    state: &mut PyTestState<'a>,
+    state: &mut PyTestState<'a, '_>,
 ) {
     let mut w = block.walk();
     for stmt in block.children(&mut w) {
@@ -596,7 +968,9 @@ fn python_block<'a>(
                             for id in ids {
                                 state.asserted_identifiers.insert(id);
                             }
-                            let origin = eval_py_call_args_origin(expr, source, imports, state);
+                            let origin = asserted_origin(state, |state| {
+                                eval_py_call_args_origin(expr, source, imports, state)
+                            });
                             state.assertions.push(AssertionRecord {
                                 node: stmt,
                                 origin,
@@ -623,20 +997,10 @@ fn python_block<'a>(
                 for id in ids {
                     state.asserted_identifiers.insert(id);
                 }
-                let mut aw = stmt.walk();
-                let mut combined = ValueOrigin::LocalPure;
-                let mut count = 0usize;
-                for ch in stmt.named_children(&mut aw) {
-                    let o = eval_py_expr(ch, source, imports, state);
-                    combined = if count == 0 { o } else { combined.join(o) };
-                    count += 1;
-                    if count == 1 {
-                        break;
-                    }
-                }
-                if count == 0 {
-                    combined = ValueOrigin::Unknown;
-                }
+                let combined = match stmt.named_child(0) {
+                    Some(c) => asserted_origin(state, |s| eval_py_expr(c, source, imports, s)),
+                    None => ValueOrigin::Unknown,
+                };
                 state.assertions.push(AssertionRecord {
                     node: stmt,
                     origin: combined,
@@ -645,6 +1009,9 @@ fn python_block<'a>(
             }
             "with_statement" => {
                 let txt = node_text(stmt, source);
+                let mut cw = stmt.walk();
+                let clause = stmt.children(&mut cw).find(|c| c.kind() == "with_clause");
+                let asks = node_text(clause.unwrap_or(stmt), source);
                 if [
                     "pytest.raises",
                     "RaisesGroup",
@@ -653,7 +1020,7 @@ fn python_block<'a>(
                     "assertWarns",
                 ]
                 .iter()
-                .any(|m| txt.contains(m))
+                .any(|m| asks.contains(m))
                     || super::py_names::checks_body(stmt, source, imports.names())
                 {
                     // A body that only calls test helpers that always
@@ -661,6 +1028,22 @@ fn python_block<'a>(
                     // gets to raise.
                     let origin = if py_body_only_raises_locally(stmt, source, imports) {
                         ValueOrigin::LocalPure
+                    } else if py_body_only_asks_stand_ins(stmt, source, imports, state) {
+                        // Nor does what a stand-in raises; no more is the
+                        // error in `as caught` the code's.
+                        let mut caught = Vec::new();
+                        crate::walk::preorder(clause.unwrap_or(stmt), |n, _| match n.kind() {
+                            "as_pattern_target" => {
+                                collect_py_identifiers(n, source, &mut caught);
+                                Visit::Skip
+                            }
+                            "block" => Visit::Skip,
+                            _ => Visit::Descend,
+                        });
+                        for name in caught {
+                            state.env.insert(name, ValueOrigin::MockedProduction);
+                        }
+                        ValueOrigin::MockedProduction
                     } else {
                         ValueOrigin::ProductionDerived
                     };
@@ -670,7 +1053,6 @@ fn python_block<'a>(
                         text: txt,
                     });
                 } else {
-                    extract_python_patched_targets(txt, &mut state.patched_symbols);
                     if let Some(body) = stmt.child_by_field_name("body") {
                         analyze_python_block(body, source, imports, state);
                     }
@@ -683,6 +1065,18 @@ fn python_block<'a>(
             "for_statement" | "while_statement" | "if_statement" | "try_statement" => {
                 // `try: call(); pytest.fail(..) except E: ..` expects `call`
                 // to raise: its return value is never meant to be used.
+                if let (Some(left), Some(right)) = (
+                    stmt.child_by_field_name("left"),
+                    stmt.child_by_field_name("right"),
+                ) && eval_py_expr(right, source, imports, state) == ValueOrigin::LocalPure
+                {
+                    crate::walk::preorder(left, |n, _| {
+                        if n.kind() == "identifier" {
+                            state.data.insert(node_text(n, source).trim());
+                        }
+                        Visit::Descend
+                    });
+                }
                 let expects_raise = stmt.kind() == "try_statement"
                     && py_try_expects_raise(stmt, source, imports.names());
                 let mut cw = stmt.walk();
@@ -708,16 +1102,62 @@ fn python_block<'a>(
     }
 }
 
+/// The origin of what an assertion looks at. Beside what a stand-in gives
+/// back, the test's own data (`== want`, a column of its table) is as good as
+/// a constant.
+fn asserted_origin<'a, 'f>(
+    state: &PyTestState<'a, 'f>,
+    eval: impl Fn(&PyTestState<'a, 'f>) -> ValueOrigin,
+) -> ValueOrigin {
+    let origin = eval(state);
+    if origin != ValueOrigin::Unknown || state.stand_ins.is_empty() || state.data.is_empty() {
+        return origin;
+    }
+    state.data_is_known.set(true);
+    let known = eval(state);
+    state.data_is_known.set(false);
+    match known {
+        ValueOrigin::MockedProduction => known,
+        _ => origin,
+    }
+}
+
+/// Whether all that the body of a `with pytest.raises(…)` calls is the
+/// test's own stand-ins.
+fn py_body_only_asks_stand_ins<'a>(
+    with: Node<'a>,
+    source: &str,
+    imports: &PyImportTable,
+    state: &PyTestState<'a, '_>,
+) -> bool {
+    let Some(body) = with
+        .child_by_field_name("body")
+        .filter(|_| !state.stand_ins.is_empty())
+    else {
+        return false;
+    };
+    let (mut any, mut all) = (false, true);
+    crate::walk::preorder(body, |n, _| {
+        if n.kind() != "call" {
+            return Visit::Descend;
+        }
+        any = true;
+        all &= eval_py_expr(n, source, imports, state) == ValueOrigin::MockedProduction;
+        Visit::Skip
+    });
+    any && all
+}
+
 /// The origin of a Python expression. Iterative over operators,
 /// brackets, collections, attribute and subscript accesses, and builtin
 /// conversions (see [`eval_joined`]).
-pub(super) fn eval_py_expr(
-    node: Node<'_>,
+pub(super) fn eval_py_expr<'a>(
+    node: Node<'a>,
     source: &str,
     imports: &PyImportTable,
-    state: &PyTestState<'_>,
+    state: &PyTestState<'a, '_>,
 ) -> ValueOrigin {
-    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+    eval_joined(&state.budget, node, join_strict, |n, work| {
         eval_py_step(n, source, imports, state, work)
     })
 }
@@ -728,15 +1168,15 @@ fn eval_py_step<'t>(
     node: Node<'t>,
     source: &str,
     imports: &PyImportTable,
-    state: &PyTestState<'_>,
+    state: &PyTestState<'t, '_>,
     work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     match node.kind() {
         "integer" | "float" | "string" | "true" | "false" | "none" => ValueOrigin::LocalPure,
         "identifier" => {
             let name = node_text(node, source).trim();
-            if state.patched_symbols.contains(name) {
-                return ValueOrigin::MockedProduction;
+            if state.data_is_known.get() && state.data.contains(name) {
+                return ValueOrigin::LocalPure;
             }
             if let Some(o) = state.env.get(name) {
                 if *o == ValueOrigin::LocalPure && state.escaped.contains(name) {
@@ -770,7 +1210,13 @@ fn eval_py_step<'t>(
             ValueOrigin::LocalPure
         }
         "attribute" if reads_calls_of_code(node, source, state) => ValueOrigin::ProductionDerived,
+        // Checks nothing, which CP003 reports.
+        "attribute" if asks_by_a_misspelt_check(node, source) => ValueOrigin::Unknown,
+        "attribute" if reads_calls_of_test(node, source, state) => ValueOrigin::MockedProduction,
         "attribute" | "subscript" => {
+            if let Some(origin) = state.of_a_stand_in(node, source) {
+                return origin;
+            }
             if let Some(obj) = node
                 .child_by_field_name("object")
                 .or_else(|| node.child_by_field_name("value"))
@@ -781,6 +1227,10 @@ fn eval_py_step<'t>(
                 ValueOrigin::Unknown
             }
         }
+        "await" => {
+            work.extend(node.named_child(0));
+            ValueOrigin::LocalPure
+        }
         "call" => {
             let Some(func) = node.child_by_field_name("function") else {
                 return ValueOrigin::Unknown;
@@ -789,8 +1239,9 @@ fn eval_py_step<'t>(
             let leaf = fn_txt.rsplit('.').next().unwrap_or(fn_txt);
             if matches!(
                 fn_txt,
-                "len" | "str" | "int" | "float" | "bool" | "list" | "dict"
-            ) {
+                "len" | "str" | "int" | "float" | "bool" | "list" | "dict" | "asyncio.run"
+            ) || leaf == "run_until_complete"
+            {
                 // The join of the arguments; no argument is unknown (see
                 // `eval_py_call_args_origin`).
                 let Some(args) = node.child_by_field_name("arguments") else {
@@ -805,9 +1256,12 @@ fn eval_py_step<'t>(
                     ValueOrigin::LocalPure
                 };
             }
-            if state.patched_symbols.contains(leaf)
-                || state.patched_symbols.contains(fn_txt)
-                || state.env.get(fn_txt) == Some(&ValueOrigin::MockedProduction)
+            if asks_by_a_misspelt_check(func, source) {
+                return ValueOrigin::Unknown;
+            }
+            let replaced = state.gives_back(func);
+            if replaced
+                .unwrap_or_else(|| state.env.get(fn_txt) == Some(&ValueOrigin::MockedProduction))
             {
                 return ValueOrigin::MockedProduction;
             }
@@ -835,11 +1289,11 @@ fn eval_py_step<'t>(
     }
 }
 
-pub(super) fn eval_py_call_args_origin(
-    call_node: Node<'_>,
+pub(super) fn eval_py_call_args_origin<'a>(
+    call_node: Node<'a>,
     source: &str,
     imports: &PyImportTable,
-    state: &PyTestState<'_>,
+    state: &PyTestState<'a, '_>,
 ) -> ValueOrigin {
     let Some(args) = call_node.child_by_field_name("arguments") else {
         return ValueOrigin::Unknown;
@@ -862,7 +1316,7 @@ pub(super) fn eval_py_call_args_origin(
     let mut w = args.walk();
     for ch in args.named_children(&mut w) {
         saw = true;
-        out = out.join(eval_py_expr(ch, source, imports, state));
+        out = join_strict(out, eval_py_expr(ch, source, imports, state));
     }
     if saw { out } else { ValueOrigin::Unknown }
 }
@@ -940,56 +1394,13 @@ fn py_body_only_raises_locally(with: Node<'_>, source: &str, imports: &PyImportT
 
 /// A module of the test tree: relative (`.helpers`), or with a `test`,
 /// `tests` or `conftest` segment, or one named `test_*`/`*_test`.
-fn is_python_test_module(module: &str) -> bool {
+pub(super) fn is_python_test_module(module: &str) -> bool {
     module.starts_with('.')
         || module.split('.').any(|seg| {
             matches!(seg, "test" | "tests" | "testing" | "conftest")
                 || seg.starts_with("test_")
                 || seg.ends_with("_test")
         })
-}
-
-pub(super) fn extract_python_patched_targets(text: &str, out: &mut BTreeSet<String>) {
-    for pat in ["patch(\"", "patch('"] {
-        let mut idx = 0;
-        while let Some(rel) = text[idx..].find(pat) {
-            let start = idx + rel + pat.len();
-            let quote = pat.chars().last().unwrap_or('"');
-            if let Some(end) = text[start..].find(quote) {
-                let target = &text[start..start + end];
-                if let Some(leaf) = target.rsplit('.').next()
-                    && !leaf.is_empty()
-                {
-                    out.insert(leaf.to_string());
-                }
-                idx = start + end + 1;
-            } else {
-                break;
-            }
-        }
-    }
-}
-
-pub(super) fn extract_python_monkeypatch_targets(text: &str, out: &mut BTreeSet<String>) {
-    let mut idx = 0;
-    while let Some(rel) = text[idx..].find("monkeypatch.setattr(") {
-        let start = idx + rel + "monkeypatch.setattr(".len();
-        let rest = &text[start..];
-        if let Some(end) = rest.find(')') {
-            let args = &rest[..end];
-            for token in args.split(',').take(2) {
-                let cleaned = token.trim().trim_matches(|c| c == '"' || c == '\'');
-                if let Some(leaf) = cleaned.rsplit('.').next()
-                    && !leaf.is_empty()
-                {
-                    out.insert(leaf.to_string());
-                }
-            }
-            idx = start + end;
-        } else {
-            break;
-        }
-    }
 }
 
 /// Methods that change their receiver in place.

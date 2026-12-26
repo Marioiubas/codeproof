@@ -1,8 +1,50 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.0-rc.9] - 2026-12-25
+
+Seventh audit closure. The follow-up audit of rc.8, over the same four areas and with every finding re-checked by an independent verifier, confirmed nine high-severity defects. **rc.8 did not meet the first 1.0 criterion.** All nine are fixed with regression tests, and so are those that the reviews of the fixes found in rc.8 as well. None of the nine came with rc.8: one came with the fixes in rc.7, eight are older. Findings, method and what is not covered: [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md). The fixes are new code, so the criterion stays open until an audit of rc.9 finds no high-severity issue.
+
+### Changed
+These can change a verdict or an exit code.
+
+**Test results**
+- **A result counts for a test only when nothing else in the project can have made it.** JavaScript and Python results that name no file, or a path that fits several, are inconclusive; the reason names the test in the way. Use output with file names: JUnit, `pytest -v`, node's TAP.
+- **A test that failed as expected is no evidence:** `xfail`, `expectedFailure`, `test.failing`, Playwright's `test.fail()`. Where `pytest -q` reports one and CodeProof cannot find its mark, the mapped tests are inconclusive; `-v` or JUnit output tells them apart. pytest also says that such a test passed (`XPASS`) when a subtest in it failed as expected. With `-v`, the test is no evidence then. If the output does not tell, a test that names `subtests` or `subTest` is inconclusive, and one that may reach a subtest through other code has a note. **Upgrade note:** so `pytest -q` with an `xfail` that has a condition or comes from `conftest.py` can now exit 3. With `pytest -q -ra` a test that was skipped or deselected without being named can be verified, as with `-q` alone; the report has a note on it.
+- **The path in a result is that of the directory in which the run started.** When a script or `make` starts it and a package has a file at the same path, all paths of the run decide; when they do not, the result is inconclusive. **Upgrade note:** a root test with a twin in a package can lose its credit this way; [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md) says how to tell them apart.
+- **A Rust file that no `mod` declares is not compiled,** and gets no result.
+- **A named skip is made up for only by a pass of the same test.** With `unittest -v`, a skipped test took the pass of a mixin's test of that name.
+- **"Never observed running" is said only of a test whose reported name is known.** Computed titles and display names are inconclusive instead.
+- **A run that says that nothing ran is no pass:** `make` with "is up to date" or "Nothing to be done", and `--co` in pytest's `addopts` or a `package.json` script. The same decision is now made for `codeproof remote`. A `make` target with a stamp file counts as a run without tests.
+- **A requirement whose `files` match no file is inconclusive.** It kept its verdict, so a rename could turn a failure into a pass.
+- **`--collect-coverage` with a run in which no test ran** is no coverage.
+- **Test commands get an empty stdin.** Before, they inherited CodeProof's and could wait for it. **Upgrade note:** what is piped into `codeproof verify` no longer reaches them.
+
+**Static analysis**
+- **A tag on a subtest needs a check that can fail that subtest,** also when its body is a named function, a helper, a wrapper or a table row. The rule is that of whole tests. When it is certain that nothing in it can fail, the requirement is not verified; when CodeProof cannot tell, it is verified and the report says so. That goes for fakes and other objects that a subtest hands over, too.
+- **CP013 is read from the syntax tree** (Python and JavaScript): `patch.object`, `mocker`, `monkeypatch`, `spyOn`, stand-ins over several lines. Reported only when it is certain that the asserted value is the test's own.
+- **CP001: a Python function that is only a docstring** is a placeholder when something says that it should do more: a value it is annotated or described to return, or a use that `None` would break.
+- **CP003:** checks in a pool or a future whose result nobody reads, page objects without `await`, and emptied `expect` wrappers are no checks. Playwright fixtures, Cypress commands and checks handed over by reference are followed.
+- **Rust tests that fail by returning `Err`** are credited. A test that only succeeds is still flagged. `cfg_attr(miri, ignore)` is no skip.
+- **One skipped row or `rstest` case** no longer parks the whole test.
+- **`scan --diff` judges the base by the base's configuration.** A change could call its own findings old by changing it.
+
+**Acceptance**
+- **How git checks a protected file out is part of the change.** A line in `.gitattributes` can turn an unchanged script into another. (Settings outside the repository, such as `core.autocrlf`, are not looked at.) **Upgrade note:** adding `* text=auto` counts as a change of every protected text file.
+- **A protected file that is changed in the commit and put back in the index or the work tree** is a change, and an approval covers a deletion only if it was given for one.
+- **A keyring without the key of `--log-key`** is refused (exit 2), as is a revoked or expired one. **Upgrade note:** list that key in the keyring before you upgrade.
+- **Limits outside their range are refused** (exit 2), for example `--max-overlap 5` or `min_mutation_score = -1`. Leave the key out for "no limit".
+- **Evidence at a confidence level below 80%** gets a warning, and is unresolved in strict mode, unless the policy sets `min_confidence`.
+- **An AegisQ report that only counts** still exits 0; the message now says that it is an inventory and neither pass nor fail.
+- **A revocation that would revoke nothing is refused** by `audit append`: any 12 or more hexadecimal digits have to be in `revoked_key_ids`, or in a field for other things such as `note`. Logs with older records are read as before, and `audit verify-log` names what they mention and nobody revokes.
+- **`gate` refuses a `--decision-out` that is one of the files it reads** (exit 2). Other commands refuse to write over keys, policies, logs, configuration, approvals and attestations that they are given by an option or an argument. A `codeproof.toml` that they find by themselves is not checked.
+- **A gate that fails after it has decided leaves an empty file** where an older decision was, with the same mode and owner; a symbolic link inside the repository is removed instead. **Upgrade note:** a script that only looks whether the file exists has to look at the exit code. Every CodeProof command refuses an empty decision.
+
+**Commands**
+- **`compare` exits 1 for a requirement that went from inconclusive or not tested to failed.** It was listed as improved.
+- **A contract with an expectation of another kind** (`expected_status` in a `cli` or `sqlite` contract), or a `sqlite` contract without any, fails its requirement (exit 1 with `--run-contracts`).
 
 ### Fixed
+**Export to Intelligence OS** ([codeproof#66](https://github.com/Marioiubas/codeproof/pull/66))
 - **A report exported with `export intelos --from` could never pass the Intelligence OS gate.** `detail.binds.files` held the digest of the report's canonical JSON, and Intelligence OS compares the SHA-256 of the file's bytes, so the record was stale as soon as it was made. The export now writes the SHA-256 of the bytes that were read and judged. This was so for every kind of report (`verification`, `model_evaluation`, `agent_contract`). The canonical digest still names a report in `sources`, in a decision and in the transparency log. Export again what was exported with an earlier release.
 - **Reports that a saved report or decision was made from are no longer in `binds.files`.** Only their canonical digest is recorded (for the decisions in a remediation report, their own), so the same mix-up made these records stale. A limitation names each. Intelligence OS therefore does not mark a `release_policy` record stale when such a report is edited. `--bind <report>` compares the file with what was judged and binds it; if it holds something else, a pass is exported as `inconclusive`.
 - **A decision over reports that judged one file with different contents** is exported as `inconclusive`, and a limitation names the file. The last digest won, which would now have passed for a file that one report never saw.
@@ -11,7 +53,24 @@
 - **`eval judge` names its label files in the report,** so that an export can bind them. Their paths were empty.
 - **The manifests of `eval dataset --manifest` and `infra manifests --live` are read once.** They were read again for their digest or for the comparison, and could have changed in between.
 
-Test suite growth: 731 to 1385 tests (+89.5%) in 85 binaries, almost all of it regression tests for the six audits and the reviews of their fixes.
+**Other**
+- **A write that reaches a file-size limit** no longer ends CodeProof halfway through a log entry: the entry is taken back and the command exits 2. Interrupts wait for the write. rc.8 was said to do this and did not with the default signal action.
+- **On Windows, an output file that another process holds or removes for a moment** (another gate, a virus scanner) made the command fail with "Access is denied". It is tried again for a third of a second.
+- **One witness key in two spellings** counted as two witnesses.
+- **A linked directory below `.codeproof/aside`** could lead writes out of the checkout.
+- **A closed pipe on stdout** ended some commands with a panic. The verdict's exit code stays.
+- **Memory without bound** on overloads that call each other, and with very long JavaScript titles.
+- **Tags of up to six characters that begin a commit id** were refused as ambiguous. Longer ones still are.
+- **The Buildkite hook** took a tag named `origin/x` for the branch.
+- **`files`** takes globs with `{…}` and `[…]`, and `.`.
+
+### Known limits
+- **Subtests:** a helper that asserts counts under its name, also where the test replaced it by one that does not; a check that *another* test file puts into a shared object through an alias, a global or the tested code is not seen, and the subtest can be refused.
+- **Results:** a script or `make` that reports only paths that a package has too leaves both tests inconclusive.
+- **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
+- All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
+
+Test suite growth: 731 to 1574 tests (+115.3%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 
@@ -53,7 +112,7 @@ These are stricter than rc.6 and can change a verdict:
 - **A tag above a subtest is about that subtest** (`t.Run`, `t.test`, `subTest`, `dynamicTest`, `s.Run`, table rows): it has to run and to assert something. Before, the whole test counted.
 - **A result of another class, suite or build is no result of this test:** an inherited test counts only for the classes that inherit it, Gradle's unnamed `[1] …` cases only for the source set they ran in, and a Go file only when Go builds it.
 - **A JavaScript title that code in another file may compute** is inconclusive when the output names no files.
-- **A run that only lists, compiles or plans tests is a run without tests**, also when a configuration file or `npm` script says so (`pytest --co`, `jest --listTests`, `go test -c`, `mvn -DskipTests`, …), and so is a results file in which every test was skipped.
+- **A run that only lists, compiles or plans tests is a run without tests**, also when an `npm` script that npm printed says so (`pytest --co`, `jest --listTests`, `go test -c`, `mvn -DskipTests`, …). (Corrected in 1.0.0-rc.9: this entry also claimed configuration files, which rc.7 and rc.8 did not read), and so is a results file in which every test was skipped.
 - **A set-up hook that always skips** (`setUp`, `before`, `[SetUp]`, a fixture, testify's `SetupTest`) skips every test it applies to: CP002 on each. Skips that Node's spec reporter, `unittest -v`, Minitest and RSpec print are read.
 - **A call is judged by the definition it names,** not by any helper of that name: the innermost scope, the test's class and what it extends, the file, its imports, the package. A test is refused for it only when that definition is certain.
 - **More tests that cannot fail are CP003 or CP004:** an `expect` in an RxJS subscriber under Jest with jsdom, chains that only describe, Rust task results that are waited for and dropped, `len(r) > -1`, `suite.Run` of a suite without tests. More tests that never run are CP002: `async def` without a plugin, files that pytest does not look for.

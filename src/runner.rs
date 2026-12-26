@@ -182,6 +182,7 @@ pub(crate) fn run_command_leaving_out(
             .arg(&req_path)
             .arg("--result")
             .arg(&res_path)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         brokered = Some((staged, req, res_path));
@@ -239,7 +240,12 @@ pub(crate) fn run_command_leaving_out(
         // variables a cleared environment drops; none of them is a secret.
         #[cfg(windows)]
         c.envs(windows_system_env(std::env::vars()));
-        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Nothing to read, for every command: that of `codeproof api` and `mcp`
+        // are the requests that wait, and a terminal would stop a command in
+        // a group of its own (1.0.0-rc.8 audit).
+        c.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         c
     };
 
@@ -380,7 +386,7 @@ pub(crate) fn run_command_leaving_out(
                 for c in cut.iter().flatten() {
                     said.add_cut(&c.said, c.all_read);
                 }
-                crate::zero_tests::none_ran(command, &said)
+                crate::zero_tests::none_ran(command, Some(working_dir), &said)
             }
         };
 
@@ -849,6 +855,12 @@ pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
 /// [`detect_zero_tests`], also by what `command` would have printed of tests.
 pub fn no_test_ran(command: &str, stdout: &str, stderr: &str) -> bool {
     crate::zero_tests::no_test_ran_by(command, None, stdout, stderr)
+}
+
+/// [`no_test_ran`] of a command that ran in `root`, with what the files of the
+/// project there add to it (`addopts`, a script of `package.json`).
+pub fn no_test_ran_in(root: &Path, command: &str, stdout: &str, stderr: &str) -> bool {
+    crate::zero_tests::no_test_ran_by(command, Some(root), stdout, stderr)
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

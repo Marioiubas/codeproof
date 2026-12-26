@@ -190,7 +190,9 @@ fn meant(root: &Path, name: &str, reference: &str) -> Result<Option<Ref>> {
         );
     }
 
-    if let Some((id, in_form)) = abbreviated(name) {
+    // Shorter than git writes one, it is a name like `2026` or `beef`, and in a
+    // repository of some size one commit or another begins with it.
+    if let Some((id, in_form)) = abbreviated(name).filter(|(id, _)| id.len() >= 7) {
         let known = git(root, &["rev-parse", &format!("--disambiguate={id}")])?.unwrap_or_default();
         let mut known_commits = Vec::new();
         for object in known.lines().take(64) {

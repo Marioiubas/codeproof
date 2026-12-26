@@ -438,9 +438,31 @@ fn refuse_device(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The first directory on the way from `root` down to `path` that is a link,
+/// if one is. The root itself may be reached through one, and `path` may be
+/// one: neither leads what is written there out of the project.
+pub(crate) fn linked_directory(root: &Path, path: &Path) -> Option<PathBuf> {
+    let below = path.strip_prefix(root).ok()?;
+    let mut at = root.to_path_buf();
+    for part in below.parent()?.components() {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(at);
+        }
+    }
+    None
+}
+
 /// A file, or a link, taken out of the way: see [`SavedFile::take`].
+///
+/// Both of its places are below the project, and are only used while no
+/// directory on the way to them is a link: a repository could commit the file
+/// put aside and a link where it belongs, and so have it written anywhere
+/// (1.0.0-rc.8 audit). That is asked before each move, as the command that
+/// runs in between can make a link as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedFile {
+    root: PathBuf,
     path: PathBuf,
     /// Where it is meanwhile. It stays on disk, so that a run that is killed
     /// loses nothing.
@@ -459,9 +481,16 @@ impl SavedFile {
             return None;
         }
         Some(Self {
+            root: root.to_path_buf(),
             path: path.to_path_buf(),
             aside: root.join(Self::DIR[0]).join(Self::DIR[1]).join(below),
         })
+    }
+
+    /// The link that leads to one of its places, if there is one.
+    fn led_away(&self) -> Option<PathBuf> {
+        linked_directory(&self.root, &self.path)
+            .or_else(|| linked_directory(&self.root, &self.aside))
     }
 
     /// Moves the file or link at `path`, below `root`; `None` when there is
@@ -475,7 +504,12 @@ impl SavedFile {
         }
         let saved = Self::new(root, path)
             .ok_or_else(|| std::io::Error::other("it is not below the project"))?;
-        crate::output::refuse_planted_links(&saved.aside).map_err(std::io::Error::other)?;
+        if let Some(link) = saved.led_away() {
+            return Err(std::io::Error::other(format!(
+                "{} is a symbolic link inside the project and is not followed; use the real directory",
+                link.display()
+            )));
+        }
         if let Some(dir) = saved.aside.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -488,32 +522,50 @@ impl SavedFile {
     }
 
     /// The files at `place` below `root`, or in it, that a run which was
-    /// killed left aside.
+    /// killed left aside. What git tracks there was committed, and is no such
+    /// file.
     pub fn left(root: &Path, place: &Path) -> Vec<Self> {
         let Some(at) = Self::new(root, &root.join(place)) else {
             return Vec::new();
         };
-        if crate::output::refuse_planted_links(&at.aside.join("x")).is_err() {
-            return Vec::new();
-        }
-        match std::fs::symlink_metadata(&at.aside) {
+        let mut found = match std::fs::symlink_metadata(&at.aside) {
+            _ if at.led_away().is_some() => Vec::new(),
             Ok(m) if m.is_dir() => std::fs::read_dir(&at.aside)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
                 .map(|e| Self {
+                    root: root.to_path_buf(),
                     path: at.path.join(e.file_name()),
                     aside: e.path(),
                 })
+                .filter(|s| s.led_away().is_none())
                 .collect(),
             Ok(_) => vec![at],
             Err(_) => Vec::new(),
+        };
+        if !found.is_empty()
+            && let crate::git::Tracked::Files(tracked) = crate::git::tracked_files(root)
+        {
+            let dir: PathBuf = Self::DIR.iter().collect();
+            let committed: std::collections::HashSet<&Path> = tracked
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|p| p.starts_with(&dir))
+                .collect();
+            let aside = |s: &Self| s.aside.strip_prefix(root).map(Path::to_path_buf);
+            found.retain(|s| !aside(s).is_ok_and(|p| committed.contains(p.as_path())));
         }
+        found
     }
 
-    /// Puts it back as it was, unless something else is there now.
+    /// Puts it back as it was, unless something else is there now. If a link
+    /// leads to its place by now, it stays where it is.
     pub fn restore(&self) {
+        if self.led_away().is_some() {
+            return;
+        }
         if std::fs::symlink_metadata(&self.path).is_ok() {
             let _ = std::fs::remove_file(&self.aside);
         } else {

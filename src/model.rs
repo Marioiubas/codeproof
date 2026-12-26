@@ -647,8 +647,9 @@ pub struct TestRunSummary {
 pub struct RunSkips {
     /// Those that it names.
     pub named: Vec<SkipNote>,
-    /// The names of tests that it says passed, where it does.
-    pub passed: std::collections::BTreeSet<String>,
+    /// The tests that it says passed, where it does: the class as it names
+    /// it, `pkg.mod.TestA`, and the test's name.
+    pub passed: std::collections::BTreeSet<(String, String)>,
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,
@@ -731,6 +732,18 @@ pub struct ResultHints {
     /// How many results `[1] …` one report has for a class, by the file and
     /// the class that they name: the most of all reports.
     pub first_cases: std::collections::BTreeMap<(String, Vec<String>), u32>,
+    /// TAP that says of each result whether it is a test, `type: 'test'`: the
+    /// suites are not among them.
+    pub without_suites: bool,
+    /// pytest's ids can be of another directory than they say: it writes those
+    /// of tests outside its `rootdir` as if they were in it. Not so when it
+    /// says that this is the root of the project.
+    pub moved_ids: bool,
+    /// The paths that one run of a runner reports, for each output that is
+    /// certain to be of one run: it takes all of them from one directory.
+    pub sessions: Vec<std::collections::BTreeSet<String>>,
+    /// The paths that other results name.
+    pub other_paths: std::collections::BTreeSet<String>,
 }
 
 /// One test result with where the runner says the test is.

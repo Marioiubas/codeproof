@@ -18,6 +18,11 @@
 //! --checkpoint` refuses a log that no longer contains the checkpointed
 //! head. Publish checkpoints somewhere the log's writer cannot rewrite.
 //!
+//! A command that reports a record as logged (exit 0) has it in a log that
+//! verifies; one that fails (exit 2) has left the log as it was. An entry that
+//! cannot be written whole is therefore taken back, and where the disk refuses
+//! that as well, the error says what the file holds now.
+//!
 //! `audit export --format siem` writes one flat JSON object per entry
 //! (time, kind, outcome, subject, policy digest, entry hash) for a SIEM.
 
@@ -27,7 +32,8 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{Read, Seek, Write};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const SCHEMA: &str = "codeproof-log/1";
@@ -116,7 +122,7 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
 #[doc(hidden)]
 pub fn refuse_as_output(path: &Path, out: &Path) -> Result<()> {
     crate::output::refuse_planted_links(out)?;
-    if super::log_lock::is_file_of(path, out)
+    if crate::output::with_patience(|| Ok(super::log_lock::is_file_of(path, out)?))
         .with_context(|| format!("Failed to write {}", out.display()))?
     {
         bail!(
@@ -176,42 +182,53 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<Entry>> {
 /// Appends one record. The record must be JSON; it is stored as given,
 /// and its digest is that of `bytes` exactly. The previous entries are
 /// verified first: nothing is appended to a broken chain. An error means
-/// that the record is not in the log.
+/// that the record is not in the log, unless it says otherwise.
 pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
-    append_if(path, kind, bytes, |_| Ok(()))
+    append_then(&Disk::REAL, path, kind, bytes, |_| Ok(()), |_, ()| ()).map(|(e, ())| e)
 }
 
-/// [`append`], if `allowed` accepts the entries the log holds by then. No
-/// other writer can add one between that check and this entry.
+/// What a log asks of the disk. Tests have these fail.
 #[doc(hidden)]
-pub fn append_if(
+#[derive(Clone, Copy)]
+pub struct Disk {
+    pub write: fn(&mut File, &[u8]) -> std::io::Result<()>,
+    pub sync: fn(&File) -> std::io::Result<()>,
+    pub cut: fn(&File, u64) -> std::io::Result<()>,
+}
+
+impl Disk {
+    pub const REAL: Self = Self {
+        write: |f, bytes| f.write_all(bytes),
+        sync: File::sync_all,
+        cut: File::set_len,
+    };
+}
+
+/// [`append`], if `ready` accepts the entries the log holds by then. No
+/// other writer can add one between that check and this entry, nor before
+/// `then` is done: what `then` leaves is that of the last entry. It gets
+/// what `ready` has prepared, which is dropped if nothing is logged. Both
+/// must be short and wait for no reader: an interrupt waits for `then`, and
+/// other writers for both.
+#[doc(hidden)]
+pub fn append_then<P, T>(
+    disk: &Disk,
     path: &Path,
     kind: &str,
     bytes: &[u8],
-    allowed: impl FnOnce(&[Entry]) -> Result<()>,
-) -> Result<Entry> {
+    ready: impl FnOnce(&[Entry]) -> Result<P>,
+    then: impl FnOnce(&Entry, P) -> T,
+) -> Result<(Entry, T)> {
     if !KINDS.contains(&kind) {
         bail!("log kind must be one of {KINDS:?}, not {kind:?}");
     }
     let record = std::str::from_utf8(bytes).context("the record is not UTF-8")?;
     let parsed = serde_json::from_str::<Value>(record).context("the record is not JSON")?;
-    if kind == "revocation" {
-        let ids = revoked_ids(&parsed);
-        if ids.is_empty() {
-            bail!(
-                "a revocation record needs \"revoked_key_ids\": [\"<key id>\", ...] (hex key ids)"
-            );
-        }
-        for id in &ids {
-            if !super::keys::is_key_id(id) {
-                bail!("{id:?} is not a key id (16 hex characters, as `codeproof` prints them)");
-            }
-        }
-    }
+    super::keys::check_revocation(kind, record, &parsed)?;
     // Before a lock file is made, or removed, where a link leads.
     crate::output::refuse_planted_append(path)?;
     let patience = Patience::new();
-    let _lock = Lock::acquire(path, &patience)?;
+    let lock = Lock::acquire(path, &patience)?;
     let text = match open(path)? {
         Some(mut log) => to_text(read_all(&mut log, path)?, path)?,
         None => String::new(),
@@ -219,16 +236,6 @@ pub fn append_if(
     let entries = parse(&text, path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
-    }
-    if kind != "revocation" {
-        let revoked = revocations(&entries);
-        for (what, id) in signing_keys(&parsed) {
-            if let Some(at) = revoked.get(&id) {
-                bail!(
-                    "refusing to log a record that relies on key {id} ({what}), revoked at entry {at}"
-                );
-            }
-        }
     }
     let (seq, prev) = match entries.last() {
         Some(e) => (e.seq + 1, e.hash.clone()),
@@ -251,16 +258,51 @@ pub fn append_if(
     if let Err(why) = record_format_supported(&e) {
         bail!("refusing to log a record that this release could not read again: {why}");
     }
-    allowed(&entries)?;
+    let prepared = ready(&entries)?;
+    if kind != "revocation" {
+        let revoked = revocations(&entries);
+        for (what, id) in signing_keys(&parsed) {
+            if let Some(at) = revoked.get(&id) {
+                bail!(
+                    "refusing to log a record that relies on key {id} ({what}), revoked at entry {at}"
+                );
+            }
+        }
+    }
     let mut line = serde_json::to_string(&e)?;
     line.push('\n');
     // The last writer died before its newline. Its entry is whole.
     if !text.is_empty() && !text.ends_with('\n') {
         line.insert(0, '\n');
     }
-    write_line(path, text.len() as u64, &line)
-        .with_context(|| format!("the record was not logged in {}", path.display()))?;
-    Ok(e)
+    let Some(hold) = crate::interrupt::hold() else {
+        bail!(
+            "interrupted: the record was not logged in {}",
+            path.display()
+        );
+    };
+    let log = path.display();
+    hold.say(format!(
+        "interrupted while entry {seq} of {log} was being written: it may be there, or a part of it; check with `codeproof audit verify-log`"
+    ));
+    let written = write_line(disk, path, text.len() as u64, &line, seq);
+    if let Err(why) = &written {
+        hold.say(format!("interrupted: {why:#}"));
+    }
+    written?;
+    // From here on a signal can end the command before it says so itself.
+    let logged = format!(
+        "interrupted: the record is in the log, as entry {seq} of {log} ({})",
+        e.hash
+    );
+    hold.say(format!(
+        "{logged}; what was to be written after that may be missing"
+    ));
+    let done = then(&e, prepared);
+    hold.say(logged);
+    drop(lock);
+    drop(hold);
+    Ok((e, done))
 }
 
 /// The time of the next entry, which must not be earlier than the `last`
@@ -281,24 +323,96 @@ fn time_after(last: Option<&Entry>, patience: &Patience) -> Result<Timestamp> {
     }
 }
 
-/// Adds `line` to a log of `held` bytes, all of it or, on an error, nothing.
-fn write_line(path: &Path, held: u64, line: &str) -> Result<()> {
-    let mut f = crate::output::open_append(path)?;
-    if f.metadata()?.len() != held {
-        bail!("another program changed the log meanwhile");
+/// Adds `line`, entry `seq`, to a log of `held` bytes, all of it or, on an
+/// error, nothing. The error says so if the disk allows neither.
+fn write_line(disk: &Disk, path: &Path, held: u64, line: &str, seq: u64) -> Result<()> {
+    let log = path.display();
+    let not_logged = || format!("the record was not logged in {log}");
+    let mut f = crate::output::open_append(path).with_context(not_logged)?;
+    if f.metadata().with_context(not_logged)?.len() != held {
+        return Err(anyhow::anyhow!("another program changed the log meanwhile"))
+            .with_context(not_logged);
     }
-    let written = f.write_all(line.as_bytes()).and_then(|()| f.sync_all());
-    let Err(e) = written else { return Ok(()) };
+    let Err(e) = (disk.write)(&mut f, line.as_bytes()).and_then(|()| (disk.sync)(&f)) else {
+        return Ok(());
+    };
+    drop(f);
+    let check = "check with `codeproof audit verify-log`";
+    Err(match take_back(disk, path, held, line) {
+        Left::Nothing => anyhow::Error::new(e).context(not_logged()),
+        Left::Unconfirmed(u) => anyhow::anyhow!(
+            "{}: {e}. The entry was taken back, but the disk does not confirm that either ({u}): if this machine stops now, the entry may be there again; {check} then",
+            not_logged()
+        ),
+        Left::Part(n, u) => anyhow::anyhow!(
+            "{}: {e}. The first {n} bytes of the entry are still at the end of the file, because they could not be taken back ({u}): remove that incomplete last line, and nothing else. The log had {held} bytes before",
+            not_logged()
+        ),
+        Left::Whole(u) => anyhow::anyhow!(
+            "the record is in {log}, as entry {seq}, but the disk does not confirm it ({e}), and it could not be taken back ({u}). Do not append it again: {check} whether the entry is there once the disk works"
+        ),
+        Left::Others => anyhow::anyhow!(
+            "the record may be in {log}, as entry {seq}: the disk reports an error ({e}), and the entry was not taken back, because another program has written to the log meanwhile; {check}"
+        ),
+        Left::Unknown(u) => anyhow::anyhow!(
+            "the record may be in {log}, as entry {seq}, or a part of it: the disk reports an error ({e}), and the entry could not be taken back ({u}); {check}. The log had {held} bytes before"
+        ),
+    })
+}
+
+/// What the log holds of an entry whose writing failed.
+enum Left {
+    Nothing,
+    /// Nothing, as far as the system knows; the disk has failed to say so.
+    Unconfirmed(std::io::Error),
+    /// So many bytes.
+    Part(usize, std::io::Error),
+    Whole(std::io::Error),
+    /// What another program has written, which is not to be cut off.
+    Others,
+    Unknown(std::io::Error),
+}
+
+/// Cuts what was written of `line` off a log that had `held` bytes.
+fn take_back(disk: &Disk, path: &Path, held: u64, line: &str) -> Left {
+    let mut found = Vec::new();
+    let read = File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(held))?;
+        f.take(line.len() as u64 + 1).read_to_end(&mut found)
+    });
+    if read.is_ok() && !line.as_bytes().starts_with(&found) {
+        return Left::Others;
+    }
     // A file opened to append may not be cut on Windows.
-    let undone = std::fs::OpenOptions::new()
+    let cut = std::fs::OpenOptions::new()
         .write(true)
         .open(path)
-        .and_then(|f| f.set_len(held).and_then(|()| f.sync_all()));
-    match undone {
-        Ok(()) => Err(e.into()),
-        Err(u) => Err(anyhow::Error::new(e).context(format!(
-            "what was written of the entry could not be taken back ({u}): cut the file to {held} bytes"
-        ))),
+        .and_then(|f| {
+            // Never made longer, and nothing cut off that is not known.
+            if f.metadata()?.len() > held + line.len() as u64 {
+                return Err(std::io::Error::other("the file is longer than expected"));
+            }
+            if read.is_ok() && found.is_empty() {
+                return Ok(f);
+            }
+            (disk.cut)(&f, held).map(|()| f)
+        });
+    match cut {
+        Ok(f) => match (disk.sync)(&f) {
+            Ok(()) => Left::Nothing,
+            // Not a byte of it was written.
+            Err(_) if read.is_ok() && found.is_empty() => Left::Nothing,
+            Err(u) => Left::Unconfirmed(u),
+        },
+        Err(u) => match found.len() {
+            _ if read.is_err() => Left::Unknown(u),
+            // The newline that the entry before was missing.
+            0 => Left::Nothing,
+            1 if line.starts_with('\n') => Left::Nothing,
+            // An entry is whole without its newline.
+            n if n + 1 >= line.len() => Left::Whole(u),
+            n => Left::Part(n, u),
+        },
     }
 }
 
@@ -711,33 +825,31 @@ pub fn verify_parsed(entries: &[Entry], opts: &VerifyOptions) -> Result<LogVerdi
             )));
         }
         if opts.witnesses > 0 {
-            let material = |p: &Path| -> Result<String> {
-                Ok(super::keys::pem_material(&std::fs::read(p).with_context(
-                    || format!("Failed to read {}", p.display()),
-                )?))
-            };
-            let log_key = material(key)?;
-            // Distinct witnesses by key material, not by the id they claim:
-            // two encodings of one key have different ids.
+            // A key counts once, and the log's own never, however its file
+            // spells it: a signature verifies only under the one id of its
+            // key, so that id stands for the key.
+            let own = c.key_id.to_ascii_lowercase();
+            let mut trusted = std::collections::BTreeMap::new();
+            for k in opts.witness_keys {
+                let pem =
+                    std::fs::read(k).with_context(|| format!("Failed to read {}", k.display()))?;
+                trusted.insert(crate::artifact::compute_public_key_id(&pem), k);
+            }
             let mut seen = std::collections::BTreeSet::new();
             for w in &c.witnesses {
-                if revoked.contains_key(&w.key_id.to_ascii_lowercase()) {
+                let Some(k) = trusted.get(&w.key_id) else {
+                    continue;
+                };
+                if w.key_id == own || seen.contains(&w.key_id) || revoked.contains_key(&w.key_id) {
                     continue;
                 }
-                for k in opts.witness_keys {
-                    let m = material(k)?;
-                    if m == log_key || seen.contains(&m) {
-                        continue;
-                    }
-                    if crate::artifact::verify_message_ed25519(
-                        witness_message(c.size, &c.head, &w.signed_at).as_bytes(),
-                        &w.key_id,
-                        &w.signature_hex,
-                        k,
-                    )? {
-                        seen.insert(m);
-                        break;
-                    }
+                if crate::artifact::verify_message_ed25519(
+                    witness_message(c.size, &c.head, &w.signed_at).as_bytes(),
+                    &w.key_id,
+                    &w.signature_hex,
+                    k,
+                )? {
+                    seen.insert(w.key_id.clone());
                 }
             }
             if seen.len() < opts.witnesses {

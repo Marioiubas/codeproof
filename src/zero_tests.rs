@@ -11,10 +11,17 @@
 //! yet to do. Such lines only speak where no sum does ([`Says::MayHaveRun`]).
 //!
 //! Tests that were only listed or compiled did not run either, whether the
-//! output says so (`1 test collected`), or the command, as it is given or as
-//! npm repeats it (`> jest --listTests`).
+//! output says so (`1 test collected`), or the command, as it is given, as
+//! npm repeats it (`> jest --listTests`), or as the files of the project
+//! complete it (see `run_config`).
+//!
+//! [`no_test_ran_by`] and [`none_ran`] are asked by everything that runs a
+//! test command, here or elsewhere: `verify`, `remote`, `mutate`, coverage.
+//! What prints nothing, and says nothing of itself that can be read, is taken
+//! at its word.
 
-use crate::listing::{Plan, plan};
+use crate::listing::{Plan, plan_at};
+use crate::run_config::{self, Place};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,10 +63,25 @@ pub(crate) struct Said {
     surefire_counts: bool,
     /// Gradle ran a task that is not known to only build.
     other_task: bool,
+    /// Cargo compiled the tests, and then started something.
+    cargo: Cargo,
+    /// The names for which make, or Task, had nothing to do, and those of
+    /// which a `make` said so that another one had started.
+    done: Vec<String>,
+    done_below: Vec<String>,
+    /// There are other lines than these.
+    beside: bool,
     /// Some of the output was not read.
     unread: bool,
     /// What the lines before say of the next one.
     around: Around,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Cargo {
+    finished: bool,
+    started: bool,
+    result: bool,
 }
 
 impl Said {
@@ -83,6 +105,10 @@ impl Said {
         self.surefire |= part.surefire;
         self.surefire_counts |= part.surefire_counts;
         self.other_task |= part.other_task;
+        self.cargo.finished |= part.cargo.finished;
+        self.cargo.started |= part.cargo.started;
+        self.cargo.result |= part.cargo.result;
+        self.done.extend(part.done.iter().cloned());
         self.unread = true;
     }
 
@@ -95,6 +121,8 @@ impl Said {
         let line = from_go.as_deref().unwrap_or(raw).trim();
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
+            // What npm and yarn say of a script is not of its making.
+            self.beside |= !line.is_empty() && !raw.starts_with(['>', '$']);
             return false;
         }
         if let Some(says) = self.around.says(line) {
@@ -108,6 +136,7 @@ impl Said {
         self.other_task |= GRADLE_TASK.captures(line).is_some_and(|c| {
             !matches!(&c[2], "NO-SOURCE" | "SKIPPED") && !GRADLE_BUILDS.is_match(&c[1])
         });
+        self.read_builder(line);
         for says in says_with_name(line) {
             // Node counts a file as a test if nothing in it ran.
             if says == Says::Ran && node.as_deref_mut().is_some_and(|n| n.only_files(line)) {
@@ -119,6 +148,69 @@ impl Said {
         NODE.is_match(line)
     }
 
+    /// What Cargo and make say of what they start.
+    fn read_builder(&mut self, line: &str) {
+        self.cargo.finished |= CARGO_FINISHED.is_match(line);
+        self.cargo.started |= CARGO_STARTS.is_match(line)
+            // With `-v`, behind its variables. So it names the compiler, too.
+            || line.starts_with("Running `")
+                && !line.contains("--crate-name ")
+                && !line.contains("/build-script-");
+        self.cargo.result |= line.starts_with("test result:");
+        // In any language: `make: 'test' is up to date.` names what it was
+        // asked for in quotes, and no number.
+        if let Some(c) = MAKE.captures(line) {
+            let name = c[2].trim();
+            if name.starts_with('/') {
+                // The directory that it goes to, or comes from.
+            } else if c[3].contains(|c: char| c.is_ascii_digit()) {
+                self.beside = true;
+            } else if c.get(1).is_none() {
+                self.done.push(name.to_string());
+            } else {
+                self.done_below.push(name.to_string());
+            }
+        } else if let Some(c) = GO_TASK.captures(line) {
+            self.done.push(c[1].to_string());
+        } else {
+            self.beside = true;
+        }
+    }
+
+    /// Whether the command does nothing but call make, and make had nothing
+    /// to do for each goal of each call. It says so of a goal for which it
+    /// started nothing. A `make` below says it of its own: that stands for the
+    /// one above if nothing else was printed, by it or by what it started.
+    fn nothing_was_made(&self, asked: &Plan) -> bool {
+        if asked.goals.is_empty() || asked.runs || asked.unknown || asked.cargo {
+            return false;
+        }
+        let mut answers: BTreeMap<&str, usize> = BTreeMap::new();
+        let below = !self.beside && !self.unread;
+        let below = self.done_below.iter().filter(|_| below);
+        for name in self.done.iter().chain(below) {
+            *answers.entry(name).or_default() += 1;
+        }
+        let (any, named): (Vec<_>, Vec<_>) = asked.goals.iter().partition(|g| g.is_empty());
+        let all_answered = named.iter().all(|g| {
+            let left = answers.get_mut(g.as_str());
+            left.is_some_and(|n| n.checked_sub(1).map(|fewer| *n = fewer).is_some())
+        });
+        all_answered && any.len() <= answers.values().sum()
+    }
+
+    /// Whether Cargo, alone, started no test. It names each program that it
+    /// starts, and each of these its result, unless it has a harness of its
+    /// own.
+    fn cargo_ran_none(&self, asked: &Plan, root: Option<&Path>) -> bool {
+        let alone = asked.cargo && !asked.runs && !asked.unknown && asked.goals.is_empty();
+        alone
+            && !self.cargo.started
+            && !self.cargo.result
+            // `cargo test -q` does not name them.
+            && (self.cargo.finished || root.is_some_and(|r| !run_config::has_own_harness(r)))
+    }
+
     /// Whether a runner says of its whole run that it was empty.
     fn none(&self) -> bool {
         self.none || self.surefire && !self.surefire_counts
@@ -126,7 +218,9 @@ impl Said {
 
     fn echo(&mut self, name: &str, command: &str) {
         *self.echoes.entry(name.to_string()).or_default() += 1;
-        self.echoed.add(plan(command));
+        let mut nowhere = Place::new(None);
+        self.echoed
+            .add(plan_at(command, &mut nowhere).of_a_script());
     }
 
     /// Whether each of these scripts has printed what is in it.
@@ -147,7 +241,7 @@ impl Said {
 
 /// Whether the output says that no test ran, and nothing in it that some did.
 pub(crate) fn no_test_ran(stdout: &str, stderr: &str) -> bool {
-    none_ran("", &said(None, stdout, stderr))
+    none_ran("", None, &said(None, stdout, stderr))
 }
 
 /// The same of the output of `command`, run in `root`, by what was asked for
@@ -158,19 +252,30 @@ pub(crate) fn no_test_ran_by(
     stdout: &str,
     stderr: &str,
 ) -> bool {
-    none_ran(command, &said(root, stdout, stderr)) || go_named_no_test(command, stdout, stderr)
+    none_ran(command, root, &said(root, stdout, stderr))
+        || go_named_no_test(command, stdout, stderr)
 }
 
-/// Whether no test ran, by what was asked for and what was said of it.
-pub(crate) fn none_ran(command: &str, said: &Said) -> bool {
-    let mut asked = plan(command);
+/// Whether no test ran, by what was asked for in `root` and what was said of
+/// it.
+pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool {
+    let mut asked = plan_at(command, &mut Place::new(root));
+    // `true` stands for itself: whoever wrote it there means it.
     asked.other |= asked == Plan::default();
     if !asked.scripts.is_empty() || asked.other {
-        asked.add(said.echoed.clone());
+        let mut echoed = said.echoed.clone();
+        // Those of a script that was read are known.
+        if asked.scripts.is_empty() {
+            echoed.goals.clear();
+        }
+        asked.add(echoed);
     }
     // A script is what it printed that it runs. One that did not say so
     // (yarn 2 does not) can be anything.
-    asked.other |= !said.has_told(&asked.scripts);
+    if !said.has_told(&asked.scripts) {
+        asked.other = true;
+        asked.unknown = true;
+    }
     if !asked.other && asked.has_listing() {
         let none = if asked.leaves_out {
             !said.ran && !said.may_have_run && !said.other_task
@@ -180,6 +285,12 @@ pub(crate) fn none_ran(command: &str, said: &Said) -> bool {
         if none {
             return true;
         }
+    }
+    if !said.ran
+        && !said.may_have_run
+        && (said.nothing_was_made(&asked) || said.cargo_ran_none(&asked, root))
+    {
+        return true;
     }
     // What was listed is no news beside a part that does more.
     let listed = said.listed && !asked.has_listing();
@@ -681,7 +792,7 @@ pattern!(JEST_JSON, r#""numPassedTests": ?(\d+)"#);
 // Pytest: `=== 1 passed, 2 deselected in 0.01s ===`.
 pattern!(
     PYTEST,
-    r"^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*) in \d[\d.:]*s?\b"
+    r"^(?:=+ )?(\d+ [a-z]+(?:, \d+ (?:subtests )?[a-z]+)*) in \d[\d.:]*s?\b"
 );
 // `1 test collected in 0.01s`: with `--collect-only`, and then none ran.
 // `collected 1 item` is printed before any run.
@@ -720,6 +831,38 @@ pattern!(EXUNIT_NONE, r"^0 tests, 0 failures\b");
 // `cargo test --no-run`, and `cargo test -- --list`.
 pattern!(CARGO_COMPILED, r"^Executable (?:unittests )?\S+ \(.+\)$");
 pattern!(CARGO_LISTED, r"^\d+ tests?, \d+ benchmarks?$");
+// `Finished `test` profile [unoptimized] target(s) in 0.1s`, and before 1.80
+// `Finished test [unoptimized] …`.
+pattern!(CARGO_FINISHED, r"^Finished .*\] target\(s\) in ");
+pattern!(
+    CARGO_STARTS,
+    r"^(?:Running (?:unittests )?\S+(?: \(.+\))?|Doc-tests \S+)$"
+);
+// Not its errors and warnings: `make: *** […]`, `make: Warning: File …`.
+pattern!(
+    MAKE,
+    r#"^(?:\S*/)?g?make(\[\d+\])?: [^:*'"`‘’‚“”„«»]*['"`‘’‚“”„«»]([^'"`‘’‚“”„«»]+)['"’‘“”«»](.*)$"#
+);
+pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
+// The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
+// subtests.
+pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+// `test_a.py::test_a PASSED [100%]`, below the same name without a result
+// if the test has subtests.
+pattern!(
+    PYTEST_RESULT,
+    r"^\S+\.py::\S.* (?:SUB)?(?:PASSED|FAILED|XFAIL|XPASS|PASS|FAIL)\b"
+);
+// `test_a.py: 2` of `pytest --co -qq`, and `test_a.py::test_a` of `-q`.
+pattern!(
+    PYTEST_FILES,
+    r"^(?:\S*/)?(?:test_[^/\s]*|[^/\s]*_test|tests?)\.py(?:: \d+|::\S+)$"
+);
+// `pytest --markers`, and `--help`.
+pattern!(
+    PYTEST_HELP,
+    r"^(?:@pytest\.mark\.\w+(?:\(.*\))?: |usage: .*\bpy\.?test\b.* \[options\] )"
+);
 pattern!(GRADLE_DRY, r"^:(?:\S+:)?(?:test|\w+Tests?) SKIPPED$");
 // `ctest -N`: `Test #1: adds`, and `Total Tests: 1`.
 pattern!(CTEST_NAME, r"^Test +#\d+: ");
@@ -801,6 +944,11 @@ const MAY_BE_NONE: &[&str] = &[
     "No tasks were executed",
     "No tasks were run",
     "No projects matched the filters",
+    "None of the selected packages has a ",
+    "No packages found with the lifecycle script ",
+    // Meson.
+    "No tests defined.",
+    "No suitable tests defined.",
 ];
 
 const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"];
@@ -885,6 +1033,16 @@ const WORDS_OF_RULES: &[&str] = &[
     " test in ",
     "Tasks: ",
     "collected",
+    "Finished ",
+    "Doc-tests ",
+    "make: ",
+    "make[",
+    "is up to date",
+    "%]",
+    ".py: ",
+    ".py::",
+    "@pytest.mark.",
+    "usage: ",
 ];
 
 fn words_of_rules() -> String {
@@ -998,12 +1156,24 @@ fn less_than_a_sum(line: &str) -> Option<Says> {
         &*PYTEST_COLLECTED,
         &*CARGO_COMPILED,
         &*CARGO_LISTED,
+        &*PYTEST_FILES,
+        &*PYTEST_HELP,
         &*GRADLE_DRY,
         &*PLAYWRIGHT_LISTED,
     ] {
         if p.is_match(line) {
             return Some(Says::Listed);
         }
+    }
+    if let Some(c) = PYTEST_POINTS.captures(line) {
+        return Some(if c[1].contains(|c| !matches!(c, 's' | '-')) {
+            Says::MayHaveRun
+        } else {
+            Says::MayBeNone
+        });
+    }
+    if PYTEST_RESULT.is_match(line) {
+        return Some(Says::MayHaveRun);
     }
     if AVA.is_match(line) || PLAYWRIGHT_FLAKY.is_match(line) {
         return Some(Says::Ran);

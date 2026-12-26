@@ -6,6 +6,7 @@
 //! evaluation is never presented as proof of correctness.
 
 pub mod attest;
+pub mod checkout;
 pub mod eval;
 pub mod evidence;
 pub mod fleet;
@@ -15,6 +16,7 @@ pub mod import;
 pub mod infra;
 pub mod intelos;
 pub mod keys;
+pub mod limits;
 mod log_lock;
 pub mod manifests;
 pub mod monitor;

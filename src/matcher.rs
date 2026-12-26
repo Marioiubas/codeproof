@@ -84,6 +84,12 @@ impl Folded {
             || ((self.separate || other.separate) && how(&self.alike, &other.alike))
     }
 
+    /// Names that are the [`same`](Self::same) have the same key; a few
+    /// others do as well.
+    pub fn key(&self) -> &str {
+        &self.alike
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         self.compare(other, |a, b| a == b)
     }
@@ -196,22 +202,32 @@ impl FoldedSet {
 /// True when `file_path` is covered by the requirement file `pattern`.
 ///
 /// Supports globs (`src/**/*.rs`), directory prefixes (`src/auth/` or
-/// `src/auth`), and exact paths. Brackets in a glob are also read literally. Absolute paths (as written by some coverage
+/// `src/auth`), exact paths, and `.` for all. Brackets are read as a glob
+/// (`src/{a,b}.py`) and literally. Absolute paths (as written by some coverage
 /// tools) match on a path-segment suffix, never on an arbitrary substring.
 pub fn path_matches(file_path: &str, pattern: &str) -> bool {
     let file = file_path.replace('\\', "/");
     let file = file.trim_start_matches("./");
     let pat = pattern.replace('\\', "/");
+    if pat.trim_end_matches('/') == "." {
+        return true;
+    }
     let pat = pat.trim_start_matches("./");
     if pat.is_empty() {
         return false;
     }
-    if pat.contains('*') || pat.contains('?') {
-        return glob_matches(pat, |m| {
+    let as_glob = |pat: &str| {
+        glob_matches(pat, |m| {
             m.is_match(file) || (file.starts_with('/') && suffixes(file).any(|s| m.is_match(s)))
-        });
+        })
+    };
+    if pat.contains(['*', '?']) {
+        return as_glob(pat);
     }
     let dir = pat.trim_end_matches('/');
+    if pat.contains(['[', '{']) && (as_glob(dir) || as_glob(&format!("{dir}/**"))) {
+        return true;
+    }
     let direct = |f: &str| f == pat || f == dir || f.starts_with(&format!("{dir}/"));
     direct(file) || (file.starts_with('/') && suffixes(file).any(direct))
 }
@@ -304,6 +320,20 @@ mod tests {
             ("app/i/page.tsx", "app/[id]/*", true),
             ("app/x/page.tsx", "app/[id]/*", false),
             ("app/[user-id]/page.tsx", "app/[user-id]/**", true),
+            ("calc.py", "{calc,x}.py", true),
+            ("src/b.py", "src/{a,b}.py", true),
+            ("src/c.py", "src/{a,b}.py", false),
+            ("calc.py", "[c]alc.py", true),
+            ("src/a/x.py", "src/{a,b}", true),
+            ("src/a/x.py", "src/[ab]/", true),
+            ("/ci/repo/src/a.py", "src/[ab].py", true),
+            ("app/[id]/page.tsx", "app/[id]", true),
+            ("app/[id]/page.tsx", "app/[id]/page.tsx", true),
+            ("app/x/page.tsx", "app/[id]/page.tsx", false),
+            ("app/[id/page.tsx", "app/[id", true),
+            ("src/auth.rs", ".", true),
+            ("src/auth.rs", "./", true),
+            ("src/auth.rs", "..", false),
         ];
         for (file, pat, want) in cases {
             assert_eq!(path_matches(file, pat), want, "{file} vs {pat}");

@@ -146,6 +146,13 @@ struct GateParams {
     /// was worked out is refused (1.0.0-rc.4)
     #[serde(default)]
     policy_repo_path: Option<String>,
+    /// The commit (or ref) that `changed_paths` was made against. With it,
+    /// and `repo_root`, a change of `.gitattributes` counts only for the
+    /// protected files that it has checked out in another way; without it,
+    /// for every protected file below it (1.0.0-rc.9). So it does with a
+    /// commit at which a listed `.gitattributes` was as it is now
+    #[serde(default)]
+    changed_paths_base: Option<String>,
     /// Changed paths that are, or were, submodules (1.0.0-rc.4)
     #[serde(default)]
     changed_submodules: Vec<String>,
@@ -322,6 +329,13 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         p.changed_paths = Some(listed.paths);
         p.changed_submodules.extend(listed.trees);
     }
+    let checkout_base = match (&p.changed_paths_base, &top) {
+        (None, _) => None,
+        (Some(base), Some(top)) if p.changed_paths.is_some() => {
+            Some(crate::git::resolve_commit(top, base)?)
+        }
+        _ => anyhow::bail!("changed_paths_base needs repo_root and changed_paths"),
+    };
     // A key that the change touches is not one to judge it with.
     let trust = crate::accept::trust::TrustFiles::new(
         p.repo_root.as_deref(),
@@ -360,6 +374,7 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             changed_paths: p.changed_paths,
             changed_paths_from: None,
             changed_paths_base: None,
+            checkout_base,
             changed_paths_head: None,
             changed_paths_parents: vec![],
             changed_submodules: p.changed_submodules,

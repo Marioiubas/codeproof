@@ -16,13 +16,13 @@
 
 use super::assertion::Family;
 use super::defs::{
-    ANY, ASSERTER, Call, DEEPEST, Def, Defs, Given, Kind, LAMBDA, OBJECT, PARAM, Scope, Verdict,
-    go_on_some,
+    ANY, ASSERTER, Call, DEEPEST, Def, Defs, FIXTURE, Given, Kind, LAMBDA, OBJECT, PARAM, Scope,
+    UNREAD, Verdict, go_on_some,
 };
 use super::helpers::{BY_ITSELF, way_to_fail};
 use super::owners::{LONGEST, links};
 use crate::index::{Import, ImportKind};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -36,6 +36,17 @@ const ANCESTORS: usize = 64;
 const NAMESAKES: usize = 64;
 /// How many steps the type of an expression may take.
 const STEPS: usize = 6;
+/// A call may name more definitions than this, all overloads of one name with
+/// as many arguments. They are then kept and judged as one ([`Engine::many`]):
+/// each of a thousand overloads may call that name, and a list for each call
+/// of all it may mean would be a million entries.
+const MANY: usize = 16;
+/// The file of a [`Node`] that stands for many, which has none.
+const GROUP: u32 = u32::MAX;
+/// How many imports a path of Rust's is followed through.
+const MODULES: usize = 6;
+/// How many modules are looked at for one path.
+const MOST_MODULES: usize = 256;
 /// How many bodies are read again for a class that overrides what they call.
 const AGAIN: usize = 200_000;
 
@@ -52,9 +63,13 @@ pub(crate) struct File<'a> {
     pub group: String,
     /// Test code: only its functions are helpers of another file's tests.
     pub support: bool,
+    /// Rust: the module tree of the project.
+    pub modules: &'a crate::index::rust_mod::RustFiles,
 }
 
 type DefRef = (u32, u32);
+/// Definitions a name may mean, shared by all that ask for it.
+type Set = Rc<[DefRef]>;
 /// A scope of a file: for a type, the type.
 type Place = (u32, u32);
 /// A definition, and the class it was called on where that overrides
@@ -67,6 +82,8 @@ type ByName<'a> = HashMap<&'a str, Vec<(usize, Place, &'a [u32])>>;
 type Known<K, V> = RefCell<HashMap<K, V>>;
 /// Which of the functions of a name is meant, and whether another may be.
 type Pick = Option<(usize, bool)>;
+/// A set by where it is kept, and the type it was asked of.
+type Asked<T> = (*const DefRef, Option<T>);
 
 struct Engine<'a> {
     files: &'a [File<'a>],
@@ -76,7 +93,7 @@ struct Engine<'a> {
     named: HashMap<&'a str, Vec<Place>>,
     /// Functions outside any type, by package (Kotlin), directory and clause
     /// (Go) or test tree (Ruby).
-    free: HashMap<(String, &'a str), Vec<DefRef>>,
+    free: HashMap<(String, &'a str), Set>,
     /// Python: the `conftest.py` of each directory.
     conftest: HashMap<&'a str, u32>,
     imports: Vec<HashMap<&'a str, Vec<&'a Import>>>,
@@ -116,10 +133,27 @@ struct Engine<'a> {
     /// The project has files of another language that can extend the types
     /// of Java and Kotlin: see [`verdicts`].
     mixed: bool,
+    /// What was found of large sets, by where they are kept. The set is held
+    /// with it, so that no other comes to be in its place.
+    taken: Known<(u32, *const u32, u8), Set>,
+    fitting: Known<(*const DefRef, u8), (Set, Set)>,
+    extending: Known<Asked<(Place, bool)>, (Set, Named)>,
+    grouped_as: Known<(Asked<Place>, u32), (Set, Option<Node>)>,
+    /// What the nodes of [`GROUP`] stand for.
+    groups: RefCell<Vec<Rc<[Node]>>>,
+    /// Cypress: its commands, which every test of the project can call.
+    commands: HashMap<&'a str, Set>,
+    /// JavaScript: whether a file's checks are Playwright's.
+    playwright: Known<u32, bool>,
+    outsides: Known<(u32, Option<&'a str>, &'a str), Named>,
     /// Go: whether each file is built on some systems only.
     some: Vec<bool>,
     /// Ruby: a module is included in every group.
     everywhere: bool,
+    /// Rust: the files that have a `mod` for each file.
+    around: HashMap<u32, Vec<u32>>,
+    /// How many more modules are looked at for the path that is asked about.
+    left: Cell<usize>,
     /// For each scope of each file, see [`Engine::whole`].
     wholes: Vec<Vec<u32>>,
     /// The types of each group by that number: the parts of one type.
@@ -197,9 +231,9 @@ struct From {
 }
 
 /// What a call names.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Named {
-    defs: Vec<DefRef>,
+    defs: Set,
     /// The type it was called on.
     on: Option<Place>,
     /// Nothing between the call and these is open: see [`Engine::certain`].
@@ -310,9 +344,20 @@ impl<'a> Engine<'a> {
             mixed,
             some: Vec::with_capacity(files.len()),
             everywhere: false,
+            around: HashMap::new(),
+            left: Cell::new(0),
             wholes: Vec::with_capacity(files.len()),
             parts: HashMap::new(),
+            taken: RefCell::default(),
+            fitting: RefCell::default(),
+            extending: RefCell::default(),
+            grouped_as: RefCell::default(),
+            groups: RefCell::default(),
+            commands: HashMap::new(),
+            playwright: RefCell::default(),
+            outsides: RefCell::default(),
         };
+        let mut free: HashMap<(String, &str), Vec<DefRef>> = HashMap::new();
         let mut numbers: HashMap<(u32, &str), u32> = HashMap::new();
         let mut number = |of: u32, name: &'a str| {
             let next = numbers.len() as u32 + 1;
@@ -387,10 +432,25 @@ impl<'a> Engine<'a> {
                 && let Some(top) = f.defs.scopes.first()
             {
                 for (name, ids) in &top.names {
-                    e.free
-                        .entry((key.clone(), name.as_str()))
+                    free.entry((key.clone(), name.as_str()))
                         .or_default()
                         .extend(ids.iter().map(|d| (i, *d)));
+                }
+                // Go: one of the package under test that checks something when
+                // it is given the test's handle, for the tests beside it.
+                let dir = f.group.strip_prefix('!');
+                if let Some(dir) = dir.filter(|_| f.defs.family == Some(Family::Go)) {
+                    let key = format!("go:{dir}:{}", f.defs.clause);
+                    for (name, ids) in &top.names {
+                        let checks = |d: &&u32| {
+                            let judged = f.defs.defs[**d as usize].judged.as_ref();
+                            judged.is_some_and(|j| j.checks_if_given(&|_| true))
+                        };
+                        for d in ids.iter().filter(checks) {
+                            let of = free.entry((key.clone(), name.as_str()));
+                            of.or_default().push((i, *d));
+                        }
+                    }
                 }
             }
             let mut locals: HashMap<&str, Vec<&Import>> = HashMap::new();
@@ -399,6 +459,16 @@ impl<'a> Engine<'a> {
             }
             e.imports.push(locals);
         }
+        let mut commands: HashMap<&str, Vec<DefRef>> = HashMap::new();
+        for (i, f) in files.iter().enumerate() {
+            let Some(own) = f.defs.commands else { continue };
+            for (name, ids) in &f.defs.scopes[own as usize].names {
+                let all = commands.entry(name.as_str()).or_default();
+                all.extend(ids.iter().map(|d| (i as u32, *d)));
+            }
+        }
+        e.commands = commands.into_iter().map(|(k, v)| (k, v.into())).collect();
+        e.free = free.into_iter().map(|(k, v)| (k, v.into())).collect();
         let mut below: HashMap<Place, HashSet<Place>> = HashMap::new();
         let mut definers: HashMap<&'a str, Vec<Place>> = HashMap::new();
         for (i, f) in files.iter().enumerate() {
@@ -433,6 +503,18 @@ impl<'a> Engine<'a> {
         }
         e.below = below;
         e.definers = definers;
+        if let Some(modules) = files.first().map(|f| f.modules) {
+            for (file, of) in &modules.children {
+                let Some(file) = e.by_path.get(file.as_str()) else {
+                    continue;
+                };
+                for child in of.values().flatten() {
+                    if let Some(c) = e.by_path.get(child.as_str()) {
+                        e.around.entry(*c).or_default().push(*file);
+                    }
+                }
+            }
+        }
         e
     }
 
@@ -537,6 +619,37 @@ impl<'a> Engine<'a> {
         found
     }
 
+    /// The types a file has under `name` for others: its own, or, in
+    /// JavaScript, those it hands on (`export * from "./cart"`).
+    fn types_through(&self, file: u32, name: &str, hops: usize, out: &mut Vec<Place>) {
+        let own = self.files[file as usize].defs.scopes[0].types.get(name);
+        if let Some(own) = own {
+            out.extend(own.iter().map(|t| (file, *t)));
+            return;
+        }
+        if hops == 0 || self.family(file) != Family::JavaScript {
+            return;
+        }
+        let imports = |name: &str| self.imports[file as usize].get(name).into_iter().flatten();
+        let mut named = false;
+        for imp in imports(name) {
+            if let ImportKind::Name(what) = &imp.kind {
+                named = true;
+                for f in self.imported_files(file, imp) {
+                    self.types_through(f, what, hops - 1, out);
+                }
+            }
+        }
+        if named || name == "default" {
+            return;
+        }
+        for imp in imports("*").take(MANY) {
+            for f in self.imported_files(file, imp) {
+                self.types_through(f, name, hops - 1, out);
+            }
+        }
+    }
+
     /// The type, and whether no other can be meant.
     fn look_for_type(&self, at: Place, written: &'a str) -> Option<(Place, bool)> {
         let name = last_segment(written);
@@ -578,8 +691,7 @@ impl<'a> Engine<'a> {
             };
             let mut found = Vec::new();
             for f in self.imported_files(at.0, imp) {
-                let top = &self.files[f as usize].defs.scopes[0];
-                found.extend(top.types.get(what).into_iter().flatten().map(|t| (f, *t)));
+                self.types_through(f, what, 3, &mut found);
             }
             if let [only] = found[..] {
                 return Some((only, clear && !elsewhere));
@@ -791,6 +903,15 @@ impl<'a> Engine<'a> {
                 .take(NAMESAKES)
                 .collect();
         }
+        // `from "./index"`, `from "."`: a path says which file it is.
+        if family == Family::JavaScript && imp.spec.starts_with('.') {
+            let from = self.files[file as usize].path;
+            let all = super::ts::resolve_ts_specifier_candidates(from, &imp.spec);
+            let known = all.iter().find(|c| deps.contains(*c));
+            if let Some(f) = known.and_then(|c| self.by_path.get(c.as_str())) {
+                return vec![*f];
+            }
+        }
         let spec: Vec<&str> = imp
             .spec
             .split(['.', '/', ':'])
@@ -841,13 +962,13 @@ impl<'a> Engine<'a> {
     }
 
     /// The functions a file has under a name for others.
-    fn exported(&self, file: u32, name: &str) -> Vec<DefRef> {
+    fn exported(&self, file: u32, name: &str) -> Set {
         let defs = self.files[file as usize].defs;
         let Some(top) = defs.scopes.first() else {
-            return Vec::new();
+            return Set::default();
         };
         let ids = defs.exports.get(name).or_else(|| top.names.get(name));
-        ids.into_iter().flatten().map(|d| (file, *d)).collect()
+        ids.map_or_else(Set::default, |ids| self.takes(file, ids, ANY))
     }
 
     /// What `name` is in the files an import names: a function, or one of a
@@ -870,10 +991,13 @@ impl<'a> Engine<'a> {
             }
             return Named::default();
         }
-        let mut defs = Vec::new();
-        for f in &files {
-            defs.extend(self.exported(*f, name));
-        }
+        let defs = match files[..] {
+            [f] => self.exported(f, name),
+            _ => {
+                let all = files.iter().map(|f| self.exported(*f, name));
+                all.flat_map(|d| d.to_vec()).collect()
+            }
+        };
         if defs.is_empty() && hops > 0 {
             // `from .checks import check`, in the package that is imported.
             for f in files.iter().take(4) {
@@ -887,6 +1011,33 @@ impl<'a> Engine<'a> {
                         }
                     }
                 }
+                // `from .checks import *`, there.
+                if self.family(file) == Family::Python {
+                    let stars = self.imports[*f as usize].get("*");
+                    for next in stars.into_iter().flatten().rev().take(MANY) {
+                        let mut found = self.starred(*f, next, name, hops - 1);
+                        if !found.defs.is_empty() {
+                            found.sure &= files.len() == 1 && self.stars_known(*f);
+                            return found;
+                        }
+                    }
+                }
+            }
+        }
+        // `export * from './checks.js'`
+        if defs.is_empty()
+            && hops > 0
+            && let [f] = files[..]
+            && self.family(f) == Family::JavaScript
+            && name != "default"
+        {
+            let stars = self.imports[f as usize].get("*").into_iter().flatten();
+            let mut found = (stars.filter(|i| i.kind == ImportKind::Star).take(NAMESAKES))
+                .map(|next| self.through(f, next, name, hops - 1))
+                .filter(|found| !found.defs.is_empty());
+            if let Some(first) = found.next() {
+                let sure = first.sure && self.stars_known(f) && found.next().is_none();
+                return Named { sure, ..first };
             }
         }
         // A package of these is many files.
@@ -898,9 +1049,37 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Python: what `name` is by `from checks import *`, which leaves out what
+    /// `__all__` does not list, and without one what starts with `_`.
+    fn starred(&self, file: u32, imp: &'a Import, name: &'a str, hops: usize) -> Named {
+        let files = self.imported_files(file, imp);
+        let mut known = true;
+        for f in &files {
+            match &self.files[*f as usize].defs.listed {
+                Some(all) if all.contains(name) => {}
+                Some(all) if all.contains(UNREAD) => known = false,
+                None if !name.starts_with('_') || self.family(file) == Family::JavaScript => {}
+                _ => return Named::default(),
+            }
+        }
+        let mut found = self.through(file, imp, name, hops);
+        found.sure &= known;
+        found
+    }
+
     /// `name` in the files `file` imports: under that name, from all of a
     /// module, or through `module`.
     fn outside(&self, file: u32, module: Option<&'a str>, name: &'a str) -> Named {
+        let key = (file, module, name);
+        if let Some(known) = self.outsides.borrow().get(&key) {
+            return known.clone();
+        }
+        let found = self.look_outside(file, module, name);
+        self.outsides.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn look_outside(&self, file: u32, module: Option<&'a str>, name: &'a str) -> Named {
         if let Some(module) = module {
             for imp in self.imports[file as usize]
                 .get(module)
@@ -945,8 +1124,8 @@ impl<'a> Engine<'a> {
         }
         let stars = self.imports[file as usize].get("*");
         let known = self.stars_known(file);
-        // Python takes the last that has the name. In Rust two that have it
-        // leave open which is meant.
+        // Python takes the last that has the name. In Rust and in C# two that
+        // have it leave open which is meant.
         let mut only: Option<Named> = None;
         for imp in stars.into_iter().flatten().rev() {
             if self.family(file) == Family::Kotlin {
@@ -961,16 +1140,15 @@ impl<'a> Engine<'a> {
                     };
                 }
             } else if imp.kind == ImportKind::Star {
-                let mut found = self.through(file, imp, name, 0);
+                let mut found = match self.family(file) {
+                    Family::Python => self.starred(file, imp, name, 3),
+                    _ => self.through(file, imp, name, 0),
+                };
                 if found.defs.is_empty() {
                     continue;
                 }
-                let listed = found.defs.iter().any(|d| {
-                    let top = &self.files[d.0 as usize].defs.scopes[0];
-                    top.vars.contains_key("__all__")
-                });
-                found.sure &= known && !listed;
-                if self.family(file) != Family::Rust {
+                found.sure &= known;
+                if !matches!(self.family(file), Family::Rust | Family::CSharp) {
                     return found;
                 }
                 if only.as_ref().is_some_and(|o| o.defs != found.defs) {
@@ -994,17 +1172,38 @@ impl<'a> Engine<'a> {
         Named::default()
     }
 
+    /// Whether a file has Playwright's `test` or `expect`, by itself or from a
+    /// file of the project.
     fn imports_playwright(&self, file: u32) -> bool {
-        let imports = self.files[file as usize].imports;
-        imports.iter().any(|i| i.spec.contains("playwright"))
+        if let Some(known) = self.playwright.borrow().get(&file) {
+            return *known;
+        }
+        let own = |f: u32| {
+            let imports = self.files[f as usize].imports;
+            imports.iter().any(|i| i.spec.contains("playwright"))
+        };
+        let next = |f: &u32| -> Vec<u32> {
+            let deps = self.files[*f as usize].deps.into_iter().flatten();
+            let found = deps.filter_map(|d| self.by_path.get(d.as_str()).copied());
+            found.take(MANY).collect()
+        };
+        let near = next(&file);
+        let found =
+            own(file) || near.iter().any(|f| own(*f)) || near.iter().flat_map(next).any(own);
+        self.playwright.borrow_mut().insert(file, found);
+        found
     }
 
     /// Whether all that `file` imports as a whole was read.
     fn stars_known(&self, file: u32) -> bool {
         let stars = self.imports[file as usize].get("*");
+        let csharp = self.family(file) == Family::CSharp;
         stars
             .into_iter()
             .flatten()
+            // `using NUnit.Framework;` brings types, and no function that is
+            // called by its name alone.
+            .filter(|imp| !csharp || imp.kind == ImportKind::Star)
             .all(|imp| !self.imported_files(file, imp).is_empty())
     }
 
@@ -1042,9 +1241,15 @@ impl<'a> Engine<'a> {
 
     /// Go: whether the type that `d` is a method of has this method of a
     /// testify suite (`.Equal`), and none of its own that is called so, or
-    /// holds an assertion object in this field.
-    fn asserts_by(&self, d: DefRef, by: &str) -> bool {
-        self.class_of((d.0, self.def(d).scope)).is_some_and(|t| {
+    /// holds an assertion object in this field. A function that is given one
+    /// has its type before that: `PaySuite .Equal`.
+    fn asserts_by(&self, d: DefRef, by: &'a str) -> bool {
+        let at = (d.0, self.def(d).scope);
+        let (ty, by) = match by.split_once(' ') {
+            Some((ty, by)) => (self.find_type(at, ty).map(|t| t.at), by),
+            None => (self.class_of(at), by),
+        };
+        ty.is_some_and(|t| {
             let line = self.line_of(t);
             if let Some(method) = by.strip_prefix('.') {
                 return line.all.iter().any(|p| self.scope(*p).suite)
@@ -1065,6 +1270,7 @@ impl<'a> Engine<'a> {
     fn counts(&self, nodes: &[Node]) -> bool {
         let mut judged = nodes
             .iter()
+            .filter(|(d, _)| d.0 != GROUP)
             .filter_map(|(d, _)| self.def(*d).judged.as_ref());
         judged.any(|j| j.counts)
     }
@@ -1072,16 +1278,30 @@ impl<'a> Engine<'a> {
     /// Go: whether what is given to a function is certain to be called by it:
     /// that is seen in its body, or it is a subtest.
     fn runs_given(&self, from: From, (_, to, nth): &'a Given) -> bool {
-        if to.is_empty() {
-            return false;
+        if to.is_empty() || to == LAMBDA {
+            return to == LAMBDA;
         }
         match self.bodies(from, to, ANY, &mut 0) {
             Some(ran) => {
                 let mut to = ran.nodes.iter().map(|(d, _)| self.def(*d));
                 ran.certain && to.all(|d| d.runs.contains(nth))
             }
-            None => to.ends_with(".Run"),
+            None => to.ends_with(".Run") || self.code_calls(from, to, *nth),
         }
+    }
+
+    /// Whether `to` is a function of the code under test that calls its `nth`
+    /// parameter: its body is no helper's, and still runs the test's check.
+    fn code_calls(&self, from: From, to: &'a str, nth: u8) -> bool {
+        let name = last_segment(to).trim_matches('`');
+        let named = self.resolve(from, to, ANY, STEPS * 2);
+        if named.defs.len() != 1 || !self.certain_first(&named, name) {
+            return false;
+        }
+        self.meant(named).is_some_and(|named| {
+            self.certain(&named, name)
+                && (named.defs.iter()).all(|d| self.def(*d).runs.contains(&nth))
+        })
     }
 
     /// What a type extends, as it is written, and the other parts of it.
@@ -1123,16 +1343,84 @@ impl<'a> Engine<'a> {
         all
     }
 
-    fn takes(&self, file: u32, defs: &[u32], args: u8) -> Vec<DefRef> {
-        let all = defs.iter().map(|d| (file, *d));
-        if args == ANY {
-            return all.collect();
+    /// Those of a list in a scope of `file` that take so many arguments.
+    fn takes(&self, file: u32, defs: &'a [u32], args: u8) -> Set {
+        let take = || {
+            let all = defs.iter().map(|d| (file, *d));
+            all.filter(|d| self.fits(*d, args)).collect()
+        };
+        if defs.len() <= MANY {
+            return take();
         }
-        all.filter(|d| {
-            let (least, most) = self.def(*d).takes;
-            least <= args && args <= most
+        let key = (file, defs.as_ptr(), args);
+        if let Some(known) = self.taken.borrow().get(&key) {
+            return known.clone();
+        }
+        let found: Set = take();
+        self.taken.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn fits(&self, d: DefRef, args: u8) -> bool {
+        let (least, most) = self.def(d).takes;
+        args == ANY || least <= args && args <= most
+    }
+
+    /// The same of what was found.
+    fn those_that_fit(&self, defs: &Set, args: u8) -> Set {
+        if args == ANY {
+            return defs.clone();
+        }
+        let fit = || {
+            let all = defs.iter().copied();
+            all.filter(|d| self.fits(*d, args)).collect()
+        };
+        if defs.len() <= MANY {
+            return fit();
+        }
+        let key = (defs.as_ptr(), args);
+        if let Some((_, known)) = self.fitting.borrow().get(&key) {
+            return known.clone();
+        }
+        let found: Set = fit();
+        self.fitting
+            .borrow_mut()
+            .insert(key, (defs.clone(), found.clone()));
+        found
+    }
+
+    /// The bodies of many overloads, as one node: a call of the name asserts
+    /// if one of them does, which is as much as can be said, and it is never
+    /// certain that none runs that does.
+    fn many(&self, from: From, named: &Named, again: &mut usize) -> Option<Ran> {
+        let key = ((named.defs.as_ptr(), named.on), from.at.0);
+        let known = self.grouped_as.borrow().get(&key).map(|(_, n)| *n);
+        let node = known.unwrap_or_else(|| {
+            let bodies: Option<Vec<Node>> = (named.defs.iter())
+                .map(|d| {
+                    let body = self.body(from, *d, named.on, &|_| false, again)?;
+                    self.def(*d).of.is_empty().then_some(body.0)
+                })
+                .collect();
+            let node = bodies.map(|b| {
+                let mut groups = self.groups.borrow_mut();
+                groups.push(b.into());
+                ((GROUP, groups.len() as u32 - 1), None)
+            });
+            let held = (named.defs.clone(), node);
+            self.grouped_as.borrow_mut().insert(key, held);
+            node
+        });
+        node.map(|n| Ran {
+            nodes: vec![n],
+            certain: false,
         })
-        .collect()
+    }
+
+    /// Whether it is certain that each is meant whatever it is called on; that
+    /// is not asked of many, none of which is certain to be meant.
+    fn all_alone(&self, defs: &[DefRef]) -> bool {
+        defs.len() <= MANY && defs.iter().all(|d| self.is_extension_alone(*d))
     }
 
     /// The function `name` of a type: its own, or the nearest it inherits.
@@ -1195,7 +1483,7 @@ impl<'a> Engine<'a> {
         // None takes that many: how it is called was not understood.
         match all {
             [(_, p, defs)] => Named {
-                defs: defs.iter().map(|d| (p.0, *d)).collect(),
+                defs: self.takes(p.0, defs, ANY),
                 on: Some(t),
                 sure: false,
             },
@@ -1205,7 +1493,7 @@ impl<'a> Engine<'a> {
 
     /// Which of `all` in the line of `t` a call with so many arguments names,
     /// and whether another part of the same type has one as well.
-    fn pick(&self, t: Place, all: &[(usize, Place, &[u32])], args: u8) -> Option<(usize, bool)> {
+    fn pick(&self, t: Place, all: &[(usize, Place, &'a [u32])], args: u8) -> Option<(usize, bool)> {
         // What a type of the same name in another file adds comes last.
         for last in [false, true] {
             for (i, (_, p, defs)) in all.iter().enumerate() {
@@ -1312,6 +1600,16 @@ impl<'a> Engine<'a> {
             let Some(t) = ty else {
                 // `pages.LoginPage(page)`, `com.acme.Checks`.
                 let module = module?;
+                // Go's `testutil.New(t)`, a function of another package.
+                let made = (called && self.family(from.at.0) == Family::Go)
+                    .then(|| self.outside(from.at.0, Some(module), name))
+                    .filter(|_| !self.held(from, module));
+                if let Some(found) = made
+                    && let Some(d) = found.defs.first()
+                {
+                    ty = Some(self.returned(*d, &found, steps - 1)?);
+                    continue;
+                }
                 ty = self.find_type(from.at, name).map(|t| Typed {
                     sure: self.is_in(from.at.0, module, t.at),
                     ..t
@@ -1411,6 +1709,10 @@ impl<'a> Engine<'a> {
                 if value == field {
                     return None;
                 }
+                if let Some(given) = value.strip_prefix(FIXTURE) {
+                    let (test, name) = given.split_once(':')?;
+                    return self.playwright_fixture(s.0, test, name, steps - 1);
+                }
                 let found = self.type_of(From { at: s, me: from.me }, value, steps)?;
                 if value.starts_with(PARAM)
                     && let given = self.fixture(s, field)
@@ -1437,12 +1739,82 @@ impl<'a> Engine<'a> {
         None
     }
 
+    /// What Playwright gives a callback of `test` in `file` under `name`: what
+    /// the fixture of that name hands on, where `test`, or one it extends, is
+    /// made with it.
+    fn playwright_fixture(
+        &self,
+        file: u32,
+        test: &'a str,
+        name: &str,
+        steps: usize,
+    ) -> Option<Typed> {
+        let (mut file, mut test) = (file, test);
+        for _ in 0..8 {
+            (file, test) = self.fixtures_through(file, test, 4)?;
+            let of = self.files[file as usize].defs.fixtures.get(test)?;
+            if let Some((scope, value)) = of.given.get(name) {
+                let from = From {
+                    at: (file, *scope),
+                    me: None,
+                };
+                return self.type_of(from, value, steps);
+            }
+            test = &of.base;
+        }
+        None
+    }
+
+    /// Where the `test` that `file` has, imports or hands on (`export * from
+    /// "./fixtures"`) is made with fixtures, and its name there.
+    fn fixtures_through(&self, file: u32, test: &'a str, hops: usize) -> Option<(u32, &'a str)> {
+        let here = &self.files[file as usize].defs;
+        if here.fixtures.contains_key(test) {
+            return Some((file, test));
+        }
+        let imports = |name: &str| self.imports[file as usize].get(name).into_iter().flatten();
+        if let Some(imp) = imports(test).last() {
+            let (ImportKind::Name(what), true) = (&imp.kind, hops > 0) else {
+                return None;
+            };
+            let [of] = self.imported_files(file, imp)[..] else {
+                return None;
+            };
+            return self.fixtures_through(of, what, hops - 1);
+        }
+        if hops == 0 {
+            return None;
+        }
+        let mut found = None;
+        for imp in imports("*").take(MANY) {
+            for of in self.imported_files(file, imp) {
+                let through = self.fixtures_through(of, test, hops - 1);
+                if through.is_some() && found.is_some() && through != found {
+                    return None;
+                }
+                found = through.or(found);
+            }
+        }
+        found
+    }
+
     /// The functions `callee` names, called from `from`.
     fn resolve(&self, from: From, callee: &'a str, args: u8, steps: usize) -> Named {
         if steps == 0 {
             return Named::default();
         }
         let family = self.family(from.at.0);
+        // `cy.get("#cart").showsTotal(3)`
+        if family == Family::JavaScript
+            && callee.starts_with("cy.")
+            && let Some(all) = self.commands.get(last_segment(callee))
+        {
+            return Named {
+                defs: all.clone(),
+                on: None,
+                sure: all.len() == 1,
+            };
+        }
         let dot = callee.rfind('.');
         let colon = callee.rfind("::");
         let split = match (dot, colon) {
@@ -1454,12 +1826,37 @@ impl<'a> Engine<'a> {
         let Some((at, width)) = split else {
             let mut found = self.bare(from, callee.trim_matches('`'), args, steps);
             // What it is called on is not said.
-            found.sure &= found.defs.iter().all(|d| self.is_extension_alone(*d));
+            found.sure &= self.all_alone(&found.defs);
             return found;
         };
         let receiver = callee[..at].trim_end_matches(['?', '!']);
         let name = callee[at + width..].trim_matches('`');
         let class = self.class_of(from.at);
+        if family == Family::Rust && width == 2 && receiver != "Self" {
+            self.left.set(MOST_MODULES);
+            let modules = self.module_at(from.at, receiver, MODULES);
+            let found = modules.and_then(|m| self.item_of(&m, name, MODULES));
+            if let Some(found) = found.filter(|f| !f.defs.is_empty()) {
+                return found;
+            }
+            // `support::refunds::Checker::verify`, a type of the module.
+            if let Some((module, ty)) = receiver.rsplit_once("::")
+                && let Some(m) = self.module_at(from.at, module, MODULES)
+                && let [m] = m[..]
+                && let Some([t]) = self.scope(m).types.get(ty).map(Vec::as_slice)
+                && self.scope((m.0, *t)).kind == Kind::Type
+            {
+                let of = Typed {
+                    at: (m.0, *t),
+                    how: How::Made,
+                    sure: true,
+                };
+                let found = self.member(of, name, args);
+                if !found.defs.is_empty() {
+                    return found;
+                }
+            }
+        }
         match receiver {
             "this" | "self" | "cls" | "Self" if family != Family::Rust || width == 1 => {
                 return match self.own(from) {
@@ -1522,8 +1919,38 @@ impl<'a> Engine<'a> {
             }
         }
         // An extension function is found by its own name.
-        let mut found = self.bare(From { me: None, ..from }, name, args, steps - 1);
-        found.defs.retain(|d| self.def(*d).extends.is_some());
+        let found = self.bare(From { me: None, ..from }, name, args, steps - 1);
+        if found.defs.len() <= MANY {
+            return self.extending(found, on);
+        }
+        let key = (found.defs.as_ptr(), on.map(|t| (t.at, t.sure)));
+        if let Some((_, known)) = self.extending.borrow().get(&key) {
+            return Named {
+                sure: found.sure && known.sure,
+                ..known.clone()
+            };
+        }
+        let sure = found.sure;
+        let defs = found.defs.clone();
+        let mut found = self.extending(
+            Named {
+                sure: true,
+                ..found
+            },
+            on,
+        );
+        self.extending
+            .borrow_mut()
+            .insert(key, (defs, found.clone()));
+        found.sure &= sure;
+        found
+    }
+
+    /// Those of what was found that extend the type of `on`.
+    fn extending(&self, mut found: Named, on: Option<Typed>) -> Named {
+        let extensions: Vec<DefRef> = (found.defs.iter().copied())
+            .filter(|d| self.def(*d).extends.is_some())
+            .collect();
         found.on = None;
         // One for that very type, or the only one there is.
         let line = on.map(|t| self.ancestors_of(t.at));
@@ -1532,7 +1959,7 @@ impl<'a> Engine<'a> {
             let of = self.find_type((d.0, 0), of)?;
             Some((line.as_ref()?.contains(&of.at), of.sure))
         };
-        let known: Vec<_> = found.defs.iter().map(|d| (*d, fits(d))).collect();
+        let known: Vec<_> = extensions.iter().map(|d| (*d, fits(d))).collect();
         if known.iter().any(|(_, f)| matches!(f, Some((true, _)))) {
             found.defs = (known.iter())
                 .filter(|(_, f)| matches!(f, Some((true, _))))
@@ -1546,7 +1973,7 @@ impl<'a> Engine<'a> {
                 .filter(|(_, f)| f.is_none())
                 .map(|(d, _)| *d)
                 .collect();
-            found.sure &= found.defs.iter().all(|d| self.is_extension_alone(*d));
+            found.sure &= self.all_alone(&found.defs);
         }
         found
     }
@@ -1607,10 +2034,174 @@ impl<'a> Engine<'a> {
     fn within(&self, module: Place, name: &str) -> Named {
         let ids = self.scope(module).names.get(name);
         Named {
-            defs: ids.into_iter().flatten().map(|d| (module.0, *d)).collect(),
+            defs: ids.map_or_else(Set::default, |ids| self.takes(module.0, ids, ANY)),
             on: None,
             sure: true,
         }
+    }
+
+    /// Rust: the module that a path names where it is written, as the
+    /// language finds it: from the crate's root (`crate::`), from the module
+    /// it is in (`self::`, `super::`), from one that is declared or imported
+    /// around it, or from another crate of the project. More than one where
+    /// several test binaries have a `mod` for one file. `None` where the path
+    /// goes through something else, or through what is not known.
+    fn module_at(&self, at: Place, path: &str, hops: usize) -> Option<Vec<Place>> {
+        let hops = hops.checked_sub(1)?;
+        self.left.set(self.left.get().checked_sub(1)?);
+        let mut segments = path.split("::").filter(|s| !s.is_empty()).peekable();
+        let first = *segments.peek()?;
+        let is_module = |s: &Place| matches!(self.scope(*s).kind, Kind::Module | Kind::File);
+        let mut here: Vec<Place> = match first {
+            "crate" => {
+                segments.next();
+                self.roots(at.0)
+            }
+            "self" | "super" => vec![self.outward(at).find(is_module)?],
+            _ => {
+                segments.next();
+                // The nearest that has the name.
+                let declared = self.outward(at).find_map(|s| self.child_module(s, first));
+                match (declared, self.imports[at.0 as usize].get(first)) {
+                    (Some(found), _) => found?,
+                    // `use support::refunds;`, and the same with another name.
+                    (None, Some(named)) => {
+                        let [imp] = named[..] else { return None };
+                        self.module_at((at.0, 0), &imp.spec, hops)?
+                    }
+                    (None, None) => {
+                        let crates = &self.files[at.0 as usize].modules.crates;
+                        let root = crates.get(first)?.as_deref()?;
+                        vec![(*self.by_path.get(root)?, 0)]
+                    }
+                }
+            }
+        };
+        for s in segments {
+            let mut next: Vec<Place> = Vec::new();
+            for m in here {
+                match s {
+                    "self" => next.push(m),
+                    "super" if m.1 != 0 => {
+                        let above = self.outward((m.0, self.scope(m).parent));
+                        next.push({ above }.find(is_module)?);
+                    }
+                    "super" => {
+                        let around = self.around.get(&m.0)?;
+                        if around.len() > NAMESAKES {
+                            return None;
+                        }
+                        next.extend(around.iter().map(|f| (*f, 0)));
+                    }
+                    _ => match self.child_module(m, s) {
+                        Some(found) => next.extend(found?),
+                        // `pub use refunds as back;`
+                        None => {
+                            let [imp] = self.imports[m.0 as usize].get(s)?[..] else {
+                                return None;
+                            };
+                            next.extend(self.module_at((m.0, 0), &imp.spec, hops)?);
+                        }
+                    },
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            here = next;
+        }
+        (!here.is_empty()).then_some(here)
+    }
+
+    /// Rust: the module called `name` in another, or in a function: written
+    /// there, in a file of its own, or imported. The outer `None` where there
+    /// is none, the inner one where it is not known which it is.
+    fn child_module(&self, of: Place, name: &str) -> Option<Option<Vec<Place>>> {
+        let scope = self.scope(of);
+        let inline = scope.types.get(name).into_iter().flatten();
+        let inline: Vec<Place> = inline
+            .map(|t| (of.0, *t))
+            .filter(|t| self.scope(*t).kind == Kind::Module)
+            .collect();
+        if !inline.is_empty() {
+            return Some((inline.len() == 1).then_some(inline));
+        }
+        if of.1 != 0 {
+            return None;
+        }
+        let file = &self.files[of.0 as usize];
+        if let Some(child) = file.modules.children.get(file.path)?.get(name) {
+            let child = child.as_deref().and_then(|c| self.by_path.get(c));
+            return Some(child.map(|c| vec![(*c, 0)]));
+        }
+        None
+    }
+
+    /// Rust: the files at the top of the crates that a file is part of; none
+    /// where they are too many to look at.
+    fn roots(&self, file: u32) -> Vec<Place> {
+        let mut seen: HashSet<u32> = HashSet::from([file]);
+        let mut open = vec![file];
+        let mut out = Vec::new();
+        while let Some(f) = open.pop() {
+            if seen.len() > NAMESAKES {
+                return Vec::new();
+            }
+            match self.around.get(&f) {
+                Some(around) => open.extend(around.iter().filter(|a| seen.insert(**a))),
+                None => out.push((f, 0)),
+            }
+        }
+        out
+    }
+
+    /// Rust: the function that is called `name` in a module: one of its own,
+    /// or one that it passes on (`pub use refunds::verify;`, `pub use
+    /// refunds::*;`). `None` where that is not known.
+    fn item_of(&self, modules: &[Place], name: &'a str, hops: usize) -> Option<Named> {
+        let hops = hops.checked_sub(1)?;
+        self.left.set(self.left.get().checked_sub(1)?);
+        let mut all: Option<Set> = None;
+        for m in modules {
+            let mut found = self.within(*m, name).defs;
+            // Imports are known by file.
+            let imports = &self.imports[m.0 as usize];
+            if found.is_empty() {
+                let named = imports.get(name).into_iter().flatten();
+                let named: Vec<_> = named.collect();
+                if let [imp] = named[..]
+                    && let ImportKind::Name(n) = &imp.kind
+                    && let Some((path, _)) = imp.spec.rsplit_once("::")
+                {
+                    let of = self.module_at(*m, path, hops)?;
+                    found = self.item_of(&of, n, hops)?.defs;
+                } else if named.is_empty() {
+                    for imp in imports.get("*").into_iter().flatten().take(NAMESAKES) {
+                        let Some(of) = self.module_at(*m, &imp.spec, hops) else {
+                            continue;
+                        };
+                        // `use super::*` in a module of this file.
+                        if of.contains(m) {
+                            continue;
+                        }
+                        let more = self.item_of(&of, name, hops).map(|f| f.defs);
+                        let more = more.unwrap_or_default();
+                        if !more.is_empty() && !found.is_empty() && more != found {
+                            return None;
+                        }
+                        found = if more.is_empty() { found } else { more };
+                    }
+                }
+            }
+            if all.as_ref().is_some_and(|a| *a != found) {
+                return None;
+            }
+            all = Some(found);
+        }
+        Some(Named {
+            defs: all?,
+            on: None,
+            sure: true,
+        })
     }
 
     /// The functions a bare `name` names.
@@ -1733,15 +2324,7 @@ impl<'a> Engine<'a> {
         let mut found = self.outside(file, None, name);
         found.sure &= clear && !(family == Family::Ruby && self.everywhere);
         if args != ANY {
-            let fits: Vec<DefRef> = found
-                .defs
-                .iter()
-                .copied()
-                .filter(|d| {
-                    let (least, most) = self.def(*d).takes;
-                    least <= args && args <= most
-                })
-                .collect();
+            let fits = self.those_that_fit(&found.defs, args);
             if fits.is_empty() {
                 found.sure = false;
             } else {
@@ -1943,30 +2526,63 @@ impl<'a> Engine<'a> {
     /// found, or a function whose body was not read (a test, one without a
     /// body, one of the code under test).
     fn bodies(&self, from: From, callee: &'a str, args: u8, again: &mut usize) -> Option<Ran> {
+        self.bodies_given(from, callee, args, &|_| false, again)
+    }
+
+    /// The same for a call that gives the test's handle to the places for
+    /// which `given` holds. What fails a test through what it is given there
+    /// is a check wherever it is written.
+    fn bodies_given(
+        &self,
+        from: From,
+        callee: &'a str,
+        args: u8,
+        given: &dyn Fn(u8) -> bool,
+        again: &mut usize,
+    ) -> Option<Ran> {
         let name = last_segment(callee).trim_matches('`');
         let named = self.resolve(from, callee, args, STEPS * 2);
+        if named.defs.len() > MANY {
+            return self.many(from, &named, again);
+        }
         let mut certain = self.certain_first(&named, name);
         let named = self.meant(named)?;
         certain &= self.certain(&named, name);
         let mut nodes = Vec::new();
-        for d in named.defs {
-            let def = self.def(d);
-            let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
-            if def.judged.is_none() || foreign {
-                return None;
-            }
-            // A mocked module.
-            let module = segments(self.files[d.0 as usize].path).next();
-            certain &= d.0 == from.at.0
-                || !module.is_some_and(|m| self.patched.contains(m) || self.remade.contains(m));
-            let own = self.class_of((d.0, def.scope));
-            let changed = named.on.zip(own).filter(|(t, own)| self.changes(*t, *own));
-            let me = changed.filter(|_| *again < AGAIN).map(|(t, _)| t);
-            certain &= me.is_some() == changed.is_some();
-            *again += usize::from(me.is_some());
-            nodes.push((d, me));
+        for d in named.defs.iter() {
+            let (node, sure) = self.body(from, *d, named.on, given, again)?;
+            certain &= sure;
+            nodes.push(node);
         }
         Some(Ran { nodes, certain })
+    }
+
+    /// One body that a call on `on` runs, if it was read, and whether it is
+    /// certain to be that one as far as the body goes.
+    fn body(
+        &self,
+        from: From,
+        d: DefRef,
+        on: Option<Place>,
+        given: &dyn Fn(u8) -> bool,
+        again: &mut usize,
+    ) -> Option<(Node, bool)> {
+        let def = self.def(d);
+        let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
+        let judged = def.judged.as_ref()?;
+        if foreign && !judged.checks_if_given(given) {
+            return None;
+        }
+        // A mocked module.
+        let module = segments(self.files[d.0 as usize].path).next();
+        let mut certain = d.0 == from.at.0
+            || !module.is_some_and(|m| self.patched.contains(m) || self.remade.contains(m));
+        let own = self.class_of((d.0, def.scope));
+        let changed = on.zip(own).filter(|(t, own)| self.changes(*t, *own));
+        let me = changed.filter(|_| *again < AGAIN).map(|(t, _)| t);
+        certain &= me.is_some() == changed.is_some();
+        *again += usize::from(me.is_some());
+        Some(((d, me), certain))
     }
 
     /// [`Engine::certain`] of a name that may stand for another function.
@@ -1988,10 +2604,11 @@ impl<'a> Engine<'a> {
                 sure: named.sure && named.defs.len() == 1,
                 ..Named::default()
             };
-            for d in named.defs {
+            let mut defs = Vec::new();
+            for d in named.defs.iter().copied() {
                 let def = self.def(d);
                 if def.of.is_empty() {
-                    next.defs.push(d);
+                    defs.push(d);
                     continue;
                 }
                 let from = From {
@@ -2004,8 +2621,9 @@ impl<'a> Engine<'a> {
                 }
                 next.on = found.on;
                 next.sure &= found.sure && !def.unsure;
-                next.defs.extend(found.defs);
+                defs.extend_from_slice(&found.defs);
             }
+            next.defs = defs.into();
             named = next;
         }
         None
@@ -2048,7 +2666,10 @@ impl<'a> Engine<'a> {
         let mut certain = t.sure && self.clear(t.at, None);
         let found = self.member(t, "__exit__", ANY);
         certain &= found.defs.is_empty() || self.certain(&found, "__exit__");
-        for d in found.defs {
+        if found.defs.len() > MANY {
+            return None;
+        }
+        for d in found.defs.iter().copied() {
             let own = self.files[d.0 as usize].support || d.0 == from.at.0;
             if own && self.def(d).judged.is_some() {
                 nodes.push((d, None));
@@ -2100,9 +2721,15 @@ pub(crate) fn verdicts<'a>(
     let e = Engine::new(files, mixed);
     let mut again = 0usize;
     // Every body that is reached, and its place in `nodes`.
-    let mut ids: HashMap<Node, usize> = HashMap::new();
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut id = |n: Node, nodes: &mut Vec<Node>| {
+    // Go: a function that is given the test's handle for a small interface is
+    // another than the same without it.
+    let mut ids: HashMap<(Node, bool), usize> = HashMap::new();
+    let mut nodes: Vec<(Node, bool)> = Vec::new();
+    let mut id_given = |n: Node, given: &dyn Fn(u8) -> bool, nodes: &mut Vec<(Node, bool)>| {
+        // One that stands for many has no body of its own.
+        let own = (n.0.0 != GROUP).then(|| e.def(n.0));
+        let judged = own.and_then(|d| d.judged.as_ref());
+        let n = (n, judged.is_some_and(|j| j.checks_if_given(given)));
         *ids.entry(n).or_insert_with(|| {
             nodes.push(n);
             nodes.len() - 1
@@ -2133,7 +2760,8 @@ pub(crate) fn verdicts<'a>(
                 at: (i as u32, c.scope),
                 me: None,
             };
-            let mut found = e.bodies(from, &c.callee, c.args, &mut again);
+            let handed = |p: u8| c.handles.contains(&p);
+            let mut found = e.bodies_given(from, &c.callee, c.args, &handed, &mut again);
             if found.is_none() && f.defs.family == Some(Family::Python) {
                 found = e.entered(from, c);
             }
@@ -2149,34 +2777,55 @@ pub(crate) fn verdicts<'a>(
                 let mut certain = certain && !(c.spreads && e.counts(&ran));
                 for h in c.hands.iter().filter(|h| *h != LAMBDA) {
                     match e.bodies(from, h, ANY, &mut again) {
-                        Some(r) => given.extend(r.nodes.into_iter().map(|n| id(n, &mut nodes))),
+                        Some(r) => given.extend(
+                            r.nodes
+                                .into_iter()
+                                .map(|n| id_given(n, &|_| false, &mut nodes)),
+                        ),
                         None => certain &= way_to_fail(h).is_none(),
                     }
                 }
-                let ran = ran.into_iter().map(|n| id(n, &mut nodes)).collect();
+                let ran = ran.into_iter();
+                let ran = ran.map(|n| id_given(n, &handed, &mut nodes)).collect();
                 calls.push((i, c, ran, certain, given));
             }
         }
+        let go = f.defs.family == Some(Family::Go);
         for (span, scope, given) in f.defs.values.iter().filter(|_| f.support) {
             let from = From {
                 at: (i32, *scope),
                 me: None,
             };
-            if let Some(Ran {
-                nodes: ran,
-                certain: true,
-            }) = e.bodies(from, &given.0, ANY, &mut again)
+            // In the others only what certainly runs is asked about.
+            let runs = e.runs_given(from, given);
+            if (go || runs)
+                && let Some(Ran {
+                    nodes: ran,
+                    certain: true,
+                }) = e.bodies(from, &given.0, ANY, &mut again)
                 && let [n] = ran[..]
             {
-                values.push((i, *span, id(n, &mut nodes), e.runs_given(from, given)));
+                values.push((i, *span, id_given(n, &|_| false, &mut nodes), runs));
             }
         }
     }
     let mut reached: Vec<Reached> = Vec::new();
     let mut at = 0;
     while at < nodes.len() {
-        let (d, me) = nodes[at];
+        let ((d, me), handed) = nodes[at];
         at += 1;
+        if d.0 == GROUP {
+            let group = e.groups.borrow()[d.1 as usize].clone();
+            let any: Vec<usize> = (group.iter())
+                .map(|n| id_given(*n, &|_| false, &mut nodes))
+                .collect();
+            reached.push(Reached {
+                calls: any.clone(),
+                ways: any,
+                ..Reached::default()
+            });
+            continue;
+        }
         let def = e.def(d);
         let Some(j) = &def.judged else {
             reached.push(Reached::default());
@@ -2197,7 +2846,10 @@ pub(crate) fn verdicts<'a>(
         // Named like an assertion, and not a call that can be looked up.
         let other = |c: &&String| !j.calls.iter().any(|(k, _)| k == *c);
         let mut r = Reached {
-            asserts: j.asserts || by_suite || j.named.iter().any(|c| other(&c)),
+            asserts: j.asserts
+                || by_suite
+                || handed && j.by_small
+                || j.named.iter().any(|c| other(&c)),
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
             open: j.leaves || !j.suite.is_empty() && !by_suite || given_calls.contains(&d),
             ..Reached::default()
@@ -2208,16 +2860,28 @@ pub(crate) fn verdicts<'a>(
                 continue;
             };
             r.open |= !ran.certain;
-            let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+            let ran = ran
+                .nodes
+                .into_iter()
+                .map(|n| id_given(n, &|_| false, &mut nodes));
             match runs {
-                true => r.calls.extend(ran),
+                true => {
+                    let ran: Vec<usize> = ran.collect();
+                    if j.ways.is_some() {
+                        r.ways.extend(&ran);
+                    }
+                    r.calls.extend(ran);
+                }
                 false => r.hands.extend(ran),
             }
         }
         for h in &def.hands {
             match e.bodies(from, h, ANY, &mut again) {
                 Some(ran) => {
-                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    let ran = ran
+                        .nodes
+                        .into_iter()
+                        .map(|n| id_given(n, &|_| false, &mut nodes));
                     r.hands.extend(ran);
                 }
                 // `d.addCallback(self.assertEqual, 3)`
@@ -2232,14 +2896,20 @@ pub(crate) fn verdicts<'a>(
             // value with itself.
             let plain = j.ways.is_some() && way_to_fail(callee).is_none();
             let named = j.named.contains(callee);
-            let ran = e.bodies(from, callee, *args, &mut again);
+            // It gives on what it was given itself.
+            let given = |p: u8| {
+                let of = j.passes.range((callee.clone(), p, None)..);
+                of.take_while(|(c, at, _)| c == callee && *at == p)
+                    .any(|(_, _, own)| own.is_none() || handed)
+            };
+            let ran = e.bodies_given(from, callee, *args, &given, &mut again);
             let spread = j.spreads.contains(callee);
             let certain =
                 (ran.as_ref()).is_some_and(|r| r.certain && !(spread && e.counts(&r.nodes)));
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             for n in ran.into_iter().flat_map(|r| r.nodes) {
-                let n = id(n, &mut nodes);
+                let n = id_given(n, &given, &mut nodes);
                 r.calls.push(n);
                 if way || plain {
                     r.ways.push(n);
@@ -2265,7 +2935,10 @@ pub(crate) fn verdicts<'a>(
             match e.bodies(from, w, ANY, &mut again) {
                 Some(ran) => {
                     r.fails |= !ran.certain;
-                    let ran = ran.nodes.into_iter().map(|n| id(n, &mut nodes));
+                    let ran = ran
+                        .nodes
+                        .into_iter()
+                        .map(|n| id_given(n, &|_| false, &mut nodes));
                     r.ways.extend(ran);
                 }
                 None => r.fails = true,
@@ -2294,21 +2967,24 @@ pub(crate) fn verdicts<'a>(
         // of Playwright's is over before what it does not await.
         let left = c.alone
             && (e.family(file as u32) != Family::JavaScript || e.imports_playwright(file as u32));
-        let runs = |n: &&usize| !(left && e.def(nodes[**n].0).lazy);
+        let runs = |n: &&usize| !(left && nodes[**n].0.0.0 != GROUP && e.def(nodes[**n].0.0).lazy);
         let v = Verdict {
             asserts: found.iter().filter(runs).any(|n| asserts[*n]),
             fails: found.iter().filter(runs).any(|n| fails[*n]),
         };
         // Against a test only what is certain: its name decides.
         let known = certain
-            && !found.iter().any(|n| open[*n])
+            && !found.iter().filter(runs).any(|n| open[*n])
             && !given.iter().any(|n| asserts[*n] || open[*n]);
         if known || v.asserts && v.fails {
             out[file].insert(c.span, v);
         }
     }
     for (file, span, n, runs) in values {
-        if asserts[n] || !open[n] {
+        // A check that nobody finds credits nothing but in Go, whose own
+        // reader asks what a value is.
+        let go = e.family(file as u32) == Family::Go;
+        if asserts[n] && fails[n] || go && (asserts[n] || !open[n]) {
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
@@ -2319,11 +2995,104 @@ pub(crate) fn verdicts<'a>(
     out
 }
 
+/// The calls of a file, by the bytes they take.
+type CallsAt<'a> = HashMap<(u32, u32), &'a Call>;
+
+/// Looks up the definitions that the names in a repository's files stand for,
+/// for one that asks about a few of them.
+pub(crate) struct Definitions<'a> {
+    engine: Engine<'a>,
+    /// The calls of each file that was asked about, by where they are.
+    calls: Known<u32, Rc<CallsAt<'a>>>,
+}
+
+/// An import of a file, and the files that it can mean.
+pub(crate) struct Imported<'a> {
+    pub kind: &'a ImportKind,
+    pub spec: &'a str,
+    pub files: Vec<&'a str>,
+}
+
+/// A function: the path of its file, and where it is written there.
+pub(crate) type Written<'a> = (&'a str, (u32, u32));
+
+impl<'a> Definitions<'a> {
+    pub(crate) fn new(files: &'a [File<'a>], mixed: bool) -> Self {
+        Self {
+            engine: Engine::new(files, mixed),
+            calls: RefCell::default(),
+        }
+    }
+
+    fn call(&self, path: &str, span: (u32, u32)) -> Option<(u32, &'a Call)> {
+        let file = *self.engine.by_path.get(path)?;
+        let mut known = self.calls.borrow_mut();
+        let all = known.entry(file).or_insert_with(|| {
+            let all = &self.engine.files[file as usize].defs.calls;
+            Rc::new(all.iter().map(|c| (c.span, c)).collect())
+        });
+        Some((file, *all.get(&span)?))
+    }
+
+    /// The function that the call at `span` runs, when it is certain which.
+    pub(crate) fn called(&self, path: &str, span: (u32, u32)) -> Option<Written<'a>> {
+        let (file, call) = self.call(path, span)?;
+        self.one(file, call.scope, &call.callee, call.args)
+    }
+
+    /// The function that `name` stands for where the call at `span` is.
+    pub(crate) fn named(&self, path: &str, span: (u32, u32), name: &'a str) -> Option<Written<'a>> {
+        let (file, call) = self.call(path, span)?;
+        self.one(file, call.scope, name, ANY)
+    }
+
+    /// What a file imports as `local`, and `*` what it has all the names of.
+    pub(crate) fn imports(&self, path: &str, local: &str) -> Vec<Imported<'a>> {
+        let e = &self.engine;
+        let Some(file) = e.by_path.get(path) else {
+            return Vec::new();
+        };
+        let all = e.imports[*file as usize].get(local);
+        let all = all.into_iter().flatten().take(NAMESAKES);
+        all.map(|i| Imported {
+            kind: &i.kind,
+            spec: &i.spec,
+            files: (e.imported_files(*file, i).into_iter())
+                .map(|f| e.files[f as usize].path)
+                .collect(),
+        })
+        .collect()
+    }
+
+    fn one(&self, file: u32, scope: u32, name: &'a str, args: u8) -> Option<Written<'a>> {
+        let e = &self.engine;
+        let from = From {
+            at: (file, scope),
+            me: None,
+        };
+        let last = last_segment(name).trim_matches('`');
+        let found = e.resolve(from, name, args, STEPS * 2);
+        let certain = e.certain_first(&found, last);
+        let found = e.meant(found)?;
+        let [d] = found.defs[..] else { return None };
+        // What it calls of its own class can be another's.
+        let own = e.class_of((d.0, e.def(d).scope));
+        // Methods in another file than their type are its own.
+        let same = |t, own| e.same_type(t, own) && e.whole(t) == e.whole(own);
+        let changed =
+            (found.on.zip(own)).is_some_and(|(t, own)| !same(t, own) && e.changes(t, own));
+        let span = e.def(d).span;
+        (certain && e.certain(&found, last) && !changed && span != (0, 0))
+            .then(|| (e.files[d.0 as usize].path, span))
+    }
+}
+
 /// [`verdicts`], for a file read on its own.
 pub(crate) fn alone(defs: &Defs, by_name: &dyn Fn(&str) -> bool) -> Verdicts {
     if defs.is_empty() {
         return Verdicts::new();
     }
+    let none = Default::default();
     let file = [File {
         path: "",
         defs,
@@ -2332,6 +3101,7 @@ pub(crate) fn alone(defs: &Defs, by_name: &dyn Fn(&str) -> bool) -> Verdicts {
         deps: None,
         group: String::new(),
         support: true,
+        modules: &none,
     }];
     verdicts(&file, false, &|_, c| by_name(c))
         .pop()

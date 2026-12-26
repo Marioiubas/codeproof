@@ -58,11 +58,28 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    Which subtest a tag in a test's body is about is decided in
    `analyzer::subtests`, and what the results say of it in
    `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
-   the body of a subtest and in the functions of the project that it calls,
-   up to 200 of them. A requirement is refused on proof only: the runner names
-   the subtest, or one around it, as skipped or names its siblings and not it,
-   or all that its body calls is known and none of it is a check. What is not identified, a
-   function from a library, a call past the 200th or a name that the source
+   the body of a subtest and in the functions of the project that it calls, up
+   to 200 of them.
+   A body that is handed over (`t.Run("a", testA)`, a field
+   of a table's row, a wrapper's argument) is read by `analyzer::subtest_bodies`
+   and followed to its definition by `analyzer::subtest_judge`; one that is not
+   found for certain is not held against the tag, and the report says so. The
+   answer is one of three (`subtests::Checks`): a check was found, nothing can
+   fail the subtest for certain, or it is not known, which carries what was not
+   followed, so that no credit is given on it without the note. What is a
+   check is read once for whole tests, bodies and helpers alike
+   (`analyzer::reading`); a check in an object that the tests hand to the
+   tested code (`analyzer::subtest_fakes`) leaves it unknown. So does every
+   object of theirs of which it is not certain that it holds none:
+   `analyzer::subtest_held` joins the names of a file that can stand for the
+   same object and marks each use that it does not understand, and
+   `analyzer::subtest_certain` follows that through helpers, classes and
+   imports. What the tests change in the tested code is read by
+   `analyzer::subtest_changes`. A
+   requirement is refused on proof only: the runner names the subtest, or one
+   around it, as skipped or names its siblings and not it,
+   or all that its body calls is known and none of it can fail the test. What is not identified, a
+   function from a library, a function past the 200th or a name that the source
    does not give, is not held against it. `observed_match::titles` and
    `observed_match::rows` read which titles a file can give its tests.
    `observed_match::node_spec` reads what node's `spec` reporter prints, for
@@ -95,7 +112,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    mock) for CP009, CP012 and CP013. A call of a helper is judged by the
    definition it names: `dataflow::defs` reads what each file defines and
    calls, by scope, and `dataflow::nearest` finds the nearest definition for
-   each call. What it cannot find is judged by name, within
+   each call; a path of Rust goes through the modules that
+   `index::rust_mod::RustFiles` lists, once per run. What it cannot find is
+   judged by name, within
    the file and across its package (`dataflow::helpers::package_scope`:
    a Go package's test files, a Rust `tests/` tree, a crate's `src` tree,
    a Java package's test classes, a Python directory's test modules and
@@ -109,7 +128,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    placeholder body is not reported (CP001).
 4. **Diff scope** (`git_diff`, through the hardened `git` helper): limits
    analysis to changed files and invalidates stale requirement evidence
-   (CP014).
+   (CP014). Findings in other files are shown when the change causes them:
+   the base is judged as it was, sources and configuration files alike
+   (`earlier` lays its files over the working tree, keeps 16 MB of them and
+   asks git again for the rest), and what it has too, by
+   kind and symbol, was there before. Where the base cannot be judged, they
+   are shown.
 5. **Execution** (`exec` policy, then `runner`): runs the test command on the
    host or in a locked-down container. `observed` parses per-test results
    from libtest, pytest, `go test -v` and TAP output.

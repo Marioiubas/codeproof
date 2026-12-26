@@ -1,4 +1,6 @@
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{
+    contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text, unwritten,
+};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
@@ -25,8 +27,8 @@ pub(crate) fn analyze(
 }
 
 /// The syntax rules over `root` with the file's helpers already built.
-pub(crate) fn analyze_with(
-    root: Node<'_>,
+pub(crate) fn analyze_with<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -37,6 +39,13 @@ pub(crate) fn analyze_with(
     preorder(root, |node, _| {
         walk(node, &fam, source, file, is_test_file, h, out)
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (_, body) in super::reading::others(root, source, body_of) {
+        count_python_assertions(body, source, file, "", h, out);
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; says whether to read its children.
@@ -136,7 +145,16 @@ fn walk<'t>(
                                 "Test `{fn_name}` never runs its body: `unittest.TestCase` calls it and drops the coroutine or generator it returns (use `unittest.IsolatedAsyncioTestCase`)"
                             )
                         } else {
-                            format!("Test `{fn_name}` has no non-tautological assertions")
+                            let body = node.child_by_field_name("body");
+                            let (named, lambdas) = body
+                                .map(|b| super::pools::unread(b, source))
+                                .unwrap_or_default();
+                            let pool = !(named.is_empty() && lambdas.is_empty());
+                            format!(
+                                "Test `{fn_name}` has no non-tautological assertions{}{}",
+                                if pool { ": " } else { "" },
+                                if pool { super::pools::ADVICE } else { "" },
+                            )
                         },
                         source,
                     ));
@@ -184,6 +202,10 @@ fn walk<'t>(
                     && !is_interface_declaration(node, fam, source)
                     && !overridden
                     && !is_deliberate_python_default(&fn_name, body, source)
+                    && !is_whole_by_its_decorator(node, body, fam, source)
+                    && (!unwritten::only_documented(body)
+                        || !file.ends_with(".pyi")
+                            && unwritten::should_do_more(node, body, fam, &h.used, source))
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -346,6 +368,9 @@ fn python_assertions_at(
     out: &mut FileAnalysis,
 ) -> (usize, bool) {
     let mut count = 0;
+    if h.runs_check(node) {
+        return (1, false);
+    }
     let called = node
         .child_by_field_name("function")
         .map_or("", |f| node_text(f, source).trim());
@@ -489,6 +514,60 @@ fn is_interface_declaration<'t>(
     false
 }
 
+/// Whether a function that does nothing by itself is complete by what decorates
+/// it: `@click.group()`, `@hookspec`. So may be any with a docstring alone
+/// whose decorator is not one of Python's own; a `pass` under one that is not
+/// known stays unwritten.
+fn is_whole_by_its_decorator<'t>(
+    fn_node: Node<'t>,
+    body: Node<'_>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> bool {
+    const OWN: &[&str] = &[
+        "cache",
+        "cached_property",
+        "classmethod",
+        "deleter",
+        "lru_cache",
+        "property",
+        "setter",
+        "staticmethod",
+        "wraps",
+    ];
+    if body.named_child_count() == 0 {
+        return false;
+    }
+    let mut w = body.walk();
+    let documented = body.named_children(&mut w).all(|s| {
+        s.kind() == "comment"
+            || s.kind() == "expression_statement"
+                && s.named_child(0).is_some_and(|c| c.kind() == "string")
+    });
+    let nothing = is_only_nothing(body, source);
+    collect_python_decorators(fn_node, fam, source)
+        .iter()
+        .any(|d| {
+            let name = d.trim_start_matches('@').split('(').next().unwrap_or(d);
+            let last = name.rsplit('.').next().unwrap_or(name).trim();
+            nothing && matches!(last, "callback" | "group" | "hookspec")
+                || documented && !OWN.contains(&last)
+        })
+}
+
+/// Whether a body raises nothing: a docstring, `pass`, `...`.
+fn is_only_nothing(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    body.named_children(&mut w).all(|s| match s.kind() {
+        "comment" | "pass_statement" => true,
+        "expression_statement" => {
+            s.named_child(0).is_some_and(|c| c.kind() == "string")
+                || node_text(s, source).trim() == "..."
+        }
+        _ => false,
+    })
+}
+
 /// True for a placeholder-shaped body that is a deliberate choice:
 /// - a protocol method (`__enter__`, `__init__`) that has nothing to do;
 /// - a no-op whose docstring says so (`"""As of v2.0 this does nothing by
@@ -516,18 +595,34 @@ fn is_deliberate_python_default(fn_name: &str, body: Node<'_>, source: &str) -> 
             let is_dunder =
                 fn_name.len() > 4 && fn_name.starts_with("__") && fn_name.ends_with("__");
             let documented = docstring.is_some_and(|d| {
+                // "Discards the value: a disabled cache keeps nothing."
+                let nothing = d
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .fold(("", false), |(before, found), w| {
+                        let said = w == "nothing" && !matches!(before, "return" | "returns");
+                        (w, found || said)
+                    })
+                    .1;
                 !contains_placeholder_phrase(&d)
-                    && [
-                        "does nothing",
-                        "do nothing",
-                        "no-op",
-                        "noop",
-                        "for overriding",
-                        "subclasses",
-                        "override",
-                    ]
-                    .iter()
-                    .any(|p| d.contains(p))
+                    && (nothing
+                        || [
+                            "no-op",
+                            "noop",
+                            "for overriding",
+                            "subclasses",
+                            "override",
+                            "hook",
+                            "called when",
+                            "called before",
+                            "called after",
+                            "called by",
+                            "intentionally",
+                            "deliberately",
+                            "on purpose",
+                        ]
+                        .iter()
+                        .any(|p| d.contains(p)))
             });
             is_dunder || documented
         }
@@ -609,8 +704,9 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
                     f == "print" || matches!(from, "log" | "logger" | "logging" | "LOG" | "LOGGER")
                 })
     };
+    // Whether a docstring alone is enough: see [`unwritten`].
     let Some((&only, before)) = meaningful.split_last() else {
-        return false;
+        return true;
     };
     if !(before.is_empty() || only.kind() == "raise_statement" && before.iter().all(is_log)) {
         return false;

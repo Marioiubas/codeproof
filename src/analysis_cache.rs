@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped whenever the analysis can change without a CodeProof version
 /// change (for example a grammar update shipped in a patch build).
-pub const RULESET_VERSION: &str = "2026-12-analysis-4";
+pub const RULESET_VERSION: &str = "2026-12-analysis-10";
 
 /// Default cache directory: `$CODEPROOF_CACHE_DIR/analysis`,
 /// `$XDG_CACHE_HOME/codeproof/analysis`, on Windows

@@ -61,6 +61,28 @@ pub(crate) fn analyze_with<'t>(
             &mut tests,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| match f.kind() {
+        "function_declaration" => fun_body(f),
+        _ => Some(f),
+    };
+    for (_, body) in super::reading::others(root, source, body_of) {
+        with_rules(source, h, |is_assertion, call_name| {
+            common::count_assertions(
+                body,
+                source,
+                file,
+                "",
+                Family::Kotlin,
+                is_assertion,
+                h,
+                call_name,
+                out,
+            )
+        });
+    }
+    out.findings.truncate(findings);
     tests
 }
 
@@ -534,6 +556,14 @@ fn walk<'t>(
                 production_fun(node, &name, hits, source, file, out);
             }
         }
+        // One within a function is read with it.
+        "property_declaration"
+            if !is_test_file
+                && !ctx.in_interface
+                && links.parent(node).is_none_or(|p| p.kind() != "block") =>
+        {
+            production_property(node, source, file, out);
+        }
         _ => {}
     }
     Some(ctx)
@@ -557,31 +587,44 @@ fn record<'t>(
             checked_outside: t.hook_asserts,
         });
     }
+    with_rules(source, h, |is_assertion, call_name| {
+        common::record_test(
+            t,
+            source,
+            file,
+            Family::Kotlin,
+            is_assertion,
+            h,
+            call_name,
+            out,
+        )
+    });
+}
+
+/// Gives `read` what says of a node whether it is an assertion, and what it
+/// calls.
+fn with_rules<T>(
+    source: &str,
+    h: &FileHelpers,
+    read: impl FnOnce(&dyn Fn(Node<'_>) -> Assertion, &dyn Fn(Node<'_>) -> Option<String>) -> T,
+) -> T {
     let memo = ChainMemo::default();
-    common::record_test(
-        t,
-        source,
-        file,
-        Family::Kotlin,
-        &|n| {
-            // `throw AssertionError("...")`: the test fails explicitly.
-            if matches!(n.kind(), "jump_expression" | "throw_expression") {
-                let t = node_text(n, source).trim();
-                if let Some(rest) = t.strip_prefix("throw")
-                    && rest.trim_start().starts_with("AssertionError")
-                {
-                    return Assertion::Yes;
-                }
+    let is_assertion = |n: Node<'_>| {
+        // `throw AssertionError("...")`: the test fails explicitly.
+        if matches!(n.kind(), "jump_expression" | "throw_expression") {
+            let t = node_text(n, source).trim();
+            if let Some(rest) = t.strip_prefix("throw")
+                && rest.trim_start().starts_with("AssertionError")
+            {
+                return Assertion::Yes;
             }
-            if is_hollow(n, source, h) {
-                return Assertion::No;
-            }
-            assertion_in(n, source, &memo)
-        },
-        h,
-        &|n| written_callee(n, source),
-        out,
-    );
+        }
+        if is_hollow(n, source, h) {
+            return Assertion::No;
+        }
+        assertion_in(n, source, &memo)
+    };
+    read(&is_assertion, &|n| written_callee(n, source))
 }
 
 /// A node [`production_fun`] may report: a `TODO()` call, a throw, a
@@ -592,6 +635,39 @@ fn production_candidate(n: Node<'_>, source: &str) -> bool {
         "jump_expression" | "throw_expression" | "catch_block" => true,
         _ => false,
     }
+}
+
+/// A property whose value nobody has written: `val total: Int get() = TODO()`,
+/// `by lazy { TODO() }`, `= TODO()`.
+fn production_property(n: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    if !node_text(n, source).contains("TODO") {
+        return;
+    }
+    let mut w = n.walk();
+    let name = n
+        .named_children(&mut w)
+        .find(|c| c.kind() == "variable_declaration")
+        .and_then(|v| v.named_child(0))
+        .map_or("", |v| node_text(v, source).trim_matches('`'));
+    crate::walk::preorder(n, |c, _| {
+        match c.kind() {
+            // Read by themselves.
+            "class_body" | "function_declaration" => return crate::walk::Visit::Skip,
+            "call_expression" if production_candidate(c, source) => {
+                out.findings.push(make_finding(
+                    FindingKind::PlaceholderImpl,
+                    Severity::Critical,
+                    file,
+                    c,
+                    name,
+                    format!("`TODO()` placeholder in `{name}`"),
+                    source,
+                ));
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
 }
 
 fn production_fun<'t>(
@@ -799,6 +875,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
                 let (args, _) = crate::dataflow::defs::kotlin_args(c);
                 s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::Kotlin);
                 s.sites.insert(w);
             }
         },

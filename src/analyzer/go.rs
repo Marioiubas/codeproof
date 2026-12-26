@@ -1,13 +1,13 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
-use crate::dataflow::go_tables::Runs;
+use crate::dataflow::go_tables::{Runs, Shared};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
-pub(crate) fn analyze(
-    root: Node<'_>,
+pub(crate) fn analyze<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -15,16 +15,42 @@ pub(crate) fn analyze(
     out: &mut FileAnalysis,
 ) {
     let names = super::decl::GoFileNames::new(root, source);
+    let shared = Shared::new(root, source);
     preorder(root, |node, _| {
-        walk(node, &names, source, file, is_test_file, h, out)
+        walk(node, &names, &shared, source, file, is_test_file, h, out)
     });
+    let nothing_skips = &Parking {
+        functions: &Default::default(),
+        suite: None,
+    };
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (f, body) in super::reading::others(root, source, body_of) {
+        let suite = super::decl::go_suite_receiver(f, source, &h.go_suites);
+        let names = names.of(f, source, suite, h);
+        count_go_assertions(
+            body,
+            source,
+            file,
+            "",
+            h,
+            &names,
+            &[],
+            nothing_skips,
+            &shared,
+            out,
+        );
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; says whether to read its children.
 #[allow(clippy::too_many_arguments)]
-fn walk(
-    node: Node<'_>,
+fn walk<'t>(
+    node: Node<'t>,
     go_names: &super::decl::GoFileNames,
+    shared: &Shared<'t, '_>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -162,7 +188,7 @@ fn walk(
                     }
                     let names = go_names.of(node, source, suite_receiver.clone(), h);
                     assertions = count_go_assertions(
-                        body, source, file, &fn_name, h, &names, &idle, parking, out,
+                        body, source, file, &fn_name, h, &names, &idle, parking, shared, out,
                     );
                     // Neither credited nor reported: it is not read, as before
                     // embedded suites were.
@@ -448,22 +474,51 @@ fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
     params.iter().any(|p| p == receiver) || receiver.ends_with(".T()") || receiver == "T()"
 }
 
-/// Whether `node` runs a subtest (`t.Run("a", func(t *testing.T) {…})`), and
-/// the body it gives it.
-fn subtest_body<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
-    if node.kind() != "call_expression" {
-        return None;
+/// The function literals of a test body that are subtests: given to `t.Run`,
+/// or kept in a variable or a row of a table and given a `*testing.T`. A skip
+/// in one is the skip of what runs it, and its siblings still run. One that is
+/// called where it stands (`func(t *testing.T) {…}(t)`) is the body's own.
+#[derive(Default)]
+struct Literals {
+    called: std::collections::HashSet<usize>,
+    run: std::collections::HashSet<usize>,
+}
+
+impl Literals {
+    /// The body of `node`, if it is such a value. Asked in document order.
+    fn body<'t>(&mut self, node: Node<'t>, source: &str) -> Option<Node<'t>> {
+        match node.kind() {
+            "call_expression" => {
+                let mut f = node.child_by_field_name("function")?;
+                while f.kind() == "parenthesized_expression" {
+                    f = f.named_child(0)?;
+                }
+                if f.kind() == "func_literal" {
+                    self.called.insert(f.id());
+                }
+                let method = f.child_by_field_name("field");
+                if method.is_some_and(|m| node_text(m, source) == "Run") {
+                    let args = node.child_by_field_name("arguments")?;
+                    let mut w = args.walk();
+                    let given = args.named_children(&mut w);
+                    self.run
+                        .extend(given.filter(|a| a.kind() == "func_literal").map(|a| a.id()));
+                }
+                None
+            }
+            "func_literal" if !self.called.contains(&node.id()) => {
+                let parameters = node.child_by_field_name("parameters")?;
+                let mut w = parameters.walk();
+                let takes_a_test = parameters
+                    .named_children(&mut w)
+                    .any(|p| super::subtest_checks::is_handle(p, source));
+                (takes_a_test || self.run.contains(&node.id()))
+                    .then(|| node.child_by_field_name("body"))
+                    .flatten()
+            }
+            _ => None,
+        }
     }
-    let f = node.child_by_field_name("function")?;
-    let method = f.child_by_field_name("field")?;
-    if node_text(method, source) != "Run" {
-        return None;
-    }
-    let args = node.child_by_field_name("arguments")?;
-    let mut w = args.walk();
-    args.named_children(&mut w)
-        .find(|a| a.kind() == "func_literal")?
-        .child_by_field_name("body")
 }
 
 /// The helpers that skip whatever they are given, and a suite with its own.
@@ -484,7 +539,8 @@ impl Parking<'_> {
     }
 }
 
-/// The bodies of the subtests that always skip. Their siblings still run.
+/// The bodies of the subtests that always skip, given to `t.Run` or in a
+/// table. Their siblings still run.
 fn skipped_subtests(
     body: Node<'_>,
     source: &str,
@@ -492,8 +548,42 @@ fn skipped_subtests(
     parking: &Parking<'_>,
 ) -> Vec<(usize, usize)> {
     let mut skipped = Vec::new();
+    let mut literals = Literals::default();
+    // A closure that has a name, and the names that are used whatever
+    // happens: `later := func(t *testing.T) { t.Skip() }` skips nothing while
+    // `if runtime.GOOS != "linux" { later(t) }` is all that calls it.
+    let mut named: std::collections::HashMap<usize, &str> = Default::default();
+    let always = std::cell::OnceCell::new();
+    let is_run = |name: &str| {
+        let always = always.get_or_init(|| {
+            let mut used: std::collections::HashMap<&str, usize> = Default::default();
+            preorder(body, |n, _| {
+                if is_go_branch(n) {
+                    return Visit::Skip;
+                }
+                if n.kind() == "identifier" {
+                    *used.entry(node_text(n, source)).or_default() += 1;
+                }
+                Visit::Descend
+            });
+            used
+        });
+        // Once where it is declared.
+        always.get(name).is_some_and(|uses| *uses > 1)
+    };
     preorder(body, |node, _| {
-        if let Some(sub) = subtest_body(node, source)
+        if let Some(name) = (node.child_by_field_name("left"))
+            .filter(|_| node.kind() == "short_var_declaration")
+            .and_then(|l| l.named_child(0))
+            && let Some(value) = (node.child_by_field_name("right")).and_then(|r| r.named_child(0))
+            && value.kind() == "func_literal"
+        {
+            named.insert(value.id(), node_text(name, source));
+        }
+        if named.get(&node.id()).is_some_and(|name| !is_run(name)) {
+            return Visit::Skip;
+        }
+        if let Some(sub) = literals.body(node, source)
             && has_go_skip_call(sub, source, receivers, parking).is_some()
         {
             skipped.push((sub.start_byte(), sub.end_byte()));
@@ -515,7 +605,12 @@ fn is_go_branch(node: Node<'_>) -> bool {
         "if_statement" => node
             .child_by_field_name("condition")
             .is_none_or(|c| c.kind() != "true"),
-        "expression_switch_statement" | "type_switch_statement" | "select_statement" => true,
+        // `switch { default: t.Skip() }` is none either.
+        "expression_switch_statement" | "type_switch_statement" | "select_statement" => {
+            let mut w = node.walk();
+            node.named_children(&mut w)
+                .any(|c| c.kind().ends_with("_case") && c.kind() != "default_case")
+        }
         _ => false,
     }
 }
@@ -537,8 +632,9 @@ fn has_go_skip_call(
     parking: &Parking<'_>,
 ) -> Option<Skip> {
     let mut found = None;
+    let mut literals = Literals::default();
     preorder(body, |node, _| {
-        if is_go_branch(node) || subtest_body(node, source).is_some() {
+        if is_go_branch(node) || literals.body(node, source).is_some() {
             return Visit::Skip;
         }
         if node.kind() == "call_expression"
@@ -566,8 +662,8 @@ fn has_go_skip_call(
 
 /// The assertions of a test body, those of the `skipped` subtests aside.
 #[allow(clippy::too_many_arguments)]
-fn count_go_assertions(
-    body: Node<'_>,
+fn count_go_assertions<'t>(
+    body: Node<'t>,
     source: &str,
     file: &str,
     fn_name: &str,
@@ -575,6 +671,7 @@ fn count_go_assertions(
     names: &super::decl::GoTestNames,
     skipped: &[(usize, usize)],
     parking: &Parking<'_>,
+    shared: &Shared<'t, '_>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -622,7 +719,32 @@ fn count_go_assertions(
         count += inert.credit(node, here);
         Visit::Descend
     });
+    // `for _, c := range cases { t.Run(c.name, c.run) }`, of a table that
+    // stands beside the test.
     count
+        + tables.of_file(shared, &own, &live, &|f, runs| match f.kind() {
+            "func_literal" => literal_asserts(f, source, h, parking),
+            _ => h.asserts_as_value(node_text(f, source), f, runs),
+        })
+}
+
+/// Whether a function literal of the file asserts, and does not skip.
+fn literal_asserts(f: Node<'_>, source: &str, h: &FileHelpers, parking: &Parking<'_>) -> bool {
+    use crate::dataflow::{assertion::Family, helpers};
+    let Some(body) = f.child_by_field_name("body") else {
+        return false;
+    };
+    let handles = super::decl::go_testing_names(f, source);
+    let fails = |c: Node<'_>| {
+        c.kind() == "call_expression"
+            && helpers::go_callee(c, source).is_some_and(|f| {
+                let callee = node_text(f, source).trim();
+                helpers::go_call_fails(callee, source, &h.go_checks, &handles)
+                    || h.asserts_at(callee, c)
+            })
+    };
+    has_go_skip_call(body, source, &handles, parking).is_none()
+        && helpers::asserts_beyond_tautology(body, source, Family::Go, &fails, &|_| true)
 }
 
 /// The names a test body declares itself: a closure `check := func…` there
@@ -760,7 +882,9 @@ fn go_assertions_at(
             || expects
             || on_checked_mock
             || names.is_mock_check(fn_txt, node, source)
-            || (!own.contains(fn_txt) && h.asserts_at(fn_txt, node))
+            || (!own.contains(fn_txt)
+                && (!names.is_t_run(fn_txt) || h.verdict(node).is_some())
+                && h.asserts_at(fn_txt, node))
             || (is_library_check(fn_txt, source)
                 && !crate::dataflow::assertion::is_tautological(
                     crate::dataflow::assertion::Family::Go,

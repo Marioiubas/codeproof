@@ -35,6 +35,7 @@ use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -122,12 +123,71 @@ pub(super) fn tail<'s>(n: Node<'_>, source: &'s str) -> &'s str {
     source.get(start..end).unwrap_or("").trim()
 }
 
-/// The text of a short node, `""` for a long one.
-pub(super) fn short<'s>(n: Node<'_>, source: &'s str) -> &'s str {
-    if n.end_byte() - n.start_byte() > 200 {
-        return "";
+/// What is longer than this is not compared with anything.
+const SHORT: usize = 200;
+
+/// The text of a short node, `None` for a long one: what is too long to be
+/// read is not the same as what is not there. A caller that looks for a
+/// certain text may take the one for the other ([`is`]); one that asks
+/// whether there is anything has to say what a long one means.
+pub(super) fn short<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
+    (n.end_byte() - n.start_byte() <= SHORT).then(|| node_text(n, source).trim())
+}
+
+/// [`short`] for a name that is looked up or compared: `""`, which none has,
+/// for a long one.
+pub(super) fn brief<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    short(n, source).unwrap_or("")
+}
+
+/// The beginning of a node's text, whatever its length.
+pub(super) fn head<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    let mut end = n.end_byte().min(n.start_byte() + SHORT).min(source.len());
+    while !source.is_char_boundary(end) {
+        end -= 1;
     }
-    node_text(n, source).trim()
+    source.get(n.start_byte()..end).unwrap_or("").trim()
+}
+
+/// Whether a node is written exactly so.
+pub(super) fn is(n: Node<'_>, source: &str, written: &str) -> bool {
+    short(n, source) == Some(written)
+}
+
+/// The text of a node without what its long strings say, `None` when it is
+/// long even so. How much a reason explains (`assumeTrue(false, "…")`,
+/// `t.Skip("…")`) changes nothing of what a call does.
+pub(super) fn said<'s>(n: Node<'_>, source: &'s str) -> Option<Cow<'s, str>> {
+    if let Some(all) = short(n, source) {
+        return Some(Cow::Borrowed(all));
+    }
+    let mut out = String::new();
+    let mut from = n.start_byte();
+    let mut long = false;
+    // Ends after `SHORT` bytes outside of strings, whatever is under `n`, and
+    // after as many nodes: those of a long chain all begin where it does.
+    let mut nodes = 0;
+    crate::walk::preorder(n, |c, _| {
+        let (start, end) = span(c);
+        nodes += 1;
+        if nodes > SHORT || out.len() + start.saturating_sub(from) > SHORT {
+            long = true;
+            return Visit::Stop;
+        }
+        if c.kind().contains("string") && end - start > 40 && c.is_named() {
+            out.push_str(source.get(from..start).unwrap_or(""));
+            out.push_str("\"…\"");
+            from = end;
+            return Visit::Skip;
+        }
+        Visit::Descend
+    });
+    let rest = source.get(from..n.end_byte()).unwrap_or("");
+    if long || out.len() + rest.len() > SHORT {
+        return None;
+    }
+    out.push_str(rest.trim_end());
+    Some(Cow::Owned(out))
 }
 
 pub(super) fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -163,10 +223,7 @@ fn literal_condition(
     family: Family,
     constants: &BTreeMap<String, bool>,
 ) -> Option<bool> {
-    let text = short(n, source);
-    if text.is_empty() {
-        return None;
-    }
+    let text = short(n, source).filter(|t| !t.is_empty())?;
     let mut said = String::new();
     if !constants.is_empty() && words(text).any(|w| constants.contains_key(w)) {
         // The names are put in as what they hold; a member of the same name
@@ -189,7 +246,8 @@ fn literal_condition(
         said.push_str(rest);
     }
     let text = if said.is_empty() { text } else { &said };
-    let holds = crate::dataflow::assertion::truth(family, text)?;
+    let holds = crate::dataflow::assertion::truth(family, text)
+        .or_else(|| crate::dataflow::assertion::numbers_in_order(text.trim_matches(['(', ')'])))?;
     match compared_with_itself(text) {
         Some(name) if !is_no_float(name, n, source) => None,
         _ => Some(holds),
@@ -257,7 +315,7 @@ fn is_no_float(name: &str, n: Node<'_>, source: &str) -> bool {
             let of = d
                 .child_by_field_name("type")
                 .or_else(|| d.parent().and_then(|p| p.child_by_field_name("type")))
-                .map(|t| short(t, source).trim_start_matches([':', ' ']));
+                .and_then(|t| Some(short(t, source)?.trim_start_matches([':', ' '])));
             others += usize::from(of.is_some_and(|t| OTHERS.contains(&t)));
         }
         Visit::Descend
@@ -305,8 +363,8 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
         if let Some((name, value)) = super::idle::binding(n, source) {
             scopes.insert(name, block);
             let holds = match short(value, source) {
-                "true" => Some(true),
-                "false" => Some(false),
+                Some("true") => Some(true),
+                Some("false") => Some(false),
                 _ => None,
             };
             let declared = || {
@@ -378,7 +436,8 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
 
 /// Whether a counting loop never starts: `for i := 0; i < 0; i++`.
 fn never_starts(n: Node<'_>, source: &str) -> bool {
-    let part = |of: Node<'_>, name: &str| of.child_by_field_name(name).map(|p| short(p, source));
+    let part =
+        |of: Node<'_>, name: &str| of.child_by_field_name(name).and_then(|p| short(p, source));
     let head = named(n)
         .into_iter()
         .find(|c| c.kind() == "for_clause")
@@ -461,7 +520,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// A call's arguments, without spaces and in lower case.
+/// A call's arguments, without spaces and in lower case; `…` for a long one.
 fn arguments(call: Node<'_>, source: &str) -> Vec<String> {
     let list = call.child_by_field_name("arguments").or_else(|| {
         named(call).into_iter().find(|c| {
@@ -476,6 +535,7 @@ fn arguments(call: Node<'_>, source: &str) -> Vec<String> {
         .into_iter()
         .map(|a| {
             short(a, source)
+                .unwrap_or("…")
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect::<String>()
@@ -665,7 +725,8 @@ impl Voice {
         error: Option<&str>,
         source: &str,
     ) -> bool {
-        let text = short(n, source);
+        let text = said(n, source);
+        let text = text.as_deref().unwrap_or("");
         let compact: String = text
             .chars()
             .filter(|c| !c.is_whitespace())
@@ -785,6 +846,7 @@ impl Voice {
 /// one fails, so the check is that there is no other.
 fn tolerates_one_error(cond: Node<'_>, error: &str, source: &str) -> bool {
     let text: String = short(cond, source)
+        .unwrap_or("")
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
@@ -800,7 +862,7 @@ fn tolerates_one_error(cond: Node<'_>, error: &str, source: &str) -> bool {
 
 /// `if err != nil`: the name it finds an error in.
 fn go_error_check<'s>(cond: Node<'_>, source: &'s str) -> Option<&'s str> {
-    let (l, r) = short(cond, source).split_once("!=")?;
+    let (l, r) = short(cond, source)?.split_once("!=")?;
     let l = l.trim();
     // `err`, `errs`, `err2`, `readErr`, not `overrides` or `stderr`.
     let last = l.rsplit(['.', '_']).next().unwrap_or(l);
@@ -888,8 +950,11 @@ impl<'s> Reader<'s, '_> {
     /// An unconditional skip: `t.Skip("…")`, `pytest.skip("…")`, Ruby's
     /// `skip`, `raise SkipTest`.
     fn skips(&self, n: Node<'_>) -> bool {
-        let text = short(n, self.source);
+        let Some(text) = said(n, self.source) else {
+            return false;
+        };
         // `s.T().Skip("…")`
+        let text = &*text;
         let text = match text.split_once(".T().") {
             Some((suite, _)) if self.family == Family::Go && !suite.contains('(') => {
                 text[suite.len() + 1..].trim_start_matches("T()")
@@ -919,8 +984,8 @@ impl<'s> Reader<'s, '_> {
     /// A call that ends the test there, reported as skipped or as passed:
     /// `ctx.skip()`, `Assert.Ignore("…")`, `assumeTrue(false)`.
     fn ends_test(&self, call: Node<'_>) -> bool {
-        let text = short(call, self.source);
-        let Some((name, args)) = text.split_once('(') else {
+        let text = said(call, self.source);
+        let Some((name, args)) = text.as_deref().and_then(|t| t.split_once('(')) else {
             return false;
         };
         let (name, args) = (name.trim(), args.trim_start());
@@ -1192,7 +1257,7 @@ impl<'s> Reader<'s, '_> {
         // `const err = e as Error;` is another name for it, and leaving or
         // being done is no check.
         if let (Some(e), Some(first)) = (error, statements.first())
-            && let Some((name, value)) = short(*first, self.source).split_once('=')
+            && let Some((name, value)) = short(*first, self.source).and_then(|f| f.split_once('='))
             && ["const ", "let ", "var "]
                 .iter()
                 .any(|w| name.starts_with(w))
@@ -1203,12 +1268,16 @@ impl<'s> Reader<'s, '_> {
             statements.remove(0);
         }
         statements.retain(|s| {
-            let said = short(*s, self.source).trim_end_matches(';').trim();
+            let said = short(*s, self.source).map(|s| s.trim_end_matches(';').trim());
             !matches!(
                 said,
-                "return" | "done()" | "cb()" | "next()" | "resolve()" | "pass"
+                Some("return" | "done()" | "cb()" | "next()" | "resolve()" | "pass")
             )
         });
+        // A long one says something of the error.
+        let any_error = |s: Node<'_>| {
+            said(s, self.source).is_some_and(|text| holds_for_any_error(&text, error))
+        };
         !statements.is_empty()
             && statements.iter().all(|s| {
                 let inner = (s.kind() == "expression_statement")
@@ -1216,12 +1285,9 @@ impl<'s> Reader<'s, '_> {
                     .flatten()
                     .unwrap_or(*s);
                 self.is_log_call(inner)
-                    || (voice.fails(inner, true, error, self.source).is_none()
-                        && holds_for_any_error(short(*s, self.source), error))
+                    || (voice.fails(inner, true, error, self.source).is_none() && any_error(*s))
             })
-            && statements
-                .iter()
-                .any(|s| holds_for_any_error(short(*s, self.source), error))
+            && statements.iter().any(|s| any_error(*s))
     }
 
     /// The types a handler names, when it names any.
@@ -1244,7 +1310,7 @@ impl<'s> Reader<'s, '_> {
             Family::Ruby => handler.child_by_field_name("exceptions"),
             _ => None,
         };
-        node.map(|n| short(n, self.source))
+        node.map(|n| node_text(n, self.source).trim())
     }
 }
 
@@ -1592,11 +1658,12 @@ impl Guarded<'_> {
 /// Kotlin: whether what the last line of the function given to `call` comes
 /// to is dropped.
 fn drops_the_value(call: Node<'_>, statement: bool, source: &str) -> bool {
-    let head = short(call, source);
+    // What it is given may be the whole test.
+    let head = callee(call).map_or("", |f| tail(f, source));
     let name = head.split(['(', '{', '<', ' ']).next().unwrap_or(head);
     match name.rsplit('.').next().unwrap_or(name) {
         "runTest" | "runBlocking" | "runBlockingTest" | "runComposeUiTest" | "testApplication"
-        | "launch" | "repeat" => true,
+        | "launch" | "repeat" | "dynamicTest" => true,
         "run" | "let" | "with" | "coroutineScope" | "supervisorScope" | "withContext" => statement,
         _ => false,
     }
@@ -1734,7 +1801,9 @@ fn runs_handlers(body: Node<'_>, source: &str, family: Family, helpers: &FileHel
             .child_by_field_name("parameters")
             .and_then(|p| p.named_child(0))
             .or_else(|| body.child_by_field_name("parameter"));
-        let context = first.map_or("", |p| words(short(p, source)).next().unwrap_or(""));
+        let context = first
+            .and_then(|p| words(short(p, source)?).next())
+            .unwrap_or("");
         let says = |call: &str| {
             text.match_indices(call).any(|(i, _)| {
                 let line = text[..i].rsplit('\n').next().unwrap_or("").trim_start();
@@ -1754,7 +1823,7 @@ fn runs_handlers(body: Node<'_>, source: &str, family: Family, helpers: &FileHel
         .any(|c| says(c))
             // QUnit fails a test that asserts nothing.
             || first.is_some_and(|p| {
-                words(short(p, source)).next() == Some("assert")
+                words(short(p, source).unwrap_or("")).next() == Some("assert")
             });
     }
     let Some(function) = body.parent() else {
@@ -1787,7 +1856,9 @@ impl<'s> Inert<'s> {
         family: Family,
         helpers: &FileHelpers,
     ) -> Self {
-        Self::read(body, source, family, helpers, false)
+        let is = Self::read(body, source, family, helpers, false);
+        super::reading::note_body(body, &is.dead);
+        is
     }
 
     fn read(
@@ -1809,7 +1880,7 @@ impl<'s> Inert<'s> {
                 })
             })
             .flatten()
-            .map(|p| short(p, source).to_string());
+            .and_then(|p| Some(short(p, source)?.to_string()));
         let r = Reader {
             source,
             family,
@@ -1876,7 +1947,7 @@ impl<'s> Inert<'s> {
                     at: n.start_byte(),
                     depth: at.depth,
                     func,
-                    text: short(n, source),
+                    text: short(n, source).unwrap_or(""),
                 });
             }
             // `.then(should.fail, (e) => …)`.
@@ -1886,7 +1957,7 @@ impl<'s> Inert<'s> {
                     .child_by_field_name("arguments")
                     .and_then(|a| a.named_child(0))
                 && matches!(first.kind(), "identifier" | "member_expression")
-                && voice.names_failure(short(first, source))
+                && short(first, source).is_some_and(|f| voice.names_failure(f))
             {
                 f.fails.push(Failing {
                     at: first.start_byte(),
@@ -2027,7 +2098,7 @@ impl<'s> Inert<'s> {
                 .map(|p| words(p).collect())
                 .unwrap_or_default()
         };
-        idle.settle(body, source);
+        idle.settle(body, source, family);
         let Found {
             mut inert,
             declared,
@@ -2114,31 +2185,13 @@ impl<'s> Inert<'s> {
 
     /// `count` assertions at `n`, less those that cannot fail the test.
     pub(crate) fn credit(&self, n: Node<'_>, count: usize) -> usize {
-        if count > 0 && (self.covers(n) || self.needs_failure(n)) {
-            0
-        } else {
-            if count > 0 {
-                CREDITED.with_borrow_mut(|places| {
-                    if let Some(places) = places {
-                        places.push(span(n));
-                    }
-                });
-            }
-            count
+        if count == 0 {
+            return 0;
         }
+        let counts = !(self.covers(n) || self.needs_failure(n));
+        super::reading::note_assertion(n, counts);
+        if counts { count } else { 0 }
     }
-}
-
-thread_local! {
-    /// Where assertions were credited, while someone asks for it.
-    static CREDITED: std::cell::RefCell<Option<Vec<Span>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Where the assertions stand that `analysis` credits on this thread.
-pub(super) fn credited_during(analysis: impl FnOnce()) -> Vec<Span> {
-    CREDITED.set(Some(Vec::new()));
-    analysis();
-    CREDITED.take().unwrap_or_default()
 }
 
 /// Where code in the bodies of a file's helpers runs and can fail the test
@@ -2312,7 +2365,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 .filter(|c| c.kind() == "with_clause")
                 .flat_map(named)
                 .any(|item| {
-                    let t = short(item, source);
+                    let t = node_text(item, source).trim();
                     let t = t.strip_prefix("contextlib.").unwrap_or(t);
                     t.strip_prefix("suppress(")
                         .is_some_and(|types| r.catches_assertions(Some(types)))
@@ -2327,12 +2380,12 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 n.child_by_field_name("pattern"),
                 n.child_by_field_name("value"),
             ) {
-                let dropped = short(p, source) == "_"
+                let dropped = is(p, source, "_")
                     || (n.child_by_field_name("pattern").is_none() && at.statement);
                 if dropped && is_catch_unwind(v, source) {
                     f.inert.push(span(v));
                 }
-                if short(p, source) == "_" && v.kind() == "identifier" {
+                if is(p, source, "_") && v.kind() == "identifier" {
                     f.discards.push(v.start_byte());
                 }
             } else if let Some(v) = n.child_by_field_name("value")
@@ -2347,16 +2400,18 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             }
         }
         "call_expression" => {
-            if r.family == Family::Go && callee(n).is_some_and(|c| short(c, source) == "panic") {
+            if r.family == Family::Go && callee(n).is_some_and(|c| is(c, source, "panic")) {
                 f.panics.push((at.func, span(n)));
             }
             // Without a `;` it is the block's value, which someone may use.
             if at.statement && r.family == Family::Rust && is_catch_unwind(n, source) && at.bare {
                 f.inert.push(span(n));
             }
-            if at.statement
+            // Before the last line of a lambda it is a statement too.
+            let dropped = at.statement || at.line.is_some_and(|last| n.start_byte() < last);
+            if dropped
                 && r.family == Family::Kotlin
-                && callee(n).is_some_and(|c| short(c, source) == "runCatching")
+                && callee(n).is_some_and(|c| is(c, source, "runCatching"))
             {
                 f.inert.push(span(n));
             }
@@ -2379,7 +2434,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                             guard(span(object), handler, r, f);
                         }
                     }
-                    "map" if short(object, source) == "[]" => {
+                    "map" if is(object, source, "[]") => {
                         f.inert.push(span(args));
                     }
                     _ => {}
@@ -2391,7 +2446,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if let (Some(l), Some(v)) = (
                 n.child_by_field_name("left"),
                 n.child_by_field_name("right"),
-            ) && short(l, source) == "_"
+            ) && is(l, source, "_")
             {
                 let v = unwrap_list(v);
                 if v.kind() == "identifier" {
@@ -2514,7 +2569,7 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             ) else {
                 return;
             };
-            let pattern = short(pattern, source);
+            let pattern = node_text(pattern, source).trim();
             if n.child_by_field_name("alternative").is_none()
                 && (pattern.starts_with("Err(") || pattern.starts_with("Ok("))
                 // Whether a variable is set decides where the test applies.
@@ -2541,10 +2596,11 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             else {
                 return;
             };
-            // `e := list.Front()`: an error has no fields to read.
+            // `e := list.Front()`: an error has no fields to read. In a long
+            // block the name is taken at its word.
+            let text = short(then, source).unwrap_or("");
             if name == "e"
-                && short(then, source).match_indices("e.").any(|(i, m)| {
-                    let text = short(then, source);
+                && text.match_indices("e.").any(|(i, m)| {
                     !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
                         && !text[i + m.len()..].starts_with("Error()")
                 })
@@ -2571,7 +2627,7 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             });
             for inner in statements.filter(|s| s.kind() == "if_statement") {
                 let about_error = inner.child_by_field_name("condition").is_some_and(|c| {
-                    words(short(c, source)).any(|w| w == name)
+                    words(node_text(c, source)).any(|w| w == name)
                         && !tolerates_one_error(c, name, source)
                 });
                 if about_error && let Some(b) = inner.child_by_field_name("consequence") {
@@ -2604,7 +2660,7 @@ fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t
                 .filter(|_| l.child_count() > 0)
                 .unwrap_or(*l)
         })
-        && matches!(short(last, r.source), "true" | "false" | "null")
+        && matches!(short(last, r.source), Some("true" | "false" | "null"))
     {
         f.results.push(last.start_byte());
     }

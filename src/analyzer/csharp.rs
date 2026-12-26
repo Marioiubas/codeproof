@@ -66,11 +66,18 @@ pub(crate) fn analyze_with<'t>(
                 )
             });
             // NUnit compares what the method returns with `ExpectedResult`.
-            let returns = n
-                .child_by_field_name("returns")
-                .is_some_and(|r| !matches!(node_text(r, source).trim(), "void" | "Task"));
-            let expects_result =
-                returns && attrs.iter().any(|a| named_argument(a, &["ExpectedResult"]));
+            let returns = n.child_by_field_name("returns").is_some_and(|r| {
+                let r = node_text(r, source).trim();
+                let last = r.rsplit('.').next().unwrap_or(r);
+                !matches!(last, "void" | "Task" | "ValueTask")
+            });
+            // Or with `new TestCaseData(1, 2).Returns(3)`: it does not run a
+            // case of a method that returns something, unless the case says
+            // what.
+            let expects_result = returns
+                && attrs.iter().any(|a| {
+                    named_argument(a, &["ExpectedResult"]) || attribute_name(a) == "TestCaseSource"
+                });
             let t = FoundTest {
                 name,
                 node: n,
@@ -99,6 +106,9 @@ pub(crate) fn analyze_with<'t>(
                 &|x| {
                     if unawaited(x, links, source, h.records_failures) || is_hollow(x, source, h) {
                         return Assertion::No;
+                    }
+                    if throws_failure(x, links, source) {
+                        return Assertion::Yes;
                     }
                     assertion_in(x, source, &memo)
                 },
@@ -241,6 +251,37 @@ fn every_row_skipped(attrs: &[String]) -> bool {
     rows > 0
 }
 
+/// `if (sum != 3) throw new XunitException("…")`: the error that a framework
+/// fails a test with, under a condition. In a `catch` it passes on another.
+fn throws_failure<'t>(throw: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
+    if !matches!(throw.kind(), "throw_statement" | "throw_expression") {
+        return false;
+    }
+    let ty = throw
+        .named_child(0)
+        .and_then(|e| e.child_by_field_name("type"))
+        .map_or("", |t| node_text(t, source).trim());
+    if !matches!(
+        ty.rsplit('.').next().unwrap_or(ty),
+        "XunitException" | "AssertionException" | "AssertFailedException"
+    ) {
+        return false;
+    }
+    let mut at = links.parent(throw);
+    for _ in 0..32 {
+        let Some(n) = at else { return false };
+        match n.kind() {
+            "if_statement"
+            | "switch_section"
+            | "switch_expression_arm"
+            | "conditional_expression" => return true,
+            "catch_clause" | "lambda_expression" | "method_declaration" => return false,
+            _ => at = links.parent(n),
+        }
+    }
+    false
+}
+
 /// An assertion that returns a task, as a statement of its own: the test
 /// ends before the task does. NUnit's `Assert.ThrowsAsync` waits by itself.
 fn unawaited<'t>(
@@ -381,7 +422,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     if matches!(name, "Verify" | "VerifyLog")
         && c.child_by_field_name("arguments")
             .and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?))
-            .is_some_and(|last| super::inert::short(last, source).ends_with("Times.AtLeast(0)"))
+            .is_some_and(|last| super::inert::tail(last, source).ends_with("Times.AtLeast(0)"))
     {
         return Link::Done(false);
     }
@@ -405,8 +446,9 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         && recv.is_some_and(|r| {
             r.kind() == "object_creation_expression"
                 && r.child_by_field_name("type").is_some_and(|t| {
-                    let ty = super::inert::short(t, source);
-                    ty.split('<').next().is_some_and(is_roslyn_test)
+                    super::inert::short(t, source)
+                        .and_then(|ty| ty.split('<').next())
+                        .is_some_and(is_roslyn_test)
                 })
         })
     {
@@ -445,6 +487,15 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
                 | "EnsureSuccessStatusCode"
                 // bUnit: throws unless the markup is the expected one.
                 | "MarkupMatches"
+                // The same when it does not come to be so.
+                | "WaitForState"
+                | "WaitForElement"
+                | "WaitForElements"
+                // FsCheck: `Prop.ForAll<int>(…).QuickCheckThrowOnFailure()`.
+                | "QuickCheckThrowOnFailure"
+                | "VerboseCheckThrowOnFailure"
+                | "QuickThrowOnFailure"
+                | "VerboseThrowOnFailure"
                 // Snapshooter: `x.MatchSnapshot()`.
                 | "MatchSnapshot"
                 // Roslyn's analyzer tests.
@@ -787,6 +838,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let args = c.child_by_field_name("arguments");
                 let args = crate::dataflow::defs::count_args(args, false);
                 s.calls.insert((w.clone(), args));
+                s.hands_over(c, source, Family::CSharp);
                 s.sites.insert(w);
             }
         }

@@ -1718,7 +1718,7 @@ fn halves(n: u32) {
             "tests/t22.rs",
             Some(FindingKind::SkippedTest),
             "#[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(windows, ignore)]
 fn slow() {
     assert_eq!(f(), 1);
 }

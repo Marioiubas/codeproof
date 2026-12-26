@@ -211,8 +211,24 @@ pub fn import_new(
                 }
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, usize), u32> = BTreeMap::new();
+                let paths = parsed.results.iter().map(|r| r.place.file.clone());
+                let paths: BTreeSet<String> = paths.collect();
+                let of_one_run =
+                    parsed.of_one_run && parsed.contradiction.is_none() && !paths.contains("");
+                if of_one_run {
+                    hints.sessions.push(paths.clone());
+                }
                 for mut r in parsed.results {
+                    if !of_one_run {
+                        hints.other_paths.insert(r.place.file.clone());
+                    }
                     settle(root, &rel_s, &mut r.place);
+                    if !paths.contains(&r.place.file) {
+                        hints.other_paths.insert(r.place.file.clone());
+                    }
+                    let around = r.place.class.iter().chain(&r.place.suites);
+                    let scripts = around.filter(|n| crate::observed_match::is_js_file(n));
+                    hints.other_paths.extend(scripts.cloned());
                     if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
                         continue;
                     }
@@ -302,22 +318,9 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
         }
     }
     if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
-        // A package that the report is in has a file of that path too: the
-        // report does not say whose it is.
-        let nearer = |n: &String| {
-            std::iter::successors(results.rsplit_once('/'), |(d, _)| d.rsplit_once('/'))
-                .any(|(dir, _)| is(&format!("{dir}/{n}")))
-        };
-        if names
-            .iter()
-            .any(|n| crate::observed_match::is_js_file(n) && nearer(n))
-        {
-            place.file = String::new();
-            place.class = None;
-            place
-                .suites
-                .retain(|s| !crate::observed_match::is_js_file(s));
-        }
+        // Where the report is in a package that has a file of that path too,
+        // the command says whose it is, or nothing does: see
+        // `crate::observed_match`.
         return;
     }
     // Two modules of a build may each have a class of this name, and each
@@ -462,6 +465,10 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 *have = times.max(*have);
             }
             let mut hints = a.hints;
+            hints.without_suites |= b.hints.without_suites;
+            hints.moved_ids |= b.hints.moved_ids;
+            hints.sessions.extend(b.hints.sessions);
+            hints.other_paths.extend(b.hints.other_paths);
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);
@@ -526,6 +533,8 @@ struct Parsed {
     says_some_passed: bool,
     /// Node wrote it: how long the run took is a comment at its end.
     by_node: bool,
+    /// One run of one runner wrote it as a whole: see [`OneRun`].
+    of_one_run: bool,
 }
 
 impl Parsed {
@@ -547,6 +556,7 @@ impl Parsed {
             short: (total > listed).then_some((listed, total)),
             says_some_passed: false,
             by_node: false,
+            of_one_run: false,
         }
     }
 }
@@ -818,6 +828,134 @@ fn title_of(tag: &str, by_node: bool) -> String {
     }
 }
 
+/// Whether one run of a runner wrote a JUnit report as a whole.
+///
+/// Reports can be merged, and then the paths in one start in several
+/// directories. The writers known here give the elements the same attributes
+/// in the same order each time, count what they list, and have each test file
+/// in one place. What merges reports writes a root of its own, or none of its
+/// counts fits. A report of any other writer is not certain.
+#[derive(Default)]
+struct OneRun {
+    root: Vec<String>,
+    /// What the root counts, and what each suite does.
+    total: u64,
+    suites: Vec<Listed>,
+    /// Something is not as any of these writers has it.
+    other: bool,
+}
+
+/// A suite in [`OneRun`].
+#[derive(Default)]
+struct Listed {
+    name: String,
+    keys: Vec<String>,
+    file: Option<String>,
+    total: u64,
+    cases: Vec<(Vec<String>, String, String, String)>,
+}
+
+impl OneRun {
+    fn open(&mut self, depth: usize, name: &str, tag: &str) {
+        let of = |key: &str| attr(tag, key).unwrap_or_default();
+        match (depth, name) {
+            (0, "testsuites") if self.suites.is_empty() && self.root.is_empty() => {
+                self.root = keys(tag);
+                self.total = count_attr(tag, "tests");
+            }
+            (1, "testsuite") => self.suites.push(Listed {
+                name: of("name"),
+                keys: keys(tag),
+                file: attr(tag, "file"),
+                total: count_attr(tag, "tests"),
+                cases: Vec::new(),
+            }),
+            (2, "testcase") if !self.suites.is_empty() => {
+                let case = (keys(tag), of("file"), of("classname"), of("name"));
+                self.suites.last_mut().unwrap().cases.push(case);
+            }
+            (_, "testsuites" | "testsuite" | "testcase") => self.other = true,
+            _ => {}
+        }
+    }
+
+    fn is_sure(&self) -> bool {
+        let listed: usize = self.suites.iter().map(|s| s.cases.len()).sum();
+        let is = |keys: &[String], want: &str| keys.iter().eq(want.split(' '));
+        let counted = self.suites.iter().all(|s| s.total == s.cases.len() as u64);
+        let each = |keys: &str, case: &str| {
+            let is_case = |c: &(Vec<String>, String, String, String)| is(&c.0, case);
+            let mut all = self.suites.iter();
+            all.all(|s| is(&s.keys, keys) && s.cases.iter().all(is_case))
+        };
+        if self.other || !counted || listed == 0 {
+            return false;
+        }
+        // pytest, `junit_family=xunit1`: one suite, and no test twice.
+        if let ([suite], [] | [_]) = (&self.suites[..], &self.root[..]) {
+            let mut seen = BTreeSet::new();
+            return self.root.iter().all(|k| k == "name")
+                && each(
+                    "name errors failures skipped tests time timestamp hostname",
+                    "classname name file line time",
+                )
+                && suite.cases.iter().all(|c| seen.insert((&c.1, &c.2, &c.3)));
+        }
+        if self.total != listed as u64 {
+            return false;
+        }
+        // jest-junit: one suite for each file.
+        if is(&self.root, "name tests failures errors time") {
+            let mut seen = BTreeSet::new();
+            return each(
+                "name errors failures skipped timestamp time tests",
+                "classname name time file",
+            ) && self.suites.iter().all(|s| {
+                let mut files = s.cases.iter().map(|c| &c.1);
+                files
+                    .next()
+                    .is_none_or(|first| files.all(|f| f == first) && seen.insert(first))
+            });
+        }
+        // mocha-junit-reporter: the suites of a file one after another, below
+        // one for all of them.
+        let is_mocha = is(&self.root, "name time tests failures")
+            || is(&self.root, "name time tests failures skipped");
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut last = "";
+        is_mocha
+            && self.suites[0].file.is_none()
+            && self.suites.iter().enumerate().all(|(i, s)| {
+                let left = s
+                    .keys
+                    .iter()
+                    .filter(|k| !["file", "skipped"].contains(&&***k));
+                let file = s.file.as_deref().unwrap_or(last);
+                let goes_on = file == last || seen.insert(file);
+                last = file;
+                left.eq("name timestamp tests time failures".split(' '))
+                    && s.cases.iter().all(|c| is(&c.0, "name time classname"))
+                    && goes_on
+                    && (i == 0 || s.file.is_some() || s.name != self.suites[0].name)
+            })
+    }
+}
+
+/// The names of a tag's attributes, in their order.
+fn keys(tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    while let Some((key, value)) = rest.split_once('=') {
+        let value = value.trim_start();
+        let Some(quote) = value.chars().next().filter(|q| matches!(q, '"' | '\'')) else {
+            break;
+        };
+        out.push(key.trim().to_string());
+        rest = value[1..].split_once(quote).map_or("", |(_, rest)| rest);
+    }
+    out
+}
+
 /// `<testcase name="adds()" classname="CalcTest">` with a `<failure>`,
 /// `<error>` or `<skipped>` child, or none (passed). A suite's own counts
 /// and errors must agree with the cases below it.
@@ -849,6 +987,7 @@ fn parse_junit(text: &str) -> Parsed {
     let mut short = None;
     let mut says_some_passed = false;
     let mut by_node = false;
+    let mut one_run = OneRun::default();
     let read = results_xml::read(text, &mut |e| match e {
         Event::Comment(says) => {
             let passed = says.trim().strip_prefix("pass ");
@@ -858,6 +997,7 @@ fn parse_junit(text: &str) -> Parsed {
             by_node |= at_the_end && says.trim().starts_with("duration_ms ");
         }
         Event::Open(name, tag) => {
+            one_run.open(path.len(), name, tag);
             let parent = path.last().copied();
             path.push(name);
             match name {
@@ -1010,6 +1150,7 @@ fn parse_junit(text: &str) -> Parsed {
     });
     Parsed {
         by_node,
+        of_one_run: one_run.is_sure(),
         format: "junit-xml",
         results,
         contradiction: read.err().or(contradiction),

@@ -7,7 +7,7 @@
 //! but a loop mentions may be filled, and a thread is taken for awaited as
 //! soon as the test waits for something.
 
-use super::inert::{Span, callee, is_block, is_closure, named, short, span, tail};
+use super::inert::{Span, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::{FileHelpers, js_dealias};
@@ -32,7 +32,7 @@ const WAITS: &[&str] = &[
 ];
 
 /// Playwright's assertions that wait, and so return a promise.
-const WEB_FIRST: &[&str] = &[
+pub(crate) const WEB_FIRST: &[&str] = &[
     "toBeAttached",
     "toBeChecked",
     "toBeDisabled",
@@ -168,7 +168,7 @@ impl<'t> Idle<'t> {
                 self.dead.push(span(n));
             }
             // `expect.assertions(0)` expects nothing.
-            "call_expression" if short(n, source) == "expect.assertions(0)" => {
+            "call_expression" if is(n, source, "expect.assertions(0)") => {
                 self.dead.push(span(n));
             }
             "go_statement" => {
@@ -207,7 +207,7 @@ impl<'t> Idle<'t> {
                 }
             }
             if let Some((name, value)) = binding(n, source) {
-                let made = short(value, source);
+                let made = short(value, source).unwrap_or("");
                 let made = made.strip_prefix("new ").unwrap_or(made).trim_start();
                 if ["SoftAssertions(", "BDDSoftAssertions(", "SoftAssert("]
                     .iter()
@@ -228,7 +228,7 @@ impl<'t> Idle<'t> {
                 if dropped
                     && !helpers.records_failures
                     && callee(discarded.unwrap_or(n))
-                        .is_some_and(|f| short(f, source) == "Assert.MultipleAsync")
+                        .is_some_and(|f| is(f, source, "Assert.MultipleAsync"))
                 {
                     self.dead.push(span(n));
                 }
@@ -241,7 +241,7 @@ impl<'t> Idle<'t> {
     /// C#: an exception recorded, or a task started, that the test never
     /// looks at again.
     fn unread_result(&mut self, n: Node<'t>, dropped: bool, source: &'t str) {
-        let of = |v: Node<'_>| callee(v).map_or("", |f| short(f, source));
+        let of = |v: Node<'_>| callee(v).and_then(|f| short(f, source)).unwrap_or("");
         let records = |v| matches!(of(v), "Record.Exception" | "Record.ExceptionAsync");
         if dropped {
             let call = match n.kind() {
@@ -273,7 +273,7 @@ impl<'t> Idle<'t> {
         {
             self.fluent.push(span(n));
         } else if n.kind() == "local_declaration_statement" {
-            let text = short(n, source);
+            let text = said(n, source).unwrap_or_default();
             if text.contains("new AssertionScope(")
                 && !text.trim_start_matches("await ").starts_with("using")
             {
@@ -319,12 +319,17 @@ impl<'t> Idle<'t> {
         };
         let Some(f) = callee(call) else { return };
         // `self.assertTrue(ready())`.
-        let given = matches!(short(f, source), "self.assertTrue" | "self.assertIsNotNone")
-            .then(|| named_arguments(call).first().copied())
-            .flatten()
-            .and_then(callee);
+        let given = matches!(
+            short(f, source),
+            Some("self.assertTrue" | "self.assertIsNotNone")
+        )
+        .then(|| named_arguments(call).first().copied())
+        .flatten()
+        .and_then(callee);
         let f = given.unwrap_or(f);
-        let text = short(f, source);
+        let Some(text) = short(f, source) else {
+            return;
+        };
         let name = text
             .strip_prefix("self.")
             .or_else(|| text.strip_prefix("cls."))
@@ -535,7 +540,13 @@ impl<'t> Idle<'t> {
 
     /// Forgets the threads whose failures the test sees. To be called once
     /// the body is read.
-    pub(super) fn settle(&mut self, body: Node<'_>, source: &str) {
+    pub(super) fn settle(&mut self, body: Node<'_>, source: &str, family: Family) {
+        if family == Family::Python {
+            let (named, lambdas) = super::pools::unread(body, source);
+            self.targets
+                .extend(named.into_iter().map(|at| (at, &[][..])));
+            self.dead.extend(lambdas);
+        }
         if !self.targets.is_empty() {
             // With the decorators: `@pytest.mark.filterwarnings("error::…")`.
             let whole = body
@@ -722,8 +733,9 @@ impl<'t> Handles<'t> {
                     n.child_by_field_name("pattern"),
                     n.child_by_field_name("value"),
                     n.child_by_field_name("body"),
-                ) {
-                    self.over(over, short(p, source), body, source);
+                ) && let Some(name) = short(p, source)
+                {
+                    self.over(over, name, body, source);
                 }
             }
             // `while set.join_next().await.is_some() {}`,
@@ -743,7 +755,8 @@ impl<'t> Handles<'t> {
                     }
                     return;
                 };
-                let pattern: String = short(p, source).split_whitespace().collect();
+                let pattern = node_text(p, source).split_whitespace();
+                let pattern: String = pattern.collect();
                 if kind == "if_expression" {
                     if pattern.starts_with("Ok(") && n.child_by_field_name("alternative").is_none()
                     {
@@ -780,12 +793,12 @@ impl<'t> Handles<'t> {
             self.held.push((name, span(value)));
             return;
         }
-        let text = short(value, source);
+        let text = short(value, source).unwrap_or("");
         if text.starts_with("JoinSet::") || text.contains("task::JoinSet::") {
             self.sets.insert(name);
         }
         let many = match value.kind() {
-            "macro_invocation" => callee(value).is_some_and(|m| short(m, source) == "vec"),
+            "macro_invocation" => callee(value).is_some_and(|m| is(m, source, "vec")),
             "array_expression" => true,
             "call_expression" => callee(value).is_some_and(|f| {
                 let f = match f.kind() {
@@ -824,8 +837,9 @@ impl<'t> Handles<'t> {
                     closure.child_by_field_name("parameters"),
                     closure.child_by_field_name("body"),
                 )
+                && let Some(name) = short(p, source)
             {
-                let name = short(p, source).trim_matches('|').trim();
+                let name = name.trim_matches('|').trim();
                 self.over(on, name, body, source);
             }
             return;
@@ -930,7 +944,8 @@ impl<'t> Handles<'t> {
 
 /// A call that starts a thread or a task and gives its handle.
 fn spawns(n: Node<'_>, source: &str) -> bool {
-    n.kind() == "call_expression" && callee(n).is_some_and(|f| is_spawn(short(f, source)))
+    n.kind() == "call_expression"
+        && callee(n).is_some_and(|f| short(f, source).is_some_and(is_spawn))
 }
 
 fn is_spawn(path: &str) -> bool {
@@ -951,7 +966,7 @@ fn is_spawn(path: &str) -> bool {
 
 /// The one variable a pattern binds: `r` in `Some(r)`.
 fn bound_name<'t>(pattern: Node<'_>, source: &'t str) -> Option<&'t str> {
-    let mut names = short(pattern, source)
+    let mut names = short(pattern, source)?
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty() && !matches!(*w, "Some" | "mut" | "ref"));
     let name = names.next()?;
@@ -1075,7 +1090,7 @@ fn joins(n: Node<'_>, source: &str) -> bool {
     n.kind() == "macro_invocation"
         && callee(n).is_some_and(|m| {
             matches!(
-                short(m, source).rsplit("::").next(),
+                short(m, source).and_then(|m| m.rsplit("::").next()),
                 Some("join" | "try_join")
             )
         })
@@ -1101,7 +1116,7 @@ fn waited(value: Node<'_>, source: &str, one: bool) -> Option<Vec<usize>> {
         "call_expression" => {
             let f = callee(on)?;
             if !matches!(
-                short(f, source).rsplit("::").next(),
+                short(f, source).and_then(|f| f.rsplit("::").next()),
                 Some("join_all" | "try_join_all")
             ) {
                 return None;
@@ -1258,7 +1273,7 @@ fn empty_lets<'t>(root: Node<'t>, source: &'t str) -> BTreeSet<&'t str> {
                 .is_some_and(|m| matches!(node_text(m, source), "let" | "let!"))
             && let Some(name) = named_arguments(n)
                 .first()
-                .and_then(|a| short(*a, source).strip_prefix(':'))
+                .and_then(|a| short(*a, source)?.strip_prefix(':'))
         {
             let body = n
                 .child_by_field_name("block")
@@ -1298,13 +1313,14 @@ fn own_wait_for(source: &str) -> bool {
 /// `let _ = …;`
 fn drops_value(n: Node<'_>, source: &str) -> bool {
     n.child_by_field_name("pattern").is_some_and(|p| {
-        let text = short(p, source);
+        let text = short(p, source).unwrap_or("");
         // `let (_, _) = …;`
         text.contains('_')
             && text
                 .chars()
                 .all(|c| matches!(c, '_' | '(' | ')' | ',' | ' '))
-    }) || short(n, source)
+    }) || node_text(n, source)
+        .trim_start()
         .strip_prefix("let")
         .and_then(|r| r.trim_start().strip_prefix('_'))
         .is_some_and(|r| r.trim_start().starts_with('='))
@@ -1395,6 +1411,7 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "array_creation_expression" => {
             let mut depth = 0usize;
             let said: String = short(n, source)
+                .unwrap_or("")
                 .chars()
                 .filter(|c| {
                     match c {
@@ -1575,7 +1592,7 @@ fn table_name<'t>(n: Node<'t>, source: &'t str) -> Option<&'t str> {
         "copied",
         "cloned",
     ];
-    let mut names = short(n, source)
+    let mut names = short(n, source)?
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .filter(|w| !w.is_empty() && !VIEWS.contains(w));
     let name = names.next()?;

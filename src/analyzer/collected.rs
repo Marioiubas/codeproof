@@ -597,9 +597,8 @@ pub(crate) fn renames_tests(dir: &std::path::Path) -> bool {
     .iter()
     .any(|f| {
         let path = dir.join(f);
-        std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1 << 20)
-            && std::fs::read_to_string(&path)
-                .is_ok_and(|t| t.contains("python_classes") || t.contains("python_functions"))
+        super::setup::read(&path)
+            .is_some_and(|t| t.contains("python_classes") || t.contains("python_functions"))
     })
 }
 

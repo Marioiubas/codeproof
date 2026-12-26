@@ -40,7 +40,7 @@ impl JsDeclaration<'_> {
 
 /// The dotted parts of `a.b.c`, or `None` for anything but identifiers and
 /// plain property accesses.
-fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> {
+pub(super) fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> {
     // Down the chain of objects to its root, collecting the properties
     // last-first; no recursion, however long the chain.
     let mut props = Vec::new();
@@ -325,24 +325,64 @@ fn js_name_text(node: Node<'_>, source: &str) -> String {
     let inner = raw.strip_prefix(quotes).unwrap_or(raw);
     let inner = inner.strip_suffix(quotes).unwrap_or(inner);
     let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('0') => out.push('\0'),
-            // A line continuation joins the lines.
-            Some('\n') => {}
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
+    let mut rest = inner;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let (c, len) = js_escape(&rest[at + 1..]);
+        out.extend(c);
+        rest = &rest[at + 1 + len..];
     }
-    out
+    out + rest
+}
+
+/// What a backslash in a JavaScript string stands for with the text after it,
+/// and how long that text is. `None` for one that joins two lines.
+pub(crate) fn js_escape(after: &str) -> (Option<char>, usize) {
+    let Some(c) = after.chars().next() else {
+        return (Some('\\'), 0);
+    };
+    let digits = |from: usize, len: usize, radix: u32| {
+        let of = after.get(from..from + len)?;
+        let all = of.chars().all(|c| c.is_digit(radix));
+        all.then(|| u32::from_str_radix(of, radix).ok()).flatten()
+    };
+    let code = match c {
+        'x' => digits(1, 2, 16).map(|n| (n, 3)),
+        'u' if after[1..].starts_with('{') => after
+            .find('}')
+            .and_then(|end| Some((digits(2, end.checked_sub(2)?, 16)?, end + 1))),
+        'u' => digits(1, 4, 16).map(|high| {
+            // Two halves of one character.
+            let low = (after.get(5..7) == Some("\\u")).then(|| digits(7, 4, 16));
+            match low.flatten() {
+                Some(low)
+                    if (0xD800..0xDC00).contains(&high) && (0xDC00..0xE000).contains(&low) =>
+                {
+                    (0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), 11)
+                }
+                _ => (high, 5),
+            }
+        }),
+        '0'..='7' => (1..=3)
+            .rev()
+            .find_map(|len| Some((digits(0, len, 8).filter(|n| *n < 256)?, len))),
+        _ => None,
+    };
+    if let Some((n, len)) = code {
+        return (Some(char::from_u32(n).unwrap_or('\u{fffd}')), len);
+    }
+    let of = match c {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        '\r' if after.starts_with("\r\n") => return (None, 2),
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => return (None, c.len_utf8()),
+        other => other,
+    };
+    (Some(of), c.len_utf8())
 }
 
 /// The names a plain JS/TS test or suite declaration starts with; the
@@ -453,6 +493,12 @@ impl JsFile {
             empty_tables: super::idle::empty_tables(root, source),
             local,
         }
+    }
+
+    /// Whether `name` is `test` or the like, under its own name or another.
+    pub(super) fn is_test_root(&self, name: &str) -> bool {
+        let root = self.aliases.get(name).map_or(name, String::as_str);
+        matches!(root, "test" | "it") && !self.shadows(name)
     }
 
     /// True when the file binds the root `name` at the top level.
@@ -682,7 +728,49 @@ pub fn rust_test_attribute(attr: &str) -> Option<TestKind> {
     }
 }
 
-/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`.
+/// How much of a Rust test its attributes leave out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RustIgnored {
+    Nothing,
+    /// Of the cases of an rstest test, so many, but not all.
+    Cases(usize),
+    All,
+}
+
+/// Reads `attrs`, those above a test from the last to the first. rstest gives
+/// an attribute to the `#[case]` after it; what follows the last `#[case]`
+/// is for all of them.
+pub fn rust_ignored(attrs: &[String]) -> RustIgnored {
+    let is_case = |a: &String| {
+        let a = a.trim_start_matches("#[").trim_start();
+        let a = a.strip_prefix("rstest::").unwrap_or(a);
+        a.strip_prefix("case")
+            .is_some_and(|r| r.trim_start().starts_with(['(', ':', ']']))
+    };
+    let (mut cases, mut left_out) = (0, 0);
+    let mut counted = false;
+    for a in attrs {
+        if is_case(a) {
+            cases += 1;
+            counted = false;
+        } else if rust_ignore_attribute(a) {
+            if cases == 0 {
+                return RustIgnored::All;
+            }
+            left_out += usize::from(!counted);
+            counted = true;
+        }
+    }
+    match left_out {
+        0 => RustIgnored::Nothing,
+        n if n == cases => RustIgnored::All,
+        n => RustIgnored::Cases(n),
+    }
+}
+
+/// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`,
+/// but not for `cfg_attr(miri, ignore)`: that is left out under an
+/// interpreter that no ordinary run uses.
 pub fn rust_ignore_attribute(attr: &str) -> bool {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
     // `ignore` or `ignore = "…"`, by the names of the packs.
@@ -719,7 +807,7 @@ pub fn rust_ignore_attribute(attr: &str) -> bool {
         }
     }
     parts.push(&args[start..]);
-    parts.iter().skip(1).any(|p| skips(p))
+    parts.first() != Some(&"miri") && parts.iter().skip(1).any(|p| skips(p))
 }
 
 /// True when a framework pack names the annotation `a` (`@Disabled`,
@@ -1873,6 +1961,15 @@ pub fn go_suite_test_receiver(
     if params.named_child_count() != 0 {
         return None;
     }
+    go_suite_receiver(func, source, suites)
+}
+
+/// The receiver's name of any method of one of `suites`.
+pub fn go_suite_receiver(
+    func: Node<'_>,
+    source: &str,
+    suites: &std::collections::BTreeSet<String>,
+) -> Option<String> {
     let receiver = func.child_by_field_name("receiver")?;
     let decl = receiver.named_child(0)?;
     let ty: String = node_text(decl.child_by_field_name("type")?, source)
@@ -1980,11 +2077,15 @@ fn note_expectation(n: Node<'_>, source: &str, out: &mut std::collections::BTree
     let Some(func) = n.child_by_field_name("function") else {
         return;
     };
-    let text = super::inert::short(func, source);
-    if let Some((mock, "On" | "EXPECT")) = text.rsplit_once('.')
+    let named = func
+        .child_by_field_name("field")
+        .map(|f| node_text(f, source));
+    if let Some("On" | "EXPECT") = named
+        && let Some(on) = func.child_by_field_name("operand")
         && !super::go::allows_no_call(n, source)
     {
-        // `m.On("Save", x).Return(nil).On(…)`
+        // `m.On("Save", x).Return(nil).On(…)`, however long.
+        let mock = super::inert::head(on, source);
         let mock = mock.split(".On(").next().unwrap_or(mock);
         out.insert(mock.trim().to_string());
     }
@@ -2472,7 +2573,7 @@ impl GoTestNames {
         let mut w = args.walk();
         let mut given = args
             .named_children(&mut w)
-            .map(|a| super::inert::short(a, source).trim());
+            .map(|a| super::inert::short(a, source).unwrap_or(""));
         given
             .next()
             .is_some_and(|t| self.is_t(t) || t.ends_with("T()"))
@@ -2605,6 +2706,21 @@ impl GoTestNames {
             || (!GO_TEST_METHODS.contains(&method) && self.asserters.iter().any(|a| a == recv))
     }
 
+    /// Testify's `assert.Fail(t, "…")` and `require.FailNow(t, "…")`: they
+    /// fail the test where they run, and compare nothing.
+    pub fn is_outright_failure(&self, callee: &str) -> bool {
+        let method = callee.rsplit('.').next().unwrap_or(callee).trim();
+        matches!(method, "Fail" | "Failf" | "FailNow" | "FailNowf") && self.is_assert_call(callee)
+    }
+
+    /// Whether `callee` is the test's own `t.Run`, and not a method `Run` that
+    /// the project has and that asserts.
+    pub fn is_t_run(&self, callee: &str) -> bool {
+        callee
+            .strip_suffix(".Run")
+            .is_some_and(|t| self.is_t(t.trim()))
+    }
+
     /// True when `arg` is a testing name (the leading `t` of a testify call).
     pub fn is_t(&self, arg: &str) -> bool {
         self.t.iter().any(|t| t == arg)
@@ -2646,6 +2762,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_escape_is_the_letter_that_it_stands_for() {
+        for (after, is) in [
+            ("n", (Some('\n'), 1)),
+            ("u00e9 x", (Some('\u{e9}'), 5)),
+            ("u{1F600}x", (Some('\u{1f600}'), 8)),
+            ("uD83D\\uDE00x", (Some('\u{1f600}'), 11)),
+            // Half of a character, and what is no escape at all.
+            ("uD83Dx", (Some('\u{fffd}'), 5)),
+            ("u{}", (Some('u'), 1)),
+            ("u{", (Some('u'), 1)),
+            ("u12", (Some('u'), 1)),
+            ("u{fffffffff}", (Some('u'), 1)),
+            ("x4", (Some('x'), 1)),
+            ("x41", (Some('A'), 3)),
+            ("0", (Some('\0'), 1)),
+            ("1012", (Some('A'), 3)),
+            ("777", (Some('?'), 2)),
+            ("\"", (Some('"'), 1)),
+            ("\u{e9}", (Some('\u{e9}'), 2)),
+            ("\r\nx", (None, 2)),
+            ("\u{2028}", (None, 3)),
+            ("", (Some('\\'), 0)),
+        ] {
+            assert_eq!(js_escape(after), is, "{after:?}");
+        }
+    }
+
+    #[test]
     fn rust_attributes() {
         assert_eq!(rust_test_attribute("#[test]"), Some(TestKind::Normal));
         assert_eq!(
@@ -2662,7 +2806,8 @@ mod tests {
         );
         assert_eq!(rust_test_attribute("#[cfg(test)]"), None);
         assert_eq!(rust_test_attribute("#[tokio::main]"), None);
-        assert!(rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
+        assert!(rust_ignore_attribute("#[cfg_attr(windows, ignore)]"));
+        assert!(!rust_ignore_attribute("#[cfg_attr(miri, ignore)]"));
         assert!(rust_ignore_attribute(
             "#[cfg_attr(not(feature = \"x\"), ignore = \"slow\")]"
         ));

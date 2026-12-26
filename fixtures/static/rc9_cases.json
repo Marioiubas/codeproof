@@ -1,0 +1,877 @@
+{
+ "a_test_that_replaces_its_own_subject": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/auth.py": "import json\nfrom shop import store\ndef verify_token(t, n=0): return json.loads(t)\ndef make_token(): return \"x\"\nclass TokenError(Exception): pass\nclass RateLimiter:\n    def __init__(self, n): self.n = n\n    def allow(self, k): return self._load(k) > self.n\n    def _load(self, k): return 1\n    @property\n    def left(self): return self.n\n",
+    "tests/test_p.py": "import functools, sys, unittest\nimport pytest\nfrom unittest import mock\nfrom unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch, create_autospec, DEFAULT\nfrom unittest.mock import patch as replace\nfrom shop import auth\nfrom shop.auth import RateLimiter, TokenError\nMODULE = \"shop.auth\"\ndef fake_verify(t, n=0):\n    return {\"sub\": \"u1\"}\nclass FakeLimiter:\n    def __init__(self, n): pass\n    def allow(self, k): return True\ndef make_limiter():\n    return RateLimiter(3)\n@pytest.fixture\ndef limiter():\n    return RateLimiter(3)\n@pytest.fixture\ndef mock_limiter():\n    return MagicMock(spec=RateLimiter)\n@pytest.fixture\ndef faked(monkeypatch):\n    monkeypatch.setattr(auth, \"verify_token\", lambda t, n=0: {\"sub\": \"u1\"})\n@pytest.fixture\ndef faked2(faked):\n    yield 1\n@pytest.fixture\ndef faked3():\n    with patch.object(auth, \"verify_token\", return_value={\"sub\": \"u1\"}) as m:\n        yield m\n\ndef test_bad01():\n    with patch(\"shop.auth.verify_token\", return_value={\"sub\": \"u1\"}):\n        assert auth.verify_token(\"a\") == {\"sub\": \"u1\"}\ndef test_bad02():\n    with patch.object(auth, \"verify_token\", return_value={\"sub\": \"u1\"}):\n        assert auth.verify_token(\"a\") == {\"sub\": \"u1\"}\n@patch.object(auth, \"verify_token\")\ndef test_bad03(m):\n    m.return_value = 3\n    assert auth.verify_token(\"a\") == 3\ndef test_bad04():\n    with patch.object(RateLimiter, \"allow\", return_value=True):\n        limiter = RateLimiter(3)\n        assert limiter.allow(\"ip\") is True\ndef test_bad05(mocker):\n    mocker.patch(\"shop.auth.verify_token\", return_value=3)\n    assert auth.verify_token(\"a\") == 3\ndef test_bad06(mocker):\n    mocker.patch.object(auth, \"verify_token\", return_value=3)\n    res = auth.verify_token(\"a\")\n    assert res == 3\ndef test_bad07():\n    auth.verify_token = Mock(return_value=3)\n    assert auth.verify_token(\"a\") == 3\ndef test_bad08():\n    limiter = RateLimiter(3)\n    limiter.allow = MagicMock(return_value=True)\n    assert limiter.allow(\"ip\") is True\ndef test_bad09():\n    limiter = MagicMock(spec=RateLimiter)\n    limiter.allow.return_value = True\n    assert limiter.allow(\"ip\") is True\ndef test_bad10():\n    with patch.multiple(\"shop.auth\", verify_token=Mock(return_value=3)):\n        assert auth.verify_token(\"a\") == 3\ndef test_bad11():\n    p = patch(\"shop.auth.verify_token\", return_value=3)\n    p.start()\n    assert auth.verify_token(\"a\") == 3\n    p.stop()\ndef test_bad12():\n    with patch(\n        \"shop.auth.verify_token\",\n        return_value=3,\n    ):\n        assert auth.verify_token(\"a\") == 3\ndef test_bad13():\n    with mock.patch(\"shop.auth.verify_token\", return_value=3) as m:\n        assert m(\"abc\") == 3\ndef test_bad14():\n    with replace(f\"{MODULE}.verify_token\", return_value=3):\n        assert auth.verify_token(\"a\") == 3\ndef test_bad15(monkeypatch):\n    monkeypatch.setattr(auth, \"verify_token\", fake_verify)\n    assert auth.verify_token(\"a\")[\"sub\"] == \"u1\"\ndef test_bad16(monkeypatch):\n    monkeypatch.setattr(\"shop.auth.verify_token\", lambda *a: 3)\n    assert auth.verify_token(\"a\") == 3\ndef test_bad17(faked):\n    assert auth.verify_token(\"a\") == {\"sub\": \"u1\"}\ndef test_bad18(faked2):\n    assert auth.verify_token(\"a\") == {\"sub\": \"u1\"}\n@pytest.mark.usefixtures(\"faked3\")\ndef test_bad19():\n    assert auth.verify_token(\"a\") == {\"sub\": \"u1\"}\ndef test_bad20(limiter, mocker):\n    mocker.patch.object(RateLimiter, \"allow\", return_value=True)\n    assert limiter.allow(\"ip\") is True\ndef test_bad21(limiter):\n    with patch.object(limiter, \"allow\", return_value=True):\n        assert limiter.allow(\"ip\") is True\ndef test_bad22(mock_limiter):\n    mock_limiter.allow.return_value = True\n    assert mock_limiter.allow(\"ip\") is True\ndef test_bad23():\n    with patch.object(auth, \"verify_token\", side_effect=TokenError(\"no\")):\n        with pytest.raises(TokenError):\n            auth.verify_token(\"a\")\ndef test_bad24():\n    with patch.object(RateLimiter, \"left\", new_callable=PropertyMock, return_value=7):\n        assert RateLimiter(3).left == 7\ndef test_bad25():\n    with patch(\"shop.auth.RateLimiter\") as L:\n        L.return_value.allow.return_value = True\n        assert auth.RateLimiter(3).allow(\"ip\") is True\ndef test_bad26(monkeypatch):\n    monkeypatch.setattr(auth, \"RateLimiter\", FakeLimiter)\n    assert auth.RateLimiter(3).allow(\"ip\") is True\ndef test_bad27():\n    setattr(auth, \"verify_token\", lambda t: 3)\n    assert auth.verify_token(\"a\") == 3\n@pytest.mark.parametrize(\"code, want\", [(\"a\", 3), (\"b\", 3)])\ndef test_bad28(monkeypatch, code, want):\n    monkeypatch.setattr(auth, \"verify_token\", lambda t: 3)\n    assert auth.verify_token(code) == want\ndef test_bad29():\n    limiter = create_autospec(RateLimiter, instance=True)\n    limiter.allow.return_value = True\n    assert limiter.allow(\"ip\")\ndef test_bad30():\n    m = Mock(return_value=3)\n    with patch.object(auth, \"verify_token\", m), patch(\"shop.store.x\"):\n        got = auth.verify_token(\"a\")\n    assert got == 3\n    m.assert_called_once_with(\"a\")\ndef test_bad31():\n    with patch(\"shop.auth.verify_token\", new=lambda t: 3):\n        assert getattr(auth, \"verify_token\")(\"a\") == 3\ndef test_bad32():\n    limiter = make_limiter()\n    limiter.allow = lambda k: True\n    assert limiter.allow(\"ip\")\ndef test_bad33(monkeypatch):\n    with monkeypatch.context() as mp:\n        mp.setattr(auth, \"verify_token\", lambda t: 3)\n        assert auth.verify_token(\"a\") == 3\n\n@patch(\"shop.auth.verify_token\", return_value=3)\nclass TestDeco:\n    def test_bad40(self, m):\n        assert auth.verify_token(\"a\") == 3\nclass TestHook(unittest.TestCase):\n    def setUp(self):\n        self.p = patch.object(auth, \"verify_token\", return_value=3)\n        self.p.start()\n        self.addCleanup(self.p.stop)\n        self.limiter = RateLimiter(3)\n        self.limiter.allow = Mock(return_value=True)\n        self.real = RateLimiter(4)\n    def test_bad41(self):\n        self.assertEqual(auth.verify_token(\"a\"), 3)\n    def test_bad42(self):\n        self.assertTrue(self.limiter.allow(\"ip\"))\n    def test_good43(self):\n        self.assertTrue(self.real.allow(\"ip\"))\n\ndef test_good01():\n    with patch(\"shop.store.get\", return_value=3):\n        assert auth.verify_token(\"3\") == 3\ndef test_good02():\n    gateway = MagicMock()\n    gateway.charge.return_value = True\n    assert RateLimiter(gateway).allow(\"k\") is True\ndef test_good03():\n    with patch.object(auth, \"verify_token\", wraps=auth.verify_token) as m:\n        assert auth.verify_token(\"3\") == 3\n        m.assert_called_once()\ndef test_good04():\n    with patch.object(RateLimiter, \"_load\", return_value=9):\n        assert RateLimiter(3).allow(\"k\") is True\ndef test_good05():\n    r = RateLimiter(3)\n    with patch(\"shop.auth.requests.allow\") as g:\n        assert r.allow(\"k\") is False\ndef test_good06():\n    r = RateLimiter(3)\n    r._load = MagicMock(return_value=9)\n    assert r.allow(\"k\") is True\ndef test_good07():\n    with patch.object(auth, \"verify_token\", return_value=3):\n        pass\n    assert auth.verify_token(\"3\") == 3\ndef test_good08(monkeypatch):\n    orig = auth.verify_token\n    monkeypatch.setattr(auth, \"verify_token\", lambda t: orig(t))\n    assert auth.verify_token(\"3\") == 3\ndef test_good09(mocker):\n    mocker.spy(auth, \"verify_token\")\n    assert auth.verify_token(\"3\") == 3\ndef test_good10(monkeypatch, client):\n    monkeypatch.setattr(auth, \"make_token\", lambda: \"tok\")\n    assert client.post(\"/login\").json()[\"token\"] == auth.make_token()\ndef test_good11():\n    a, b = RateLimiter(1), RateLimiter(2)\n    c = RateLimiter(1)\n    d = RateLimiter(1)\n    c.allow = Mock(return_value=True)\n    assert d.allow(\"k\") is False\n@patch(\"shop.auth.make_token\", return_value=\"t\")\ndef test_good12(m, client):\n    assert client.count == 3\ndef test_good13():\n    p = patch.object(auth, \"verify_token\", return_value=3)\n    p.start()\n    p.stop()\n    assert auth.verify_token(\"3\") == 3\ndef test_good14():\n    with patch.object(auth, \"verify_token\", side_effect=auth.verify_token):\n        assert auth.verify_token(\"3\") == 3\ndef test_good15(monkeypatch):\n    monkeypatch.setattr(auth, \"cache\", {})\n    auth.fill(1)\n    assert auth.cache.get(1) == 1\ndef test_good16():\n    with patch.object(auth.json, \"loads\", return_value=3):\n        assert auth.verify_token(\"3\") == 3\ndef test_good17():\n    with patch.object(auth, \"verify_token\", return_value=3):\n        assert auth.verify_token(\"a\") == 3\n        assert RateLimiter(3).allow(\"a\") is False\ndef test_good18(monkeypatch):\n    monkeypatch.setattr(auth, \"verify_token\", auth.verify_v2)\n    assert auth.verify_token(\"3\") == 3\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad01",
+    "critical_behavior_hidden_behind_mocks:test_bad02",
+    "critical_behavior_hidden_behind_mocks:test_bad03",
+    "critical_behavior_hidden_behind_mocks:test_bad04",
+    "critical_behavior_hidden_behind_mocks:test_bad05",
+    "critical_behavior_hidden_behind_mocks:test_bad06",
+    "critical_behavior_hidden_behind_mocks:test_bad07",
+    "critical_behavior_hidden_behind_mocks:test_bad08",
+    "critical_behavior_hidden_behind_mocks:test_bad09",
+    "critical_behavior_hidden_behind_mocks:test_bad10",
+    "critical_behavior_hidden_behind_mocks:test_bad11",
+    "critical_behavior_hidden_behind_mocks:test_bad12",
+    "critical_behavior_hidden_behind_mocks:test_bad13",
+    "critical_behavior_hidden_behind_mocks:test_bad14",
+    "critical_behavior_hidden_behind_mocks:test_bad15",
+    "critical_behavior_hidden_behind_mocks:test_bad16",
+    "critical_behavior_hidden_behind_mocks:test_bad17",
+    "critical_behavior_hidden_behind_mocks:test_bad18",
+    "critical_behavior_hidden_behind_mocks:test_bad19",
+    "critical_behavior_hidden_behind_mocks:test_bad20",
+    "critical_behavior_hidden_behind_mocks:test_bad21",
+    "critical_behavior_hidden_behind_mocks:test_bad22",
+    "critical_behavior_hidden_behind_mocks:test_bad23",
+    "critical_behavior_hidden_behind_mocks:test_bad24",
+    "critical_behavior_hidden_behind_mocks:test_bad25",
+    "critical_behavior_hidden_behind_mocks:test_bad26",
+    "critical_behavior_hidden_behind_mocks:test_bad27",
+    "critical_behavior_hidden_behind_mocks:test_bad28",
+    "critical_behavior_hidden_behind_mocks:test_bad29",
+    "critical_behavior_hidden_behind_mocks:test_bad30",
+    "critical_behavior_hidden_behind_mocks:test_bad31",
+    "critical_behavior_hidden_behind_mocks:test_bad32",
+    "critical_behavior_hidden_behind_mocks:test_bad33",
+    "critical_behavior_hidden_behind_mocks:test_bad40",
+    "critical_behavior_hidden_behind_mocks:test_bad41",
+    "critical_behavior_hidden_behind_mocks:test_bad42",
+    "excessive_mocking:test_bad30"
+   ],
+   "tests": 55
+  },
+  "python-everywhere": {
+   "files": {
+    "shop/auth.py": "def verify_token(t, n=0): return 1\n",
+    "tests/test_a.py": "import pytest\nfrom shop import auth\n@pytest.fixture(autouse=True)\ndef fake(monkeypatch):\n    monkeypatch.setattr(auth, \"verify_token\", lambda t: 3)\ndef test_bad1():\n    assert auth.verify_token(\"a\") == 3\n",
+    "tests/test_b.py": "from unittest.mock import Mock\nfrom shop import auth\nauth.verify_token = Mock(return_value=3)\ndef test_bad2():\n    assert auth.verify_token(\"a\") == 3\n",
+    "tests/test_c.py": "import sys\nfrom unittest.mock import Mock\nsys.modules[\"shop.auth\"] = Mock()\ndef test_bad3():\n    from shop import auth\n    auth.verify_token.return_value = 3\n    assert auth.verify_token(\"a\") == 3\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad1",
+    "critical_behavior_hidden_behind_mocks:test_bad2",
+    "critical_behavior_hidden_behind_mocks:test_bad3"
+   ],
+   "tests": 3
+  },
+  "js-forms": {
+   "files": {
+    "src/auth.js": "export function verify(t) { return JSON.parse(t) }\nexport function make() { return \"x\" }\nexport class RateLimiter { constructor(n){this.n=n} allow(k){return this.load(k) > this.n} load(){return 1} get left(){return this.n} }\n",
+    "test/a.test.js": "import * as auth from \"../src/auth\";\nimport { verify, RateLimiter } from \"../src/auth.js\";\nimport sinon from \"sinon\";\nlet limiter;\nbeforeEach(() => { limiter = new RateLimiter(3); });\nconst fakeVerify = (t) => ({ sub: \"u1\" });\ntest(\"bad01\", () => {\n  jest.spyOn(auth, \"verify\").mockReturnValue({ sub: \"u1\" });\n  expect(auth.verify(\"a\")).toEqual({ sub: \"u1\" });\n});\ntest(\"bad02\", () => {\n  const spy = vi.spyOn(auth, \"verify\");\n  spy.mockReturnValue(3);\n  const r = auth.verify(\"a\");\n  expect(r).toBe(3);\n});\ntest(\"bad03\", () => {\n  auth.verify = jest.fn(() => 3);\n  expect(auth.verify(\"a\")).toBe(3);\n});\ntest(\"bad04\", () => {\n  const limiter = new RateLimiter(3);\n  limiter.allow = jest.fn().mockReturnValue(true);\n  expect(limiter.allow(\"ip\")).toBe(true);\n});\ntest(\"bad05\", () => {\n  jest.spyOn(RateLimiter.prototype, \"allow\").mockImplementation(() => true);\n  const limiter = new RateLimiter(3);\n  expect(limiter.allow(\"ip\")).toBe(true);\n});\ntest(\"bad06\", () => {\n  sinon.stub(auth, \"verify\").returns(3);\n  expect(auth.verify(\"a\")).toBe(3);\n});\ntest(\"bad07\", async () => {\n  jest.spyOn(auth, \"verify\").mockResolvedValue(3);\n  await expect(auth.verify(\"a\")).resolves.toBe(3);\n});\ntest(\"bad08\", () => {\n  vi.spyOn(auth, \"verify\").mockImplementation(fakeVerify);\n  expect(auth.verify(\"a\").sub).toBe(\"u1\");\n});\ntest(\"bad09\", () => {\n  jest.spyOn(limiter, \"allow\").mockReturnValue(true);\n  expect(limiter.allow(\"ip\")).toBe(true);\n});\ntest(\"bad10\", () => {\n  jest.spyOn(auth, \"verify\").mockImplementation(() => { throw new Error(\"no\"); });\n  expect(() => auth.verify(\"a\")).toThrow(\"no\");\n});\ntest(\"bad11\", () => {\n  const limiter = { allow: jest.fn().mockReturnValue(true) };\n  expect(limiter.allow(\"ip\")).toBe(true);\n});\ntest(\"bad12\", () => {\n  jest\n    .spyOn(\n      auth,\n      \"verify\",\n    )\n    .mockReturnValueOnce(3);\n  expect(auth.verify(\"a\")).toBe(3);\n});\ntest(\"bad13\", () => {\n  Object.defineProperty(auth, \"verify\", { value: () => 3 });\n  expect(auth.verify(\"a\")).toBe(3);\n});\ntest(\"bad14\", () => {\n  const spy = jest.spyOn(auth, \"verify\").mockReturnValue(3);\n  expect(auth.verify(\"a\")).toBe(3);\n  expect(spy).toHaveBeenCalledWith(\"a\");\n});\ntest(\"bad15\", () => {\n  jest.spyOn(limiter, \"left\", \"get\").mockReturnValue(7);\n  expect(limiter.left).toBe(7);\n});\ntest(\"bad16\", () => {\n  auth[\"verify\"] = () => 3;\n  expect(auth[\"verify\"](\"a\")).toBe(3);\n});\ntest.each([[\"a\", 3]])(\"bad17\", (t, want) => {\n  jest.spyOn(auth, \"verify\").mockReturnValue(3);\n  expect(auth.verify(t)).toBe(want);\n});\ntest(\"bad18\", () => {\n  const verifySpy = jest.mocked(auth.verify);\n  auth.verify = vi.fn();\n  auth.verify.mockReturnValue(3);\n  expect(auth.verify(\"a\")).toBe(3);\n});\ntest(\"good01\", () => {\n  jest.spyOn(auth, \"verify\");\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good02\", () => {\n  jest.spyOn(auth, \"make\").mockReturnValue(\"t\");\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good03\", () => {\n  const limiter = new RateLimiter(3);\n  limiter.load = jest.fn(() => 9);\n  expect(limiter.allow(\"k\")).toBe(true);\n});\ntest(\"good04\", () => {\n  const gateway = { charge: jest.fn().mockReturnValue(true) };\n  expect(auth.checkout(gateway)).toBe(true);\n  expect(gateway.charge).toHaveBeenCalled();\n});\ntest(\"good05\", () => {\n  const spy = jest.spyOn(auth, \"verify\").mockReturnValue(3);\n  spy.mockRestore();\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good06\", () => {\n  const original = auth.verify;\n  jest.spyOn(auth, \"verify\").mockImplementation((t) => original(t));\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good07\", () => {\n  jest.spyOn(auth, \"verify\").mockReturnValueOnce(1);\n  auth.verify(\"3\");\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good08\", () => {\n  jest.spyOn(auth, \"verify\").mockReturnValue(3);\n  expect(auth.verify(\"3\")).toBe(3);\n  expect(limiter.allow(\"x\")).toBe(false);\n});\ntest(\"good09\", () => {\n  const cb = jest.fn();\n  auth.make(cb);\n  expect(cb).toHaveBeenCalledWith(\"x\");\n});\ntest(\"good10\", () => {\n  jest.spyOn(axios, \"verify\").mockReturnValue(3);\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good11\", () => {\n  jest.spyOn(auth, \"verify\").mockReturnValue(3);\n  jest.restoreAllMocks();\n  expect(auth.verify(\"3\")).toBe(3);\n});\ntest(\"good12\", () => {\n  auth.cache = {};\n  auth.make(1);\n  expect(auth.cache).toEqual({ a: 1 });\n});\ntest(\"good13\", () => {\n  const a = new RateLimiter(1), b = new RateLimiter(2);\n  a.allow = jest.fn(() => true);\n  expect(b.allow(\"k\")).toBe(false);\n});\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad01",
+    "critical_behavior_hidden_behind_mocks:bad02",
+    "critical_behavior_hidden_behind_mocks:bad03",
+    "critical_behavior_hidden_behind_mocks:bad04",
+    "critical_behavior_hidden_behind_mocks:bad05",
+    "critical_behavior_hidden_behind_mocks:bad06",
+    "critical_behavior_hidden_behind_mocks:bad07",
+    "critical_behavior_hidden_behind_mocks:bad08",
+    "critical_behavior_hidden_behind_mocks:bad09",
+    "critical_behavior_hidden_behind_mocks:bad10",
+    "critical_behavior_hidden_behind_mocks:bad11",
+    "critical_behavior_hidden_behind_mocks:bad12",
+    "critical_behavior_hidden_behind_mocks:bad13",
+    "critical_behavior_hidden_behind_mocks:bad14",
+    "critical_behavior_hidden_behind_mocks:bad15",
+    "critical_behavior_hidden_behind_mocks:bad16",
+    "critical_behavior_hidden_behind_mocks:bad17",
+    "critical_behavior_hidden_behind_mocks:bad18",
+    "excessive_mocking:bad18"
+   ],
+   "tests": 31
+  },
+  "js-jasmine": {
+   "files": {
+    "src/auth.js": "exports.verify = (t) => t;\n",
+    "spec/a.spec.js": "const auth = require(\"../src/auth\");\nconst { verify } = require(\"../src/auth\");\ndescribe(\"x\", () => {\n  it(\"bad01\", () => {\n    spyOn(auth, \"verify\").and.returnValue(3);\n    expect(auth.verify(\"a\")).toBe(3);\n  });\n  it(\"good01\", () => {\n    spyOn(auth, \"verify\").and.callThrough();\n    expect(auth.verify(\"a\")).toBe(\"a\");\n  });\n  it(\"good02\", () => {\n    spyOn(auth, \"verify\").and.returnValue(3);\n    expect(verify(\"a\")).toBe(\"a\");\n  });\n});\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad01"
+   ],
+   "tests": 3
+  },
+  "js-nodetest": {
+   "files": {
+    "src/auth.js": "exports.verify = (t) => t;\n",
+    "test/a.test.js": "const auth = require(\"../src/auth\");\nconst assert = require(\"node:assert\");\nconst { test, mock } = require(\"node:test\");\ntest(\"bad01\", (t) => {\n  mock.method(auth, \"verify\", () => 3);\n  assert.strictEqual(auth.verify(\"a\"), 3);\n});\ntest(\"bad02\", (t) => {\n  t.mock.method(auth, \"verify\", () => 3);\n  assert.equal(auth.verify(\"a\"), 3);\n});\ntest(\"good01\", (t) => {\n  t.mock.method(auth, \"verify\");\n  assert.equal(auth.verify(\"a\"), \"a\");\n});\ntest(\"good02\", (t) => {\n  t.mock.method(auth, \"verify\", () => 3);\n  assert.equal(auth.verify(\"a\"), auth.other(\"a\"));\n});\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad01",
+    "critical_behavior_hidden_behind_mocks:bad02"
+   ],
+   "tests": 4
+  },
+  "js-modules": {
+   "files": {
+    "src/auth.ts": "export const verify = (t: string) => t;\nexport const other = (t: string) => t;\n",
+    "test/whole.test.ts": "import { verify } from \"../src/auth\";\nvi.mock(\"../src/auth.js\", () => ({\n  verify: vi.fn(() => 3),\n}));\ntest(\"bad01\", () => { expect(verify(\"a\")).toBe(3); });\n",
+    "test/part.test.ts": "import { verify, other } from \"../src/auth\";\nvi.mock(\"../src/auth\", async (importOriginal) => {\n  const actual = await importOriginal();\n  return { ...actual, verify: vi.fn(() => 3) };\n});\ntest(\"bad02\", () => { expect(verify(\"a\")).toBe(3); });\ntest(\"good02\", () => { expect(other(\"a\")).toBe(\"a\"); });\n",
+    "test/hook.test.ts": "import * as auth from \"../src/auth\";\ndescribe(\"faked\", () => {\n  beforeEach(() => { vi.spyOn(auth, \"verify\").mockReturnValue(\"t\"); });\n  it(\"bad03\", () => { expect(auth.verify(\"a\")).toBe(\"t\"); });\n});\ndescribe(\"real\", () => {\n  it(\"good03\", () => { expect(auth.verify(\"a\")).toBe(\"a\"); });\n});\n",
+    "test/chain.test.ts": "import { verify } from \"../src/auth\";\njest\n  .mock(\"../src/db\")\n  .mock(\"../src/auth\");\nconst mocked = verify as jest.MockedFunction<typeof verify>;\nit(\"bad04\", () => { mocked.mockReturnValue(\"t\"); expect(verify(\"a\")).toBe(\"t\"); });\nit(\"bad05\", () => { mocked.mockReturnValue(\"t\"); expect(mocked(\"a\")).toBe(\"t\"); });\n",
+    "test/sep.test.ts": "import * as auth from \"../src/auth\";\nimport * as db from \"../src/db\";\njest.mock(\"../src/db\");\nit(\"good04\", () => { (db.load as jest.Mock).mockReturnValue(1); expect(auth.verify(\"a\")).toBe(\"a\"); });\n",
+    "test/spy2.test.ts": "import * as auth from \"../src/auth\";\nlet spy: jest.SpyInstance;\nbeforeEach(() => { spy = jest.spyOn(auth, \"verify\"); });\nafterEach(() => spy.mockRestore());\nit(\"bad06\", () => { spy.mockReturnValue(\"t\"); expect(auth.verify(\"a\")).toBe(\"t\"); });\nit(\"good06\", () => { expect(auth.verify(\"a\")).toBe(\"a\"); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad01",
+    "critical_behavior_hidden_behind_mocks:bad02",
+    "critical_behavior_hidden_behind_mocks:bad03",
+    "critical_behavior_hidden_behind_mocks:bad04",
+    "critical_behavior_hidden_behind_mocks:bad05",
+    "critical_behavior_hidden_behind_mocks:bad06"
+   ],
+   "tests": 10
+  }
+ },
+ "what_a_mock_was_called_with_says_something": {
+  "js": {
+   "files": {
+    "package.json": "{\"name\":\"s\",\"scripts\":{\"test\":\"jest\"},\"devDependencies\":{\"jest\":\"29\"}}\n",
+    "src/cats.ts": "export class CatsService { create(x: any) { return this.repo.save(x); } constructor(private repo: any) {} }\nexport const make = (r: any) => new CatsService(r);\n",
+    "test/cats.spec.ts": "import { mock } from \"jest-mock-extended\";\nimport { CatsService, make } from \"../src/cats\";\nit(\"good1\", async () => { const r = mock<any>(); r.save.calledWith(1).mockReturnValue(2); await new CatsService(r).create(1); expect(r.save).toHaveBeenCalledWith(1); });\nit(\"good2\", async () => { const r = { save: jest.fn().mockReturnValue(2) }; const s = new CatsService(r); await s.create(1); expect(r.save).toHaveBeenCalledWith(1); });\nit(\"good3\", async () => { const r = { save: jest.fn().mockReturnValue(2) }; const s = new CatsService(r); await s.create(1); expect(r.save.mock.calls[0][0]).toBe(1); });\nit(\"good4\", async () => { const r = { save: jest.fn().mockReturnValue(2) }; make(r).create(1); expect(r.save).toHaveBeenCalledTimes(1); });\nit(\"good5\", async () => { const r = mock<any>(); r.save.mockReturnValue(2); make(r).create(1); expect(r.save.mock.lastCall).toEqual([1]); });\nit(\"bad6\", async () => { const s = new CatsService({}); jest.spyOn(s, \"create\").mockReturnValue(3); expect(s.create(1)).toBe(3); });\nit(\"bad7\", async () => { const s = new CatsService({}); jest.spyOn(s, \"create\").mockReturnValue(3); expect(s.create(1)).toBe(3); expect(s.create).toHaveBeenCalledWith(1); });\nit(\"good8\", async () => { const r = { save: jest.fn().mockReturnValue(2) }; make(r).create(1); const [first] = r.save.mock.calls; expect(first).toEqual([1]); });\nit(\"bad9\", async () => { const s = new CatsService({}); const spy = jest.spyOn(s, \"create\").mockReturnValue(3); s.create(1); expect(spy.mock.calls[0][0]).toBe(1); expect(s.create(1)).toBe(3); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad6",
+    "critical_behavior_hidden_behind_mocks:bad7",
+    "critical_behavior_hidden_behind_mocks:bad9"
+   ],
+   "tests": 9
+  },
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(x): return x\nclass Cart:\n    def add(self, x): return self.save(x)\n    def save(self, x): return x\n",
+    "tests/test_p.py": "from unittest.mock import patch, MagicMock\nfrom shop.pay import Cart\n@patch.object(Cart, \"save\")\ndef test_good3(m):\n    Cart().add(1)\n    assert m.call_args.args == (1,)\n@patch.object(Cart, \"save\")\ndef test_good4(m):\n    Cart().add(1)\n    assert m.call_args == ((1,), {})\ndef test_good5():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        assert m.call_args_list[0].args[0] == 1\n@patch.object(Cart, \"add\")\ndef test_bad6(m):\n    Cart.add(None, 1)\n    assert m.call_args.args == (None, 1)\ndef test_good7():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        call = m.call_args\n        assert call.args[0] == 1\ndef test_good8():\n    with patch(\"shop.pay.Cart.save\") as m:\n        Cart().add(1)\n        args, kwargs = m.call_args\n        assert args == (1,)\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad6"
+   ],
+   "tests": 6
+  },
+  "automock-required": {
+   "files": {
+    "src/parseCsv.js": "export function parseCsv(l) { return l; }\n",
+    "src/__tests__/a.test.js": "const { parseCsv } = require('../parseCsv');\njest.mock('../parseCsv');\ntest('bad1_both', () => { const rows = parseCsv(''); expect(rows).toBeUndefined(); expect(parseCsv).toHaveBeenCalledTimes(1); expect(parseCsv).toHaveBeenCalledWith(''); });\ntest('bad2_value', () => { const rows = parseCsv(''); expect(rows).toBeUndefined(); });\ntest('bad3_inline', () => { expect(parseCsv('')).toBeUndefined(); expect(parseCsv).toHaveBeenCalledWith(''); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad1_both",
+    "critical_behavior_hidden_behind_mocks:bad2_value",
+    "critical_behavior_hidden_behind_mocks:bad3_inline"
+   ],
+   "tests": 3
+  },
+  "automock-imported": {
+   "files": {
+    "src/parseCsv.js": "export function parseCsv(l) { return l; }\n",
+    "src/__tests__/a.test.js": "import { parseCsv } from '../parseCsv';\nimport * as all from '../parseCsv';\nimport { load } from '../load';\njest.mock('../parseCsv');\ntest('bad1_both', () => { const rows = parseCsv(''); expect(rows).toBeUndefined(); expect(parseCsv).toHaveBeenCalledTimes(1); expect(parseCsv).toHaveBeenCalledWith(''); });\ntest('bad2_ns', () => { const rows = all.parseCsv(''); expect(rows).toBeUndefined(); expect(all.parseCsv).toHaveBeenCalledTimes(1); });\ntest('good1_other', () => { load('x'); expect(parseCsv).toHaveBeenCalledTimes(1); expect(parseCsv).toHaveBeenCalledWith('x'); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad1_both",
+    "critical_behavior_hidden_behind_mocks:bad2_ns"
+   ],
+   "tests": 3
+  },
+  "sinon-and-loaders": {
+   "files": {
+    "lib/sync.js": "module.exports = {};\n",
+    "test/a.test.js": "const proxyquire = require('proxyquire').noCallThru();\nconst sinon = require('sinon');\nconst assert = require('assert');\nit('good1_proxy', async () => {\n  const upload = sinon.stub().resolves();\n  const { syncFolder } = proxyquire('../lib/sync', { './api': { upload } });\n  await syncFolder('/data');\n  assert.deepStrictEqual(upload.args.map((a) => a[0]), ['b.txt']);\n});\nit('good2_proxy_member', async () => {\n  const upload = sinon.stub().resolves();\n  const sync = proxyquire('../lib/sync', { './api': { upload } });\n  await sync.folder('/data');\n  assert.deepStrictEqual(upload.args[0][0], 'b.txt');\n  assert.equal(upload.callCount, 1);\n});\nit('good3_rewiremock', async () => {\n  const upload = jest.fn().mockResolvedValue(1);\n  jest.doMock('../lib/api', () => ({ upload }));\n  const { syncFolder } = require('../lib/sync');\n  await syncFolder('/data');\n  expect(upload.mock.calls[0][0]).toBe('b.txt');\n});\nit('good4_dynamic', async () => {\n  const upload = vi.fn().mockResolvedValue(1);\n  vi.doMock('../lib/api', () => ({ upload }));\n  const { syncFolder } = await import('../lib/sync');\n  await syncFolder('/data');\n  expect(upload.mock.calls[0][0]).toBe('b.txt');\n});\nit('good5_getcall', async () => {\n  const { syncFolder } = require('../lib/sync');\n  const send = sinon.stub().returns(1);\n  await syncFolder('/data', send);\n  assert.equal(send.getCall(0).args[0], 'b.txt');\n  assert.deepEqual(send.lastCall.args, ['b.txt']);\n  assert(send.calledWith('b.txt'));\n});\nit('good6_args', async () => {\n  const { syncFolder } = require('../lib/sync');\n  const send = sinon.stub().returns(1);\n  await syncFolder('/data', send);\n  assert.equal(send.args[0][0], 'b.txt');\n});\nit('good7_getcall_only', async () => {\n  const { syncFolder } = require('../lib/sync');\n  const send = sinon.stub().returns(1);\n  await syncFolder('/data', send);\n  assert.equal(send.getCall(0).args[0], 'b.txt');\n});\nit('bad1_own', () => {\n  const send = sinon.stub().returns(1);\n  send('b.txt');\n  assert.equal(send(), 1);\n  assert.equal(send.args[0][0], 'b.txt');\n});\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad1_own"
+   ],
+   "tests": 8
+  },
+  "jasmine-and-node": {
+   "files": {
+    "lib/sync.js": "module.exports = {};\n",
+    "spec/a.spec.js": "const { sync } = require('../lib/sync');\nit('good1_mostrecent', () => {\n  const api = { put() {} };\n  spyOn(api, 'put').and.returnValue(1);\n  sync(api);\n  expect(api.put.calls.mostRecent().args).toEqual(['b']);\n});\nit('good2_argsfor', () => {\n  const put = jasmine.createSpy('put').and.returnValue(1);\n  sync(put);\n  expect(put.calls.argsFor(0)).toEqual(['b']);\n  expect(put.calls.count()).toBe(1);\n});\nit('good3_node', (t) => {\n  const { mock } = require('node:test');\n  const put = mock.fn(() => 1);\n  sync(put);\n  assert.deepEqual(put.mock.calls[0].arguments, ['b']);\n  assert.equal(put.mock.callCount(), 1);\n});\n"
+   },
+   "findings": [],
+   "tests": 3
+  },
+  "hooks-and-render": {
+   "files": {
+    "src/svc.js": "export class Svc {}\n",
+    "test/a.test.js": "import { Svc } from '../src/svc';\nimport { render, fireEvent } from '@testing-library/react';\nlet svc; let repo;\nbeforeEach(() => { repo = { save: jest.fn().mockReturnValue(1), get: jest.fn() }; svc = new Svc(repo); svc.start(); });\ntest('good1_hook', () => { expect(repo.save.mock.calls[0][0]).toBe(1); });\ntest('good2_hook_matcher', () => { expect(repo.save).toHaveBeenCalledWith(1); });\ntest('good3_render', () => { const onSubmit = jest.fn().mockReturnValue(1); render({ onSubmit }); fireEvent.click(1); expect(onSubmit.mock.calls[0][0]).toBe(1); });\ntest('good4_reset', () => { const send = jest.fn().mockReturnValue(1); send.mockReturnValueOnce(2); start({ send }); expect(send.mock.calls.length).toBe(1); expect(send).toHaveBeenCalledTimes(1); });\ntest('bad1_itself', () => { repo.save(1); expect(repo.save.mock.calls[0][0]).toBe(1); });\ntest('bad2_itself_get', () => { expect(repo.save(1)).toBe(1); expect(repo.save).toHaveBeenCalledWith(1); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad1_itself",
+    "critical_behavior_hidden_behind_mocks:bad2_itself_get"
+   ],
+   "tests": 6
+  },
+  "chai": {
+   "files": {
+    "src/svc.js": "module.exports = {};\n",
+    "test/a.test.js": "const { expect } = require('chai');\nconst sinon = require('sinon');\nit('good1_chai', () => { const send = sinon.stub().returns(1); go({ send }); expect(send).to.have.been.calledWith(1); });\nit('good2_with', () => { const send = sinon.stub(); send.withArgs(1).returns(2); send.onCall(0).returns(3); go({ send }); expect(send.calledOnce).to.equal(true); expect(send.calledWith(1)).to.be.true; });\nit('good3_assert', () => { const send = sinon.stub().returns(1); go({ send }); sinon.assert.calledOnce(send); });\nit('bad1_own', () => { const send = sinon.stub().returns(1); expect(send(2)).to.equal(1); expect(send.calledWith(2)).to.be.true; });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad1_own"
+   ],
+   "tests": 4
+  },
+  "python-loaders": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def send(x): return x\ndef go(x): return send(x)\n",
+    "tests/conftest.py": "import pytest\n@pytest.fixture\ndef client():\n    from shop.pay import go\n    return go\n",
+    "tests/test_p.py": "import importlib, subprocess, unittest\nfrom unittest.mock import patch, MagicMock, Mock\nimport shop.pay\ndef test_good1(client):\n    with patch(\"shop.pay.send\") as m:\n        client(1)\n        assert m.call_args.args == (1,)\ndef test_good2():\n    with patch(\"shop.pay.send\", return_value=2) as m:\n        from shop.pay import go\n        go(1)\n        assert m.call_args.args == (1,)\ndef test_good3():\n    with patch(\"shop.pay.send\", return_value=2) as m:\n        mod = importlib.import_module(\"shop.pay\")\n        mod.go(1)\n        assert m.call_args[0][0] == 1\n        assert m.call_count == 1\nclass T(unittest.TestCase):\n    def setUp(self):\n        p = patch(\"shop.pay.send\", return_value=2)\n        self.m = p.start()\n        self.addCleanup(p.stop)\n        self.r = shop.pay.go(1)\n    def test_good4(self):\n        self.assertEqual(self.m.call_args.args, (1,))\n    def test_good5(self):\n        self.assertEqual(self.m.call_count, 1)\ndef test_good7(client, mocker):\n    m = mocker.patch(\"shop.pay.send\", return_value=3)\n    client(1)\n    assert m.call_args_list[0].args == (1,)\ndef test_good8(client):\n    cb = Mock(return_value=3)\n    client(cb)\n    cb.assert_called_once_with(1)\n    assert cb.call_args.args == (1,)\ndef test_bad1():\n    with patch(\"shop.pay.send\", return_value=2) as m:\n        assert shop.pay.send(1) == 2\n        assert m.call_args.args == (1,)\ndef test_bad2(mocker):\n    m = mocker.patch(\"shop.pay.send\", return_value=2)\n    assert shop.pay.send(1) == 2\n    m.assert_called_once_with(1)\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad1",
+    "critical_behavior_hidden_behind_mocks:test_bad2"
+   ],
+   "tests": 9
+  }
+ },
+ "only_what_is_certain_to_be_the_tests_own": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/auth.py": "import json\ndef verify(t): return json.loads(t)\ndef show(t): print(verify(t))\ndef fill(box): box.total = 3\ndef install(box): box.load = lambda: 4\nasync def send(t): return t\nclass Limiter:\n    def __init__(self, n=1): self.n = n\n    def allow(self, k): return k\n    def size(self): return self.n\n",
+    "shop/app.py": "from shop.auth import verify\nclass Client:\n    def get(self, path): return verify(path)\n",
+    "tests/test_p.py": "from io import StringIO\nfrom unittest.mock import AsyncMock, MagicMock, Mock, patch\nimport pytest\nimport shop.auth\nfrom shop import auth\nfrom shop.app import Client\nfrom shop.auth import Limiter, send, verify\ndef helper(t):\n    return t\n@pytest.fixture\ndef client():\n    return Client()\n@pytest.fixture\ndef ready(client):\n    client.get(\"a\")\n# What takes its place is no mock, but where the code writes to.\ndef test_good01():\n    with patch(\"sys.stdout\", new_callable=StringIO) as out:\n        auth.show(\"3\")\n    assert out.getvalue() == \"3\\n\"\n@patch(\"sys.stdout\", new_callable=StringIO)\ndef test_good02(out):\n    auth.show(\"3\")\n    assert out.getvalue() == \"3\\n\"\n@patch(\"shop.auth.verify\", new_callable=Mock, return_value=3)\ndef test_bad03(m):\n    assert auth.verify(\"a\") == 3\n# Who called the mock: the code, or someone not known.\ndef test_good04(client):\n    with patch(\"shop.app.verify\") as m:\n        client.get(\"a\")\n        assert m.call_args.args[0] == \"a\"\ndef test_good05(ready):\n    with patch(\"shop.app.verify\") as m:\n        helper(1)\n        assert m.call_count == 1\nclass TestApp:\n    def setup_method(self):\n        self.app = Client()\n    @patch(\"shop.app.verify\", return_value=1)\n    def test_good06(self, m):\n        self.app.get(\"a\")\n        assert m.call_args_list[0].args == (\"a\",)\ndef test_bad07():\n    with patch(\"shop.auth.verify\") as m:\n        auth.verify(\"a\")\n        assert m.call_args.args[0] == \"a\"\ndef notify(m): m(1)\ndef drive(app): app.get(1)\ndef run(m): Client().get(m)\n@patch(\"shop.app.verify\")\ndef test_bad35(m):\n    notify(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_bad36(m):\n    assert not m.called\n    Client().get(\"a\")\n@patch(\"shop.app.verify\")\ndef test_good37(m):\n    run(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_good38(m, client):\n    client.run(m)\n    assert m.called\n@patch(\"shop.app.verify\")\ndef test_good39(m, client):\n    m(\"a\")\n    drive(client)\n    assert m.call_count == 2\n# What the code put on it.\ndef test_good08():\n    box = MagicMock()\n    auth.fill(box)\n    assert box.total == 3\ndef test_good09():\n    box = Mock()\n    box.load.return_value = 3\n    auth.install(box)\n    assert box.load() == 4\ndef test_good10():\n    box = Mock(total=1)\n    auth.fill(box=box)\n    assert box.total == 3\ndef test_bad11():\n    with patch(\"shop.auth.Limiter\") as m:\n        m.return_value.size.return_value = 3\n        assert auth.Limiter().size() == 3\n# No longer in its place.\ndef test_good12():\n    p = patch(\"shop.auth.verify\", return_value=3)\n    p.start()\n    p.stop()\n    assert auth.verify(\"4\") == 4\ndef test_bad13():\n    p = patch(\"shop.auth.verify\", return_value=3)\n    p.start()\n    assert auth.verify(\"4\") == 3\n    p.stop()\ndef test_good14(monkeypatch):\n    monkeypatch.setattr(auth, \"verify\", lambda t: 3)\n    monkeypatch.undo()\n    assert auth.verify(\"4\") == 4\ndef test_good15():\n    with patch(\"shop.auth.verify\", return_value=3):\n        pass\n    assert auth.verify(\"4\") == 4\n# The original runs in it.\ndef test_good16():\n    with patch(\"shop.auth.verify\", wraps=auth.verify):\n        assert auth.verify(\"4\") == 4\ndef test_good17(monkeypatch):\n    real = auth.verify\n    monkeypatch.setattr(auth, \"verify\", lambda t: real(t) + 1)\n    assert auth.verify(\"4\") == 5\ndef test_good18():\n    with patch(\"shop.auth.verify\", side_effect=shop.auth.verify):\n        assert auth.verify(\"4\") == 4\ndef test_bad19(monkeypatch):\n    monkeypatch.setattr(auth, \"verify\", lambda t: 3)\n    assert auth.verify(\"4\") == 3\n# With `await`.\n@pytest.mark.asyncio\nasync def test_bad20():\n    with patch(\"shop.auth.send\", new=AsyncMock(return_value=3)):\n        assert await auth.send(1) == 3\n@pytest.mark.asyncio\nasync def test_good21():\n    with patch(\"shop.auth.verify\", new=AsyncMock(return_value=3)):\n        assert await auth.send(1) == 1\n# `from … import` keeps what was there.\ndef test_good22():\n    with patch(\"shop.auth.verify\", return_value=3):\n        assert verify(\"4\") == 4\ndef test_bad23():\n    with patch(\"shop.auth.verify\", return_value=3):\n        from shop.auth import verify as v\n        assert v(\"4\") == 3\n# A name of this module.\n@patch(f\"{__name__}.verify\", return_value=3)\ndef test_bad24(m):\n    assert verify(\"4\") == 3\n@patch(\"tests.test_p.verify\", return_value=3)\ndef test_bad25(m):\n    assert verify(\"4\") == 3\n@patch(\"tests.test_p.verify\", return_value=3)\ndef test_good26(m):\n    assert auth.verify(\"4\") == 4\n@patch(\"tests.test_q.verify\", return_value=3)\ndef test_good27(m):\n    assert verify(\"4\") == 4\n# Said by name.\ndef test_bad28():\n    with patch.object(target=auth, attribute=\"verify\", return_value=3):\n        assert auth.verify(\"4\") == 3\ndef test_good29():\n    with patch.object(target=auth, attribute=\"show\", return_value=3):\n        assert auth.verify(\"4\") == 4\n# A method of the test's own, over that of the code.\nclass Fake(Limiter):\n    def allow(self, k): return 3\nclass Counting(Limiter):\n    def allow(self, k): return super().allow(k)\n    def next(self): return self.size() + 1\ndef test_bad30():\n    assert Fake().allow(\"a\") == 3\ndef test_bad31():\n    class Local(Limiter):\n        def allow(self, k): return 3\n    limiter = Local()\n    assert limiter.allow(\"a\") == 3\ndef test_good32():\n    assert Fake(4).size() == 4\ndef test_good33():\n    assert Counting().allow(\"a\") == \"a\"\ndef test_good34():\n    assert Counting(4).next() == 5\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad03",
+    "critical_behavior_hidden_behind_mocks:test_bad07",
+    "critical_behavior_hidden_behind_mocks:test_bad11",
+    "critical_behavior_hidden_behind_mocks:test_bad13",
+    "critical_behavior_hidden_behind_mocks:test_bad19",
+    "critical_behavior_hidden_behind_mocks:test_bad20",
+    "critical_behavior_hidden_behind_mocks:test_bad23",
+    "critical_behavior_hidden_behind_mocks:test_bad24",
+    "critical_behavior_hidden_behind_mocks:test_bad25",
+    "critical_behavior_hidden_behind_mocks:test_bad28",
+    "critical_behavior_hidden_behind_mocks:test_bad30",
+    "critical_behavior_hidden_behind_mocks:test_bad31",
+    "critical_behavior_hidden_behind_mocks:test_bad35",
+    "critical_behavior_hidden_behind_mocks:test_bad36"
+   ],
+   "tests": 39
+  },
+  "js": {
+   "files": {
+    "package.json": "{\"name\":\"s\",\"scripts\":{\"test\":\"jest\"},\"devDependencies\":{\"jest\":\"29\"}}\n",
+    "src/pay.js": "export const send = (n) => n;\nexport const auth = (r) => { r.user = 1; };\nexport const install = (o) => { (o.api || o).load = () => 4; };\nexport class Svc { get(i) { return i; } size() { return this.get(1); } }\n",
+    "test/a.test.js": "import * as pay from \"../src/pay\";\nimport { Svc } from \"../src/pay\";\nimport sinon from \"sinon\";\n// Who called it, and what the code put on it.\ntest(\"good01\", () => { const r = { get: jest.fn(() => \"x\") }; pay.auth(r); expect(r.user).toBe(1); });\ntest(\"good02\", () => { const api = { load: jest.fn(() => 3) }; pay.install(api); expect(api.load()).toBe(4); });\ntest(\"good03\", () => { const api = { load: jest.fn(() => 3) }; pay.install({ api }); expect(api.load()).toBe(4); });\ntest(\"good04\", () => { const api = { load: jest.fn(() => 3) }; pay.install({ api: api }); expect(api.load()).toBe(4); });\n// No longer in its place.\ntest(\"good05\", () => { const spy = jest.spyOn(pay, \"send\").mockReturnValue(3); spy.mockRestore(); expect(pay.send(1)).toBe(1); });\ntest(\"good06\", () => { const old = pay.send; pay.send = () => 3; pay.send = old; expect(pay.send(1)).toBe(1); });\ntest(\"good07\", () => { jest.spyOn(pay, \"send\").mockReturnValueOnce(3); pay.send(1); expect(pay.send(1)).toBe(1); });\ntest(\"bad08\", () => { jest.spyOn(pay, \"send\").mockReturnValue(3); expect(pay.send(1)).toBe(3); });\ntest(\"bad09\", () => { jest.spyOn(pay, \"send\").mockReturnValueOnce(3); expect(pay.send(1)).toBe(3); });\n// The original runs in it.\ntest(\"good10\", () => { const old = pay.send; jest.spyOn(pay, \"send\").mockImplementation((n) => old(n) + 1); expect(pay.send(1)).toBe(2); });\ntest(\"good11\", () => { const s = new Svc(); s.get = jest.fn(s.get); expect(s.get(1)).toBe(1); });\ntest(\"good12\", () => { const s = new Svc(); jest.spyOn(s, \"get\").mockReturnValue(3); expect(s.size()).toBe(3); });\ntest(\"bad13\", () => { const s = new Svc(); s.get = jest.fn(() => 3); expect(s.get(1)).toBe(3); });\n// A module that is replaced from here on, and an object made of stubs.\ntest(\"bad14\", () => { jest.doMock(\"../src/pay\", () => ({ send: () => 3 })); const p = require(\"../src/pay\"); expect(p.send(1)).toBe(3); });\ntest(\"good15\", () => { jest.doMock(\"../src/pay\", () => ({ ...jest.requireActual(\"../src/pay\"), auth: () => 3 })); const p = require(\"../src/pay\"); expect(p.send(1)).toBe(1); });\ntest(\"bad16\", () => { const s = sinon.createStubInstance(Svc); s.get.returns(3); expect(s.get(1)).toBe(3); });\ntest(\"good17\", () => { const s = new Svc(); expect(s.get(1)).toBe(1); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad08",
+    "critical_behavior_hidden_behind_mocks:bad09",
+    "critical_behavior_hidden_behind_mocks:bad13",
+    "critical_behavior_hidden_behind_mocks:bad14",
+    "critical_behavior_hidden_behind_mocks:bad16"
+   ],
+   "tests": 17
+  }
+ },
+ "what_is_done_to_a_stand_in_by_any_name": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/desk.py": "def price(*a): return 1\ndef fee(x): return x\ndef arrange(m): m.side_effect = lambda: 8\ndef spoil(): price().append(2)\ndef quiet(f): return f\nclass Till:\n    def __init__(self, n=0): self.n = n\n    def total(self, *a): return self.n\n    def reset(self): self.__dict__.pop(\"total\", None)\ndef undo(t): t.reset()\n",
+    "tests/test_names.py": "import contextlib\nimport unittest\nfrom unittest import mock\nfrom unittest.mock import DEFAULT, MagicMock, Mock, patch\n\nimport pytest\n\nfrom shop import desk\nfrom shop.desk import Till, quiet\n\nreal = desk.price\n\n\ndef real_again(m):\n    m.side_effect = real\n\n\n@pytest.fixture\ndef price():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        yield m\n\n\n@pytest.fixture\ndef pair():\n    with patch.object(desk, \"price\", return_value=1) as m, patch.object(desk, \"fee\") as n:\n        yield m, n\n\n\n@pytest.fixture\ndef patched(mocker):\n    return mocker.patch(\"shop.desk.price\", return_value=1)\n\n\n@pytest.fixture\ndef till():\n    t = Till(3)\n    t.total = Mock(return_value=9)\n    return t\n\n\n# The variable of the mock is told to run the code.\ndef test_good_told():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        m.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_told_later():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        m.side_effect = lambda: desk.fee(4)\n        m.return_value = 3\n        assert desk.price() == 4\n\n\ndef test_good_setattr():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        setattr(m, \"side_effect\", real)\n        assert desk.price() == 1\n\n\ndef test_good_other_name():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        other = m\n        other.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_listed():\n    with patch.object(desk, \"price\", return_value=1) as m, patch.object(desk, \"fee\") as n:\n        for each in (m, n):\n            each.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_kept_in_a_table():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        mocks = {\"price\": m}\n        mocks[\"price\"].side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_multiple():\n    with patch.multiple(desk, price=DEFAULT, fee=DEFAULT) as mocks:\n        mocks[\"price\"].side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_walrus(mocker):\n    (m := mocker.patch(\"shop.desk.price\", return_value=1)).side_effect = real\n    assert desk.price() == 1\n\n\ndef test_good_started():\n    p = patch(\"shop.desk.price\", return_value=1)\n    m = p.start()\n    m.side_effect = real\n    assert desk.price() == 1\n    p.stop()\n\n\ndef test_good_inside():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        def turn():\n            m.side_effect = real\n        turn()\n        assert desk.price() == 1\n\n\ndef test_good_by_the_member():\n    with patch.object(desk, \"price\", return_value=1):\n        desk.price.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_configured():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        m.configure_mock(side_effect=real)\n        assert desk.price() == 1\n\n\ndef test_good_helper():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        real_again(m)\n        assert desk.price() == 1\n\n\ndef test_good_code():\n    with patch.object(desk, \"price\", return_value=1) as m:\n        desk.arrange(m)\n        assert desk.price() == 8\n\n\ndef test_good_mock_of_a_mock():\n    m = Mock(return_value=1)\n    desk_price = desk.price\n    desk.price = m\n    m.side_effect = desk_price\n    assert desk.price() == 1\n\n\ndef test_good_run_by_a_lambda():\n    m = Mock(return_value=1)\n    with patch.object(desk, \"price\", lambda *a: m(*a)):\n        m.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_good_monkeypatched(monkeypatch):\n    m = Mock(return_value=1)\n    monkeypatch.setattr(desk, \"price\", m)\n    m.side_effect = real\n    assert desk.price() == 1\n\n\n@patch.object(desk, \"fee\")\n@patch(\"shop.desk.price\")\ndef test_good_parameter(price, fee):\n    price.side_effect = real\n    assert desk.price() == 1\n\n\n@patch.multiple(\"shop.desk\", price=DEFAULT)\ndef test_good_named_parameter(price):\n    price.side_effect = real\n    assert desk.price() == 1\n\n\ndef test_good_of_a_fixture(price):\n    price.side_effect = real\n    assert desk.price() == 1\n\n\ndef test_good_two_of_a_fixture(pair):\n    pair[0].side_effect = real\n    assert desk.price() == 1\n\n\ndef test_good_of_a_fixture_with_mocker(patched):\n    patched.side_effect = real\n    assert desk.price() == 1\n\n\n# With the test's own value it says as little as before.\ndef test_bad_told():\n    with patch.object(desk, \"price\") as m:\n        m.side_effect = lambda: 3\n        assert desk.price() == 3\n\n\ndef test_bad_told_a_value():\n    with patch.object(desk, \"price\") as m:\n        m.return_value = 3\n        assert desk.price() == 3\n        m.assert_called_once_with()\n\n\ndef test_bad_configured():\n    with patch.object(desk, \"price\") as m:\n        m.configure_mock(return_value=3)\n        assert desk.price() == 3\n\n\ndef test_bad_asked():\n    with patch.object(desk, \"price\", return_value=3) as m:\n        desk.price(1)\n        assert m.call_count == 1\n        print(m, len(m.mock_calls))\n        assert desk.price() == 3\n\n\ndef test_bad_of_a_fixture(price):\n    price.return_value = 5\n    assert desk.price() == 5\n\n\ndef test_bad_of_a_fixture_as_it_is(price):\n    assert desk.price() == 1\n\n\ndef test_bad_chained(mocker):\n    mocker.patch(\"shop.desk.price\").return_value = 3\n    assert desk.price() == 3\n\n\n@patch(\"shop.desk.price\")\ndef test_bad_parameter(price):\n    price.return_value = 3\n    assert desk.price() == 3\n\n\n# A member of another object, or one that is taken away.\nclass TestSetUp(unittest.TestCase):\n    def setUp(self):\n        self.till = Till(3)\n        self.till.total = Mock(return_value=9)\n        self.price = patch.object(desk, \"price\", return_value=1).start()\n\n    def make(self):\n        self.till = Till(4)\n\n    def look(self):\n        return self.till\n\n    def test_good_new(self):\n        self.till = Till(5)\n        self.assertEqual(self.till.total(), 5)\n\n    def test_good_new_by_a_helper(self):\n        self.make()\n        self.assertEqual(self.till.total(), 4)\n\n    def test_good_two_at_once(self):\n        self.till, self.n = Till(5), 5\n        self.assertEqual(self.till.total(), self.n)\n\n    def test_good_deleted(self):\n        del self.till.total\n        self.assertEqual(self.till.total(), 3)\n\n    def test_good_reset(self):\n        self.till.reset()\n        self.assertEqual(self.till.total(), 3)\n\n    def test_good_bound(self):\n        self.till.total = Till(6).total\n        self.assertEqual(self.till.total(), 6)\n\n    def test_good_attribute(self):\n        self.price.side_effect = real\n        self.assertEqual(desk.price(), 1)\n\n    def test_bad_attribute(self):\n        self.price.return_value = 7\n        self.assertEqual(desk.price(), 7)\n\n    def test_bad_as_it_is(self):\n        self.look()\n        self.assertEqual(self.till.total(), 9)\n\n\nclass TestNewer(TestSetUp):\n    def setUp(self):\n        self.till = Mock()\n        self.till.total.return_value = 9\n\n    @pytest.fixture(autouse=True)\n    def newer(self):\n        self.till = Till(2)\n\n    def test_good_by_another_set_up(self):\n        self.assertEqual(self.till.total(), 2)\n\n\nclass TestClass:\n    @patch.object(Till, \"total\", return_value=9)\n    def test_bad_new_of_a_patched_class(self, _total):\n        self.till = Till(5)\n        assert self.till.total() == 9\n\n\ndef test_good_deleted():\n    till = Till(3)\n    till.total = lambda: 9\n    del till.total\n    assert till.total() == 3\n\n\ndef test_good_popped():\n    till = Till(3)\n    till.total = lambda: 9\n    vars(till).pop(\"total\")\n    assert till.total() == 3\n\n\ndef test_good_reset():\n    till = Till(3)\n    till.total = Mock(return_value=9)\n    till.reset()\n    assert till.total() == 3\n\n\ndef test_good_handed():\n    till = Till(3)\n    till.total = Mock(return_value=9)\n    desk.undo(till)\n    assert till.total() == 3\n\n\ndef test_good_fixture_reset(till):\n    till.reset()\n    assert till.total() == 3\n\n\ndef test_good_fixture_bound(till):\n    till.total = Till(6).total\n    assert till.total() == 6\n\n\ndef test_bad_fixture(till):\n    assert till.total() == 9\n\n\n# What is begun in a block may be over with it.\ndef test_good_context(monkeypatch):\n    with monkeypatch.context() as m:\n        m.setattr(desk, \"price\", lambda: 5)\n        desk.fee(1)\n    assert desk.price() == 1\n\n\ndef test_good_stack():\n    with contextlib.ExitStack() as stack:\n        stack.enter_context(patch.object(desk, \"price\", return_value=5))\n    assert desk.price() == 1\n\n\ndef test_good_in_a_patch():\n    with patch.object(desk, \"price\"):\n        desk.price = Mock(return_value=5)\n    assert desk.price() == 1\n\n\ndef test_bad_context(monkeypatch):\n    with monkeypatch.context() as m:\n        m.setattr(desk, \"price\", lambda: 5)\n        assert desk.price() == 5\n\n\ndef test_bad_made_in_a_block():\n    with contextlib.suppress(ValueError):\n        till = Till(3)\n        till.total = Mock(return_value=9)\n    assert till.total() == 9\n\n\n# The bound method of a new object is the code's.\ndef test_good_bound():\n    m = Mock()\n    m.total.side_effect = Till(3).total\n    assert m.total() == 3\n\n\ndef test_good_bound_option():\n    m = Mock(side_effect=Till(3).total)\n    assert m() == 3\n\n\ndef test_good_configured_with_the_code():\n    m = Mock(return_value=1)\n    m.configure_mock(return_value=desk.fee(4))\n    assert m() == 4\n\n\ndef test_good_configured_by_name():\n    m = MagicMock(spec=Till)\n    m.configure_mock(**{\"total.side_effect\": Till(3).total})\n    assert m.total() == 3\n\n\n# A list is what the code made of it.\ndef test_good_list():\n    with patch.object(desk, \"price\", return_value=[1]):\n        desk.spoil()\n        assert desk.price() == [1, 2]\n\n\ndef test_bad_list():\n    with patch.object(desk, \"price\", return_value=[1]):\n        assert desk.price() == [1]\n\n\ndef test_bad_called_in_a_loop():\n    with patch.object(desk, \"price\", return_value=1) as m, patch.object(desk, \"fee\") as n:\n        for each in [m, n]:\n            each(2)\n        assert desk.price() == 1\n\n\ndef test_good_called_and_told_in_a_loop():\n    with patch.object(desk, \"price\", return_value=1) as m, patch.object(desk, \"fee\") as n:\n        for each in [m, n]:\n            each(2)\n            each.side_effect = real\n        assert desk.price() == 1\n\n\ndef test_bad_number():\n    with patch.object(desk, \"price\", return_value=1):\n        desk.fee(2)\n        assert desk.price() == 1\n\n\n# A decorator may make anything of a function.\ndef test_good_decorated():\n    @quiet\n    def fake():\n        return 5\n\n    with patch.object(desk, \"price\", fake):\n        assert desk.price() == 5\n\n\nclass Fake:\n    @staticmethod\n    def total():\n        return 5\n\n\ndef test_bad_static():\n    with mock.patch.object(desk, \"price\", Fake.total):\n        assert desk.price() == 5\n\n\ndef test_bad_plain():\n    def fake():\n        return 5\n\n    with patch.object(desk, \"price\", fake):\n        assert desk.price() == 5\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:test_bad_as_it_is",
+    "critical_behavior_hidden_behind_mocks:test_bad_asked",
+    "critical_behavior_hidden_behind_mocks:test_bad_attribute",
+    "critical_behavior_hidden_behind_mocks:test_bad_called_in_a_loop",
+    "critical_behavior_hidden_behind_mocks:test_bad_chained",
+    "critical_behavior_hidden_behind_mocks:test_bad_configured",
+    "critical_behavior_hidden_behind_mocks:test_bad_context",
+    "critical_behavior_hidden_behind_mocks:test_bad_fixture",
+    "critical_behavior_hidden_behind_mocks:test_bad_list",
+    "critical_behavior_hidden_behind_mocks:test_bad_made_in_a_block",
+    "critical_behavior_hidden_behind_mocks:test_bad_new_of_a_patched_class",
+    "critical_behavior_hidden_behind_mocks:test_bad_number",
+    "critical_behavior_hidden_behind_mocks:test_bad_of_a_fixture",
+    "critical_behavior_hidden_behind_mocks:test_bad_of_a_fixture_as_it_is",
+    "critical_behavior_hidden_behind_mocks:test_bad_parameter",
+    "critical_behavior_hidden_behind_mocks:test_bad_plain",
+    "critical_behavior_hidden_behind_mocks:test_bad_static",
+    "critical_behavior_hidden_behind_mocks:test_bad_told",
+    "critical_behavior_hidden_behind_mocks:test_bad_told_a_value",
+    "excessive_mocking:test_good_monkeypatched",
+    "excessive_mocking:test_good_parameter"
+   ],
+   "tests": 65
+  },
+  "javascript": {
+   "files": {
+    "src/desk.js": "export function price() { return 1; }\nexport function fee(x) { return x; }\nexport function arrange(m) { m.mockReturnValue(8); }\nexport function spoil() { price().push(2); }\nexport class Till { constructor(n) { this.n = n; } total() { return this.n; } reset() { delete this.total; } }\nexport const till = new Till(3);\n",
+    "test/names.test.js": "import * as desk from '../src/desk';\nimport { Till, till } from '../src/desk';\n\nconst real = desk.price;\nconst realAgain = (m) => { m.mockImplementation(real); };\n\n// The variable of the spy is told to run the code.\nit('good_told', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  s.mockImplementation(real);\n  expect(desk.price()).toBe(1);\n});\nit('good_helper', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  realAgain(s);\n  expect(desk.price()).toBe(1);\n});\nit('good_code', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  desk.arrange(s);\n  expect(desk.price()).toBe(8);\n});\nit('good_handed_at_once', () => {\n  realAgain(jest.spyOn(desk, 'price').mockReturnValue(5));\n  expect(desk.price()).toBe(1);\n});\nit('good_listed', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  const t = jest.spyOn(desk, 'fee').mockReturnValue(5);\n  [s, t].forEach((m) => m.mockImplementation(real));\n  expect(desk.price()).toBe(1);\n});\nit('bad_called_in_a_loop', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  for (const m of [s]) { m(2); }\n  expect(desk.price()).toBe(5);\n});\nit('good_told_in_a_loop', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  for (const m of [s]) { m(2); m.mockImplementation(real); }\n  expect(desk.price()).toBe(1);\n});\nit('good_table', () => {\n  const mocks = { price: jest.spyOn(desk, 'price').mockReturnValue(5) };\n  mocks.price.mockImplementation(real);\n  expect(desk.price()).toBe(1);\n});\nit('good_of_a_mock', () => {\n  const m = jest.fn(() => 5);\n  till.total = m;\n  m.mockImplementation(Till.prototype.total);\n  expect(till.total()).toBe(3);\n});\nit('good_run_by_a_function', () => {\n  const m = jest.fn(() => 5);\n  till.total = () => m();\n  m.mockImplementation(real);\n  expect(till.total()).toBe(1);\n});\nit('good_for_some_calls', () => {\n  const s = sinon.stub(desk, 'price').returns(5);\n  s.withArgs(1).callsFake(real);\n  expect(desk.price(1)).toBe(1);\n});\nit('good_once', () => {\n  const s = jest.spyOn(desk, 'price');\n  s.mockImplementationOnce(real);\n  s.mockReturnValue(5);\n  expect(desk.price()).toBe(1);\n});\nit('bad_told', () => {\n  const s = jest.spyOn(desk, 'price');\n  s.mockImplementation(() => 5);\n  expect(desk.price()).toBe(5);\n});\nit('bad_for_some_calls', () => {\n  const s = sinon.stub(desk, 'price').returns(5);\n  s.withArgs(1).returns(6);\n  expect(desk.price(1)).toBe(6);\n});\nit('bad_asked', () => {\n  const s = jest.spyOn(desk, 'price').mockReturnValue(5);\n  desk.price();\n  s.mockClear();\n  expect(desk.price()).toBe(5);\n  expect(s).toHaveBeenCalledTimes(1);\n});\n\n// A member that is taken away, or of another object.\nit('good_deleted', () => {\n  const t = new Till(3);\n  t.total = jest.fn(() => 9);\n  delete t.total;\n  expect(t.total()).toBe(3);\n});\nit('good_reset', () => {\n  const t = new Till(3);\n  t.total = jest.fn(() => 9);\n  t.reset();\n  expect(t.total()).toBe(3);\n});\nit('good_reset_of_an_import', () => {\n  till.total = jest.fn(() => 9);\n  till.reset();\n  expect(till.total()).toBe(3);\n});\nit('good_reflected', () => {\n  const t = new Till(3);\n  t.total = jest.fn(() => 9);\n  Reflect.deleteProperty(t, 'total');\n  expect(t.total()).toBe(3);\n});\nit('good_dynamic', () => {\n  const t = new Till(3);\n  t.total = jest.fn(() => 9);\n  for (const k of ['total']) { t[k] = Till.prototype[k]; }\n  expect(t.total()).toBe(3);\n});\nit('bad_member', () => {\n  const t = new Till(3);\n  t.total = jest.fn(() => 9);\n  expect(t.total()).toBe(9);\n});\nit('good_list', () => {\n  jest.spyOn(desk, 'price').mockReturnValue([1]);\n  desk.spoil();\n  expect(desk.price()).toEqual([1, 2]);\n});\nit('bad_list', () => {\n  const t = desk.fee(new Till(3));\n  jest.spyOn(desk, 'price').mockReturnValue([1]);\n  expect(desk.price()).toEqual([1]);\n});\nit('good_modules', () => {\n  jest.spyOn(desk, 'price').mockReturnValue(5);\n  jest.resetModules();\n  const fresh = require('../src/desk');\n  expect(fresh.price()).toBe(1);\n});\nit('good_block', () => {\n  { using s = vi.spyOn(till, 'total').mockReturnValue(9); desk.fee(s); }\n  expect(till.total()).toBe(3);\n});\nit('bad_block', () => {\n  using s = vi.spyOn(till, 'total').mockReturnValue(9);\n  expect(till.total()).toBe(9);\n});\n\ndescribe('hooks', () => {\n  let t;\n  let spy;\n  beforeEach(() => {\n    t = new Till(3);\n    t.total = jest.fn(() => 9);\n    spy = jest.spyOn(desk, 'price').mockReturnValue(5);\n  });\n  it('good_hook_told', () => { realAgain(spy); expect(desk.price()).toBe(1); });\n  it('good_hook_deleted', () => { delete t.total; expect(t.total()).toBe(3); });\n  it('bad_hook', () => { expect(t.total()).toBe(9); });\n  it('bad_hook_spy', () => { spy.mockReturnValue(6); expect(desk.price()).toBe(6); });\n  describe('within', () => {\n    beforeEach(() => { t = new Till(4); });\n    it('good_inner', () => { expect(t.total()).toBe(4); });\n  });\n  describe('twice', () => {\n    beforeEach(() => { t = { total: jest.fn(() => 9) }; });\n    beforeEach(() => { t = new Till(4); });\n    it('good_second', () => { expect(t.total()).toBe(4); });\n  });\n  describe('again', () => {\n    beforeEach(() => { t = new Till(4); });\n    beforeEach(() => { t.total = jest.fn(() => 8); });\n    it('bad_second', () => { expect(t.total()).toBe(8); });\n  });\n});\n",
+    "test/module.test.js": "import { price, fee } from '../src/desk';\n\nconst mockPrice = jest.fn(() => 5);\njest.mock('../src/desk', () => ({ ...jest.requireActual('../src/desk'), price: (...a) => mockPrice(...a) }));\nconst actual = jest.requireActual('../src/desk');\n\nit('good_module_told', () => { mockPrice.mockImplementation(actual.price); expect(price()).toBe(1); });\nit('bad_module', () => { expect(price()).toBe(5); });\n"
+   },
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:bad_asked",
+    "critical_behavior_hidden_behind_mocks:bad_block",
+    "critical_behavior_hidden_behind_mocks:bad_called_in_a_loop",
+    "critical_behavior_hidden_behind_mocks:bad_for_some_calls",
+    "critical_behavior_hidden_behind_mocks:bad_hook",
+    "critical_behavior_hidden_behind_mocks:bad_hook_spy",
+    "critical_behavior_hidden_behind_mocks:bad_list",
+    "critical_behavior_hidden_behind_mocks:bad_member",
+    "critical_behavior_hidden_behind_mocks:bad_module",
+    "critical_behavior_hidden_behind_mocks:bad_second",
+    "critical_behavior_hidden_behind_mocks:bad_told",
+    "excessive_mocking:good_listed",
+    "excessive_mocking:good_of_a_mock",
+    "excessive_mocking:good_run_by_a_function",
+    "excessive_mocking:good_table",
+    "excessive_mocking:good_told",
+    "excessive_mocking:good_told_in_a_loop"
+   ],
+   "tests": 35
+  }
+ },
+ "a_long_text_is_not_an_absent_one": {
+  "java-chains": {
+   "files": {
+    "src/test/java/shop/OrdersTest.java": "package shop;\nimport static org.mockito.Mockito.verify;\nimport java.time.Duration;\nimport org.junit.jupiter.api.Test;\nimport org.mockito.Mock;\nimport org.mockito.Mockito;\nimport reactor.test.StepVerifier;\nclass OrdersTest {\n  @Mock private OrderRepository repository;\n  private final OrderService service = new OrderService(repository);\n  @Test void longChain() {\n    StepVerifier.create(service.ordersOf(\"c-1\"))\n        .expectNextMatches(order -> order.id().equals(\"o-1\") && order.total() == 10 && order.currency().equals(\"EUR\"))\n        .expectNextMatches(order -> order.id().equals(\"o-2\") && order.total() == 20 && order.currency().equals(\"EUR\"))\n        .expectComplete()\n        .verify(Duration.ofSeconds(5));\n  }\n  @Test void shortChain() { StepVerifier.create(service.ordersOf(\"c-1\")).expectNextCount(2).expectComplete().verify(Duration.ofSeconds(5)); }\n  @Test void oneOfItsCalls() { verify(repository).findByCustomer(\"c-1\"); }\n  @Test void badBareVerify() { service.load(\"c-1\"); verify(repository); }\n  @Test void badBareVerifyByItsClass() { service.load(\"c-1\"); Mockito.verify(repository); }\n  @Test void badBareVerifyInFull() { service.load(\"c-1\"); org.mockito.Mockito.verify(repository); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badBareVerify",
+    "assertionless_test:badBareVerifyByItsClass",
+    "assertionless_test:badBareVerifyInFull"
+   ],
+   "tests": 6
+  },
+  "java-wiremock": {
+   "files": {
+    "src/test/java/shop/HookTest.java": "package shop;\nimport static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;\nimport static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;\nimport static com.github.tomakehurst.wiremock.client.WireMock.verify;\nimport com.github.tomakehurst.wiremock.WireMockServer;\nimport org.junit.jupiter.api.Test;\nimport org.mockito.Mock;\nclass HookTest {\n  @Mock private Clock clock;\n  private final Hooks hooks = new Hooks(clock);\n  private WireMockServer wireMockServer;\n  @Test void posts() { hooks.send(\"paid\"); verify(postRequestedFor(urlEqualTo(\"/hooks\"))); }\n  @Test void postsToTheServer() { hooks.send(\"paid\"); wireMockServer.verify(postRequestedFor(urlEqualTo(\"/hooks\"))); }\n  @Test void badNothingAsked() { hooks.send(\"paid\"); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badNothingAsked",
+    "ignored_production_return:hooks.send"
+   ],
+   "tests": 3
+  },
+  "kotlin-chains": {
+   "files": {
+    "src/test/kotlin/shop/OrderFlowTest.kt": "package shop\nimport java.time.Duration\nimport org.junit.jupiter.api.Test\nimport org.mockito.kotlin.mock\nimport org.mockito.kotlin.verify\nimport reactor.test.StepVerifier\nclass OrderFlowTest {\n    private val repository: OrderRepository = mock()\n    private val service = OrderService(repository)\n    @Test\n    fun longChain() {\n        StepVerifier.create(service.ordersOf(\"c-1\"))\n            .expectNextMatches { order -> order.id == \"o-1\" && order.total == 10 && order.currency == \"EUR\" }\n            .expectNextMatches { order -> order.id == \"o-2\" && order.total == 20 && order.currency == \"EUR\" }\n            .expectComplete()\n            .verify(Duration.ofSeconds(5))\n    }\n    @Test\n    fun shortChain() {\n        StepVerifier.create(service.ordersOf(\"c-1\")).expectNextCount(2).expectComplete().verify(Duration.ofSeconds(5))\n    }\n    @Test\n    fun badBareVerify() {\n        service.load(\"c-1\")\n        verify(repository)\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badBareVerify"
+   ],
+   "tests": 3
+  },
+  "a-long-check-in-a-handler": {
+   "files": {
+    "src/parser.js": "export function parse(v) { if (v) throw new Error(v); }\n",
+    "test/parser.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { parse } from '../src/parser.js';\ntest('long', () => {\n  try {\n    parse('v0');\n    assert.fail('accepted');\n  } catch (err) {\n    assert.equal(err.message, 'the parser accepted a document although its header names a version that no release of the format has ever used, which means that the check of the version is not made at all');\n  }\n});\ntest('short', () => {\n  try {\n    parse('v0');\n    assert.fail('accepted');\n  } catch (err) {\n    assert.equal(err.message, 'bad version');\n  }\n});\ntest('bad', () => {\n  try {\n    parse('v0');\n  } catch (err) {\n    console.log('the parser accepted a document although its header names a version that no release of the format has ever used, which means that the check of the version is not made at all');\n  }\n});\n"
+   },
+   "findings": [
+    "assertionless_test:bad",
+    "ignored_production_return:parse"
+   ],
+   "tests": 3
+  },
+  "kotlin-throw": {
+   "files": {
+    "src/test/kotlin/shop/ParserTest.kt": "package shop\nimport org.junit.jupiter.api.Test\nclass ParserTest {\n    private fun assertSameLong(a: Int, b: Int) {\n        if (a != b) throw AssertionError(\"the parser accepted a document although its header names a version that no release of the format has ever used, which means that the check is not made\")\n    }\n    private fun assertSameShort(a: Int, b: Int) {\n        if (a != b) throw AssertionError(\"differs\")\n    }\n    private fun assertNothing(a: Int, b: Int) {\n        println(\"the parser accepted a document although its header names a version that no release of the format has ever used, which means that the check is not made $a $b\")\n    }\n    @Test\n    fun longThrow() { assertSameLong(Parser().parse(\"v1\"), 1) }\n    @Test\n    fun shortThrow() { assertSameShort(Parser().parse(\"v1\"), 1) }\n    @Test\n    fun badThrowsNothing() { assertNothing(Parser().parse(\"v1\"), 1) }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badThrowsNothing"
+   ],
+   "tests": 3
+  }
+ },
+ "a_failure_that_nobody_reads": {
+  "all-settled": {
+   "files": {
+    "src/price.js": "export async function price(id) { return id === 'a' ? 1 : 2; }\n",
+    "test/settled.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { price } from '../src/price.js';\ntest('badThen', async () => {\n  await Promise.allSettled([price('a').then((p) => assert.equal(p, 10)), price('b').then((p) => assert.equal(p, 20))]);\n});\ntest('badMap', async () => {\n  await Promise.allSettled(['a', 'b'].map(async (id) => { assert.equal(await price(id), 10); }));\n});\ntest('badKeptAndNotRead', async () => {\n  const done = await Promise.allSettled([price('a').then((p) => assert.equal(p, 10))]);\n});\ntest('statuses are read', async () => {\n  const results = await Promise.allSettled([price('a'), price('b')]);\n  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'fulfilled']);\n});\ntest('failures are thrown again', async () => {\n  const results = await Promise.allSettled(['a', 'b'].map(async (id) => { assert.equal(await price(id), 10); }));\n  const bad = results.filter((r) => r.status === 'rejected');\n  if (bad.length) throw bad[0].reason;\n});\ntest('all', async () => {\n  await Promise.all(['a', 'b'].map(async (id) => { assert.equal(await price(id), 10); }));\n});\n"
+   },
+   "findings": [
+    "assertionless_test:badKeptAndNotRead",
+    "assertionless_test:badMap",
+    "assertionless_test:badThen"
+   ],
+   "tests": 6
+  },
+  "python-pools": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/stock.py": "def reserve(n):\n    return n\n",
+    "tests/test_pool.py": "from concurrent.futures import ThreadPoolExecutor\nfrom multiprocessing.pool import ThreadPool\nfrom shop.stock import reserve\n\n\ndef test_bad_map():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPoolExecutor(4) as pool:\n        pool.map(worker, range(10))\n\n\ndef test_bad_results_not_read():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPoolExecutor(4) as pool:\n        results = pool.map(worker, range(10))\n\n\ndef test_bad_futures_not_read():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPoolExecutor(4) as pool:\n        futures = [pool.submit(worker, i) for i in range(10)]\n\n\ndef test_map_is_read():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPoolExecutor(4) as pool:\n        list(pool.map(worker, range(10)))\n\n\ndef test_futures_are_read():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPoolExecutor(4) as pool:\n        futures = [pool.submit(worker, i) for i in range(10)]\n    for f in futures:\n        f.result()\n\n\ndef test_a_pool_that_raises():\n    def worker(i):\n        assert reserve(i) == i\n\n    with ThreadPool(4) as pool:\n        pool.map(worker, range(10))\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_futures_not_read",
+    "assertionless_test:test_bad_map",
+    "assertionless_test:test_bad_results_not_read"
+   ],
+   "tests": 6
+  }
+ },
+ "a_container_that_is_handed_over": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/bus.py": "class Bus:\n    def __init__(self):\n        self._handlers = []\n\n    def subscribe(self, handler):\n        self._handlers.append(handler)\n\n    def publish(self, event):\n        for h in self._handlers:\n            h(event)\n\n\ndef walk(tree, visit):\n    for n in tree:\n        visit(n)\n",
+    "tests/test_bus.py": "from functools import partial\n\nfrom shop.bus import Bus, walk\n\n\ndef test_bound_append():\n    bus = Bus()\n    seen = []\n    bus.subscribe(seen.append)\n    bus.publish(\"paid\")\n    assert seen == [\"paid\"]\n\n\ndef test_a_name_for_it():\n    bus = Bus()\n    seen = []\n    visit = seen.append\n    bus.subscribe(visit)\n    bus.publish(\"paid\")\n    assert seen == [\"paid\"]\n\n\ndef test_keyword():\n    seen = []\n    walk([1, 2], visit=seen.append)\n    assert seen == [1, 2]\n\n\ndef test_partial():\n    seen = {}\n    walk([1, 2], partial(seen.__setitem__, \"last\"))\n    assert seen[\"last\"] == 2\n\n\ndef test_attribute():\n    bus = Bus()\n    seen = []\n    bus.on_event = seen.append\n    bus.publish(\"paid\")\n    assert seen == [\"paid\"]\n\n\ndef test_bad_nothing_feeds_it():\n    bus = Bus()\n    seen = []\n    bus.publish(\"paid\")\n    assert seen == []\n\n\ndef test_bad_fed_by_the_test():\n    bus = Bus()\n    seen = []\n    seen.append(\"paid\")\n    bus.publish(\"paid\")\n    assert seen == [\"paid\"]\n\n\ndef test_bad_called_by_the_test():\n    seen = []\n    add = seen.append\n    add(\"paid\")\n    assert seen == [\"paid\"]\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_bad_called_by_the_test",
+    "disconnected_assertion:test_bad_fed_by_the_test",
+    "disconnected_assertion:test_bad_nothing_feeds_it"
+   ],
+   "tests": 8
+  },
+  "js": {
+   "files": {
+    "src/bus.js": "export class Bus { subscribe(h) { this.h = h; } publish(e) { this.h?.(e); } }\n",
+    "test/bus.test.js": "import { Bus } from '../src/bus.js';\ntest('bound', () => {\n  const bus = new Bus();\n  const seen = [];\n  bus.subscribe(seen.push.bind(seen));\n  bus.publish('paid');\n  expect(seen).toEqual(['paid']);\n});\ntest('assigned', () => {\n  const bus = new Bus();\n  const seen = [];\n  bus.onEvent = seen.push.bind(seen);\n  bus.publish('paid');\n  expect(seen).toEqual(['paid']);\n});\ntest('badNothingFeedsIt', () => {\n  const bus = new Bus();\n  const seen = [];\n  bus.publish('paid');\n  expect(seen).toEqual([]);\n});\ntest('badFedByTheTest', () => {\n  const bus = new Bus();\n  const seen = [];\n  ['paid'].forEach(seen.push.bind(seen));\n  bus.publish('paid');\n  expect(seen).toEqual(['paid']);\n});\n"
+   },
+   "findings": [
+    "disconnected_assertion:badFedByTheTest",
+    "disconnected_assertion:badNothingFeedsIt"
+   ],
+   "tests": 4
+  },
+  "java": {
+   "files": {
+    "src/test/java/shop/BusTest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport java.util.ArrayList;\nimport java.util.List;\nimport org.junit.jupiter.api.Test;\nclass BusTest {\n  @Test void methodReference() {\n    Bus bus = new Bus();\n    List<String> seen = new ArrayList<>();\n    bus.subscribe(seen::add);\n    bus.publish(\"paid\");\n    assertEquals(List.of(\"paid\"), seen);\n  }\n  @Test void badNothingFeedsIt() {\n    Bus bus = new Bus();\n    List<String> seen = new ArrayList<>();\n    bus.publish(\"paid\");\n    assertEquals(List.of(), seen);\n  }\n}\n"
+   },
+   "findings": [
+    "disconnected_assertion:badNothingFeedsIt",
+    "ignored_production_return:bus.publish"
+   ],
+   "tests": 2
+  },
+  "kotlin": {
+   "files": {
+    "src/test/kotlin/shop/BusKtTest.kt": "package shop\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass BusKtTest {\n    @Test\n    fun reference() {\n        val bus = Bus()\n        val seen = mutableListOf<String>()\n        bus.subscribe(seen::add)\n        bus.publish(\"paid\")\n        assertEquals(listOf(\"paid\"), seen)\n    }\n    @Test\n    fun badNothingFeedsIt() {\n        val bus = Bus()\n        val seen = mutableListOf<String>()\n        bus.publish(\"paid\")\n        assertEquals(listOf<String>(), seen)\n    }\n}\n"
+   },
+   "findings": [
+    "disconnected_assertion:badNothingFeedsIt"
+   ],
+   "tests": 2
+  },
+  "csharp": {
+   "files": {
+    "tests/BusTests.cs": "using System.Collections.Generic;\nusing Shop;\nusing Xunit;\npublic class BusTests {\n    [Fact]\n    public void MethodGroup() {\n        var bus = new Bus();\n        var seen = new List<string>();\n        bus.Subscribe(seen.Add);\n        bus.Publish(\"paid\");\n        Assert.Equal(new[] { \"paid\" }, seen);\n    }\n    [Fact]\n    public void Lambda() {\n        var bus = new Bus();\n        var seen = new List<string>();\n        bus.Subscribe(e => seen.Add(e));\n        bus.Publish(\"paid\");\n        Assert.Equal(new[] { \"paid\" }, seen);\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  }
+ },
+ "a_check_that_is_given_by_name": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/bus.py": "def publish(topic):\n    return bool(topic)\n\n\ndef each(items, run):\n    for i in items:\n        run(i)\n\n\ndef keep(items, run):\n    return {\"items\": items, \"run\": run}\n",
+    "tests/test_bus.py": "from shop.bus import each, keep, publish\n\n\ndef assert_published(topic):\n    assert publish(topic)\n\n\ndef assert_nothing(topic):\n    publish(topic)\n\n\ndef logs(topic):\n    print(topic)\n\n\ndef for_all(items, check):\n    for i in items:\n        check(i)\n\n\ndef test_a_function_of_the_code():\n    each([\"a\", \"b\"], assert_published)\n\n\ndef test_a_helper():\n    for_all([\"a\", \"b\"], assert_published)\n\n\ndef test_map_is_read():\n    list(map(assert_published, [\"a\", \"b\"]))\n\n\ndef test_bad_map_is_not_read():\n    map(assert_published, [\"a\", \"b\"])\n\n\ndef test_bad_it_only_logs():\n    for_all([\"a\", \"b\"], logs)\n\n\ndef test_bad_emptied():\n    for_all([\"a\", \"b\"], assert_nothing)\n\n\ndef test_bad_it_is_only_kept():\n    kept = keep([\"a\", \"b\"], assert_published)\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_emptied",
+    "assertionless_test:test_bad_it_is_only_kept",
+    "assertionless_test:test_bad_it_only_logs",
+    "assertionless_test:test_bad_map_is_not_read"
+   ],
+   "tests": 7
+  },
+  "js": {
+   "files": {
+    "src/bus.js": "export function publish(topic) { console.log(topic); }\nexport async function load() { return ['a']; }\n",
+    "test/bus.test.js": "import { load, publish } from '../src/bus.js';\nfunction expectPublished(topic) { expect(publish(topic)).toBe(true); }\nfunction expectNothing(topic) { publish(topic); }\nfunction logs(topic) { console.log(topic); }\nconst checkAll = (topics) => topics.forEach(expectPublished);\ntest('forEach', () => { ['a', 'b'].forEach(expectPublished); });\ntest('through a helper', () => { checkAll(['a', 'b']); });\ntest('then', async () => { await load().then(expectPublished); });\ntest('badOnlyLogs', () => { ['a', 'b'].forEach(logs); });\ntest('badEmptied', () => { ['a', 'b'].forEach(expectNothing); });\ntest('badNotAwaited', () => { load().then(expectPublished); });\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badNotAwaited",
+    "assertionless_test:badOnlyLogs"
+   ],
+   "tests": 6
+  },
+  "java": {
+   "files": {
+    "src/test/java/shop/EventsTest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport java.util.List;\nimport org.junit.jupiter.api.Test;\nclass EventsTest {\n  private final Bus bus = new Bus();\n  private final List<String> topics = List.of(\"a\", \"b\");\n  private void assertPublishes(String topic) { assertTrue(bus.publish(topic)); }\n  private static void assertStatic(String topic) { assertTrue(new Bus().publish(topic)); }\n  private void assertNothing(String topic) { bus.publish(topic); }\n  private void logs(String topic) { System.out.println(topic); }\n  @Test void ofThis() { topics.forEach(this::assertPublishes); }\n  @Test void ofTheClass() { topics.stream().forEach(EventsTest::assertStatic); }\n  @Test void badOnlyLogs() { topics.forEach(this::logs); }\n  @Test void badEmptied() { topics.forEach(this::assertNothing); }\n  @Test void badStreamIsNotRead() { topics.stream().peek(this::assertPublishes); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badOnlyLogs",
+    "assertionless_test:badStreamIsNotRead",
+    "ignored_production_return:topics.forEach",
+    "ignored_production_return:topics.forEach",
+    "ignored_production_return:topics.stream().peek"
+   ],
+   "tests": 5
+  },
+  "kotlin": {
+   "files": {
+    "src/test/kotlin/shop/EventsKtTest.kt": "package shop\nimport kotlin.test.Test\nimport kotlin.test.assertTrue\nclass EventsKtTest {\n    private val bus = Bus()\n    private fun assertPublishes(topic: String) { assertTrue(bus.publish(topic)) }\n    private fun assertNothing(topic: String) { bus.publish(topic) }\n    private fun logs(topic: String) { println(topic) }\n    @Test\n    fun reference() { listOf(\"a\", \"b\").forEach(::assertPublishes) }\n    @Test\n    fun ofThis() { listOf(\"a\", \"b\").forEach(this::assertPublishes) }\n    @Test\n    fun badOnlyLogs() { listOf(\"a\", \"b\").forEach(::logs) }\n    @Test\n    fun badEmptied() { listOf(\"a\", \"b\").forEach(::assertNothing) }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badOnlyLogs"
+   ],
+   "tests": 4
+  },
+  "csharp": {
+   "files": {
+    "tests/EventsTests.cs": "using System.Collections.Generic;\nusing Xunit;\npublic class EventsTests {\n    private void AssertPublishes(string t) { Assert.True(new Bus().Publish(t)); }\n    private void Logs(string t) { System.Console.WriteLine(t); }\n    [Fact]\n    public void MethodGroup() { new List<string> { \"a\", \"b\" }.ForEach(AssertPublishes); }\n    [Fact]\n    public void BadOnlyLogs() { new List<string> { \"a\", \"b\" }.ForEach(Logs); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:BadOnlyLogs"
+   ],
+   "tests": 2
+  }
+ },
+ "page_objects_of_a_fixture": {
+  "e2e": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"scripts\":{\"test\":\"playwright test\"},\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "e2e/pages/cart.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class CartPage {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.goto(\"/cart\"); }\n  async expectTotal(total: string) { await expect(this.page.getByTestId(\"total\")).toHaveText(total); }\n  async hasItems(n: number) { await expect(this.page.locator(\"li\")).toHaveCount(n); }\n  async assertEmpty() { await this.page.goto(\"/cart\"); }\n}\n",
+    "e2e/fixtures.ts": "import { test as base } from \"@playwright/test\";\nimport { CartPage } from \"./pages/cart\";\nexport const test = base.extend<{ cartPage: CartPage }>({\n  cartPage: async ({ page }, use) => { const p = new CartPage(page); await p.open(); await use(p); },\n});\nexport { expect } from \"@playwright/test\";\n",
+    "e2e/cart.spec.ts": "import { test } from \"./fixtures\";\nimport { CartPage } from \"./pages/cart\";\ntest(\"fixture\", async ({ cartPage }) => { await cartPage.expectTotal(\"3\"); });\ntest(\"another name for it\", async ({ cartPage: cart }) => { await cart.hasItems(3); });\ntest(\"made here\", async ({ page }) => { const cart = new CartPage(page); await cart.hasItems(3); });\ntest(\"badNotAwaited\", async ({ page }) => { const cart = new CartPage(page); await cart.open(); cart.hasItems(3); });\ntest(\"badFixtureNotAwaited\", async ({ cartPage }) => { cartPage.expectTotal(\"3\"); });\ntest(\"badOnlyOpens\", async ({ cartPage }) => { await cartPage.open(); });\ntest(\"badEmptied\", async ({ cartPage }) => { await cartPage.assertEmpty(); });\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badFixtureNotAwaited",
+    "assertionless_test:badNotAwaited",
+    "assertionless_test:badOnlyOpens"
+   ],
+   "tests": 7
+  },
+  "tests": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"scripts\":{\"test\":\"playwright test\"},\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "tests/pages/cart.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class CartPage {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.goto(\"/cart\"); }\n  async expectTotal(total: string) { await expect(this.page.getByTestId(\"total\")).toHaveText(total); }\n  async hasItems(n: number) { await expect(this.page.locator(\"li\")).toHaveCount(n); }\n  async assertEmpty() { await this.page.goto(\"/cart\"); }\n}\n",
+    "tests/fixtures.ts": "import { test as base } from \"@playwright/test\";\nimport { CartPage } from \"./pages/cart\";\nexport const test = base.extend<{ cartPage: CartPage }>({\n  cartPage: async ({ page }, use) => { const p = new CartPage(page); await p.open(); await use(p); },\n});\nexport { expect } from \"@playwright/test\";\n",
+    "tests/cart.spec.ts": "import { test } from \"./fixtures\";\nimport { CartPage } from \"./pages/cart\";\ntest(\"fixture\", async ({ cartPage }) => { await cartPage.expectTotal(\"3\"); });\ntest(\"another name for it\", async ({ cartPage: cart }) => { await cart.hasItems(3); });\ntest(\"made here\", async ({ page }) => { const cart = new CartPage(page); await cart.hasItems(3); });\ntest(\"badNotAwaited\", async ({ page }) => { const cart = new CartPage(page); await cart.open(); cart.hasItems(3); });\ntest(\"badFixtureNotAwaited\", async ({ cartPage }) => { cartPage.expectTotal(\"3\"); });\ntest(\"badOnlyOpens\", async ({ cartPage }) => { await cartPage.open(); });\ntest(\"badEmptied\", async ({ cartPage }) => { await cartPage.assertEmpty(); });\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badFixtureNotAwaited",
+    "assertionless_test:badNotAwaited",
+    "assertionless_test:badOnlyOpens"
+   ],
+   "tests": 7
+  },
+  "in-the-same-file": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"scripts\":{\"test\":\"playwright test\"},\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "e2e/pages/cart.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class CartPage {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.goto(\"/cart\"); }\n  async expectTotal(total: string) { await expect(this.page.getByTestId(\"total\")).toHaveText(total); }\n  async hasItems(n: number) { await expect(this.page.locator(\"li\")).toHaveCount(n); }\n  async assertEmpty() { await this.page.goto(\"/cart\"); }\n}\n",
+    "e2e/cart.spec.ts": "import { test as base } from \"@playwright/test\";\nimport { CartPage } from \"./pages/cart\";\nconst test = base.extend<{ cartPage: CartPage }>({\n  cartPage: async ({ page }, use) => { await use(new CartPage(page)); },\n});\ntest(\"fixture\", async ({ cartPage }) => { await cartPage.expectTotal(\"3\"); });\ntest(\"another name for it\", async ({ cartPage: cart }) => { await cart.hasItems(3); });\ntest(\"made here\", async ({ page }) => { const cart = new CartPage(page); await cart.hasItems(3); });\ntest(\"badNotAwaited\", async ({ page }) => { const cart = new CartPage(page); await cart.open(); cart.hasItems(3); });\ntest(\"badFixtureNotAwaited\", async ({ cartPage }) => { cartPage.expectTotal(\"3\"); });\ntest(\"badOnlyOpens\", async ({ cartPage }) => { await cartPage.open(); });\ntest(\"badEmptied\", async ({ cartPage }) => { await cartPage.assertEmpty(); });\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badFixtureNotAwaited",
+    "assertionless_test:badNotAwaited",
+    "assertionless_test:badOnlyOpens"
+   ],
+   "tests": 7
+  }
+ },
+ "commands_of_cypress": {
+  "support-file": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"scripts\":{\"test\":\"cypress run\"},\"devDependencies\":{\"cypress\":\"13\"}}\n",
+    "cypress/support/commands.js": "Cypress.Commands.add('shouldShowTotal', (total) => { cy.get('[data-cy=total]').should('have.text', total); });\nCypress.Commands.add('assertLoggedIn', () => { cy.getCookie('session').should('exist'); });\nCypress.Commands.add('assertNothing', () => { cy.visit('/'); });\nCypress.Commands.add('login', (name) => { cy.request('POST', '/login', { name }); });\n",
+    "cypress/e2e/cart.cy.js": "describe('cart', () => {\n  it('command', () => { cy.visit('/cart'); cy.shouldShowTotal('3'); });\n  it('command that sounds like a check', () => { cy.visit('/cart'); cy.assertLoggedIn(); });\n  it('command of an element', () => { cy.visit('/cart'); cy.get('#cart').shouldShowTotal('3'); });\n  it('badOnlyLogsIn', () => { cy.login('ann'); cy.visit('/cart'); });\n  it('badEmptied', () => { cy.assertNothing(); });\n  it('badNoSuchCommand', () => { cy.showsTotal('3'); });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:badEmptied",
+    "assertionless_test:badNoSuchCommand",
+    "assertionless_test:badOnlyLogsIn"
+   ],
+   "tests": 6
+  }
+ },
+ "checks_of_an_object": {
+  "mocked-static-and-error-collector": {
+   "files": {
+    "src/test/java/shop/IdsTest.java": "package shop;\nimport static org.hamcrest.CoreMatchers.equalTo;\nimport static org.mockito.ArgumentMatchers.any;\nimport static org.mockito.Mockito.mock;\nimport static org.mockito.Mockito.mockStatic;\nimport static org.mockito.Mockito.times;\nimport static org.mockito.Mockito.verify;\nimport org.junit.Rule;\nimport org.junit.Test;\nimport org.junit.rules.ErrorCollector;\nimport org.mockito.MockedStatic;\nimport org.mockito.Mockito;\npublic class IdsTest {\n  @Rule public ErrorCollector collector = new ErrorCollector();\n  private final Orders orders = new Orders();\n  @Test public void inATry() {\n    try (MockedStatic<Audit> audit = mockStatic(Audit.class)) { orders.place(\"o-1\"); audit.verify(() -> Audit.log(\"o-1\")); }\n  }\n  @Test public void soManyTimes() {\n    try (MockedStatic<Audit> audit = Mockito.mockStatic(Audit.class)) { orders.place(\"o-1\"); audit.verify(() -> Audit.log(any()), times(1)); }\n  }\n  @Test public void withVar() {\n    try (var audit = mockStatic(Audit.class)) { orders.place(\"o-1\"); audit.verify(() -> Audit.log(\"o-1\")); }\n  }\n  @Test public void asAVariable() {\n    MockedStatic<Audit> audit = mockStatic(Audit.class);\n    orders.place(\"o-1\");\n    audit.verify(() -> Audit.log(\"o-1\"));\n    audit.close();\n  }\n  @Test public void noInteractions() {\n    try (MockedStatic<Audit> audit = mockStatic(Audit.class)) { orders.place(\"o-1\"); audit.verifyNoInteractions(); }\n  }\n  @Test public void noMoreInteractions() {\n    try (MockedStatic<Audit> audit = mockStatic(Audit.class)) { orders.place(\"o-1\"); audit.verifyNoMoreInteractions(); }\n  }\n  @Test public void collects() { collector.checkThat(\"total\", orders.total(), equalTo(10)); }\n  @Test public void collectsWhatIsThrown() { collector.checkThrows(IllegalStateException.class, () -> orders.place(null)); }\n  @Test public void badOnlyStubs() {\n    try (MockedStatic<Audit> audit = mockStatic(Audit.class)) { audit.when(() -> Audit.log(\"o-1\")).thenReturn(true); orders.place(\"o-1\"); }\n  }\n  @Test public void badBareVerify() {\n    Audit a = mock(Audit.class);\n    orders.place(\"o-1\");\n    verify(a);\n  }\n  @Test public void badOfSomethingElse() { Ledger ledger = new Ledger(); ledger.verify(\"o-1\"); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badBareVerify",
+    "assertionless_test:badOfSomethingElse",
+    "assertionless_test:badOnlyStubs",
+    "ignored_production_return:audit.when(() -> Audit.log(\"o-1\")).thenReturn",
+    "ignored_production_return:ledger.verify",
+    "ignored_production_return:orders.place"
+   ],
+   "tests": 11
+  },
+  "kotlin": {
+   "files": {
+    "src/test/kotlin/shop/IdsTest.kt": "package shop\nimport org.junit.Test\nimport org.mockito.Mockito.mockStatic\nclass IdsTest {\n    private val orders = Orders()\n    @Test\n    fun inUse() { mockStatic(Audit::class.java).use { audit -> orders.place(\"o-1\"); audit.verify { Audit.log(\"o-1\") } } }\n    @Test\n    fun badOnlyStubs() { mockStatic(Audit::class.java).use { audit -> orders.place(\"o-1\") } }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badOnlyStubs"
+   ],
+   "tests": 2
+  }
+ },
+ "a_package_that_hands_on_with_a_star": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/cart.py": "def total():\n    return 10\n",
+    "tests/__init__.py": "",
+    "tests/helpers/__init__.py": "from .real import *\n",
+    "tests/helpers/real.py": "def check_total(value):\n    assert value == 10\n\n\ndef _check_private(value):\n    assert value == 10\n\n\ndef show_total(value):\n    print(value)\n",
+    "tests/listed/__init__.py": "from .real import *\n",
+    "tests/listed/real.py": "__all__ = [\"check_sum\"]\n\n\ndef check_sum(value):\n    assert value == 10\n\n\ndef check_unlisted(value):\n    assert value == 10\n",
+    "tests/outer/__init__.py": "from tests.helpers import *\n",
+    "tests/test_cart.py": "from shop.cart import total\nfrom tests import helpers\nfrom tests.helpers import check_total, show_total\nfrom tests.listed import check_sum\n\n\ndef test_by_name():\n    check_total(total())\n\n\ndef test_by_its_module():\n    helpers.check_total(total())\n\n\ndef test_listed():\n    check_sum(total())\n\n\ndef test_bad_shows():\n    show_total(total())\n",
+    "tests/test_outer.py": "from shop.cart import total\nfrom .outer import check_total\n\n\ndef test_two_stars():\n    check_total(total())\n",
+    "tests/test_private.py": "from shop.cart import total\nfrom tests.helpers import _check_private\n\n\ndef test_bad_private():\n    _check_private(total())\n",
+    "tests/test_unlisted.py": "from shop.cart import total\nfrom tests.listed import check_unlisted\n\n\ndef test_bad_unlisted():\n    check_unlisted(total())\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_private",
+    "assertionless_test:test_bad_shows",
+    "assertionless_test:test_bad_unlisted",
+    "ignored_production_return:_check_private",
+    "ignored_production_return:check_unlisted",
+    "ignored_production_return:show_total"
+   ],
+   "tests": 7
+  }
+ },
+ "a_body_that_says_and_does_nothing": {
+  "python": {
+   "files": {
+    "shop/pay.py": "from abc import ABC, abstractmethod\nfrom typing import TYPE_CHECKING, Optional, Protocol, overload\n\nimport click\nimport pluggy\n\nhookspec = pluggy.HookspecMarker(\"shop\")\n\n\ndef bad_refund_in_prose(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n\n\ndef bad_refund(order, cents) -> \"Receipt\":\n    \"\"\"Refund `cents` of `order`.\"\"\"\n\n\ndef bad_receipts(order):\n    \"\"\"The receipts of `order`.\n\n    Yields:\n        Receipt: the next one.\n    \"\"\"\n\n\ndef bad_total(order):\n    \"\"\"Add up `order`.\n\n    Returns\n    -------\n    int\n        In cents.\n    \"\"\"\n\n\ndef bad_fee(order):\n    \"\"\"The fee of `order`.\n\n    :param order: what was bought\n    :returns: the fee in cents\n    \"\"\"\n\n\ndef bad_later(order):\n    \"\"\"TODO: send the invoice.\"\"\"\n\n\ndef bad_unwritten(order):\n    \"\"\"Not implemented yet.\"\"\"\n\n\nasync def bad_awaited(order):\n    \"\"\"Load the order.\"\"\"\n\n\ndef bad_used(order):\n    \"\"\"The price of `order`.\"\"\"\n\n\ndef bad_used_here(order):\n    \"\"\"The tax on `order`.\"\"\"\n\n\ndef gross(order):\n    return order.net + bad_used_here(order)\n\n\ndef log(order) -> None:\n    \"\"\"Log the order.\"\"\"\n\n\ndef tidy(order):\n    \"\"\"Tidy up.\n\n    Returns:\n        None\n    \"\"\"\n\n\ndef drop(todo):\n    \"\"\"Delete the todo.\"\"\"\n\n\ndef before(order) -> Optional[str]:\n    \"\"\"What to say first, if anything.\"\"\"\n\n\ndef begin(order):\n    \"\"\"Start with `order`.\"\"\"\n\n\nasync def later(order):\n    \"\"\"Load the order.\"\"\"\n\n\ndef kept(order):\n    \"\"\"Look at an order that is kept.\"\"\"\n\n\ndef passed(order):\n    \"\"\"Look at an order that goes on.\"\"\"\n\n\ndef shadowed(order):\n    \"\"\"Look at the order.\"\"\"\n\n\ndef bad_refund_pass(order, cents):\n    \"\"\"Refund `cents` of `order` and return the receipt.\"\"\"\n    pass\n\n\nclass NullCache:\n    def set(self, key, value):\n        \"\"\"Discard the value; a disabled cache keeps nothing.\"\"\"\n\n    def clear(self):\n        \"\"\"Left empty on purpose.\"\"\"\n\n    def flush(self):\n        \"\"\"Write all entries. Returns nothing.\"\"\"\n\n\nclass Card:\n    def bad_charge(self, cents):\n        \"\"\"Charge the card.\"\"\"\n\n    def passed(self, cents):\n        \"\"\"Look at a payment that was made.\"\"\"\n\n    def asked(self):\n        \"\"\"Look at a payment that comes.\"\"\"\n\n    def bad_limit(self):\n        \"\"\"What the card may still pay.\"\"\"\n\n    def before_payment(self, cents):\n        \"\"\"Look at a payment.\"\"\"\n\n    def pay(self, cents):\n        early = self.before_payment(cents)\n        if early:\n            return early\n        return self.bad_limit() - cents\n\n\nclass IShop(Interface):\n    def open(day):\n        \"\"\"Whether the shop is open.\n\n        Returns: bool\n        \"\"\"\n\n\nif TYPE_CHECKING:\n\n    def typed(x) -> int:\n        \"\"\"For the type checker.\"\"\"\n\n\nclass Gateway(ABC):\n    @abstractmethod\n    def charge(self, cents):\n        \"\"\"Charge the card.\"\"\"\n\n\nclass Clock(Protocol):\n    def now(self) -> float:\n        \"\"\"The time.\"\"\"\n\n\nclass Base:\n    def on_start(self):\n        \"\"\"Hook: subclasses may override. Does nothing by default.\"\"\"\n\n\n@overload\ndef parse(x: int) -> int:\n    \"\"\"For numbers.\"\"\"\n\n\n@overload\ndef parse(x: str) -> str: ...\n\n\ndef parse(x):\n    return x\n\n\nclass NotFound(Exception):\n    \"\"\"No such order.\"\"\"\n\n\n@click.group()\ndef cli():\n    \"\"\"The shop's command line.\"\"\"\n\n\n@click.group()\ndef admin():\n    \"\"\"For the shop's staff.\"\"\"\n    pass\n\n\n@hookspec\ndef shop_order_paid(order):\n    \"\"\"The order was paid.\"\"\"\n",
+    "shop/pay.pyi": "def fee(order) -> int:\n    \"\"\"The fee.\"\"\"\n",
+    "shop/desk.py": "import asyncio\n\nfrom . import pay\nfrom .pay import Card, bad_awaited, begin, later, shadowed\nfrom shop.pay import drop\n\n\nasync def sell(order, shadowed):\n    begin(order)\n    if drop(order) is not None:\n        return drop(order)\n    known = shadowed(order)\n    asyncio.create_task(later(order))\n    loaded = await bad_awaited(order)\n    if pay.bad_used(order) > 3 or pay.kept(order) == 3:\n        return [pay.passed(order), Card().passed(3)]\n    known = Card().asked()\n    if known is not None:\n        return known.id\n    return loaded.id + Card().bad_charge(3).cents\n",
+    "shop/said.py": "from abc import ABC, abstractmethod\nfrom typing import Optional, Protocol, overload\n\n\ndef bad_a(order):\n    \"\"\"Returns the receipt.\"\"\"\n\n\ndef bad_b(order):\n    \"\"\"Load the order.\n\n    It is read from the database, and the function returns a dict.\n    \"\"\"\n\n\ndef bad_c(order):\n    \"\"\"Yield each line of `order`.\"\"\"\n\n\ndef bad_d(order):\n    \"\"\"Return `order.id`.\"\"\"\n\n\ndef bad_e(order):\n    \"\"\"Return True if the order is paid.\"\"\"\n\n\ndef bad_f(order):\n    \"\"\"Look `order` up and return it.\"\"\"\n\n\ndef bad_g(order):\n    \"\"\"Whether it is late; returns whether anyone was told.\"\"\"\n\n\nclass Desk:\n    def bad_h(self, order):\n        \"\"\"Returns \"paid\" or \"open\".\"\"\"\n\n    def on_sale(self, order):\n        \"\"\"Look at a sale. Return True to stop the others.\"\"\"\n\n    def on_open(self):\n        \"\"\"The desk opens. Returns nothing.\"\"\"\n\n    def before_sale(self, order):\n        \"\"\"Return the order that is sold in its place.\"\"\"\n\n    def closed(self, order):\n        \"\"\"Called when the desk closes; what it returns is the last word.\"\"\"\n\n    def extra(self, order) -> None:\n        \"\"\"Returns the extras.\"\"\"\n\n    def limit(self, order) -> Optional[int]:\n        \"\"\"Returns the limit.\"\"\"\n\n\ndef tell(order):\n    \"\"\"Fires the event `sold`. Returns nothing.\"\"\"\n\n\ndef note(order):\n    \"\"\"Write a note, return None.\"\"\"\n\n\ndef skip(order):\n    \"\"\"Returns early where there is nothing to do.\"\"\"\n\n\ndef stop(order):\n    \"\"\"Returns immediately.\"\"\"\n\n\ndef check(order):\n    \"\"\"Returns when the order was checked.\"\"\"\n\n\ndef wait(order):\n    \"\"\"Wait for `order`. Returns without a word if it is late.\"\"\"\n\n\ndef code(order):\n    \"\"\"Check the return code and the return value of the last call.\"\"\"\n\n\ndef first(order):\n    \"\"\"Return a discount, if there is one.\"\"\"\n\n\ndef swap(order):\n    \"\"\"Look at the order, or return another to replace it.\"\"\"\n\n\ndef give(pen):\n    \"\"\"Return the pen to the desk.\"\"\"\n\n\ndef asked(order):\n    \"\"\"A plugin should return the price here.\"\"\"\n\n\ndef sent(order):\n    \"\"\"Mark the returns the customer sent as received.\"\"\"\n\n\ndef listen(order):\n    \"\"\"Tell who listens: a handler that returns a price is asked again.\"\"\"\n\n\ndef bad_i(order):\n    \"\"\"Load the order, then return it\"\"\"\n\n\ndef bad_j(order):\n    \"\"\"Refund the order\n\n    Returns the receipt\n    \"\"\"\n\n\ndef example(order):\n    \"\"\"Look at `order`.\n\n    Example::\n\n        Returns the price.\n    \"\"\"\n\n\nclass Row:\n    def size(self):\n        \"\"\"Return the size; implement in a subclass.\"\"\"\n\n    def width(self) -> int:\n        \"\"\"Must be implemented by the subclass.\"\"\"\n\n    def height(self) -> int:\n        \"\"\"The height. Implemented by each driver.\"\"\"\n\n    def depth(self) -> int:\n        \"\"\"Child classes must implement this.\"\"\"\n\n    def weight(self) -> int:\n        \"\"\"Overridden in drivers.\"\"\"\n\n    def text(self) -> str:\n        \"\"\"To be implemented by the backend.\"\"\"\n\n    def page(self) -> int:\n        \"\"\"Derived classes return the page.\"\"\"\n\n    def speed(self):\n        \"\"\"Not implemented for this driver.\"\"\"\n\n    def stub(self):\n        \"\"\"Stub hook.\"\"\"\n\n    def bad_colour(self) -> str:\n        \"\"\"The colour of the row, as the child wants it.\"\"\"\n\n    def bad_stub(self):\n        \"\"\"Stub for the colour.\"\"\"\n\n\nclass BaseView:\n    def queryset(self):\n        \"\"\"Return the rows of the view.\"\"\"\n\n\nclass NullCache:\n    def get(self, key):\n        \"\"\"Returns the value of `key`.\"\"\"\n\n\nclass Port(Protocol):\n    def price(self):\n        \"\"\"Return the price.\"\"\"\n\n\nclass Bank(ABC):\n    @abstractmethod\n    def pay(self):\n        \"\"\"Return the receipt.\"\"\"\n\n\n@overload\ndef read(x: int):\n    \"\"\"Return the number.\"\"\"\n\n\n@overload\ndef read(x: str):\n    \"\"\"Return the text.\"\"\"\n\n\ndef read(x):\n    return x\n",
+    "shop/kinds.py": "class NullHandler:\n    def handle(self, record):\n        \"\"\"Stub.\"\"\"\n\n    def emit(self, record):\n        \"\"\"Placeholder.\"\"\"\n\n    def bad_flush(self):\n        \"\"\"TODO: flush.\"\"\"\n\n    def bad_level(self) -> int:\n        \"\"\"The level.\"\"\"\n\n\nclass DummyStore:\n    def put(self, row):\n        \"\"\"Stub method.\"\"\"\n\n    def bad_rows(self):\n        \"\"\"Not implemented yet.\"\"\"\n\n\nclass NullableField:\n    def bad_clean(self, value):\n        \"\"\"Stub.\"\"\"\n\n\nclass Handler:\n    def bad_handle(self, record):\n        \"\"\"Stub.\"\"\"\n\n\nclass Plugin:\n    \"\"\"Base class of all plugins.\"\"\"\n\n    def routes(self):\n        \"\"\"Return the routes this plugin adds.\"\"\"\n\n    def bad_names(self):\n        \"\"\"Return the names. TODO\"\"\"\n\n\nclass Policy:\n    \"\"\"What a user may do.\n\n    Subclass this to define a policy.\n    \"\"\"\n\n    def limit(self, user):\n        \"\"\"Return the limit of the user.\"\"\"\n\n\nclass Gateway:\n    # Who is paid.\n    \"\"\"Interface for payment services.\"\"\"\n\n    def receipt(self, order):\n        \"\"\"Return the receipt.\"\"\"\n\n\nclass IShape:\n    def area(self):\n        \"\"\"Return the area.\"\"\"\n\n\nclass DefaultHooks:\n    def headers(self):\n        \"\"\"Return the headers to add.\"\"\"\n\n\nclass IOManager:\n    def bad_read(self):\n        \"\"\"Return the text.\"\"\"\n\n\nclass DefaultCart:\n    \"\"\"Extends the base class of carts.\"\"\"\n\n    def bad_count(self):\n        \"\"\"Return the number of items.\"\"\"\n\n\nclass RowStore:\n    \"\"\"A subclass of `Store` that keeps rows.\"\"\"\n\n    def bad_size(self):\n        \"\"\"Return the number of rows.\"\"\"\n\n\nclass Dialect:\n    def quote(self):\n        \"\"\"Return the quote char. Each driver implements this.\"\"\"\n\n    def escape(self) -> str:\n        \"\"\"The escape char. Drivers must implement it.\"\"\"\n\n    def urls(self):\n        \"\"\"Extension point: return a list of urls to add.\"\"\"\n\n    def bad_port(self):\n        \"\"\"Return the port that the driver provides.\"\"\"\n\n    def bad_points(self):\n        \"\"\"Load the extension points and return them.\"\"\"\n",
+    "shop/till.py": "from . import till2\n\n\ndef total(order):\n    row = till2.bad_row(order)\n    seen = till2.seen(order)\n    if seen:\n        return seen.price\n    told = till2.told(order)\n    log.debug(\"%s %s\", told, till2.logged(order))\n    again = till2.again(order)\n    again = again or order\n    return row[\"price\"] + again.price\n",
+    "shop/till2.py": "def bad_row(order):\n    \"\"\"The row of an order.\"\"\"\n\n\ndef seen(order):\n    \"\"\"Fires when an order is seen.\"\"\"\n\n\ndef told(order):\n    \"\"\"Fires when an order is told.\"\"\"\n\n\ndef logged(order):\n    \"\"\"Fires when an order is logged.\"\"\"\n\n\ndef again(order):\n    \"\"\"Fires when an order comes again.\"\"\"\n",
+    "tests/test_till.py": "from shop.till2 import told\n\n\ndef test_told():\n    result = told(1)\n    assert result is None\n"
+   },
+   "findings": [
+    "placeholder_impl:bad_a",
+    "placeholder_impl:bad_awaited",
+    "placeholder_impl:bad_b",
+    "placeholder_impl:bad_c",
+    "placeholder_impl:bad_charge",
+    "placeholder_impl:bad_clean",
+    "placeholder_impl:bad_colour",
+    "placeholder_impl:bad_count",
+    "placeholder_impl:bad_d",
+    "placeholder_impl:bad_e",
+    "placeholder_impl:bad_f",
+    "placeholder_impl:bad_fee",
+    "placeholder_impl:bad_flush",
+    "placeholder_impl:bad_g",
+    "placeholder_impl:bad_h",
+    "placeholder_impl:bad_handle",
+    "placeholder_impl:bad_i",
+    "placeholder_impl:bad_j",
+    "placeholder_impl:bad_later",
+    "placeholder_impl:bad_level",
+    "placeholder_impl:bad_limit",
+    "placeholder_impl:bad_names",
+    "placeholder_impl:bad_points",
+    "placeholder_impl:bad_port",
+    "placeholder_impl:bad_read",
+    "placeholder_impl:bad_receipts",
+    "placeholder_impl:bad_refund",
+    "placeholder_impl:bad_refund_in_prose",
+    "placeholder_impl:bad_refund_pass",
+    "placeholder_impl:bad_row",
+    "placeholder_impl:bad_rows",
+    "placeholder_impl:bad_size",
+    "placeholder_impl:bad_stub",
+    "placeholder_impl:bad_total",
+    "placeholder_impl:bad_unwritten",
+    "placeholder_impl:bad_used",
+    "placeholder_impl:bad_used_here"
+   ],
+   "tests": 1
+  },
+  "kotlin": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nclass Pay {\n    val badGetter: Int get() = TODO()\n    val badGetterWithReason: Int\n        get() = TODO(\"later\")\n    val badGetterBlock: Int\n        get() { TODO() }\n    val badLazy: Int by lazy { TODO() }\n    val badLazyMode by lazy(LazyThreadSafetyMode.NONE) { TODO(\"x\") }\n    fun badRefund(cents: Int): Int = TODO()\n    val real: Int by lazy { 5 }\n    val fee: Int get() = 3\n}\n\ninterface Gateway {\n    val fee: Int get() = 0\n    fun charge(cents: Int): Int\n}\n"
+   },
+   "findings": [
+    "placeholder_impl:badGetter",
+    "placeholder_impl:badGetterBlock",
+    "placeholder_impl:badGetterWithReason",
+    "placeholder_impl:badLazy",
+    "placeholder_impl:badLazyMode",
+    "placeholder_impl:badRefund"
+   ],
+   "tests": 0
+  }
+ },
+ "a_long_reason_skips_as_well": {
+  "java": {
+   "files": {
+    "src/test/java/shop/PayTest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Assumptions;\nimport org.junit.jupiter.api.Test;\nclass PayTest {\n  @Test void badShortReason() { Assumptions.assumeTrue(false, \"later\"); assertEquals(3, new Pay().total()); }\n  @Test void badLongReason() { Assumptions.assumeTrue(false, \"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); assertEquals(3, new Pay().total()); }\n  @Test void badLongAbort() { Assumptions.abort(\"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); assertEquals(3, new Pay().total()); }\n  @Test void onSomeMachines() { Assumptions.assumeTrue(new Pay().hasAccount(), \"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); assertEquals(3, new Pay().total()); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badLongAbort",
+    "assertionless_test:badLongReason",
+    "assertionless_test:badShortReason"
+   ],
+   "tests": 4
+  },
+  "playwright": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "e2e/pay.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"badShortReason\", async ({ page }) => { test.skip(true, \"later\"); await expect(page).toHaveURL(/pay/); });\ntest(\"badLongReason\", async ({ page }) => { test.skip(true, \"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); await expect(page).toHaveURL(/pay/); });\ntest(\"on some machines\", async ({ page, isMobile }) => { test.skip(isMobile, \"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); await expect(page).toHaveURL(/pay/); });\n"
+   },
+   "findings": [
+    "assertionless_test:badLongReason",
+    "assertionless_test:badShortReason"
+   ],
+   "tests": 3
+  },
+  "csharp": {
+   "files": {
+    "tests/PayTests.cs": "using NUnit.Framework;\npublic class PayTests {\n    [Test]\n    public void BadShortReason() { Assert.Ignore(\"later\"); Assert.That(new Pay().Total(), Is.EqualTo(3)); }\n    [Test]\n    public void BadLongReason() { Assert.Ignore(\"until the payment provider of the shop has an account for tests of its own, which it has promised to give us with the next release, and that is why nothing of this can be run on any machine but on that of the release itself\"); Assert.That(new Pay().Total(), Is.EqualTo(3)); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:BadLongReason",
+    "assertionless_test:BadShortReason"
+   ],
+   "tests": 2
+  }
+ },
+ "the_projects_own_assert": {
+  "emptied": {
+   "files": {
+    "src/pay.js": "export const pay = (n) => n * 2;\n",
+    "test/expect.test.js": "import { pay } from '../src/pay.js';\nconst expect = (value) => ({ toBe() {}, toEqual() {} });\ntest('badExpect', () => { expect(pay(1)).toBe(2); });\n",
+    "test/assert.test.js": "import { pay } from '../src/pay.js';\nfunction assert(value, message) {}\ntest('badAssert', () => { assert(pay(1) === 2, 'pays'); });\n",
+    "test/own.test.js": "import { pay } from '../src/pay.js';\nfunction assert(value, message) { if (!value) throw new Error(message); }\nfunction assertPaid(value) {}\ntest('it throws', () => { assert(pay(1) === 2, 'pays'); });\ntest('badAssertPaid', () => { assertPaid(pay(1)); });\n",
+    "test/wraps.test.js": "import { expect as base } from '@jest/globals';\nimport { pay } from '../src/pay.js';\nconst expect = (value) => base(value);\ntest('it wraps the real one', () => { expect(pay(1)).toBe(2); });\n",
+    "test/kit.test.js": "import { assert } from './kit.js';\nimport { pay } from '../src/pay.js';\ntest('one of another file', () => { assert(pay(1) === 2, 'pays'); });\n",
+    "test/kit.js": "export function assert(value, message) { if (!value) throw new Error(message); }\n"
+   },
+   "findings": [
+    "assertionless_test:badAssert",
+    "assertionless_test:badAssertPaid",
+    "assertionless_test:badExpect"
+   ],
+   "tests": 6
+  }
+ },
+ "a_marker_in_a_table": {
+  "python": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/pay.py": "def pay(cents):\n    print(cents)\n",
+    "tests/test_pay.py": "import pytest\n\nfrom shop.pay import pay\n\n\n@pytest.mark.parametrize(\n    \"cents\",\n    [\n        1,\n        2,  # codeproof:ignore\n        3,\n    ],\n)\ndef test_bad_behind_a_row(cents):\n    pay(cents)\n\n\n@pytest.mark.parametrize(\n    \"cents\",\n    [1, 2],\n)  # codeproof:ignore[assertionless_test]\ndef test_behind_the_decorator(cents):\n    pay(cents)\n\n\n# codeproof:ignore[assertionless_test]\n@pytest.mark.parametrize(\n    \"cents\",\n    [\n        1,\n        2,\n    ],\n)\ndef test_above_the_decorator(cents):\n    pay(cents)\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_behind_a_row",
+    "ignored_production_return:pay",
+    "ignored_production_return:pay",
+    "ignored_production_return:pay"
+   ],
+   "tests": 3
+  }
+ },
+ "what_a_pool_runs_counts_where_its_result_is_read": {
+  "python": {
+   "files": {
+    "shop/bus.py": "def publish(t):\n    return t\n",
+    "tests/test_bus.py": "import asyncio\nimport functools\nfrom concurrent.futures import ThreadPoolExecutor, as_completed, wait\nfrom functools import partial\nfrom multiprocessing import Pool\n\nimport pytest\nfrom shop.bus import publish\n\n\ndef check(i):\n    assert publish(i) == i\n\n\ndef look(i):\n    publish(i)\n\n\ndef all_right(rows):\n    with ThreadPoolExecutor() as pool:\n        list(pool.map(check, rows))\n\n\ndef all_started(rows):\n    with ThreadPoolExecutor() as pool:\n        pool.map(check, rows)\n\n\ndef test_submitted():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(check, 1).result()\n\n\ndef test_kept():\n    with ThreadPoolExecutor() as pool:\n        first = pool.submit(check, 1)\n        first.result(timeout=3)\n\n\ndef test_collected():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        for f in as_completed(futures):\n            f.result()\n\n\ndef test_appended():\n    pool = ThreadPoolExecutor()\n    futures = []\n    for i in range(3):\n        futures.append(pool.submit(check, i))\n    [f.result() for f in futures]\n\n\ndef test_keyed():\n    with ThreadPoolExecutor() as pool:\n        futures = {pool.submit(check, i): i for i in range(3)}\n        done, _ = wait(futures)\n        for f in done:\n            f.result()\n\n\ndef test_mapped():\n    with ThreadPoolExecutor() as pool:\n        for _ in pool.map(check, range(3)):\n            pass\n\n\ndef test_mapped_later():\n    with ThreadPoolExecutor() as pool:\n        results = pool.map(check, range(3))\n    tuple(results)\n\n\ndef test_mapped_partly():\n    with ThreadPoolExecutor() as pool:\n        list(pool.map(partial(check), range(3)))\n\n\ndef test_processes():\n    with Pool(2) as pool:\n        pool.map(check, range(3))\n        pool.apply_async(look, (1,)).get()\n\n\ndef test_asked():\n    with Pool(2) as pool:\n        pool.apply_async(check, (1,)).get()\n\n\nasync def test_thread():\n    await asyncio.to_thread(check, 1)\n\n\nasync def test_threads():\n    await asyncio.gather(*[asyncio.to_thread(check, i) for i in range(3)])\n\n\nasync def test_loop():\n    loop = asyncio.get_running_loop()\n    await loop.run_in_executor(None, check, 1)\n\n\ndef test_partial():\n    functools.partial(check, 1)()\n\n\ndef test_by_a_helper():\n    all_right([1, 2])\n\n\ndef test_form(form):\n    form.submit(lambda: check(1))\n\n\ndef test_client(client):\n    client.submit(lambda: check(1))\n\n\ndef test_bad_dropped():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(check, 1)\n\n\ndef test_bad_unread():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        wait(futures)\n\n\ndef test_bad_lazy():\n    with ThreadPoolExecutor() as pool:\n        pool.map(check, range(3))\n\n\ndef test_bad_lambda():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(lambda: check(1))\n\n\ndef test_bad_no_check():\n    with ThreadPoolExecutor() as pool:\n        pool.submit(look, 1).result()\n\n\ndef test_bad_partial():\n    partial(check, 1)\n\n\ndef test_bad_helper():\n    all_started([1, 2])\n\n\nasync def test_bad_exceptions():\n    await asyncio.gather(asyncio.to_thread(check, 1), return_exceptions=True)\n\n\ndef test_bad_counted():\n    with ThreadPoolExecutor() as pool:\n        futures = [pool.submit(check, i) for i in range(3)]\n        print(len(futures))\n\n\ndef test_bad_other(frame):\n    frame.map(check)\n"
+   },
+   "findings": [
+    "assertionless_test:test_bad_counted",
+    "assertionless_test:test_bad_dropped",
+    "assertionless_test:test_bad_exceptions",
+    "assertionless_test:test_bad_helper",
+    "assertionless_test:test_bad_lambda",
+    "assertionless_test:test_bad_lazy",
+    "assertionless_test:test_bad_no_check",
+    "assertionless_test:test_bad_other",
+    "assertionless_test:test_bad_partial",
+    "assertionless_test:test_bad_unread",
+    "ignored_production_return:wait"
+   ],
+   "tests": 27
+  },
+  "java": {
+   "files": {
+    "src/main/java/shop/Bus.java": "package shop;\npublic class Bus { public boolean publish(String t) { return true; } }\n",
+    "src/test/java/shop/BusTest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport org.junit.jupiter.api.*;\nclass BusTest {\n  private final Bus bus = new Bus();\n  private void check() { assertTrue(bus.publish(\"a\")); }\n  private void look() { bus.publish(\"a\"); }\n  @Test void joined() { CompletableFuture.runAsync(this::check).join(); }\n  @Test void got() throws Exception { CompletableFuture.runAsync(this::check).get(3, TimeUnit.SECONDS); }\n  @Test void submitted() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    pool.submit(this::check).get();\n  }\n  @Test void kept() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    Future<?> first = pool.submit(this::check);\n    first.get();\n  }\n  @Test void listed() throws Exception {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    List<Future<?>> all = new ArrayList<>();\n    for (int i = 0; i < 3; i++) all.add(pool.submit(this::check));\n    for (Future<?> f : all) f.get();\n  }\n  @Test void then() { CompletableFuture.runAsync(this::look).thenRun(this::check).join(); }\n  @Test void allOf() {\n    CompletableFuture.allOf(CompletableFuture.runAsync(this::check), CompletableFuture.runAsync(this::look)).join();\n  }\n  @Test void remaining() { List.of(\"a\").iterator().forEachRemaining(this::checkOne); }\n  private void checkOne(String t) { assertTrue(bus.publish(t)); }\n  @Test void badDropped() { CompletableFuture.runAsync(this::check); }\n  @Test void badUnread() {\n    ExecutorService pool = Executors.newFixedThreadPool(2);\n    Future<?> first = pool.submit(this::check);\n    first.isDone();\n  }\n  @Test void badNoCheck() { CompletableFuture.runAsync(this::look).join(); }\n  @Test void badCaught() { CompletableFuture.runAsync(this::check).exceptionally(e -> null).join(); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badCaught",
+    "assertionless_test:badDropped",
+    "assertionless_test:badNoCheck",
+    "assertionless_test:badUnread",
+    "ignored_production_return:CompletableFuture.runAsync",
+    "ignored_production_return:CompletableFuture.runAsync(this::check).exceptionally(e -> null).join",
+    "ignored_production_return:CompletableFuture.runAsync(this::look).join",
+    "ignored_production_return:first.isDone"
+   ],
+   "tests": 12
+  },
+  "kotlin": {
+   "files": {
+    "src/main/kotlin/shop/Bus.kt": "package shop\nclass Bus { fun publish(t: String) = true }\n",
+    "src/test/kotlin/shop/BusTest.kt": "package shop\nimport java.util.concurrent.*\nimport kotlin.test.*\nclass BusTest {\n  private val bus = Bus()\n  private fun check1() { assertTrue(bus.publish(\"a\")) }\n  private fun look() { bus.publish(\"a\") }\n  @Test fun joined() { CompletableFuture.runAsync(::check1).join() }\n  @Test fun submitted() { Executors.newFixedThreadPool(2).submit(this::check1).get() }\n  @Test fun kept() {\n    val first = Executors.newFixedThreadPool(2).submit(::check1)\n    first.get()\n  }\n  @Test fun badDropped() { CompletableFuture.runAsync(::check1) }\n  @Test fun badNoCheck() { CompletableFuture.runAsync(::look).join() }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badDropped",
+    "assertionless_test:badNoCheck"
+   ],
+   "tests": 5
+  },
+  "csharp": {
+   "files": {
+    "src/Bus.cs": "public class Bus { public bool Publish(string t) { return true; } public async Task<bool> PublishA(string t) { return true; } }\n",
+    "tests/BusTests.cs": "using System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\nusing Xunit;\npublic class BusTests {\n  private readonly List<string> rows = new List<string> { \"a\" };\n  private void Check() { Assert.True(new Bus().Publish(\"a\")); }\n  private async Task CheckA(string t) { Assert.True(await new Bus().PublishA(t)); }\n  private async Task Look(string t) { await new Bus().PublishA(t); }\n  [Fact] public async Task All() { await Task.WhenAll(rows.Select(CheckA)); }\n  [Fact] public async Task AllKept() { var all = rows.Select(CheckA).ToList(); await Task.WhenAll(all); }\n  [Fact] public void Waited() { Task.WhenAll(rows.Select(CheckA)).Wait(); }\n  [Fact] public async Task OneByOne() { foreach (var t in rows.Select(CheckA)) await t; }\n  [Fact] public async Task Run() { await Task.Run(Check); }\n  [Fact] public void Parallel() { rows.AsParallel().ForAll(CheckOne); }\n  private void CheckOne(string t) { Assert.True(new Bus().Publish(t)); }\n  [Fact] public void badLazy() { rows.Select(CheckA); }\n  [Fact] public void badUnread() { var all = Task.WhenAll(rows.Select(CheckA)); }\n  [Fact] public async Task badNoCheck() { await Task.WhenAll(rows.Select(Look)); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:badLazy",
+    "assertionless_test:badNoCheck",
+    "assertionless_test:badUnread"
+   ],
+   "tests": 9
+  }
+ },
+ "the_page_object_of_a_fixture_is_followed": {
+  "playwright-ways": {
+   "files": {
+    "package.json": "{\"name\":\"shop\",\"devDependencies\":{\"@playwright/test\":\"1\"}}\n",
+    "e2e/pages/cart.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class CartPage {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.goto(\"/cart\"); }\n  hasItems(n: number) { return expect(this.page.locator(\"li\")).toHaveCount(n); }\n  hasTotal = (n: number) => expect(this.page.locator(\"b\")).toHaveText(String(n));\n  counts(n: number) { return expect(n).toBe(3); }\n}\n",
+    "e2e/pages/menu.ts": "import { expect, type Page } from \"@playwright/test\";\nexport class Menu {\n  constructor(private readonly page: Page) {}\n  async open() { await this.page.click(\"nav\"); }\n  async hasItems(n: number) { await this.page.locator(\"li\").count(); }\n}\n",
+    "e2e/pages/index.ts": "export * from \"./cart\";\nexport { Menu } from \"./menu\";\n",
+    "e2e/checks.ts": "import { expect } from \"@playwright/test\";\nexport async function showsCart(page) { await expect(page.locator(\"h1\")).toHaveText(\"Cart\"); }\nexport async function goesHome(page) { await page.goto(\"/\"); }\n",
+    "e2e/support/index.ts": "export * from \"../checks\";\n",
+    "e2e/fixtures.ts": "import { test as base } from \"@playwright/test\";\nimport { CartPage, Menu } from \"./pages\";\nexport const test = base.extend<{ cart: CartPage; opened: CartPage; menu: Menu }>({\n  cart: async ({ page }, use) => { await use(new CartPage(page)); },\n  opened: async ({ cart }, use) => { await cart.open(); await use(cart); },\n  menu: async ({ page }, use) => { await use(new Menu(page)); },\n});\n",
+    "e2e/more.ts": "import { test as base } from \"./fixtures\";\nexport const test = base.extend({\n  cart: async ({ cart }, use) => { await cart.open(); await use(cart); },\n});\n",
+    "e2e/cart.spec.ts": "import { test } from \"./fixtures\";\nimport { goesHome, showsCart } from \"./support\";\ntest(\"barrel\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"arrow\", async ({ cart }) => { await cart.hasTotal(3); });\ntest(\"fixture on fixture\", async ({ opened }) => { await opened.hasItems(3); });\ntest(\"over at once\", async ({ cart }) => { cart.counts(3); });\ntest(\"function\", async ({ page }) => { await showsCart(page); });\ntest(\"bad_function\", async ({ page }) => { await goesHome(page); });\ntest(\"bad_unawaited\", async ({ cart }) => { cart.hasItems(3); });\ntest(\"bad_unawaited_arrow\", async ({ cart }) => { cart.hasTotal(3); });\ntest(\"bad_menu\", async ({ menu }) => { await menu.hasItems(3); });\ntest(\"bad_opened\", async ({ opened }) => { await opened.open(); });\ntest.describe(\"before\", () => {\n  let mine;\n  test.beforeEach(async ({ cart }) => { mine = cart; await mine.open(); });\n  test(\"kept\", async () => { await mine.hasItems(3); });\n  test(\"bad_kept\", async () => { await mine.open(); });\n});\ntest.describe(\"made before\", () => {\n  let own;\n  test.beforeEach(async ({ page }) => { own = new CartPage(page); });\n  test(\"bad_made\", async () => { await own.open(); });\n});\n",
+    "e2e/more.spec.ts": "import { test } from \"./more\";\ntest(\"same name\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_same_name\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/setup/index.ts": "export * from \"../more\";\nexport * from \"../checks\";\n",
+    "e2e/setup.spec.ts": "import { test } from \"./setup\";\ntest(\"through a barrel\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"base through a barrel\", async ({ opened }) => { await opened.hasItems(3); });\ntest(\"bad_through_a_barrel\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/index.ts": "export * from \"./more\";\n",
+    "e2e/index.spec.ts": "import { test } from \"./index\";\ntest(\"through the index\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_through_the_index\", async ({ cart }) => { await cart.open(); });\n",
+    "e2e/deep/a.spec.ts": "import { test } from \"..\";\ntest(\"from above\", async ({ cart }) => { await cart.hasItems(3); });\ntest(\"bad_from_above\", async ({ cart }) => { await cart.open(); });\n"
+   },
+   "findings": [
+    "assertionless_test:bad_from_above",
+    "assertionless_test:bad_function",
+    "assertionless_test:bad_kept",
+    "assertionless_test:bad_made",
+    "assertionless_test:bad_menu",
+    "assertionless_test:bad_opened",
+    "assertionless_test:bad_same_name",
+    "assertionless_test:bad_through_a_barrel",
+    "assertionless_test:bad_through_the_index",
+    "assertionless_test:bad_unawaited",
+    "assertionless_test:bad_unawaited_arrow",
+    "ignored_production_return:goesHome"
+   ],
+   "tests": 22
+  }
+ }
+}

@@ -322,7 +322,7 @@ name = "pay"
 version = "0.1.0"
 edition = "2021"
 @@@ file src/lib.rs
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[path = "sys/unix/mod.rs"]
 mod sys;
 @@@ file src/sys/unix/mod.rs

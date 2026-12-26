@@ -31,7 +31,7 @@
 
 pub mod cache;
 pub mod reach;
-mod rust_mod;
+pub(crate) mod rust_mod;
 mod tsconfig;
 
 pub use rust_mod::RustModDecl;
@@ -1135,6 +1135,10 @@ pub struct SymbolIndex {
     /// file → what each of its calls that names a function of the
     /// repository does ([`crate::dataflow::nearest`]).
     pub(crate) verdicts: BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    /// The files that are test code ([`is_judged_as_test_code`]).
+    pub(crate) test_code: BTreeSet<String>,
+    /// The Rust files in each other, for the paths that a call writes.
+    pub(crate) rust: rust_mod::RustFiles,
 }
 
 fn family(l: Language) -> Option<&'static str> {
@@ -1281,6 +1285,7 @@ impl SymbolIndex {
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
         let rust_tree = rust_mod::RustTree::build(inputs, probes);
+        ix.rust = rust_tree.files(inputs);
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;
@@ -2003,9 +2008,12 @@ fn imports_framework(input: &IndexInput<'_>, other: &str) -> bool {
 /// checks: by where it is. A file that only imports a test framework may be a
 /// plugin of it, or code with an assertion library, and a package called
 /// `testing` or `spec` may be what is under test. In JavaScript a runner is
-/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone.
+/// imported by tests and by their page objects (`e2e/pages/login.ts`) alone, and
+/// in Go only what is made for tests takes the handle of one.
 pub(crate) fn is_judged_as_test_code(input: &IndexInput<'_>) -> bool {
-    is_test_path(input, false) || is_script(input) && imports_framework(input, "chai")
+    is_test_path(input, false)
+        || is_script(input) && imports_framework(input, "chai")
+        || input.language == Language::Go && input.helpers.go_harness
 }
 
 fn is_script(input: &IndexInput<'_>) -> bool {

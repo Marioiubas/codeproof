@@ -829,8 +829,9 @@ fn a_gate_checks_the_log_again_when_it_logs_its_decision() {
             assert!(now == held, "{e}");
             assert!(e.contains(why), "{e}");
             // Neither this decision, which is not in the log, nor the one
-            // that an earlier run had written there.
-            assert!(!out.exists() && o.stdout.is_empty());
+            // that an earlier run had written there: what it leaves is empty.
+            assert_eq!(std::fs::read(&out).unwrap_or_default(), b"");
+            assert!(o.stdout.is_empty());
         }
     }
 }

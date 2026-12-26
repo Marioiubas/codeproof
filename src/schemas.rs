@@ -487,7 +487,7 @@ pub fn unsigned_part(artifact: &str, text: &str) -> anyhow::Result<Option<String
 }
 
 /// The first name that an object in the JSON `text` has twice.
-fn repeated_key(text: &str) -> Option<String> {
+pub(crate) fn repeated_key(text: &str) -> Option<String> {
     use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
     struct Walk<'a>(&'a mut Option<String>);
     impl<'de> DeserializeSeed<'de> for Walk<'_> {

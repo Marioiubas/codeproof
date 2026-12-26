@@ -5,8 +5,8 @@ use crate::walk::{Visit, preorder, preorder_with};
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
-pub(crate) fn analyze(
-    root: Node<'_>,
+pub(crate) fn analyze<'t>(
+    root: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -26,6 +26,13 @@ pub(crate) fn analyze(
             out,
         )
     });
+    // What those have to say is known; only their places are asked for.
+    let findings = out.findings.len();
+    let body_of = |f: Node<'t>| f.child_by_field_name("body");
+    for (_, body) in super::reading::others(root, source, body_of) {
+        count_java_assertions(body, source, file, "", h, out);
+    }
+    out.findings.truncate(findings);
 }
 
 /// Reads one node; returns whether its children are in an interface, or
@@ -328,6 +335,9 @@ fn java_assertions_at(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    if h.runs_check(node) {
+        return 1;
+    }
 
     let is_chain_inner = parent.is_some_and(|p| {
         p.kind() == "method_invocation"

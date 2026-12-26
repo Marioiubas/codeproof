@@ -3,13 +3,15 @@
 //! about `x`, `with pytest.raises(Exception)` around an assertion whose own
 //! failure it takes for the expected one.
 
-use super::inert::{callee, named, short, tail};
+use super::inert::{callee, is, named, short, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::dataflow::js_names::OwnAssert;
 use crate::dataflow::py_names::{canonical, holds};
 use crate::walk::{Visit, preorder};
+use regex::Regex;
+use std::sync::LazyLock;
 use tree_sitter::Node;
 
 /// Whether nothing under `n` checks anything. `statement` when its value is
@@ -31,7 +33,7 @@ pub(super) fn is_hollow(
             .named_child(0)
             .is_some_and(|c| c.kind() == "method_invocation" && says_nothing(c, source, helpers)),
         (Family::Kotlin, "call_expression") if statement => {
-            says_nothing(n, source, helpers) || drops_result(n, source)
+            says_nothing(n, source, helpers) || drops_result(n, source, helpers)
         }
         _ => false,
     }
@@ -110,7 +112,7 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
                 "pytest.raises" | "self.assertRaises"
             ) && !by_name
                 && types.len() == 1
-                && short(types[0], source)
+                && node_text(types[0], source)
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
                     .any(|t| matches!(t, "Exception" | "BaseException"))
         });
@@ -135,6 +137,25 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
         if asserts { Visit::Stop } else { Visit::Descend }
     });
     asserts
+}
+
+/// The names of a mock's checks with the `assert_` left out.
+pub(crate) fn looks_like_a_check(name: &str) -> bool {
+    matches!(
+        name,
+        "called_once_with"
+            | "called_with"
+            | "called_once"
+            | "not_called"
+            | "has_calls"
+            | "any_call"
+            | "awaited_with"
+            | "awaited_once"
+            | "awaited_once_with"
+            | "not_awaited"
+            | "has_awaits"
+            | "any_await"
+    )
 }
 
 /// `assert m.called_once_with(3)`: any attribute of a mock is a mock, and
@@ -168,22 +189,7 @@ fn asserts_on_a_mock(assert: Node<'_>, source: &str, helpers: &FileHelpers) -> b
             && receiver
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|w| w.starts_with("mock_") || w.ends_with("_mock") || w == "mock"));
-    is_mock
-        && matches!(
-            name,
-            "called_once_with"
-                | "called_with"
-                | "called_once"
-                | "not_called"
-                | "has_calls"
-                | "any_call"
-                | "awaited_with"
-                | "awaited_once"
-                | "awaited_once_with"
-                | "not_awaited"
-                | "has_awaits"
-                | "any_await"
-        )
+    is_mock && looks_like_a_check(name)
 }
 
 /// The links of a fluent assertion that say what is looked at, or how, or
@@ -285,9 +291,16 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         })
         .map(named)
         .unwrap_or_default();
+    // Java names the receiver, Kotlin has it in the callee. One that is too
+    // long to read is one all the same: `verify` is then its method, not
+    // Mockito's.
     let object = call
         .child_by_field_name("object")
-        .map_or("", |o| short(o, source));
+        .or_else(|| (f.kind() == "navigation_expression").then(|| f.named_child(0))?);
+    let of_library = object.is_none_or(|o| {
+        let last = short(o, source).map(|o| o.rsplit('.').next().unwrap_or(o).trim());
+        matches!(last, Some("Assertions" | "Truth" | "Mockito"))
+    });
     // Imports come before the first class.
     let header = &source[..source.find("class ").unwrap_or(source.len())];
     // assertk's `assertThat(x, "total")`; Hamcrest's second is the matcher.
@@ -295,10 +308,27 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         && header.contains("import assertk.")
         && !header.contains("org.hamcrest.")
         && name == "assertThat";
+    // Without a receiver it is what the file imports under that name.
+    // WireMock has a `verify` too.
+    let wire = name == "verify" && object.is_none() && {
+        let by_name = header.lines().find_map(|l| {
+            let l = l.trim().trim_end_matches(';');
+            l.strip_prefix("import ")
+                .and_then(|l| l.trim().strip_suffix(".verify"))
+        });
+        match by_name {
+            Some(from) => !from.contains("org.mockito."),
+            None => arguments.first().is_some_and(|a| {
+                let asked = callee(*a).map_or("", |f| tail(f, source));
+                asked.ends_with("RequestedFor") || asked.ends_with("newRequestPattern")
+            }),
+        }
+    };
     let easy = name == "verify" && header.contains("easymock");
     (arguments.len() == 1 || named_too)
         && !easy
-        && matches!(object, "" | "Assertions" | "Truth" | "Mockito")
+        && !wire
+        && of_library
         && !helpers.asserting.contains(name)
         && named(call)
             .last()
@@ -308,26 +338,34 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
 
 /// `runCatching { assertEquals(…) }.getOrNull()` as a statement: what the
 /// block threw is asked for and dropped. `repeat(0) { … }` never runs it.
-fn drops_result(call: Node<'_>, source: &str) -> bool {
-    if callee(call).is_some_and(|c| short(c, source) == "repeat(0)") {
+///
+/// What a function given to `onFailure`, `getOrElse` or `onSuccess` throws
+/// comes through. But that of `onSuccess` only runs when the block went well: an
+/// assertion in the block that fails is lost with it, whatever it would check.
+fn drops_result(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
+    if callee(call).is_some_and(|c| is(c, source, "repeat(0)")) {
         return true;
     }
     let mut n = call;
-    let mut asked = false;
+    let (mut asked, mut checks) = (false, false);
     while let Some(f) = callee(n) {
         if f.kind() != "navigation_expression" {
-            return asked && short(f, source) == "runCatching";
+            let caught = is(f, source, "runCatching");
+            return asked && caught && (!checks || can_fail(n, source, helpers));
         }
         let method = tail(f, source).rsplit('.').next().unwrap_or("").trim();
+        let given = || {
+            let mut of = named(n).into_iter().filter(|c| c.id() != f.id());
+            of.next_back().is_some_and(|h| can_fail(h, source, helpers))
+        };
         let drops = match method {
-            "getOrNull" | "exceptionOrNull" | "getOrDefault" | "onSuccess" => true,
-            // `.onFailure { println(it) }`, but not `{ throw it }`.
-            "onFailure" | "getOrElse" => {
-                let handler = named(n).last().map_or("", |l| node_text(*l, source));
-                !["throw", "fail", "assert", "error(", "should", "exit"]
-                    .iter()
-                    .any(|w| handler.contains(w))
+            "getOrNull" | "exceptionOrNull" | "getOrDefault" => true,
+            "onSuccess" => {
+                checks |= given();
+                true
             }
+            // `.onFailure { println(it) }`, but not `{ throw it }`.
+            "onFailure" | "getOrElse" => !given(),
             _ => false,
         };
         let Some(receiver) = f.named_child(0).filter(|_| drops) else {
@@ -337,6 +375,84 @@ fn drops_result(call: Node<'_>, source: &str) -> bool {
         n = receiver;
     }
     false
+}
+
+/// Kotlin: whether something in `n` throws or asserts, by what it calls and not
+/// by the text: `println("no failures")` does not.
+fn can_fail(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
+    let fails = |called: &str| {
+        let (on, name) = called.rsplit_once('.').unwrap_or(("", called));
+        let begins = ["assert", "should", "expect", "verify", "check", "require"];
+        let word = |p: &&str| {
+            let rest = name.strip_prefix(*p);
+            rest.is_some_and(|r| !r.starts_with(|c: char| c.is_lowercase()))
+        };
+        let known = match name {
+            // `logger.error { it.message }` only writes.
+            "error" => !is_logger(on),
+            _ => matches!(
+                name,
+                "fail" | "exitProcess" | "exit" | "getOrThrow" | "TODO"
+            ),
+        };
+        known
+            || begins.iter().any(word)
+            // Helpers that throw say so: `failWith(it)`, `rethrow(it)`.
+            || ["fail", "throw", "rethrow"].iter().any(word)
+            || helpers.asserting.contains(name)
+    };
+    let mut open = vec![n];
+    while let Some(n) = open.pop() {
+        let name = match n.kind() {
+            "throw_expression" => return true,
+            // `onSuccess(::assertPaid)`
+            "callable_reference" => node_text(n, source).rsplit(':').next(),
+            "infix_expression" => n.named_child(1).map(|c| node_text(c, source)),
+            "binary_expression" => typed_call(node_text(n, source)),
+            _ => callee(n).map(|f| tail(f, source)),
+        };
+        if name.is_some_and(|name| fails(name.trim())) {
+            return true;
+        }
+        open.extend(named(n));
+    }
+    false
+}
+
+/// `logger`, `AuditLog`, `this.log`, `LoggerFactory.getLogger(X::class.java)`,
+/// `DBLogger`, and not `blogger`, `dialog`, `catalog` or `CATALOG`.
+fn is_logger(on: &str) -> bool {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+        let whole = r"(?:^|[^bB])logg(?:er|ing)|Logg(?:er|ing)|(?:^|[^B])LOGG(?:ER|ING)|(?i:slf4j|logback|log4j)|^(?:[lL]|(?i:k?logs?\d*))$";
+        let words = r"(?i:timber|(?:app|sys|my|audit)logs?)(?:[^a-z]|$)";
+        let part =
+            r"Logs?(?:[^a-z]|$)|(?:^|[^A-Za-z])logs?(?:[^a-z]|$)|(?:^|[^A-Z])LOGS?(?:[^A-Z]|$)";
+        Regex::new(&format!("{whole}|{words}|{part}")).expect("a pattern")
+    });
+    static DOORS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[lL]og(?:In|Out)").expect("a pattern"));
+    NAMES.is_match(&DOORS.replace_all(on, ""))
+}
+
+/// `Assertions.fail<Unit>(it)`, `fail<Unit> { "x" }`: with one argument the
+/// grammar reads two comparisons. Gives what it calls, without what stands
+/// before (`it.message ?: fail<Unit>("x")`).
+fn typed_call(text: &str) -> Option<&str> {
+    let (before, rest) = text.split_once('<')?;
+    let (types, given) = rest.split_once('>')?;
+    let before = before.trim_end();
+    let plain = |c: char| c.is_alphanumeric() || "_.".contains(c);
+    let start = before.trim_end_matches(plain).len();
+    let called = &before[start..];
+    let kind = |c: char| plain(c) || "<?*, ".contains(c);
+    let given = given.trim_start_matches(['>', '?']);
+    // Not within a string.
+    (before.matches('"').count().is_multiple_of(2)
+        && !called.is_empty()
+        && !types.is_empty()
+        && types.chars().all(kind)
+        && (given.starts_with('(') || given.trim_start().starts_with('{')))
+    .then_some(called)
 }
 
 /// `self.assertTrue(price(), 100)`, `assert.ok(price(), 100)`: the second
@@ -386,8 +502,10 @@ pub(super) fn misplaced<'s>(
                 node_text(o, source).contains(['=', '<', '>', '&', '|'])
                     || matches!(node_text(o, source), "in" | "instanceof")
             }));
-    (is_value(message, source) && !is_condition)
-        .then(|| (short(subject, source), short(message, source)))
+    (is_value(message, source) && !is_condition).then(|| {
+        let shown = |n| short(n, source).unwrap_or("…");
+        (shown(subject), shown(message))
+    })
 }
 
 /// `isinstance(v, int)`, `path.is_file()`, `s.startsWith("a")`: comparing one
