@@ -316,6 +316,12 @@ impl Index {
         }
     }
 
+    /// Where the first stand-in is put in place, once closed.
+    pub(super) fn first(&self) -> Option<usize> {
+        let all = self.exact.values().flatten();
+        all.filter(|n| n.kind.is_stand_in()).map(|n| n.from).min()
+    }
+
     /// Where a block begins: for [`Self::undo`].
     pub(super) fn mark(&self) -> usize {
         self.log.len()

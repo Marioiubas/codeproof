@@ -5,6 +5,7 @@
 //! suite or file, or by a hook.
 
 use super::node_text;
+use super::shapes::{Made, Shape, Shapes};
 use super::stand_in::{Index, Kind, LOCAL, Place, SEP, Says, only_called, other_names};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -70,8 +71,15 @@ pub(super) struct FileStandIns<'t, 's> {
     pub(super) modules: BTreeSet<String>,
     /// Whether a hook runs the code.
     set_up_runs: bool,
-    /// What is known to be the test's own (see [`own`]), by node.
-    owns: RefCell<BTreeMap<usize, Option<bool>>>,
+    /// What is known to be the test's own (see [`own`]), by node, and what
+    /// that is made of.
+    owns: super::shapes::Owns<'t>,
+    /// What the values that are being read are made of.
+    made: RefCell<Made<'t>>,
+    /// The same of what is in place before each test.
+    before: Made<'t>,
+    /// The classes of the project.
+    shapes: Option<&'t Shapes>,
     /// Where the last chain of calls begins, and where its first name ends.
     rooted: Cell<Option<(usize, usize)>>,
 }
@@ -83,7 +91,20 @@ pub(super) struct TestStandIns<'f, 't, 's> {
     pub(super) modules: BTreeSet<String>,
     /// The function of the test, and whether it runs any of the code.
     callback: Node<'t>,
-    calls: OnceCell<(Calls, Vec<usize>)>,
+    calls: OnceCell<Ran<'s>>,
+    /// Where the first stand-in is put in place.
+    first: usize,
+    made: Made<'t>,
+}
+
+/// What a test runs, in order.
+#[derive(Default)]
+struct Ran<'s> {
+    calls: Calls,
+    /// Where the calls are that may run the code.
+    ran: Vec<usize>,
+    /// The variables that are handed to one of them, and where last.
+    handed: BTreeMap<&'s str, usize>,
 }
 
 /// What a test calls.
@@ -165,6 +186,7 @@ fn bare(mut n: Node<'_>) -> Node<'_> {
     loop {
         let inner = match n.kind() {
             "parenthesized_expression"
+            | "instantiation_expression"
             | "await_expression"
             | "as_expression"
             | "satisfies_expression"
@@ -275,9 +297,10 @@ fn asks_a_mock(name: &str) -> bool {
 }
 
 impl<'t, 's> FileStandIns<'t, 's> {
-    pub(super) fn new(root: Node<'t>, source: &'s str) -> Self {
+    pub(super) fn new(root: Node<'t>, source: &'s str, shapes: Option<&'t Shapes>) -> Self {
         let mut out = Self {
             source,
+            shapes,
             everywhere: Index::new(source.len()),
             ..Self::default()
         };
@@ -440,6 +463,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         mocked.close();
         out.everywhere = all;
         out.mocked = mocked;
+        out.before = out.made.take().before();
         out
     }
 
@@ -529,11 +553,33 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let mut found = false;
         preorder(hook, |c, _| {
             if matches!(c.kind(), "call_expression" | "new_expression") {
-                found |= self.code.contains(self.root(c));
+                found |= self.code.contains(self.root(c)) && !self.is_quiet(c, &Scope::default());
             }
             if found { Visit::Stop } else { Visit::Descend }
         });
         found
+    }
+
+    /// The class of the project that `new C(…)` makes one of, where one is
+    /// known.
+    fn shape(&self, made: Node<'t>, scope: &Scope<'t, 's>) -> Option<&'t Shape> {
+        let of = made.child_by_field_name("constructor")?;
+        let place = self.place(of, scope, of.start_byte(), 0)?;
+        let path = place.own.strip_prefix(FIXED).unwrap_or(&place.own);
+        let (module, name) = path.rsplit_once(SEP)?;
+        let name = match name {
+            "default" => node_text(of, self.source).trim(),
+            name => name,
+        };
+        let shape = self.shapes?.get(&format!("js:{name}"))?;
+        let module = module.split(SEP).next()?.rsplit('/').take(1);
+        (!path.starts_with(LOCAL) && shape.is_of(module)).then_some(shape)
+    }
+
+    /// Whether `n` makes an object of a class that only keeps what it is
+    /// given.
+    fn is_quiet(&self, n: Node<'t>, scope: &Scope<'t, 's>) -> bool {
+        self.shape(n, scope).is_some_and(|s| s.quiet)
     }
 
     /// `jest.mock("./auth", () => ({ … }))`, also the next in a chain of them.
@@ -590,6 +636,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
             .or_else(|| factory.child_by_field_name("parameter"))
             .map(|p| p.child_by_field_name("pattern").unwrap_or(p))
             .map(|p| node_text(p, source).trim());
+        let inside = factory
+            .child_by_field_name("body")
+            .map_or(0, |b| b.start_byte());
         let mut real = false;
         let mut objects: Vec<Node<'t>> = Vec::new();
         let mut parts = Vec::new();
@@ -600,16 +649,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         };
         preorder(factory, |c, _| {
             match c.kind() {
-                "call_expression" => {
-                    let callee = c
-                        .child_by_field_name("function")
-                        .map(|f| node_text(f, source));
-                    real |= callee.is_some_and(|f| {
-                        matches!(
-                            f.trim(),
-                            "jest.requireActual" | "vi.importActual" | "vi.importOriginal"
-                        ) || Some(f.trim()) == original
-                    });
+                // Named, not called: the grammar takes the call with
+                // `<typeof import("./auth")>` for a comparison.
+                "identifier" | "member_expression" => {
+                    let name = node_text(c, source).trim();
+                    real |= matches!(
+                        name,
+                        "jest.requireActual" | "vi.importActual" | "vi.importOriginal"
+                    ) || (Some(name) == original && c.start_byte() >= inside);
                 }
                 "object" => {
                     objects.push(c);
@@ -663,6 +710,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             index: Index::new(callback.end_byte()),
             ..Scope::default()
         };
+        self.made.take();
         let mut modules = BTreeSet::new();
         for (spec, how) in self.mocked_modules(callback, true) {
             let range = (callback.start_byte(), callback.end_byte());
@@ -681,12 +729,20 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         self.read(callback, &mut scope, true);
         scope.index.close();
+        let mut made = self.made.take();
+        made.join(&self.before);
+        let first = match self.everywhere.is_empty() && self.mocked.is_empty() {
+            true => scope.index.first().unwrap_or(0),
+            false => 0,
+        };
         TestStandIns {
             file: self,
             scope,
             modules,
             callback,
             calls: OnceCell::new(),
+            first,
+            made,
         }
     }
 
@@ -1725,7 +1781,7 @@ fn unpacked<'s>(pattern: Node<'_>, source: &'s str) -> Vec<(&'s str, &'s str)> {
     out
 }
 
-impl<'t> TestStandIns<'_, 't, '_> {
+impl<'t, 's> TestStandIns<'_, 't, 's> {
     /// Whether a call of `callee` gives back what the test itself put there;
     /// `None` where nothing is known to be replaced.
     pub(super) fn gives_back(&self, callee: Node<'t>) -> Option<bool> {
@@ -1744,7 +1800,7 @@ impl<'t> TestStandIns<'_, 't, '_> {
             Says::No | Says::Lost => false,
             // Also after the assertion, which may be in a loop.
             Says::Since(from) => {
-                let ran = &self.reads_calls().1;
+                let ran = &self.reads_calls().ran;
                 ran.last().is_none_or(|last| *last < from)
             }
         }
@@ -1796,28 +1852,89 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 
     /// Whether a mock of the test may have been called by the code: the test
-    /// calls none itself, or it calls something of the project too that it
-    /// did not replace.
+    /// calls none itself, or it runs something too that it did not replace.
     pub(super) fn code_runs(&self) -> bool {
-        let calls = self.what_it_calls();
-        calls.code || !calls.mocks
+        let calls = self.reads_calls().calls;
+        let set_up = !(self.file.everywhere.is_empty() && self.file.links.is_empty());
+        calls.code || calls.other || !calls.mocks || set_up && self.file.set_up_runs
     }
 
-    fn what_it_calls(&self) -> Calls {
-        self.reads_calls().0
-    }
-
-    /// With where the calls are that may run the code.
-    fn reads_calls(&self) -> &(Calls, Vec<usize>) {
+    fn reads_calls(&self) -> &Ran<'s> {
         self.calls.get_or_init(|| self.read_calls())
     }
 
-    fn read_calls(&self) -> (Calls, Vec<usize>) {
+    fn shape(&self, made: Node<'t>) -> Option<&'t Shape> {
+        self.file.shape(made, &self.scope)
+    }
+
+    /// Whether what the variable `name` holds, given to it by a stand-in at
+    /// `given`, may be another by now: it was handed to the code.
+    pub(super) fn is_changed(&self, name: &str, given: usize) -> bool {
+        let handed = &self.reads_calls().handed;
+        handed.get(name).is_some_and(|last| *last > given)
+    }
+
+    /// Whether the member `name` of a value that a stand-in gives is, or may
+    /// be, the code's: a getter, what a constructor works out.
+    pub(super) fn code_has(&self, name: &str) -> bool {
+        !self.made.gives(name, |c| self.shape(c), self.file.source)
+    }
+
+    /// Whether comparing a value that a stand-in gives may run the code.
+    pub(super) fn answers_itself(&self) -> bool {
+        !self.made.are(|c| self.shape(c), |s| !s.answers_itself())
+    }
+
+    /// Whether `n`, or the member `of` it, is as good as written out beside
+    /// what a stand-in gives: `new Order(1, 100)`, `FAKE`.
+    pub(super) fn is_own(&self, n: Node<'t>, member: Option<&str>) -> bool {
+        let outer = self.file.made.take();
+        let own = self.file.own(n, &self.scope, n.start_byte(), 0);
+        let made = self.file.made.replace(outer);
+        let shape = |c| self.shape(c);
+        own.is_some()
+            && !made.calls.is_empty()
+            && made.are(shape, |s| s.quiet && !s.answers_itself())
+            && member.is_none_or(|m| made.gives(m, shape, self.file.source))
+            // Also after it, which may be in a loop.
+            && (self.reads_calls().ran.last()).is_none_or(|last| *last < made.since)
+    }
+
+    /// Whether a function of the file runs nothing of the code.
+    fn is_of_test(&self, name: &str) -> bool {
+        let known = (self.file.functions.get(name)).or_else(|| self.file.vars.get(name));
+        let f = known.filter(|f| is_function(bare(**f)) && !self.scope.locals.contains_key(name));
+        f.is_some_and(|f| self.file.own(*f, &Scope::default(), 0, 0).is_some())
+    }
+
+    fn read_calls(&self) -> Ran<'s> {
         let mut out = Calls::default();
         let mut ran = Vec::new();
+        let mut handed: BTreeMap<&'s str, usize> = BTreeMap::new();
+        // Where the arguments end of the call that is read, which may run the
+        // code, and where that is.
+        let mut given: Option<(usize, usize)> = None;
         // The calls of a chain begin at one place, and with one name.
         let mut last: Option<(usize, Node<'t>)> = None;
         preorder(self.callback, |n, _| {
+            given = given.filter(|(end, _)| n.start_byte() < *end);
+            if let (Some((_, at)), "identifier" | "shorthand_property_identifier") =
+                (given, n.kind())
+            {
+                handed.insert(node_text(n, self.file.source).trim(), at);
+            }
+            // What was done before there is a stand-in, it does not know of.
+            let counts = n.start_byte() >= self.first;
+            if n.kind() == "new_expression"
+                && counts
+                && self.file.code.contains(self.file.root(n))
+                && !self.mocks(self.file.root(n))
+                && !self.file.is_quiet(n, &self.scope)
+            {
+                out.code = true;
+                ran.push(n.start_byte());
+                given = given.or(Some((n.end_byte(), n.start_byte())));
+            }
             if n.kind() == "call_expression"
                 && let Some(f) = n.child_by_field_name("function")
             {
@@ -1836,9 +1953,10 @@ impl<'t> TestStandIns<'_, 't, '_> {
                 let name = match root.kind() {
                     "identifier" => node_text(root, self.file.source).trim(),
                     _ => {
-                        if f.kind() == "member_expression" {
-                            out.other = true;
+                        if f.kind() == "member_expression" && counts {
+                            out.other |= !matches!(root.kind(), "array" | "string" | "regex");
                             ran.push(n.start_byte());
+                            given = given.or(Some((n.end_byte(), n.start_byte())));
                         }
                         return Visit::Descend;
                     }
@@ -1847,16 +1965,27 @@ impl<'t> TestStandIns<'_, 't, '_> {
                 let replaced = self.mocks(name) || says.is_some_and(|s| s != Says::No);
                 out.mocks |= replaced && !self.is_about_calls(f);
                 let code = !replaced && (self.file.code.contains(name) || self.is_of_code(f));
-                let other = !replaced && !self.file.is_a_tool(name, &self.scope);
-                out.code |= code;
-                out.other |= other;
-                if code || other {
+                let other = !replaced
+                    && !self.file.is_a_tool(name, &self.scope)
+                    // `m.mock.callCount()`, `m.mockClear()`, of
+                    // `const m = mock.method(…)`.
+                    && !self.is_of_a_record(f)
+                    && !(self.is_about_calls(f)
+                        && (f.child_by_field_name("object")).is_some_and(|m| self.is_mock(bare(m))));
+                if (code || other) && counts {
+                    out.code |= code;
+                    out.other |= other && !self.is_of_test(name);
                     ran.push(n.start_byte());
+                    given = given.or(Some((n.end_byte(), n.start_byte())));
                 }
             }
             Visit::Descend
         });
-        (out, ran)
+        Ran {
+            calls: out,
+            ran,
+            handed,
+        }
     }
 
     fn part(&self, n: Node<'t>, field: &str) -> &str {

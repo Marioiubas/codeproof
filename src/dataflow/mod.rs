@@ -32,6 +32,7 @@ mod python;
 pub(crate) mod references;
 mod ruby;
 mod rust;
+pub mod shapes;
 pub(crate) mod shared;
 mod stand_in;
 mod ts;

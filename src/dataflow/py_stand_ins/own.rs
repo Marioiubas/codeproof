@@ -11,6 +11,7 @@ use super::super::stand_in::{Kind, LOCAL};
 use super::{Bound, DEEP, FileStandIns, Scope, is_class_name};
 use crate::walk::{Visit, preorder};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// Builtins that run nothing they are not given.
@@ -163,13 +164,18 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if is_one_value(n) && !node_text(n, self.source).contains('{') {
             return Some(true);
         }
-        if let Some(known) = self.owns.borrow().get(&n.id()) {
+        if let Some((known, made)) = self.owns.borrow().get(&n.id()) {
+            self.made.borrow_mut().join(made);
             return *known;
         }
         // For one that calls itself.
-        self.owns.borrow_mut().insert(n.id(), Some(true));
+        let none = (Some(true), Rc::default());
+        self.owns.borrow_mut().insert(n.id(), none);
+        let outer = self.made.take();
         let found = self.judge(n, scope, at, depth);
-        self.owns.borrow_mut().insert(n.id(), found);
+        let made = Rc::new(self.made.replace(outer));
+        self.made.borrow_mut().join(&made);
+        self.owns.borrow_mut().insert(n.id(), (found, made));
         found
     }
 
@@ -238,7 +244,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 }
                 "import_statement" | "import_from_statement" => None,
                 "call" => {
-                    called = c.child_by_field_name("function").map_or(called, |f| f.id());
+                    let f = c.child_by_field_name("function");
+                    called = f.map_or(called, |f| f.id());
+                    if f.is_some_and(|f| self.code.contains(self.roots.of(f, source))) {
+                        let mut made = self.made.borrow_mut();
+                        made.add(c);
+                        made.since = made.since.min(c.end_byte());
+                    }
                     return Visit::Descend;
                 }
                 "keyword_argument" => {
@@ -442,7 +454,10 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let deeper = around.depth + 1;
         if let Some((when, held)) = self.bound(n, around.scope, around.at) {
             return match held {
-                Bound::Is(v) => self.held(*v, around.scope, *when, called, deeper),
+                Bound::Is(v) => {
+                    self.keeps(*v, around.scope, *when);
+                    self.held(*v, around.scope, *when, called, deeper)
+                }
                 Bound::Other => {
                     let own = around.scope.local(name, *when);
                     let mock = around.scope.index.is_open(&own).is_some();
@@ -464,6 +479,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             return self.own(*f, &empty, 0, deeper);
         }
         if let Some(v) = self.vars.get(name) {
+            self.keeps(*v, &empty, 0);
             return self.held(*v, &empty, 0, called, deeper);
         }
         if self.code.contains(name) {
@@ -472,9 +488,21 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if self.of_tests.contains(name) {
             return (!called || is_class_name(name)).then_some(false);
         }
-        let known =
-            BUILTINS.contains(&name) || is_class_name(name) || self.imports.contains_key(name);
+        // `from shop.service import *` may have brought any but Python's own.
+        let error = ["Error", "Exception", "Warning", "Exit", "Interrupt"];
+        let known = BUILTINS.contains(&name)
+            || self.imports.contains_key(name)
+            || is_class_name(name) && (!self.stars || error.iter().any(|e| name.ends_with(e)));
         (known || !called).then_some(known)
+    }
+
+    /// A variable holds `v` from `at` on: what can be changed, the code may
+    /// change from there.
+    fn keeps(&self, v: Node<'t>, scope: &Scope<'t, 's>, at: usize) {
+        if !self.is_fixed(v, scope, at, 0) && !matches!(v.kind(), "lambda") {
+            let mut made = self.made.borrow_mut();
+            made.since = made.since.min(at);
+        }
     }
 
     /// For a variable that holds `v`.
@@ -544,6 +572,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         // `raise shop.errors.Denied()`, `shop.auth.LIMIT`.
         if self.code.contains(root) || self.of_tests.contains(root) {
+            self.made.borrow_mut().of_class |= !called;
             return is_class_name(name).then_some(true);
         }
         (self.imports.contains_key(root) || BUILTINS.contains(&root)).then_some(true)
@@ -614,14 +643,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let name = node_text(n.child_by_field_name("attribute")?, self.source).trim();
         match matches!(of, "self" | "cls") {
             true => {
-                let key = (scope.class?, name);
-                self.methods.get(&key).or_else(|| self.attributes.get(&key))
+                let class = scope.class?;
+                self.has(&self.methods, class, name)
+                    .or_else(|| self.has(&self.attributes, class, name))
             }
             false => {
                 let class = self.classes.get(of)?;
-                self.methods.get(&(class.start_byte(), name))
+                self.has(&self.methods, class.start_byte(), name)
             }
         }
-        .copied()
     }
 }
