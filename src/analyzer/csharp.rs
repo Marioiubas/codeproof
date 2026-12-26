@@ -223,6 +223,20 @@ fn named_argument(a: &str, names: &[&str]) -> bool {
         .any(|n| code.contains(&format!("({n}=")) || code.contains(&format!(",{n}=")))
 }
 
+/// Whether the row that an attribute gives never runs.
+pub(super) fn is_row_skipped(attribute: &str) -> bool {
+    named_argument(
+        attribute,
+        &[
+            "Ignore",
+            "IgnoreReason",
+            "Skip",
+            "IgnoreMessage",
+            "Explicit",
+        ],
+    )
+}
+
 /// Whether a test runs only for the rows given here, and each of them is
 /// skipped.
 fn every_row_skipped(attrs: &[String]) -> bool {
@@ -230,9 +244,7 @@ fn every_row_skipped(attrs: &[String]) -> bool {
     for a in attrs {
         match attribute_name(a) {
             "TestCase" | "InlineData" | "DataRow" => {
-                if !named_argument(a, &["Ignore", "IgnoreReason", "Skip", "IgnoreMessage"])
-                    && !named_argument(a, &["Explicit"])
-                {
+                if !is_row_skipped(a) {
                     return false;
                 }
                 rows += 1;

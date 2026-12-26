@@ -96,6 +96,7 @@ pub mod fuzzing;
 pub mod git;
 #[doc(hidden)]
 pub mod git_diff;
+mod go_json;
 #[doc(hidden)]
 pub mod interrupt;
 #[doc(hidden)]

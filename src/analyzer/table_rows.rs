@@ -1,0 +1,151 @@
+//! The tags that stand on a row of a test's table: `[InlineData(2, 4)]`,
+//! `#[test_case(2 => 4)]`, `"2, 4"` in a `@CsvSource`.
+//!
+//! Such a tag is about its row alone. The results are asked for the row only
+//! when they have a skipped one: see `observed_match::subtests`.
+
+use super::ScannedFile;
+use super::subtests::{Focus, Row};
+use super::tags::Tags;
+use crate::language::Language;
+use crate::model::{TestCase, TestKind};
+use regex::Regex;
+use std::sync::{Arc, LazyLock};
+
+/// The row that a tag stands on.
+#[derive(Debug, Clone)]
+pub(crate) struct Case {
+    pub line: usize,
+    /// What it gives to the test, as [`words`]: none when that is not read.
+    pub words: Vec<String>,
+    /// `Skip = "later"`, `=> ignore`: it never runs.
+    pub skipped: bool,
+}
+
+/// The values of a case as every runner writes them: without quotes, signs
+/// and the names of the parameters (`n: 2`, `n=2`).
+pub(crate) fn words(text: &str) -> Vec<String> {
+    static LABEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"([(,\[]\s*|^)[A-Za-z_]\w*\s*[:=]\s*").expect("a pattern"));
+    LABEL
+        .replace_all(text, "$1")
+        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The tags on rows in `file`, for those of its tests that have a table.
+pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<Focus> {
+    let tables = |&&i: &&usize| tests[i].kind == TestKind::Parameterised;
+    let mut out = Vec::new();
+    if !of.iter().any(|i| tables(&i)) || file.language == Language::Python {
+        return out;
+    }
+    let Ok(tree) = super::parse_guarded(file.language, &file.source) else {
+        return out;
+    };
+    let tags = Tags::new(file.language, tree.root_node(), &file.source);
+    let lines: Vec<&str> = file.source.lines().collect();
+    for &i in of.iter().filter(tables) {
+        for (row, ids) in tags.on_rows(&tests[i]) {
+            let Some(case) = case(file.language, &lines, row) else {
+                continue;
+            };
+            let case = Arc::new(case);
+            out.extend(ids.into_iter().map(|id| Focus {
+                test: i,
+                id,
+                of: Arc::new([]),
+                row: Row::Case(case.clone()),
+                written: Arc::default(),
+            }));
+        }
+    }
+    out
+}
+
+/// The most lines that one row has.
+const LONGEST: usize = 40;
+
+/// The row of a table that begins on `row`.
+fn case(language: Language, lines: &[&str], row: usize) -> Option<Case> {
+    static CSHARP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:InlineData|DataRow|TestCase)(?:Attribute)?\s*\(").expect("a pattern")
+    });
+    static RUST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"#\[\s*(?:[\w:]*::)?(?:test_case|case)(?:::\w+)?\s*\(").expect("a pattern")
+    });
+    static NAMED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r",\s*[A-Z]\w*\s*=[^=>]").expect("a pattern"));
+    static IGNORED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"=>\s*(?:ignore|inconclusive)\b").expect("a pattern"));
+    let first = lines.get(row)?.trim();
+    let text = || {
+        let mut out = String::new();
+        let mut depth = 0;
+        for line in lines.iter().skip(row).take(LONGEST) {
+            out.push_str(line.trim());
+            depth += line.matches(['(', '[', '{']).count();
+            depth = depth.saturating_sub(line.matches([')', ']', '}']).count());
+            if depth == 0 {
+                break;
+            }
+            out.push(' ');
+        }
+        out
+    };
+    let attribute = match language {
+        Language::CSharp => &CSHARP,
+        Language::Rust => &RUST,
+        _ => {
+            let is_call = ["Arguments.", "arguments(", "Arguments("]
+                .iter()
+                .any(|c| first.starts_with(c));
+            return (is_call || super::tags::is_row(first)).then(|| {
+                let code = text();
+                let code = code.split(" //").next().unwrap_or_default();
+                let at = code.find('(').filter(|_| is_call).unwrap_or(0);
+                Case {
+                    line: row + 1,
+                    words: words(&code[at..]),
+                    skipped: false,
+                }
+            });
+        }
+    };
+    if !attribute.is_match(first) {
+        return None;
+    }
+    let text = text();
+    let starts: Vec<(usize, usize)> = attribute
+        .find_iter(&text)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    let ends = starts.iter().skip(1).map(|s| s.0).chain([text.len()]);
+    let each = starts.iter().zip(ends).map(|(s, end)| &text[s.0..end]);
+    let skipped = each.map(|a| match language {
+        Language::CSharp => super::csharp::is_row_skipped(a),
+        _ => IGNORED.is_match(a),
+    });
+    let skipped = skipped.collect::<Vec<_>>().iter().all(|s| *s);
+    // Of two on one line, nobody knows which is meant.
+    let words = match &starts[..] {
+        [(_, from)] => {
+            let args = &text[*from..];
+            let args = &args[..args.rfind(')').unwrap_or(args.len())];
+            // `; "two"` is the name of the case.
+            let name = (language == Language::Rust)
+                .then(|| args.rsplit_once(';'))
+                .flatten();
+            let own = NAMED.find(args).filter(|_| language == Language::CSharp);
+            words(name.map_or(&args[..own.map_or(args.len(), |m| m.start())], |(_, n)| n))
+        }
+        _ => Vec::new(),
+    };
+    Some(Case {
+        line: row + 1,
+        words,
+        skipped,
+    })
+}

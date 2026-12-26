@@ -23,6 +23,7 @@ pub(crate) fn analyze(
     let classes = hp::python_classes(root, source);
     h.overridden.extend(hp::python_overridden(&classes));
     h.plain_cases.extend(hp::python_plain_cases(&classes));
+    h.test_mixins.extend(hp::python_test_mixins(&classes));
     analyze_with(root, source, file, is_test_file, &h, out);
 }
 
@@ -66,8 +67,13 @@ fn walk<'t>(
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let decorators = collect_python_decorators(node, fam, source);
-            let is_test_fn =
-                crate::dataflow::helpers::python_is_test_function(node, fam, source, file);
+            let is_test_fn = crate::dataflow::helpers::python_is_test_function(
+                node,
+                fam,
+                source,
+                file,
+                &h.test_mixins,
+            );
             let skip_reason = if is_test_fn {
                 crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(
                     || has_no_cases(node, fam, source, h).then_some("an empty list of parameters"),

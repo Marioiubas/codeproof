@@ -662,6 +662,34 @@ pub struct RunSkips {
     /// A JUnit report that another program printed. It can tell of a skip,
     /// and never that a test ran.
     pub printed: Option<ObservedTests>,
+    /// Where pytest says that something skipped, `-rs`: the file and line,
+    /// and how many tests it skipped.
+    pub at: Vec<(String, usize, usize)>,
+    /// What each other reporter says.
+    pub reported: Vec<ReportedSkips>,
+}
+
+/// What a reporter that is no evidence of a pass says of skips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedSkips {
+    /// The languages whose tests it runs.
+    pub of: Vec<crate::language::Language>,
+    /// The tests that it names, when it names one that was skipped, and how
+    /// many of those there are.
+    pub results: Option<ObservedTests>,
+    pub named: usize,
+    /// It names those that passed, too.
+    pub lists: bool,
+    pub groups: Vec<SkipGroup>,
+}
+
+/// How many tests of a class or file were skipped, or of a whole run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipGroup {
+    /// The class or file, empty for the run.
+    pub place: String,
+    pub total: usize,
+    pub skipped: usize,
 }
 
 /// A test that a runner says it skipped.
@@ -744,6 +772,12 @@ pub struct ResultHints {
     pub sessions: Vec<std::collections::BTreeSet<String>>,
     /// The paths that other results name.
     pub other_paths: std::collections::BTreeSet<String>,
+    /// The passes and skips of one name in one run of a suite, and how many
+    /// results of each there are: see [`crate::observed_match::both`].
+    pub both: std::collections::BTreeMap<LocatedResult, u32>,
+    /// The passes that a report has a failure for, before the test ran again
+    /// (`<flakyFailure>`): their names and classes.
+    pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,
 }
 
 /// One test result with where the runner says the test is.

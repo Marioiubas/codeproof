@@ -31,6 +31,7 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
         let listed = super::node_spec::read(text).or(by_node);
         out.listed = out.listed.or(listed);
         out.printed = out.printed.or(printed);
+        out.reported.extend(super::reporters::read(text));
     }
     out
 }
@@ -54,8 +55,9 @@ fn read_into(text: &str, out: &mut RunSkips) {
         LazyLock::new(|| regex(r"^(?:OK|FAILED|NO TESTS RAN) \((?:.*, )?skipped=(\d+)[,)]"));
     static PYTEST_SUM: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^=*\s?(?:\d+ \w+, )*(\d+) skipped(?:, .*)? in \d[\d.]*s"));
-    static RSPEC_AT: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"^\s+# (?:\./)?(\S+_spec\.rb):(\d+)$"));
+    static RSPEC_AT: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s+# (?:\./)?(\S+\.rb):(\d+)$"));
+    static PYTEST_AT: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^SKIPPED \[(\d+)\] (\S.*?\.py)(?::(\d+))?: "));
     // The test that unittest has begun a line for. One whose end is not
     // found may have passed.
     let mut open: Option<(String, String)> = None;
@@ -100,6 +102,9 @@ fn read_into(text: &str, out: &mut RunSkips) {
             out.counted += c[1].parse::<usize>().unwrap_or(0);
             out.summaries += 1;
             out.by_unittest |= UNITTEST_SUM.is_match(line);
+        } else if let Some(c) = PYTEST_AT.captures(line) {
+            let number = |i: usize| c.get(i).map_or(0, |n| n.as_str().parse().unwrap_or(0));
+            out.at.push((c[2].to_string(), number(3), number(1)));
         } else if line.starts_with("Pending: ") {
             pending = true;
         } else if line == "Failures:" || line.starts_with("Finished in ") {
@@ -122,10 +127,10 @@ pub(crate) enum Skipped {
     Named(String),
     /// A test of its name was skipped, and another one was not.
     Shared,
-    /// Each test that can skip was skipped, and it is one.
-    Counted,
+    /// Each test that can skip was skipped, and it is one. How many were.
+    Counted(usize),
     /// It can be one of those that were skipped.
-    Perhaps,
+    Perhaps(usize),
     /// Its title is not known, and nothing in the source has that of one that
     /// was skipped.
     Unread,
@@ -143,12 +148,18 @@ pub(crate) fn of(
     for listed in can.listed.iter().filter(|l| l.covers(test)) {
         let (said, why) = listed.matches.for_requirement(test, spec);
         if said == Observation::Passed {
-            return None;
+            match listed.lists {
+                true => return None,
+                false => continue,
+            }
         }
         // Another runner of the same command can still tell of it below.
         if let Some(skipped) = listed.of(test, said, why) {
             return Some(skipped);
         }
+    }
+    if let Some(said) = can.reported.get(&(test.file.clone(), test.line)) {
+        return Some(said.clone());
     }
     let named: Vec<&SkipNote> = can.notes(test).map(|i| &skips.named[i]).collect();
     if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(test) {
@@ -191,9 +202,9 @@ pub(crate) fn of(
     let fewest = can.fewest.get(&(language, skips.by_unittest));
     let all = fewest.is_some_and(|n| skips.counted >= *n) && skips.summaries == 1;
     Some(if all {
-        Skipped::Counted
+        Skipped::Counted(skips.counted)
     } else {
-        Skipped::Perhaps
+        Skipped::Perhaps(skips.counted)
     })
 }
 
@@ -255,10 +266,18 @@ pub(crate) struct CanSkip {
     notes: BTreeMap<Test, Vec<usize>>,
     /// What node lists, and then what others printed.
     listed: Vec<Listed>,
+    /// What the counts of other reporters say, and the lines of pytest.
+    reported: BTreeMap<Test, Skipped>,
 }
 
 /// What results that only tell of skips say of each test.
 struct Listed {
+    /// The languages of the runner. Those that are read here are node's, or
+    /// say so: a JUnit document that a program in another language prints can
+    /// be what it was asked to write.
+    of: Vec<Language>,
+    /// It names those that passed, too.
+    lists: bool,
     matches: Matches,
     complete: bool,
     /// The names that were skipped, and with what is around them.
@@ -270,6 +289,7 @@ struct Listed {
 
 impl Listed {
     fn new(
+        (of, lists): (&[Language], bool),
         obs: &ObservedTests,
         root: &Path,
         command: Option<&str>,
@@ -309,6 +329,8 @@ impl Listed {
         let whole = obs.complete;
         let read_for = super::ReadFor::Skips { whole };
         Self {
+            of: of.to_vec(),
+            lists,
             matches: super::match_listed(Some(root), command, obs, tests, focuses, read_for),
             complete: obs.complete,
             skipped,
@@ -317,11 +339,8 @@ impl Listed {
         }
     }
 
-    /// Whether the results can be about `test`. Those that are read here are
-    /// node's: a JUnit document that a program in another language prints can
-    /// be what it was asked to write.
     fn covers(&self, test: &TestCase) -> bool {
-        super::is_script(Language::from_path(Path::new(&test.file)))
+        super::language(test).is_some_and(|l| self.of.contains(&l))
     }
 
     /// Refuses only what was skipped: that a test is not among the results
@@ -401,14 +420,25 @@ impl CanSkip {
         tests: &[TestCase],
         focuses: &[Focus],
     ) -> Self {
+        let node = [&skips.listed, &skips.printed].into_iter().flatten();
+        let node = node.map(|obs| ((super::reporters::SCRIPTS, true), obs));
+        let others = skips.reported.iter();
+        let others = others.filter_map(|r| Some(((r.of.as_slice(), r.lists), r.results.as_ref()?)));
         let mut out = Self {
-            listed: [&skips.listed, &skips.printed]
-                .into_iter()
-                .flatten()
-                .map(|obs| Listed::new(obs, root, command, tests, focuses))
+            listed: node
+                .chain(others)
+                .map(|(of, obs)| Listed::new(of, obs, root, command, tests, focuses))
                 .collect(),
             ..Self::default()
         };
+        for r in &skips.reported {
+            let sources = super::reporters::Sources::read(&r.of, files, tests);
+            let counts = super::reporters::counted(r, &sources, tests);
+            for (t, count) in tests.iter().zip(counts) {
+                let Some(count) = count else { continue };
+                out.reported.insert((t.file.clone(), t.line), count.into());
+            }
+        }
         if !skips.named.is_empty() {
             let of = |said: Vec<LocatedResult>, is: Observation| -> BTreeSet<Test> {
                 if said.is_empty() {
@@ -459,13 +489,70 @@ impl CanSkip {
             // Pytest counts one that is skipped like any other test.
             if tests
                 .iter()
-                .any(|t| language_of(t) == Some(Language::Python))
+                .any(|t| super::language(t) == Some(Language::Python))
                 && skips_a_doctest(root, files)
             {
                 out.fewest.retain(|(l, _), _| *l != Language::Python);
             }
+            out.read_lines(skips, files, tests);
         }
         out
+    }
+
+    /// pytest's `-rs` gives the line of each `skip()`, and of a test that is
+    /// marked: those in a test say that it was skipped, and when each is in
+    /// one, no other test was.
+    fn read_lines(&mut self, skips: &RunSkips, files: &[ScannedFile], tests: &[TestCase]) {
+        let mut by_line: HashMap<usize, Vec<(&str, usize)>> = HashMap::new();
+        for (file, line, n) in &skips.at {
+            by_line.entry(*line).or_default().push((file, *n));
+        }
+        if by_line.is_empty() {
+            return;
+        }
+        let mut placed = 0;
+        let mut cases: BTreeSet<Test> = BTreeSet::new();
+        let mut by_file: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
+        for t in tests {
+            by_file.entry(&t.file).or_default().push(t);
+        }
+        for f in files.iter().filter(|f| f.language == Language::Python) {
+            let Some(of) = by_file.get(f.rel_path.as_str()) else {
+                continue;
+            };
+            let lines: Vec<&str> = f.source.lines().collect();
+            // From its first decorator on.
+            let from = |t: &TestCase| {
+                let above = lines[..t.line.saturating_sub(1).min(lines.len())].iter();
+                let is = |l: &&&str| !l.is_empty() && !l.trim_start().starts_with(['#', 'd', 'c']);
+                t.line - above.rev().take(20).take_while(is).count()
+            };
+            let inside = innermost(lines.len(), of.iter().map(|t| (from(t), t.end_line)));
+            for (line, t) in inside.iter().enumerate() {
+                let (Some(t), Some(notes)) = (t.map(|t| of[t]), by_line.get(&line)) else {
+                    continue;
+                };
+                let is_here = |(file, _): &&(&str, usize)| {
+                    f.rel_path
+                        .strip_suffix(file)
+                        .is_some_and(|l| l.is_empty() || l.ends_with('/'))
+                };
+                let Some((file, n)) = notes.iter().find(is_here) else {
+                    continue;
+                };
+                placed += n;
+                let key = (t.file.clone(), t.line);
+                if t.kind == TestKind::Parameterised {
+                    cases.insert(key);
+                } else {
+                    let why = format!("pytest says that it was skipped, at {file}:{line}");
+                    self.reported.insert(key, Skipped::Named(why));
+                }
+            }
+        }
+        if placed >= skips.counted {
+            self.tests = cases;
+        }
     }
 
     fn read_notes(&mut self, skips: &RunSkips, tests: &[TestCase]) {
@@ -746,7 +833,7 @@ impl CanSkip {
         }
         let of_whole = tests
             .iter()
-            .filter(|t| language_of(t).is_some_and(|l| whole.contains(&l)));
+            .filter(|t| super::language(t).is_some_and(|l| whole.contains(&l)));
         self.tests
             .extend(of_whole.map(|t| (t.file.clone(), t.line)));
         // Those that inherit a class which can skip.
@@ -775,7 +862,10 @@ impl CanSkip {
         for language in [Language::Python, Language::Ruby] {
             let mut left: BTreeSet<Test> = BTreeSet::new();
             let mut several = false;
-            for t in tests.iter().filter(|t| language_of(t) == Some(language)) {
+            for t in tests
+                .iter()
+                .filter(|t| super::language(t) == Some(language))
+            {
                 let key = (t.file.clone(), t.line);
                 if !t.skipped && !self.tests.contains(&key) {
                     continue;
@@ -831,10 +921,6 @@ fn skips_a_doctest(root: &Path, files: &[ScannedFile]) -> bool {
             .any(|text| SKIPS.is_match(&text))
 }
 
-fn language_of(t: &TestCase) -> Option<Language> {
-    Language::from_path(Path::new(&t.file))
-}
-
 /// Whether one of the tests `of` a file that are in `wanted` has subtests.
 fn opens_subtests(f: &ScannedFile, of: &[&TestCase], wanted: &BTreeSet<Test>) -> bool {
     let lines: Vec<&str> = f.source.lines().collect();
@@ -846,7 +932,10 @@ fn opens_subtests(f: &ScannedFile, of: &[&TestCase], wanted: &BTreeSet<Test>) ->
 
 /// The place of the innermost of `spans` around each row, which are counted
 /// from 1.
-fn innermost(rows: usize, spans: impl Iterator<Item = (usize, usize)>) -> Vec<Option<usize>> {
+pub(super) fn innermost(
+    rows: usize,
+    spans: impl Iterator<Item = (usize, usize)>,
+) -> Vec<Option<usize>> {
     let mut all: Vec<(usize, usize, usize)> = spans
         .zip(0..)
         .map(|((from, to), i)| (from, to, i))

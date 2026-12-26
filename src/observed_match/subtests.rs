@@ -2,6 +2,7 @@
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
 use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
+use crate::analyzer::table_rows::{Case, words};
 use crate::language::Language;
 use crate::observed::Observation;
 use std::cell::RefCell;
@@ -400,6 +401,14 @@ pub(super) fn judge(
         let (Some(own), Some(&language)) = (own.get(f.test), languages.get(f.test)) else {
             continue;
         };
+        if let Row::Case(case) = &f.row
+            && !case.skipped
+        {
+            if let Some(said) = says_of_row(case, own, results.seen) {
+                put(&mut out, f, said);
+            }
+            continue;
+        }
         let known = children.entry(f.test).or_insert_with(|| {
             let mut of = results.children(own, language);
             of.index(&f.written, language == Some(Language::Go));
@@ -410,15 +419,62 @@ pub(super) fn judge(
             None => says(f, known, language),
         };
         if let Some(said) = said {
-            // The worst of several tags.
-            let key = (f.test, f.id.to_ascii_lowercase());
-            match out.get(&key) {
-                Some((Observation::Ignored, _)) => {}
-                _ => drop(out.insert(key, said)),
-            }
+            put(&mut out, f, said);
         }
     }
     out
+}
+
+/// Keeps the worst of several tags.
+fn put(out: &mut Said, f: &Focus, said: (Observation, String)) {
+    let key = (f.test, f.id.to_ascii_lowercase());
+    match out.get(&key) {
+        Some((Observation::Ignored, _)) => {}
+        _ => drop(out.insert(key, said)),
+    }
+}
+
+/// What the results of a test say of one row of its table: nothing, unless
+/// they have a skipped row that did not run in another run either. Then the
+/// row has to be found by its values, or it is not known which was skipped.
+fn says_of_row(case: &Case, own: &Own, seen: &[Seen<'_>]) -> Option<(Observation, String)> {
+    let all = [&own.sure, &own.heirs, &own.weak];
+    let all = all.into_iter().flatten().map(|&r| &seen[r]);
+    // By the name: whether it ran, and whether it was skipped.
+    let mut by_name: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+    for r in all {
+        let (ran, skipped) = by_name.entry(r.name).or_default();
+        *ran |= r.outcome != Outcome::Ignored && !r.both;
+        *skipped |= r.outcome == Outcome::Ignored;
+    }
+    if by_name.values().all(|(ran, skipped)| *ran || !skipped) {
+        return None;
+    }
+    let is_it = |name: &str| {
+        // `refunds(2, 4)`, `[2] 2, 4`, `refunds::two`.
+        let cases = [
+            name.split_once(['(', '[']),
+            name.split_once("] "),
+            name.rsplit_once("::"),
+        ];
+        let mut values = cases.into_iter().flatten().map(|(_, v)| v);
+        !case.words.is_empty() && values.any(|v| words(v) == case.words)
+    };
+    let mut it = by_name.iter().filter(|(name, _)| is_it(name)).peekable();
+    if it.peek().is_none() {
+        let why = format!(
+            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or put the tag above the test when any row is enough",
+            case.line
+        );
+        return Some((Observation::Ambiguous, why));
+    }
+    (!it.all(|(_, (ran, _))| *ran)).then(|| {
+        let why = format!(
+            "the row on line {} that the tag is about did not run",
+            case.line
+        );
+        (Observation::Ignored, why)
+    })
 }
 
 /// What the tag is about, for people.
@@ -442,6 +498,14 @@ fn called(f: &Focus) -> String {
 
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
+    if let Row::Case(case) = &f.row {
+        return case.skipped.then(|| {
+            format!(
+                "the row on line {} that the tag is about is marked as skipped. Let it run, or put the tag on a row that does",
+                case.line
+            )
+        });
+    }
     (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Checks::Nothing))
         .then(|| {
             format!(
@@ -508,7 +572,7 @@ fn says(
         Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
-        Row::Unknown => ("", Vec::new()),
+        Row::Case(_) | Row::Unknown => ("", Vec::new()),
     };
     for s in checked() {
         for text in &names {

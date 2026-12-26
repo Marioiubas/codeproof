@@ -50,6 +50,8 @@ pub(crate) enum Row {
     /// string, and no other table of the test gives names. That there is
     /// none says nothing.
     Has(Arc<[String]>),
+    /// The test runs its rows itself, and has no subtests.
+    Case(Arc<super::table_rows::Case>),
     #[default]
     Unknown,
 }
@@ -190,13 +192,21 @@ pub(crate) fn read(
             by_file.entry(t.file.as_str()).or_default().push(i);
         }
     }
+    let with_rows = |f: &&ScannedFile| by_file.contains_key(f.rel_path.as_str());
+    let with_rows: Vec<&ScannedFile> = files.iter().filter(with_rows).collect();
+    let jobs = super::default_analysis_options().jobs;
+    let mut out: Vec<Focus> = super::par_map(&with_rows, jobs, |f| {
+        super::table_rows::read(f, tests, &by_file[f.rel_path.as_str()])
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     let open: Vec<(usize, &ScannedFile, &Vec<usize>)> = files
         .iter()
         .enumerate()
         .filter(|(_, f)| has_subtests(f.language, &f.source))
         .filter_map(|(i, f)| Some((i, f, by_file.get(f.rel_path.as_str())?)))
         .collect();
-    let jobs = super::default_analysis_options().jobs;
     let found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
     let with: Vec<(usize, &ScannedFile)> = open
         .iter()
@@ -205,7 +215,7 @@ pub(crate) fn read(
         .map(|((i, f, _), _)| (*i, *f))
         .collect();
     if with.is_empty() {
-        return Vec::new();
+        return out;
     }
     let again = again();
     let readings: Vec<OnceCell<Option<Reading>>> = files.iter().map(|_| OnceCell::new()).collect();
@@ -256,7 +266,6 @@ pub(crate) fn read(
         links: Default::default(),
     };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
-    let mut out = Vec::new();
     for (i, f, marks, bodies) in &mut marked {
         if !helpers.iter().any(|(l, _)| *l == f.language) {
             helpers.push((

@@ -46,7 +46,7 @@ impl Class {
     }
 
     /// What a test in it has as its scope.
-    fn scope(&self) -> &[String] {
+    pub fn scope(&self) -> &[String] {
         &self.path[..self.path.len() - usize::from(self.facade)]
     }
 }
@@ -160,6 +160,11 @@ impl Family {
         let out = Rc::new(Order { classes: out, sure });
         self.orders.borrow_mut().insert(class, out.clone());
         out
+    }
+
+    /// The class and those that it extends.
+    pub fn with_bases(&self, class: usize) -> Vec<usize> {
+        self.order(class).classes.clone()
     }
 
     /// The declarations that `class` can have the member `name` from.

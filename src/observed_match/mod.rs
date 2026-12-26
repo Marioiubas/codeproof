@@ -17,6 +17,8 @@
 //! - A title is a test's when no other call can have it ([`titles`]).
 //! - A test that the runner says was skipped did not pass because of a result
 //!   that says less about where it is from.
+//! - A name with a skip and a pass in one run of one suite credits nobody,
+//!   whatever the source says ([`both`]).
 
 mod classes;
 mod crates;
@@ -29,6 +31,7 @@ mod letters;
 mod node_spec;
 mod paths;
 mod places;
+mod reporters;
 mod rows;
 mod sessions;
 mod skips;
@@ -42,7 +45,7 @@ pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 use crate::analyzer::subtests::Focus;
 use crate::config::RequirementSpec;
 use crate::language::Language;
-use crate::model::{LocatedResult, ObservedTests, TestCase, TestKind};
+use crate::model::{Finding, FindingKind, LocatedResult, ObservedTests, TestCase, TestKind};
 use crate::observed::Observation;
 use identity::{Named, Placed};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -68,6 +71,89 @@ struct Seen<'a> {
     of: Option<usize>,
     /// Known only by its subtests: it is not listed itself.
     as_suite: bool,
+    /// Its name was skipped and passed in one run of its suite: see [`both`].
+    both: bool,
+}
+
+/// A result as [`both`] needs it.
+pub(crate) struct InRun<'a, At> {
+    /// Its suite, in one run of it, where the results tell.
+    pub at: Option<At>,
+    pub name: &'a str,
+    pub passed: bool,
+    pub skipped: bool,
+}
+
+/// For each result, whether its name has a skip and a pass in one run of one
+/// suite. A runner gives a test one of the two, so such a name is that of two
+/// tests, or of two cases, and what the source says of titles does not matter:
+/// neither result credits anybody.
+///
+/// Two runs, as of two tasks or two commands, are two suites here: what one of
+/// them skipped the other can have run.
+pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
+    results: impl Iterator<Item = InRun<'a, At>>,
+) -> Vec<bool> {
+    let mut skipped: HashMap<(usize, String), bool> = HashMap::new();
+    let mut places: HashMap<At, usize> = HashMap::new();
+    let mut all: Vec<(usize, &str, bool, bool)> = Vec::new();
+    for r in results {
+        let n = places.len();
+        // Of no known suite: a place of its own.
+        let at = r.at.map_or(usize::MAX, |at| *places.entry(at).or_insert(n));
+        let known = at != usize::MAX;
+        if r.skipped && known {
+            skipped.insert((at, one_name(r.name)), false);
+        }
+        all.push((at, r.name, r.passed && known, r.skipped && known));
+    }
+    if skipped.is_empty() {
+        return vec![false; all.len()];
+    }
+    let mut out: Vec<bool> = Vec::with_capacity(all.len());
+    for &(at, name, passed, _) in &all {
+        let whole = one_name(name);
+        // A case of the method that was skipped: `refunds(1)`, `refunds[1]`.
+        let method = passed.then(|| case_of(&whole)).flatten();
+        let method = method.map(str::to_string);
+        let mut is = false;
+        for name in std::iter::once(whole).chain(method).filter(|_| passed) {
+            if let Some(passed) = skipped.get_mut(&(at, name)) {
+                (*passed, is) = (true, true);
+            }
+        }
+        out.push(is);
+    }
+    for (out, &(at, name, _, skip)) in out.iter_mut().zip(&all) {
+        *out |= skip && skipped[&(at, one_name(name))];
+    }
+    out
+}
+
+/// `refunds()` and `refunds` are one name: Gradle writes the first for a
+/// method, and the second where a title says so.
+fn one_name(name: &str) -> String {
+    let mut name = squeeze(name);
+    if name.ends_with("()") {
+        name.truncate(name.len() - 2);
+    }
+    name
+}
+
+/// The method that a name with something in brackets can be a case of. JUnit
+/// writes the types of an overload, `refunds(int)[1]`: that is another method
+/// than `refunds()`.
+fn case_of(name: &str) -> Option<&str> {
+    let end = name.find(['(', '['])?;
+    let is_type =
+        |t: &str| t.trim().starts_with(char::is_alphabetic) && !t.contains([' ', ':', '"']);
+    let typed = name[end..].strip_prefix('(').and_then(|rest| {
+        let (types, case) = rest.split_once(")[")?;
+        case.strip_suffix(']')?.parse::<u32>().ok()?;
+        Some(types.split(", ").all(is_type))
+    });
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+    (typed != Some(true) && name.ends_with([')', ']']) && word(&name[..end])).then(|| &name[..end])
 }
 
 /// What each test of the source did, by its place in the list given.
@@ -83,6 +169,8 @@ pub struct Matches {
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
+    /// Tests that failed, and passed when the runner ran them again.
+    flaky: BTreeSet<usize>,
 }
 
 impl Matches {
@@ -99,6 +187,15 @@ impl Matches {
             .index
             .get(&(test.file.clone(), test.line, test.name.clone()))?;
         self.why.get(i).map(String::as_str)
+    }
+
+    /// Whether `test` failed and passed when the runner ran it again.
+    pub(crate) fn is_flaky(&self, test: &TestCase) -> bool {
+        !self.flaky.is_empty()
+            && self
+                .index
+                .get(&(test.file.clone(), test.line, test.name.clone()))
+                .is_some_and(|i| self.flaky.contains(i))
     }
 
     /// Whether `test` can be one that was skipped, for all that is known of
@@ -178,6 +275,40 @@ fn of_requirement<'a>(
     })
 }
 
+/// `#[ignore]` leaves a test out of a plain run, and `--ignored` or
+/// `--include-ignored` runs it: one that the results have as run is skipped in
+/// this run no more than any other.
+pub(crate) fn let_ignored_run(
+    root: &Path,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    tests: &mut [TestCase],
+    findings: &mut Vec<Finding>,
+) {
+    let last = |name: &str| name.rsplit("::").next().unwrap_or(name).to_string();
+    let ignored = |t: &TestCase| t.skipped && language(t) == Some(Language::Rust);
+    if !tests.iter().any(ignored) {
+        return;
+    }
+    let ran: HashSet<String> = (obs.passed.iter().chain(&obs.failed))
+        .map(|n| last(n))
+        .collect();
+    if !tests.iter().any(|t| ignored(t) && ran.contains(&t.name)) {
+        return;
+    }
+    let matches = match_results_about(Some(root), command, obs, tests, &[]);
+    for t in tests.iter_mut().filter(|t| ignored(t)) {
+        if !matches!(matches.of(t), Observation::Passed | Observation::Failed) {
+            continue;
+        }
+        t.skipped = false;
+        findings.retain(|f| {
+            f.kind != FindingKind::SkippedTest
+                || (&f.file, f.line, &f.symbol) != (&t.file, t.line, &t.name)
+        });
+    }
+}
+
 /// Matches `obs` against every test of the source.
 pub fn match_results(obs: &ObservedTests, tests: &[TestCase]) -> Matches {
     match_results_in(None, obs, tests)
@@ -202,8 +333,9 @@ const NOT_DECLARED: &str = "no `mod` declaration that CodeProof can read leads t
 const OTHER_CRATE: &str = "several files of the project can have a test of this module path. Keep what cargo prints about each binary (`Running …`, on stderr) beside the results, or give the test a name of its own";
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
+const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
-const UNNAMED_CASES: &str = "the report calls its cases `[1] …` without the name of the test, and does not have them for each parameterised test of the class. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`)";
+const UNNAMED_CASES: &str = "the report calls its cases `[1] …` or `repetition 1 of …` without the name of the test, and does not have as many that passed as the class has such tests, with those that it inherits. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`, `@RepeatedTest(value = 3, name = \"{displayName} {currentRepetition}\")`)";
 
 /// [`match_results_in`] for results of `command`, which says how Go files
 /// with build constraints were built.
@@ -476,6 +608,14 @@ fn match_listed(
     ) in fits.into_iter().enumerate()
     {
         let mut fit: Vec<usize> = fit.into_iter().collect();
+        if seen[r].both {
+            for t in fit {
+                own[t].weak.push(r);
+                own[t].against = Some(SKIPPED_TOO);
+            }
+            continue;
+        }
+        fit = of_overload(fit, seen[r].name, tests, &langs);
         // What ran is none of those that the source says are skipped.
         if fit.len() > 1
             && seen[r].outcome != Outcome::Ignored
@@ -514,8 +654,9 @@ fn match_listed(
         }
     }
     skipped_subtests(&seen, tests, &langs, &tree, &mut own);
-    for (o, script) in own.iter_mut().zip(&tree.scripts) {
+    for ((o, script), test) in own.iter_mut().zip(&tree.scripts).zip(tests) {
         o.leave_out_guesses(&seen);
+        o.leave_out_other_names(&seen, test);
         o.leave_out_other_suites(&seen, script, tree.exact_suites);
     }
     let hollow = hollow_passes(&seen);
@@ -617,6 +758,16 @@ fn match_listed(
             why.insert(i, because);
         }
     }
+    let is_flaky = |&&r: &&usize| {
+        let of = (seen[r].name.to_string(), seen[r].within.to_vec());
+        obs.hints.flaky.contains(&of)
+    };
+    let flaky = own
+        .iter()
+        .enumerate()
+        .filter(|_| !obs.hints.flaky.is_empty());
+    let flaky = flaky.filter(|(_, o)| o.sure.iter().chain(&o.heirs).any(|r| is_flaky(&r)));
+    let flaky = flaky.map(|(i, _)| i).collect();
     let about = if focuses.is_empty() {
         subtests::Said::new()
     } else {
@@ -644,6 +795,7 @@ fn match_listed(
         by_test,
         why,
         unsure,
+        flaky,
         index,
         about,
         unread: {
@@ -669,6 +821,14 @@ fn can_print(formats: &[String], lang: Option<Language>) -> bool {
 }
 
 fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
+    // A pass that another run has too, without a skip, is one all the same.
+    let of_both = |r: &LocatedResult| {
+        let n = obs.hints.both.get(&LocatedResult {
+            times: 1,
+            ..r.clone()
+        });
+        n.is_some_and(|&n| r.outcome != "passed" || n >= r.times.max(1))
+    };
     let mut out = Vec::new();
     // Results that say where they are, and are in the lists of names too.
     let mut placed: HashMap<(&str, &str), usize> = HashMap::new();
@@ -689,6 +849,16 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
             (n > with_place).then(|| (name, n - with_place))
         });
         out.extend(left.map(|(name, times)| {
+            let both = !obs.hints.both.is_empty()
+                && of_both(&LocatedResult {
+                    name: name.to_string(),
+                    file: String::new(),
+                    outcome: word.to_string(),
+                    within: Vec::new(),
+                    suites: Vec::new(),
+                    line: None,
+                    times: times as u32,
+                });
             // `tests/test_a.py::TestX::test_b[1]` names its file.
             let (file, name) = pytest_id(name).unwrap_or(("", name));
             Seen {
@@ -701,6 +871,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
                 times,
                 of: None,
                 as_suite: false,
+                both,
             }
         }));
     }
@@ -718,6 +889,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
         times: r.times.max(1) as usize,
         of: None,
         as_suite: false,
+        both: !obs.hints.both.is_empty() && of_both(r),
     }));
     out
 }
@@ -824,6 +996,7 @@ fn tests_of_subtests<'a>(
                     times: 1,
                     of: only,
                     as_suite: true,
+                    both: false,
                 };
                 (only.is_some(), Some(seen))
             });
@@ -871,6 +1044,11 @@ fn as_suites(
         return BTreeSet::new();
     }
     missing.filter(is).collect()
+}
+
+/// The language of a test, by its file.
+fn language(t: &TestCase) -> Option<Language> {
+    Language::from_path(std::path::Path::new(&t.file))
 }
 
 fn is_script(l: Option<Language>) -> bool {
@@ -928,6 +1106,35 @@ impl Own {
         {
             self.weak.append(&mut self.sure);
             self.against = Some(OTHER_SUITE);
+        }
+    }
+
+    /// JUnit and xUnit report a test under the name that it declares for that,
+    /// or under that of its method, and not under both: when one of the two
+    /// was skipped and the other passed, the pass is that of a case.
+    fn leave_out_other_names(&mut self, seen: &[Seen<'_>], test: &TestCase) {
+        if test.titles.is_empty() {
+            return;
+        }
+        // Whether a result has the title, `None` for that of a case.
+        let titled = |name: &str| {
+            let name = one_name(name);
+            let is_title = test.titles.iter().any(|t| one_name(t) == name);
+            (is_title || name == one_name(&test.name)).then_some(is_title)
+        };
+        let has = |title: bool, o: Outcome| {
+            let all = self.sure.iter().chain(&self.weak);
+            all.map(|&r| &seen[r])
+                .any(|r| r.outcome == o && titled(r.name) == Some(title))
+        };
+        let other = |title: bool| {
+            has(title, Outcome::Ignored)
+                && !has(title, Outcome::Passed)
+                && has(!title, Outcome::Passed)
+        };
+        if other(true) || other(false) {
+            self.weak.append(&mut self.sure);
+            self.against = Some(SKIPPED_TOO);
         }
     }
 
@@ -1166,6 +1373,33 @@ fn of_several(
     Some(Observation::Ambiguous)
 }
 
+/// `adds()` is no case of `adds(int)`, and `adds(int)[1]` is no other test:
+/// of two methods of one name in a class, one has cases.
+fn of_overload(
+    fit: Vec<usize>,
+    name: &str,
+    tests: &[TestCase],
+    langs: &[Option<Language>],
+) -> Vec<usize> {
+    let [first, .., _] = fit[..] else {
+        return fit;
+    };
+    let is_case = name.ends_with(']');
+    let same = |&t: &usize| {
+        let (t, f) = (&tests[t], &tests[first]);
+        (&t.name, &t.file, &t.scope) == (&f.name, &f.file, &f.scope)
+    };
+    if !matches!(langs[first], Some(Language::Java | Language::Kotlin))
+        || !(is_case || name.ends_with("()"))
+        || !fit.iter().all(same)
+    {
+        return fit;
+    }
+    let of = |&&t: &&usize| (tests[t].kind == TestKind::Parameterised) == is_case;
+    let left: Vec<usize> = fit.iter().filter(of).copied().collect();
+    if left.is_empty() { fit } else { left }
+}
+
 /// How often these tests passed, without their subtests.
 fn passes_of(members: &[usize], rs: &[usize], seen: &[Seen<'_>], tests: &[TestCase]) -> usize {
     let whole = |r: &&usize| {
@@ -1177,12 +1411,15 @@ fn passes_of(members: &[usize], rs: &[usize], seen: &[Seen<'_>], tests: &[TestCa
     rs.iter().filter(whole).map(|&r| seen[r].times).sum()
 }
 
-/// Gradle reports a case of a `@ParameterizedTest` as `[1] 5, 10`, with its
-/// class and not its method. When all of a class ran, one report has the
-/// first case of each; two tasks that run the same class write two reports,
-/// and what is missing in one is not made up for by the other. A class that
-/// runs several times has a first case each time: that says nothing where it
-/// has more than one such test. Returns the tests of which that is all that is known.
+/// Gradle reports a case of a `@ParameterizedTest` as `[1] 5, 10`, and one of a
+/// `@RepeatedTest` as `repetition 1 of 3`, with the class that ran and not its
+/// method. That credits a test only by number: a report has as many first
+/// cases that passed as the class has such tests, with those from the classes
+/// that it extends and without those that it names as skipped. Two tasks that
+/// run the same class write two reports, and what is missing in one is not
+/// made up for by the other. A class that runs several times has a first case
+/// each time: that says nothing where it has more than one such test. Returns
+/// the tests of which that is all that is known.
 fn unnamed_invocations(
     obs: &ObservedTests,
     tests: &[TestCase],
@@ -1190,38 +1427,39 @@ fn unnamed_invocations(
     tree: &Tree<'_>,
     by_test: &mut [Observation],
 ) -> Vec<usize> {
-    let mut unclear = Vec::new();
-    let cases: Vec<&LocatedResult> = obs
-        .located
-        .iter()
-        .filter(|r| case_number(&r.name).is_some())
-        .collect();
-    if cases.is_empty() {
-        return unclear;
-    }
     type Place<'a> = (&'a str, &'a [String]);
+    let mut places: BTreeMap<Place<'_>, bool> = BTreeMap::new();
+    for r in &obs.located {
+        if case_number(&r.name).is_some() {
+            *places.entry((&r.file, &r.within)).or_default() |= r.outcome == "failed";
+        }
+    }
+    if places.is_empty() {
+        return Vec::new();
+    }
     let mut classes: BTreeMap<Place<'_>, Vec<usize>> = BTreeMap::new();
     let mut files: BTreeMap<&[String], BTreeSet<&str>> = BTreeMap::new();
+    let mut plain: HashSet<(Place<'_>, &str)> = HashSet::new();
     for (i, t) in tests.iter().enumerate() {
-        if t.kind == TestKind::Parameterised
-            && !t.skipped
-            && (t.file.ends_with(".java") || t.file.ends_with(".kt"))
-        {
-            classes.entry((&t.file, &t.scope)).or_default().push(i);
+        if !(t.file.ends_with(".java") || t.file.ends_with(".kt")) {
+            continue;
+        }
+        let class = (t.file.as_str(), t.scope.as_slice());
+        if t.kind != TestKind::Parameterised {
+            plain.insert((class, &t.name));
+        } else if !t.skipped {
+            classes.entry(class).or_default().push(i);
             files.entry(&t.scope).or_default().insert(&t.file);
         }
     }
-    let mut places: BTreeMap<Place<'_>, Vec<&LocatedResult>> = BTreeMap::new();
-    for r in cases {
-        places.entry((&r.file, &r.within)).or_default().push(r);
-    }
-    // Those that the report itself says were skipped: `db(int)`.
-    let mut skipped: BTreeSet<(Place<'_>, &str)> = BTreeSet::new();
+    // Those that the report itself says were skipped: `db(int)`, and whether
+    // they have no parameters.
+    let mut skipped: HashSet<(Place<'_>, &str, bool)> = HashSet::new();
     for r in &obs.located {
         let place = (r.file.as_str(), r.within.as_slice());
         if !matches!(r.outcome.as_str(), "passed" | "failed") && places.contains_key(&place) {
             let end = r.name.find('(').unwrap_or(r.name.len());
-            skipped.insert((place, r.name[..end].trim()));
+            skipped.insert((place, r.name[..end].trim(), r.name.ends_with("()")));
         }
     }
     // A class fits by its last name, or by none.
@@ -1230,78 +1468,78 @@ fn unnamed_invocations(
         let last = class_parts(place.1).pop().unwrap_or_default();
         by_class.entry(last).or_default().push(place);
     }
-    for (&(file, scope), members) in &classes {
-        let mut said: Option<Observation> = None;
+    let mut own: BTreeMap<Place<'_>, Vec<Place<'_>>> = BTreeMap::new();
+    for &(file, scope) in classes.keys() {
         let stem = file.rsplit('/').next().and_then(|n| n.strip_suffix(".kt"));
         let facade = stem.map(|s| format!("{s}Kt")).unwrap_or_default();
         let names: BTreeSet<&str> = [scope.last().map_or("", String::as_str), &facade, ""].into();
         for &(at, within) in names.iter().filter_map(|n| by_class.get(n)).flatten() {
-            if class_fit(&class_parts(within), scope, file) <= INHERITED
-                || (!at.is_empty() && !tree.is_meant(at, file))
+            if class_fit(&class_parts(within), scope, file) > INHERITED
+                && (at.is_empty() || tree.is_meant(at, file))
             {
-                continue;
-            }
-            let cases = &places[&(at, within)];
-            // What the class has from others is reported with its own.
-            let seen = Seen {
-                name: "",
-                file: at,
-                within,
-                suites: &[],
-                line: None,
-                outcome: Outcome::Passed,
-                times: 1,
-                of: None,
-                as_suite: false,
-            };
-            let first = obs
-                .hints
-                .first_cases
-                .get(&(at.to_string(), within.to_vec()));
-            let first = first.copied().unwrap_or(0) as usize;
-            let ran = |t: &&usize| !skipped.contains(&((at, within), tests[**t].name.as_str()));
-            let expected = members.iter().filter(ran).count();
-            // Without a file it can be the class of another source set.
-            let known = !at.is_empty() || files.get(scope).is_none_or(|f| f.len() == 1);
-            // Of a class that runs again, only a test that is alone in it.
-            let alone = |n: usize| n == 1 || !tree.runs_again(file, scope, langs[members[0]]);
-            let enough = || {
-                let others = classes.iter().filter(|((_, other), _)| *other != scope);
-                let inherited: usize = others
-                    .filter(|(_, of)| tree.is_heir(&seen, &tests[of[0]], langs[of[0]]))
-                    .map(|(_, of)| of.len())
-                    .sum();
-                first >= expected + inherited && alone(expected + inherited)
-            };
-            let here = if cases.iter().any(|r| r.outcome == "failed") {
-                Observation::Failed
-            } else if known && first >= expected && enough() {
-                Observation::Passed
-            } else {
-                Observation::Ambiguous
-            };
-            said = Some(match (said, here) {
-                (Some(Observation::Failed), _) | (_, Observation::Failed) => Observation::Failed,
-                (Some(Observation::Passed), _) | (_, Observation::Passed) => Observation::Passed,
-                _ => here,
-            });
-        }
-        for &t in members {
-            if by_test[t] == Observation::NotObserved
-                && let Some(said) = said
-            {
-                by_test[t] = said;
-                if said == Observation::Ambiguous {
-                    unclear.push(t);
-                }
+                own.entry((at, within)).or_default().push((file, scope));
             }
         }
     }
-    unclear
+    let mut said: BTreeMap<usize, Observation> = BTreeMap::new();
+    for (&place, &failed) in &places {
+        let (at, within) = place;
+        let mut of = own.remove(&place).unwrap_or_default();
+        // Without a file it can be the class of another source set.
+        let mut known = !at.is_empty();
+        known |= of.iter().all(|(_, s)| files[s].len() == 1);
+        let mut again = of
+            .iter()
+            .any(|&(file, scope)| tree.runs_again(file, scope, langs[classes[&(file, scope)][0]]));
+        // What the class has from others is reported with its own.
+        let lang = classes.values().next().and_then(|m| langs[m[0]]);
+        for c in tree.extended_by(at, within, lang) {
+            again |= c.again;
+            let from = classes.get_key_value(&(c.file, c.scope)).map(|(k, _)| *k);
+            of.extend(from.filter(|k| !of.contains(k)));
+        }
+        let members = of
+            .iter()
+            .flat_map(|c| classes[c].iter().map(move |&t| (*c, t)));
+        let ran = |&(class, t): &(Place<'_>, usize)| {
+            let name = tests[t].name.as_str();
+            !skipped.contains(&(place, name, false))
+                && (plain.contains(&(class, name)) || !skipped.contains(&(place, name, true)))
+        };
+        let members: Vec<(Place<'_>, usize)> = members.filter(ran).collect();
+        let first = (at.to_string(), within.to_vec());
+        let first = obs.hints.first_cases.get(&first).copied().unwrap_or(0) as usize;
+        let here = if failed {
+            Observation::Failed
+        } else if known && first >= members.len() && (members.len() == 1 || !again) {
+            Observation::Passed
+        } else {
+            Observation::Ambiguous
+        };
+        for (_, t) in members {
+            let said = said.entry(t).or_insert(here);
+            if here == Observation::Failed || *said == Observation::Ambiguous {
+                *said = here;
+            }
+        }
+    }
+    said.retain(|&t, said| {
+        let new = by_test[t] == Observation::NotObserved;
+        if new {
+            by_test[t] = *said;
+        }
+        new && *said == Observation::Ambiguous
+    });
+    said.into_keys().collect()
 }
 
-/// The number of a case that is reported without its test: `[1] 5, 10`.
+/// The number of a case that is reported without its test: `[1] 5, 10`,
+/// `repetition 1 of 3`.
 pub(crate) fn case_number(name: &str) -> Option<u32> {
+    if let Some(of) = name.strip_prefix("repetition ") {
+        let (n, all) = of.split_once(" of ")?;
+        return n.parse().ok().filter(|_| all.parse::<u32>().is_ok());
+    }
     name.strip_prefix('[')?.split_once(']')?.0.parse().ok()
 }
 
@@ -2158,13 +2396,23 @@ impl<'a> Tree<'a> {
     }
 
     /// What results can say of where a Go file is: its directory, its package
-    /// and the last part of that. `None` when it is in no module.
+    /// and the last part of that, or for the root of a module the `.` of
+    /// gotestsum. `None` when it is in no module.
     fn go_places(&self, file: &str) -> Option<BTreeSet<String>> {
         let mut dir = parts(file);
         dir.pop();
         let package = self.package_of(&dir)?;
         let last = package.rsplit('/').next().unwrap_or(&package).to_string();
-        Some([format!("./{}", dir.join("/")), last, package].into())
+        let mut all: BTreeSet<_> = [format!("./{}", dir.join("/")), last].into();
+        if self.is_module(&package) {
+            all.insert(".".to_string());
+        }
+        all.insert(package);
+        Some(all)
+    }
+
+    fn is_module(&self, package: &str) -> bool {
+        self.modules.iter().any(|(name, _)| name == package)
     }
 
     /// The package of a directory: its module's name and what comes after.
@@ -2427,6 +2675,7 @@ fn usual_places(file: &str) -> places::Crate {
                 root,
                 modules,
                 names: None,
+                package: None,
             })
             .collect(),
     }
@@ -2565,7 +2814,14 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, places: &places::Crate, tree: &Tree<'_>)
             root,
             modules,
             names,
+            package,
         } = of;
+        // The directory of the build says it, from Cargo 1.100 on.
+        if let ([_, said], Some(own), false) = (r.within, package, r.file.is_empty())
+            && said != own
+        {
+            return 0;
+        }
         let mut full: Vec<&str> = modules.iter().map(String::as_str).collect();
         full.extend(tail);
         if !is(&full) {
@@ -2676,7 +2932,8 @@ fn go_place(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
             return 90;
         }
         if !package.contains('/') {
-            return if own.rsplit('/').next() == Some(package) {
+            let is_root = || package == "." && tree.is_module(&own);
+            return if own.rsplit('/').next() == Some(package) || is_root() {
                 50
             } else {
                 0
@@ -2850,6 +3107,8 @@ struct JsResult<'a> {
     is_class: bool,
     /// Node 22 wrote it, which lists each suite in the one around it.
     nested: bool,
+    /// Vitest wrote it, which puts ` > ` between the suites and the title.
+    joined: bool,
 }
 
 /// Between the names of suites.
@@ -2891,6 +3150,7 @@ impl<'a> JsResult<'a> {
             class: class.join(BETWEEN),
             is_class: r.within.iter().any(|w| squeeze(w) == name),
             nested: r.within == ["test"],
+            joined: suites.iter().any(|s| s == "vitest tests"),
             name,
         }
     }
@@ -2956,12 +3216,13 @@ impl JsResult<'_> {
         // Its name can have the suites too.
         let last = self.said.rsplit(BETWEEN).next().unwrap_or_default();
         let has_suites = match self.suites {
-            true => !last.is_empty() && name.len() > last.len() && name.contains(last),
+            true if last.is_empty() => self.joined,
+            true => name.len() > last.len() && name.contains(last),
             false => true,
         };
         if has_suites && !(exact && tree.nests) {
             for sep in [" ", " > ", " \u{203a} ", " - ", ": ", " / "] {
-                if !name.contains(sep) {
+                if !name.contains(sep) || self.joined && sep != " > " {
                     continue;
                 }
                 let mut text = String::new();
