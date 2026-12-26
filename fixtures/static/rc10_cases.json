@@ -1,0 +1,959 @@
+{
+ "python_wrong": {
+  "s1b": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass\n@dataclass\nclass Order:\n    id: int\n    total: int\ndef make_order(i, t): return Order(i, t)\ndef get_order(oid):\n    raise RuntimeError(\"the real function is broken\")\nclass Repo:\n    def __init__(self): self.x = 1\n    def find(self, oid): raise RuntimeError(\"broken\")\n",
+    "tests/__init__.py": "",
+    "tests/test_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=7):\n        order = shop.service.get_order(1)\n        assert order == 7\n",
+    "tests/test_dict_sub.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value={\"id\": 1}):\n        order = shop.service.get_order(1)\n        assert order[\"id\"] == 1\n",
+    "tests/test_dict_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value={\"id\": 1}):\n        order = shop.service.get_order(1)\n        assert order == {\"id\": 1}\n",
+    "tests/test_list.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=[1,2]):\n        order = shop.service.get_order(1)\n        assert order == [1, 2]\n",
+    "tests/test_decimal_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Decimal(\"9.5\")):\n        order = shop.service.get_order(1)\n        assert order == Decimal(\"9.5\")\n",
+    "tests/test_decimal_eqstr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Decimal(\"9.5\")):\n        order = shop.service.get_order(1)\n        assert str(order) == \"9.5\"\n",
+    "tests/test_date_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=date(2024,1,2)):\n        order = shop.service.get_order(1)\n        assert order.year == 2024\n",
+    "tests/test_date_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=date(2024,1,2)):\n        order = shop.service.get_order(1)\n        assert order == date(2024, 1, 2)\n",
+    "tests/test_sns_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=SimpleNamespace(id=1)):\n        order = shop.service.get_order(1)\n        assert order.id == 1\n",
+    "tests/test_mm_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=MagicMock(id=1)):\n        order = shop.service.get_order(1)\n        assert order.id == 1\n",
+    "tests/test_order_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        order = shop.service.get_order(1)\n        assert order.id == 1\n",
+    "tests/test_order_eq_new.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        order = shop.service.get_order(1)\n        assert order == Order(1, 100)\n",
+    "tests/test_order_var_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    fake = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=fake):\n        order = shop.service.get_order(1)\n        assert order == fake\n",
+    "tests/test_order_var_is.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    fake = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=fake):\n        order = shop.service.get_order(1)\n        assert order is fake\n",
+    "tests/test_order_var_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    fake = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=fake):\n        order = shop.service.get_order(1)\n        assert order.id == 1\n",
+    "tests/test_order_var_attr2.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    fake = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=fake):\n        order = shop.service.get_order(1)\n        assert order.id == fake.id\n",
+    "tests/test_order_direct.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        order = shop.service.get_order(1)\n        assert shop.service.get_order(1).id == 1\n",
+    "tests/test_order_isinst.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        order = shop.service.get_order(1)\n        assert isinstance(order, Order)\n        assert order.total == 100\n",
+    "tests/test_factory.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=make_order(1, 100)):\n        order = shop.service.get_order(1)\n        assert order.id == 1\n",
+    "tests/test_order_list.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=[Order(1, 100)]):\n        order = shop.service.get_order(1)\n        assert len(order) == 1\n        assert order[0].id == 1\n",
+    "tests/test_deco.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch(\"shop.service.get_order\", return_value=Order(1, 100))\ndef test_x(m):\n    order = shop.service.get_order(1)\n    assert order.id == 1\n",
+    "tests/test_deco_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch(\"shop.service.get_order\", return_value=5)\ndef test_x(m):\n    order = shop.service.get_order(1)\n    assert order == 5\n",
+    "tests/test_deco_rv.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch(\"shop.service.get_order\")\ndef test_x(m):\n    m.return_value = Order(1, 100)\n    order = shop.service.get_order(1)\n    assert order.id == 1\n",
+    "tests/test_deco_rv_sns.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch(\"shop.service.get_order\")\ndef test_x(m):\n    m.return_value = SimpleNamespace(id=1)\n    order = shop.service.get_order(1)\n    assert order.id == 1\n",
+    "tests/test_pobj.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(service, \"get_order\", return_value=Order(1, 100)):\n        assert service.get_order(1).total == 100\n",
+    "tests/test_pobj_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(service, \"get_order\", return_value=3):\n        assert service.get_order(1) == 3\n",
+    "tests/test_mocker.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(mocker):\n    mocker.patch(\"shop.service.get_order\", return_value=Order(1, 100))\n    assert service.get_order(1).total == 100\n",
+    "tests/test_mocker_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(mocker):\n    mocker.patch(\"shop.service.get_order\", return_value=8)\n    assert service.get_order(1) == 8\n",
+    "tests/test_mp.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    monkeypatch.setattr(service, \"get_order\", lambda oid: Order(oid, 100))\n    assert service.get_order(1).total == 100\n",
+    "tests/test_mp_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    monkeypatch.setattr(service, \"get_order\", lambda oid: Order(oid, 100))\n    assert service.get_order(1) == Order(1, 100)\n",
+    "tests/test_mp_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    monkeypatch.setattr(service, \"get_order\", lambda oid: 4)\n    assert service.get_order(1) == 4\n",
+    "tests/test_mp_dict.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    monkeypatch.setattr(service, \"get_order\", lambda oid: {\"id\": oid})\n    assert service.get_order(1)[\"id\"] == 1\n",
+    "tests/test_mp_sns.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    monkeypatch.setattr(service, \"get_order\", lambda oid: SimpleNamespace(id=oid))\n    assert service.get_order(1).id == 1\n",
+    "tests/test_mp_def.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(monkeypatch):\n    def fake(oid):\n        return Order(oid, 100)\n    monkeypatch.setattr(service, \"get_order\", fake)\n    assert service.get_order(1).total == 100\n",
+    "tests/test_method.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=Order(1, 100)):\n        assert Repo().find(1).total == 100\n",
+    "tests/test_method_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=6):\n        assert Repo().find(1) == 6\n",
+    "tests/test_method_sns.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=SimpleNamespace(total=100)):\n        assert Repo().find(1).total == 100\n"
+   },
+   "tests": 37,
+   "findings": {
+    "tests/test_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_date_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_date_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_decimal_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_decimal_eqstr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_deco.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_deco_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_deco_rv.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_deco_rv_sns.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_dict_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_dict_sub.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_list.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_method.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_method_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_method_sns.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mm_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x",
+     "excessive_mocking:test_x"
+    ],
+    "tests/test_mocker.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mocker_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp_def.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp_dict.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mp_sns.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_direct.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_eq_new.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_isinst.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_list.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_var_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_var_attr2.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_var_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_var_is.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_pobj.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_pobj_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_sns_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  },
+  "s1c": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass\n@dataclass\nclass Order:\n    id: int\n    total: int\ndef make_order(i, t): return Order(i, t)\ndef get_order(oid):\n    raise RuntimeError(\"the real function is broken\")\nclass Repo:\n    def __init__(self): self.x = 1\n    def find(self, oid): raise RuntimeError(\"broken\")\n",
+    "tests/__init__.py": "",
+    "tests/test_mod_attr.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nFAKE = Order(1, 100)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=FAKE):\n        assert service.get_order(1).total == 100\n",
+    "tests/test_mod_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nFAKE = Order(1, 100)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=FAKE):\n        assert service.get_order(1) == FAKE\n",
+    "tests/test_mod_is.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nFAKE = Order(1, 100)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=FAKE):\n        assert service.get_order(1) is FAKE\n",
+    "tests/test_dict_var_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    want = {\"id\": 1}\n    with patch(\"shop.service.get_order\", return_value=want):\n        assert service.get_order(1) == want\n",
+    "tests/test_dict_sub_stdlib.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nimport time\ndef test_x():\n    t = time.time()\n    with patch(\"shop.service.get_order\", return_value={\"id\": 1}):\n        assert service.get_order(1)[\"id\"] == 1\n",
+    "tests/test_dict_eq_stdlib.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nimport time\ndef test_x():\n    t = time.time()\n    with patch(\"shop.service.get_order\", return_value={\"id\": 1}):\n        assert service.get_order(1) == {\"id\": 1}\n",
+    "tests/test_const_stdlib.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nimport time\ndef test_x():\n    t = time.time()\n    with patch(\"shop.service.get_order\", return_value=5):\n        assert service.get_order(1) == 5\n",
+    "tests/test_order_arg_const.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=5):\n        assert service.get_order(Order(1, 2)) == 5\n",
+    "tests/test_order_arg_dict.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value={\"id\": 1}):\n        assert service.get_order(Order(1, 2)) == {\"id\": 1}\n",
+    "tests/test_str_fmt.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=\"a\".upper()):\n        assert service.get_order(1) == \"A\"\n",
+    "tests/test_mock_attr_only.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Mock(total=100)):\n        assert service.get_order(1).total == 100\n",
+    "tests/test_patch_acow_only.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\ndef test_x():\n    with patch(\"shop.service.get_order\") as m:\n        service.get_order(1)\n        m.assert_called_once_with(1)\n"
+   },
+   "tests": 12,
+   "findings": {
+    "tests/test_const_stdlib.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_dict_eq_stdlib.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_dict_sub_stdlib.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_dict_var_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mock_attr_only.py": [
+     "critical_behavior_hidden_behind_mocks:test_x",
+     "excessive_mocking:test_x"
+    ],
+    "tests/test_mod_attr.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mod_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_mod_is.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_arg_const.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_order_arg_dict.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_patch_acow_only.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_str_fmt.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  },
+  "s2": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass\n@dataclass\nclass Order:\n    id: int\n    total: int\ndef make_order(i, t): return Order(i, t)\ndef get_order(oid):\n    raise RuntimeError(\"the real function is broken\")\nclass Repo:\n    def __init__(self): self.x = 1\n    def find(self, oid): raise RuntimeError(\"broken\")\n",
+    "tests/__init__.py": "",
+    "tests/test_fn_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=7) as m:\n        assert service.get_order(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_fn_count.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=7) as m:\n        assert service.get_order(1) == 7\n        assert m.call_count == 1\n",
+    "tests/test_fn_acow_other.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    q = Order(1, 2)\n    with patch(\"shop.service.get_order\", return_value=7) as m:\n        assert service.get_order(q) == 7\n        m.assert_called_once_with(q)\n",
+    "tests/test_fn_noacow_other.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    q = Order(1, 2)\n    with patch(\"shop.service.get_order\", return_value=7) as m:\n        assert service.get_order(q) == 7\n",
+    "tests/test_meth_str_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.Repo.find\", return_value=7) as m:\n        repo = Repo()\n        assert repo.find(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_meth_str_noacow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.Repo.find\", return_value=7) as m:\n        repo = Repo()\n        assert repo.find(1) == 7\n",
+    "tests/test_meth_str_count.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.Repo.find\", return_value=7) as m:\n        repo = Repo()\n        assert repo.find(1) == 7\n        assert m.call_count == 1\n",
+    "tests/test_meth_obj_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    repo = Repo()\n    with patch.object(repo, \"find\", return_value=7) as m:\n        assert repo.find(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_meth_obj_count.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    repo = Repo()\n    with patch.object(repo, \"find\", return_value=7) as m:\n        assert repo.find(1) == 7\n        assert m.called\n",
+    "tests/test_meth_obj_noacow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    repo = Repo()\n    with patch.object(repo, \"find\", return_value=7) as m:\n        assert repo.find(1) == 7\n",
+    "tests/test_meth_cls_deco_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch.object(Repo, \"find\", return_value=7)\ndef test_x(m):\n    result = Repo().find(1)\n    assert result == 7\n    m.assert_called_once_with(1)\n",
+    "tests/test_meth_str_deco_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\n@patch(\"shop.service.Repo.find\")\ndef test_x(m):\n    m.return_value = 7\n    result = Repo().find(1)\n    assert result == 7\n    m.assert_called_once_with(1)\n",
+    "tests/test_meth_direct_mock.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    repo = Repo()\n    repo.find = MagicMock(return_value=7)\n    assert repo.find(1) == 7\n    repo.find.assert_called_once_with(1)\n",
+    "tests/test_meth_direct_mock_no.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    repo = Repo()\n    repo.find = MagicMock(return_value=7)\n    assert repo.find(1) == 7\n",
+    "tests/test_meth_mocker_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x(mocker):\n    m = mocker.patch(\"shop.service.Repo.find\", return_value=7)\n    assert Repo().find(1) == 7\n    m.assert_called_once_with(1)\n",
+    "tests/test_ut_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\nimport unittest\nclass T(unittest.TestCase):\n    # @req(R-1)\n    @patch(\"shop.service.Repo.find\", return_value=7)\n    def test_x(self, m):\n        self.assertEqual(Repo().find(1), 7)\n        m.assert_called_once_with(1)\n",
+    "tests/test_only_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    m = MagicMock()\n    m(1)\n    m.assert_called_once_with(1)\n"
+   },
+   "tests": 17,
+   "findings": {
+    "tests/test_fn_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_fn_acow_other.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_fn_count.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_fn_noacow_other.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_cls_deco_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_direct_mock.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_direct_mock_no.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_mocker_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_obj_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_obj_count.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_obj_noacow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_str_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_str_count.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_str_deco_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_meth_str_noacow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_only_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_ut_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  },
+  "s3": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass\n@dataclass\nclass Order:\n    id: int\n    total: int\ndef make_order(i, t): return Order(i, t)\ndef get_order(oid):\n    raise RuntimeError(\"the real function is broken\")\nclass Repo:\n    def __init__(self): self.x = 1\n    def find(self, oid): raise RuntimeError(\"broken\")\ndef run(cb): cb()\n",
+    "tests/__init__.py": "",
+    "tests/test_only_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    m = MagicMock()\n    m(1)\n    m.assert_called_once_with(1)\n",
+    "tests/test_only_count.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    m = MagicMock()\n    m(1)\n    assert m.call_count == 1\n",
+    "tests/test_only_called.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    send = Mock()\n    send(\"a\")\n    assert send.called\n",
+    "tests/test_patch_acow.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\") as m:\n        service.get_order(1)\n        m.assert_called_once_with(1)\n",
+    "tests/test_patch_count.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\") as m:\n        service.get_order(1)\n        assert m.call_count == 1\n",
+    "tests/test_rv_eq.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\ndef test_x():\n    m = MagicMock(return_value=3)\n    assert m(1) == 3\n",
+    "tests/test_legit_cb.py": "from unittest.mock import patch, MagicMock, Mock\nfrom types import SimpleNamespace\nfrom decimal import Decimal\nfrom datetime import date\nimport shop.service\nfrom shop import service\nfrom shop.service import Order, Repo, make_order\n\n# @req(R-1)\nfrom shop.service import run\ndef test_x():\n    cb = Mock()\n    run(cb)\n    cb.assert_called_once_with()\n"
+   },
+   "tests": 7,
+   "findings": {
+    "tests/test_only_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_only_called.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_only_count.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_patch_acow.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_patch_count.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_rv_eq.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  },
+  "s8": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass\n@dataclass\nclass Order:\n    id: int\n    total: int\ndef make_order(i, t): return Order(i, t)\ndef get_order(oid):\n    raise RuntimeError(\"the real function is broken\")\nclass Repo:\n    def __init__(self): self.x = 1\n    def find(self, oid): raise RuntimeError(\"broken\")\n",
+    "tests/__init__.py": "",
+    "tests/test_one.py": "import unittest\nfrom unittest.mock import patch\nfrom shop.service import Repo\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.repo = Repo()\n    @patch.object(Repo, \"find\", return_value=7)\n    def test_x(self, m):\n        self.assertEqual(self.repo.find(1), 7)\n\nif __name__ == \"__main__\": unittest.main()\n",
+    "tests/test_base.py": "import unittest\nfrom unittest.mock import patch\nfrom shop.service import Repo\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.repo = Repo()\nclass TestT(Base):\n    @patch.object(Repo, \"find\", return_value=7)\n    def test_x(self, m):\n        self.assertEqual(self.repo.find(1), 7)\n\nif __name__ == \"__main__\": unittest.main()\n",
+    "tests/test_base_inst.py": "import unittest\nfrom unittest.mock import patch\nfrom shop.service import Repo\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.repo = Repo()\nclass TestT(Base):\n    def test_x(self):\n        with patch.object(self.repo, \"find\", return_value=7):\n            self.assertEqual(self.repo.find(1), 7)\n\nif __name__ == \"__main__\": unittest.main()\n"
+   },
+   "tests": 3,
+   "findings": {
+    "tests/test_base.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_base_inst.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_one.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  },
+  "sib": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass, field\nfrom typing import NamedTuple\nfrom enum import Enum\nclass Status(Enum):\n    PAID = 1\n    OPEN = 2\n@dataclass\nclass Order:\n    id: int\n    total: int\n    note: str = \"n\"\n    tags: list = field(default_factory=list)\nclass Row(NamedTuple):\n    id: int\n    total: int\n@dataclass(frozen=True)\nclass Big(Order):\n    extra: int = 0\nclass Slot:\n    __slots__ = (\"id\", \"total\")\n    def __init__(self, id, total):\n        self.id = id\n        self.total = total\n@dataclass\nclass Post:\n    id: int\n    total: int\n    def __post_init__(self):\n        self.total = self.total * 2\nclass Comp:\n    def __init__(self, id, total):\n        self.id = id\n        self.total = total + 1\nclass Prop:\n    def __init__(self, total): self._t = total\n    @property\n    def total(self): return self._t * 2\nclass Eq:\n    def __init__(self, total): self.total = total\n    def __eq__(self, o): return False\ndef get(i): raise ValueError\nasync def aget(i): raise ValueError\ndef use(i): return get(i).total * 2\n",
+    "tests/__init__.py": "",
+    "tests/test_w_kw.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(id=1, total=5)):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_named.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Row(1, 5)):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_big.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Big(1, 5)):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_slot.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Slot(1, 5)):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_enum.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Status.PAID):\n        assert service.get(1) == Status.PAID\n",
+    "tests/test_w_enum_is.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Status.PAID):\n        assert service.get(1) is Status.PAID\n",
+    "tests/test_w_side.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", side_effect=[Order(1, 5)]):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_lam.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", new=lambda i: Order(i, 5)):\n        assert service.get(1).total == 5\n",
+    "tests/test_w_inst.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(1, 5)):\n        assert isinstance(service.get(1), Order)\n",
+    "tests/test_w_deco.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\n@patch(\"shop.service.get\", return_value=Order(1, 5))\ndef test_x(m):\n    o = service.get(1)\n    assert o.total == 5\n    assert o.id == 1\n    m.assert_called_once_with(1)\n",
+    "tests/test_w_aio.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\n@pytest.mark.asyncio\nasync def test_x():\n    with patch.object(service, \"aget\", AsyncMock(return_value=Order(1, 5))):\n        assert (await service.aget(1)).total == 5\n",
+    "tests/test_w_fix.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\n@pytest.fixture\ndef order():\n    return Order(1, 5)\ndef test_x(order):\n    with patch.object(service, \"get\", return_value=order):\n        assert service.get(1) is order\n",
+    "tests/test_w_mdict.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value={\"o\": Order(1, 5)}):\n        assert service.get(1)[\"o\"].total == 5\n"
+   },
+   "tests": 13,
+   "findings": {
+    "tests/test_w_aio.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_big.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_deco.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_enum.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_enum_is.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_fix.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_inst.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_kw.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_lam.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_mdict.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_named.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_side.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ],
+    "tests/test_w_slot.py": [
+     "critical_behavior_hidden_behind_mocks:test_x"
+    ]
+   }
+  }
+ },
+ "python_valid": {
+  "legit": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "import functools\nfrom dataclasses import dataclass, field\n@dataclass\nclass Order:\n    id: int\n    net: int\n    seen: list = field(default_factory=list)\n    def __post_init__(self):\n        if self.net < 0: raise ValueError(\"net\")\n        self.cents = self.net * 100\n    @property\n    def gross(self): return self.net * 12 // 10\n    def tax(self): return self.gross - self.net\ndef make_order(i, net): return Order(i, net)\ndef get_order(oid): return Order(oid, 0)\ndef invoice(oid): return get_order(oid).net + 20\ndef discount(oid):\n    o = get_order(oid); o.net -= 10\ndef find_order(oid): return get_order(oid)\nclass Repo:\n    def __init__(self, load=False):\n        self.items = []\n        if load: self.refresh()\n    def refresh(self): return 1\n    def find(self, oid): return Order(oid, 5)\n    def total(self, oid): return self.find(oid).net * 2\nclass CachedRepo(Repo):\n    def __init__(self): super().__init__(); self.c = {}\n    def find(self, oid):\n        if oid not in self.c: self.c[oid] = super().find(oid)\n        return self.c[oid]\ndef cached(fn):\n    c = {}\n    @functools.wraps(fn)\n    def w(x):\n        if x not in c: c[x] = fn(x)\n        return c[x]\n    return w\ndef retry(fn):\n    @functools.wraps(fn, updated=())\n    def w(*a):\n        for _ in range(3):\n            try: return fn(*a)\n            except OSError: pass\n    return w\n",
+    "tests/__init__.py": "",
+    "tests/test_dep_obj.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        assert service.invoice(1) == 120\n",
+    "tests/test_dep_obj_acow.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)) as m:\n        assert service.invoice(1) == 120\n        m.assert_called_once_with(1)\n",
+    "tests/test_dep_pass_through.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    o = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=o) as m:\n        assert service.find_order(1) is o\n        m.assert_called_once_with(1)\n",
+    "tests/test_prop_logic.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        assert service.get_order(1).gross == 120\n",
+    "tests/test_method_logic.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        assert service.get_order(1).tax() == 20\n",
+    "tests/test_ctor_logic.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=Order(1, 100)):\n        assert service.get_order(1).cents == 10000\n",
+    "tests/test_factory_logic.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=make_order(1, 100)):\n        assert service.get_order(1).cents == 10000\n",
+    "tests/test_factory_expected.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=5):\n        assert service.get_order(1) == make_order(1, 5).net\n",
+    "tests/test_mutated.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    o = Order(1, 100)\n    with patch(\"shop.service.get_order\", return_value=o):\n        service.discount(1)\n        assert service.get_order(1).net == 90\n",
+    "tests/test_ctor_real.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=7) as m:\n        r = Repo()\n        assert r.items == []\n        assert r.find(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_ctor_calls_mock.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"refresh\", return_value=7) as m:\n        r = Repo(load=True)\n        m.assert_called_once_with()\n",
+    "tests/test_ctor_calls_mock2.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"refresh\", return_value=7) as m:\n        r = Repo(load=True)\n        assert r.refresh() == 7\n        assert m.call_count == 2\n",
+    "tests/test_wraps.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", wraps=service.get_order) as m:\n        assert service.get_order(1).net == 0\n        m.assert_called_once_with(1)\n",
+    "tests/test_wraps_obj.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    r = Repo()\n    with patch.object(r, \"find\", wraps=r.find) as m:\n        assert r.find(1).net == 5\n        m.assert_called_once_with(1)\n",
+    "tests/test_se_real.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    real = service.get_order\n    with patch(\"shop.service.get_order\", side_effect=lambda i: real(i)) as m:\n        assert service.get_order(1).net == 0\n        m.assert_called_once_with(1)\n",
+    "tests/test_se_real2.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", side_effect=get_order) as m:\n        assert service.get_order(1).net == 0\n        m.assert_called_once_with(1)\n",
+    "tests/test_partial.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    r = Repo()\n    with patch.object(r, \"find\", return_value=Order(1, 4)) as m:\n        assert r.total(1) == 8\n        m.assert_called_once_with(1)\n",
+    "tests/test_partial_both.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    r = Repo()\n    with patch.object(r, \"find\", return_value=Order(1, 4)) as m:\n        r.total(1)\n        assert r.find(1).net == 4\n        assert m.call_count == 2\n",
+    "tests/test_cache_sub.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=7) as m:\n        c = CachedRepo()\n        assert c.find(1) == 7\n        assert c.find(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_cache_sub_noacow.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch.object(Repo, \"find\", return_value=7):\n        c = CachedRepo()\n        assert c.find(1) == 7\n",
+    "tests/test_cache_deco.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    m = Mock(return_value=7, __name__=\"f\")\n    f = cached(m)\n    assert f(1) == 7\n    assert f(1) == 7\n    m.assert_called_once_with(1)\n",
+    "tests/test_cache_deco_syntax.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    m = Mock(return_value=7)\n    @cached\n    def f(x):\n        return m(x)\n    assert f(1) == 7\n    f(1)\n    m.assert_called_once_with(1)\n",
+    "tests/test_retry.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    m = Mock(side_effect=[OSError(), 7], __name__=\"f\")\n    assert retry(m)(1) == 7\n    assert m.call_count == 2\n",
+    "tests/test_retry_patch.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", side_effect=[OSError(), 7]) as m:\n        f = retry(service.get_order)\n        assert f(1) == 7\n        assert m.call_count == 2\n",
+    "tests/test_cache_patch.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=7) as m:\n        f = cached(service.get_order)\n        assert f(1) == 7 and f(1) == 7\n        m.assert_called_once_with(1)\n",
+    "tests/test_retry_same_name.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", side_effect=[OSError(), 7]) as m:\n        service.get_order = retry(service.get_order)\n        assert service.get_order(1) == 7\n        assert m.call_count == 2\n",
+    "tests/test_autospec_bad.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\ndef test_x():\n    with patch(\"shop.service.get_order\", autospec=True, return_value=7) as m:\n        assert service.invoice.__name__ == \"invoice\"\n        assert service.get_order(1) == 7\n",
+    "tests/test_deco_prop.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\n@patch(\"shop.service.get_order\", return_value=Order(1, 100))\ndef test_x(m):\n    assert service.get_order(1).gross == 120\n",
+    "tests/test_mod_prop.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\nFAKE = Order(1, 100)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=FAKE):\n        assert service.get_order(1).gross == 120\n",
+    "tests/test_mod_method.py": "import functools\nfrom unittest.mock import patch, MagicMock, Mock\nfrom shop import service\nfrom shop.service import Order, Repo, CachedRepo, make_order, cached, retry, get_order\n\n# @req(R-1)\nFAKE = Order(1, 100)\ndef test_x():\n    with patch(\"shop.service.get_order\", return_value=FAKE):\n        assert service.get_order(1).tax() == 20\n"
+   },
+   "tests": 30,
+   "findings": {
+    "shop/service.py": [
+     "swallowed_error:except"
+    ]
+   }
+  },
+  "sib": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "from dataclasses import dataclass, field\nfrom typing import NamedTuple\nfrom enum import Enum\nclass Status(Enum):\n    PAID = 1\n    OPEN = 2\n@dataclass\nclass Order:\n    id: int\n    total: int\n    note: str = \"n\"\n    tags: list = field(default_factory=list)\nclass Row(NamedTuple):\n    id: int\n    total: int\n@dataclass(frozen=True)\nclass Big(Order):\n    extra: int = 0\nclass Slot:\n    __slots__ = (\"id\", \"total\")\n    def __init__(self, id, total):\n        self.id = id\n        self.total = total\n@dataclass\nclass Post:\n    id: int\n    total: int\n    def __post_init__(self):\n        self.total = self.total * 2\nclass Comp:\n    def __init__(self, id, total):\n        self.id = id\n        self.total = total + 1\nclass Prop:\n    def __init__(self, total): self._t = total\n    @property\n    def total(self): return self._t * 2\nclass Eq:\n    def __init__(self, total): self.total = total\n    def __eq__(self, o): return False\ndef get(i): raise ValueError\nasync def aget(i): raise ValueError\ndef use(i): return get(i).total * 2\n",
+    "tests/__init__.py": "",
+    "tests/test_v_post.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Post(1, 5)):\n        assert service.get(1).total == 10\n",
+    "tests/test_v_comp.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Comp(1, 5)):\n        assert service.get(1).total == 6\n",
+    "tests/test_v_prop.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Prop(5)):\n        assert service.get(1).total == 10\n",
+    "tests/test_v_eq.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Eq(5)):\n        assert service.get(1) != Eq(5)\n",
+    "tests/test_v_dflt.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(1, 5)):\n        assert service.get(1).note == \"n\"\n",
+    "tests/test_v_dflt2.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(1, 5)):\n        assert service.get(1).tags == []\n",
+    "tests/test_v_use.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(1, 5)):\n        assert service.use(1) == 10\n",
+    "tests/test_v_enumv.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Status.PAID):\n        assert service.get(1).value == 1\n",
+    "tests/test_v_str.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    with patch.object(service, \"get\", return_value=Order(1, 5)):\n        assert repr(service.get(1)) == \"x\"\n",
+    "tests/test_v_handed.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import Status, Order, Row, Big, Slot, Post, Comp, Prop, Eq\ndef test_x():\n    o = Order(1, 5)\n    with patch.object(service, \"get\", return_value=o):\n        service.use(1)\n        assert o.total == 5\n",
+    "tests/test_v_star.py": "from unittest.mock import patch, Mock, AsyncMock, MagicMock\nimport pytest\nfrom shop import service\nfrom shop.service import *\ndef test_x():\n    with patch.object(service, \"get\", return_value=Post(1, 5)):\n        assert service.get(1).total == 10\n"
+   },
+   "tests": 11,
+   "findings": {}
+  }
+ },
+ "js_wrong": {
+  "s2j": {
+   "files": {
+    "src/service.js": "export class Order { constructor(id, total) { this.id = id; this.total = total; } }\nexport class Repo { find(id) { throw new Error(\"broken\"); } }\nexport const api = { getOrder(id) { throw new Error(\"broken\"); } };\nexport function helper(x) { return x; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/const.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(1), 7);\n});\n",
+    "tests/const_cnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const m = mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/const_cnt_other.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const q = helper(1);\n  const m = mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(q), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/const_nocnt_other.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const q = helper(1);\n  const m = mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(q), 7);\n});\n",
+    "tests/meth_cnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const repo = new Repo();\n  const m = mock.method(repo, \"find\", () => 7);\n  assert.equal(repo.find(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/meth_nocnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const repo = new Repo();\n  const m = mock.method(repo, \"find\", () => 7);\n  assert.equal(repo.find(1), 7);\n});\n",
+    "tests/meth_newarg_cnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const repo = new Repo();\n  const m = mock.method(repo, \"find\", () => 7);\n  assert.equal(repo.find(new Order(1, 2)), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/proto_cnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const m = mock.method(Repo.prototype, \"find\", () => 7);\n  assert.equal(new Repo().find(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/proto_nocnt.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  mock.method(Repo.prototype, \"find\", () => 7);\n  assert.equal(new Repo().find(1), 7);\n});\n",
+    "tests/obj_order.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => new Order(1, 100));\n  assert.equal(api.getOrder(1).total, 100);\n});\n",
+    "tests/obj_order_deep.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => new Order(1, 100));\n  assert.deepEqual(api.getOrder(1), new Order(1, 100));\n});\n",
+    "tests/obj_order_var.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const o = new Order(1, 100);\n  mock.method(api, \"getOrder\", () => o);\n  assert.equal(api.getOrder(1), o);\n});\n",
+    "tests/obj_lit.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => ({ total: 100 }));\n  assert.equal(api.getOrder(1).total, 100);\n});\n",
+    "tests/v_const.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  vi.spyOn(api, \"getOrder\").mockReturnValue(7);\n  expect(api.getOrder(1)).toBe(7);\n});\n",
+    "tests/v_cnt.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const m = vi.spyOn(api, \"getOrder\").mockReturnValue(7);\n  expect(api.getOrder(1)).toBe(7);\n  expect(m).toHaveBeenCalledWith(1);\n});\n",
+    "tests/v_cnt_other.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const q = helper(1);\n  const m = vi.spyOn(api, \"getOrder\").mockReturnValue(7);\n  expect(api.getOrder(q)).toBe(7);\n  expect(m).toHaveBeenCalledWith(1);\n});\n",
+    "tests/v_meth_cnt.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const repo = new Repo();\n  const m = vi.spyOn(repo, \"find\").mockReturnValue(7);\n  expect(repo.find(1)).toBe(7);\n  expect(m).toHaveBeenCalledTimes(1);\n});\n",
+    "tests/v_meth_nocnt.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const repo = new Repo();\n  const m = vi.spyOn(repo, \"find\").mockReturnValue(7);\n  expect(repo.find(1)).toBe(7);\n});\n",
+    "tests/v_proto_cnt.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const m = vi.spyOn(Repo.prototype, \"find\").mockReturnValue(7);\n  expect(new Repo().find(1)).toBe(7);\n  expect(m).toHaveBeenCalledTimes(1);\n});\n",
+    "tests/v_order.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  vi.spyOn(api, \"getOrder\").mockReturnValue(new Order(1, 100));\n  expect(api.getOrder(1).total).toBe(100);\n});\n",
+    "tests/v_order_eq.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  vi.spyOn(api, \"getOrder\").mockReturnValue(new Order(1, 100));\n  expect(api.getOrder(1)).toEqual(new Order(1, 100));\n});\n",
+    "tests/v_order_date.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  vi.spyOn(api, \"getOrder\").mockReturnValue({ at: new Date(0) });\n  expect(api.getOrder(1).at).toEqual(new Date(0));\n});\n",
+    "tests/own_only.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = mock.fn();\n  cb(1);\n  assert.equal(cb.mock.callCount(), 1);\n});\n",
+    "tests/v_own_only.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = vi.fn();\n  cb(1);\n  expect(cb).toHaveBeenCalledTimes(1);\n});\n",
+    "tests/v_own_only_imp.test.js": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = vi.fn();\n  cb(helper(1));\n  expect(cb).toHaveBeenCalledTimes(1);\n});\n"
+   },
+   "tests": 25,
+   "findings": {
+    "tests/const.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/const_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/const_cnt_other.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/const_nocnt_other.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/meth_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/meth_newarg_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/meth_nocnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/obj_lit.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/obj_order.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/obj_order_deep.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/obj_order_var.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/own_only.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/proto_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/proto_nocnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_cnt_other.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_const.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_meth_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_meth_nocnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_order.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_order_date.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_order_eq.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_own_only.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/v_proto_cnt.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ]
+   }
+  },
+  "s3j": {
+   "files": {
+    "src/service.js": "export class Order { constructor(id, total) { this.id = id; this.total = total; } }\nexport class Repo { find(id) { throw new Error(\"broken\"); } }\nexport const api = { getOrder(id) { throw new Error(\"broken\"); } };\nexport function helper(x) { return x; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/fn.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = vi.fn();\n  cb(1);\n  expect(cb).toHaveBeenCalledWith(1);\n});\n",
+    "tests/fn_calls.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = vi.fn();\n  cb(1);\n  expect(cb.mock.calls.length).toBe(1);\n});\n",
+    "tests/spy.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const m = vi.spyOn(api, \"getOrder\").mockReturnValue(1);\n  api.getOrder(1);\n  expect(m).toHaveBeenCalledWith(1);\n});\n",
+    "tests/node_fn.test.ts": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = mock.fn();\n  cb(1);\n  assert.equal(cb.mock.callCount(), 1);\n});\n",
+    "tests/legit.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { Order, Repo, api, helper } from \"../src/service.js\";\n// @req(R-1)\ntest(\"gets it\", () => {\n  const cb = vi.fn();\n  helper(cb);\n  expect(cb).toHaveBeenCalledWith(1);\n});\n"
+   },
+   "tests": 5,
+   "findings": {
+    "tests/fn.test.ts": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/fn_calls.test.ts": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/node_fn.test.ts": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/spy.test.ts": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ]
+   }
+  },
+  "sibj": {
+   "files": {
+    "src/s.ts": "export class Order { constructor(public id: number, readonly total: number) {} }\nexport class Fields { id = 1; total: number; constructor(t: number) { this.total = t; } }\nexport class Get { constructor(private t: number) {} get total() { return this.t * 2; } tax() { return 1; } }\nexport class Calc { total: number; constructor(t: number) { this.total = t * 2; } }\nexport class Sub extends Order {}\nexport function get(i: number): any { throw new Error(\"x\"); }\nexport async function aget(i: number): Promise<any> { throw new Error(\"x\"); }\nexport function use(i: number) { return get(i).total * 2; }\nexport enum Status { Paid, Open }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/w_prop.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Order(1, 5));\n  expect(s.get(1).total).toBe(5);\n});\n",
+    "tests/w_new.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new s.Order(1, 5));\n  expect(s.get(1).total).toBe(5);\n});\n",
+    "tests/w_fields.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Fields(5));\n  expect(s.get(1).total).toBe(5);\n});\n",
+    "tests/w_sub.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Sub(1, 5));\n  expect(s.get(1).total).toBe(5);\n});\n",
+    "tests/w_eq.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Order(1, 5));\n  expect(s.get(1)).toEqual(new Order(1, 5));\n});\n",
+    "tests/w_match.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Order(1, 5));\n  expect(s.get(1)).toMatchObject({ total: 5 });\n});\n",
+    "tests/w_aio.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", async () => {\n  vi.spyOn(s, \"aget\").mockResolvedValue(new Order(1, 5));\n  expect((await s.aget(1)).total).toBe(5);\n});\n",
+    "tests/w_res.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", async () => {\n  vi.spyOn(s, \"aget\").mockResolvedValue(new Order(1, 5));\n  await expect(s.aget(1)).resolves.toEqual(new Order(1, 5));\n});\n",
+    "tests/w_impl.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockImplementation(() => new Order(1, 5));\n  const { total } = s.get(1); expect(total).toBe(5);\n});\n",
+    "tests/w_arr.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue([new Order(1, 5)]);\n  expect(s.get(1)[0].total).toBe(5);\n});\n"
+   },
+   "tests": 10,
+   "findings": {
+    "tests/w_aio.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_arr.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_eq.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_fields.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_impl.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_match.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_new.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_prop.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_res.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ],
+    "tests/w_sub.test.ts": [
+     "critical_behavior_hidden_behind_mocks:x"
+    ]
+   }
+  }
+ },
+ "js_valid": {
+  "legitj": {
+   "files": {
+    "src/service.js": "export class Order { constructor(id, net) { this.id = id; this.net = net; this.cents = net * 100; } get gross() { return this.net * 1.2; } }\nexport class Repo { constructor(load) { if (load) this.refresh(); } refresh() { return 1; } find(id) { return new Order(id, 5); } total(id) { return this.find(id).net * 2; } }\nexport class CachedRepo extends Repo { c = new Map(); find(id) { if (!this.c.has(id)) this.c.set(id, super.find(id)); return this.c.get(id); } }\nexport const api = { getOrder(id) { return new Order(id, 0); }, invoice(id) { return api.getOrder(id).net + 20; }, discount(id) { api.getOrder(id).net -= 10; } };\nexport function cached(fn) { const c = new Map(); return (x) => { if (!c.has(x)) c.set(x, fn(x)); return c.get(x); }; }\nexport function retry(fn) { return (...a) => { for (let i = 0; i < 3; i++) { try { return fn(...a); } catch {} } }; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/dep_obj.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(api, \"getOrder\", () => new Order(1, 100));\n  assert.equal(api.invoice(1), 120);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/prop_logic.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => new Order(1, 100));\n  assert.equal(api.getOrder(1).gross, 120);\n});\n",
+    "tests/ctor_logic.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => new Order(1, 100));\n  assert.equal(api.getOrder(1).cents, 10000);\n});\n",
+    "tests/mutated.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const o = new Order(1, 100);\n  mock.method(api, \"getOrder\", () => o);\n  api.discount(1);\n  assert.equal(api.getOrder(1).net, 90);\n});\n",
+    "tests/ctor_calls_mock.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(Repo.prototype, \"refresh\", () => 7);\n  const r = new Repo(true);\n  assert.equal(r.refresh(), 7);\n  assert.equal(m.mock.callCount(), 2);\n});\n",
+    "tests/spy_real.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(api, \"getOrder\");\n  assert.equal(api.getOrder(1).net, 0);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/se_real.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const real = api.getOrder;\n  const m = mock.method(api, \"getOrder\", (i) => real(i));\n  assert.equal(api.getOrder(1).net, 0);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/partial.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const r = new Repo();\n  const m = mock.method(r, \"find\", () => new Order(1, 4));\n  assert.equal(r.total(1), 8);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/cache_sub.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(Repo.prototype, \"find\", () => 7);\n  const c = new CachedRepo();\n  assert.equal(c.find(1), 7);\n  assert.equal(c.find(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/cache.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.fn(() => 7);\n  const f = cached(m);\n  assert.equal(f(1), 7);\n  assert.equal(f(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/retry.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  let n = 0;\n  const m = mock.fn(() => { if (n++ < 1) throw new Error(\"x\"); return 7; });\n  assert.equal(retry(m)(1), 7);\n  assert.equal(m.mock.callCount(), 2);\n});\n",
+    "tests/cache_meth.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(api, \"getOrder\", () => 7);\n  const f = cached(api.getOrder);\n  assert.equal(f(1), 7);\n  assert.equal(f(1), 7);\n  assert.equal(m.mock.callCount(), 1);\n});\n",
+    "tests/cnt_api.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(1), 7);\n  assert.equal(api.getOrder.mock.callCount(), 1);\n});\n",
+    "tests/cnt_len.test.js": "import test, { mock } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { Order, Repo, CachedRepo, api, cached, retry } from \"../src/service.js\";\ntest(\"gets it\", () => {\n  const m = mock.method(api, \"getOrder\", () => 7);\n  assert.equal(api.getOrder(1), 7);\n  assert.equal(m.mock.calls.length, 1);\n});\n"
+   },
+   "tests": 14,
+   "findings": {
+    "src/service.js": [
+     "swallowed_error:catch"
+    ],
+    "tests/cnt_api.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "tests/cnt_len.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ]
+   }
+  },
+  "sibj": {
+   "files": {
+    "src/s.ts": "export class Order { constructor(public id: number, readonly total: number) {} }\nexport class Fields { id = 1; total: number; constructor(t: number) { this.total = t; } }\nexport class Get { constructor(private t: number) {} get total() { return this.t * 2; } tax() { return 1; } }\nexport class Calc { total: number; constructor(t: number) { this.total = t * 2; } }\nexport class Sub extends Order {}\nexport function get(i: number): any { throw new Error(\"x\"); }\nexport async function aget(i: number): Promise<any> { throw new Error(\"x\"); }\nexport function use(i: number) { return get(i).total * 2; }\nexport enum Status { Paid, Open }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/v_get.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Get(5));\n  expect(s.get(1).total).toBe(10);\n});\n",
+    "tests/v_tax.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Get(5));\n  expect(s.get(1).tax()).toBe(1);\n});\n",
+    "tests/v_calc.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Calc(5));\n  expect(s.get(1).total).toBe(10);\n});\n",
+    "tests/v_fieldc.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Fields(5));\n  expect(s.get(1).id).toBe(1);\n});\n",
+    "tests/v_use.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Order(1, 5));\n  expect(s.use(1)).toBe(10);\n});\n",
+    "tests/v_destr.test.ts": "import { test, expect, vi } from \"vitest\";\nimport * as s from \"../src/s\";\nimport { Order, Fields, Get, Calc, Sub, Status } from \"../src/s\";\ntest(\"x\", () => {\n  vi.spyOn(s, \"get\").mockReturnValue(new Get(5));\n  const { total } = s.get(1); expect(total).toBe(10);\n});\n"
+   },
+   "tests": 6,
+   "findings": {}
+  }
+ },
+ "type_arguments": {
+  "s4": {
+   "files": {
+    "src/service.ts": "export function price(q: number): number { return q * 2; }\nexport function send(x: number): number { return 1; }\nexport function checkout(q: number): number { return price(q) + send(q); }\nexport class Cart { total = 3; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/io_plain.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => { const a = await importOriginal(); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_typed.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => { const a = await importOriginal<typeof import(\"../src/service\")>(); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_typed_inline.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => ({ ...(await importOriginal<typeof import(\"../src/service\")>()), send: vi.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_plain_inline.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => ({ ...(await importOriginal()), send: vi.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_typed_alias.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => { const a = await importOriginal<Svc>(); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_cast.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => { const a = (await importOriginal()) as typeof import(\"../src/service\"); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ia_plain.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async () => ({ ...(await vi.importActual(\"../src/service\")), send: vi.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ia_typed.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async () => ({ ...(await vi.importActual<typeof import(\"../src/service\")>(\"../src/service\")), send: vi.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ia_typed_var.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async () => { const a = await vi.importActual<typeof import(\"../src/service\")>(\"../src/service\"); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ra_plain.test.ts": "import { price, send, checkout, Cart } from \"../src/service\";\njest.mock(\"../src/service\", () => ({ ...jest.requireActual(\"../src/service\"), send: jest.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ra_typed.test.ts": "import { price, send, checkout, Cart } from \"../src/service\";\njest.mock(\"../src/service\", () => ({ ...jest.requireActual<typeof import(\"../src/service\")>(\"../src/service\"), send: jest.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_typed_mocked.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", async (importOriginal) => { const a = await importOriginal<typeof import(\"../src/service\")>(); return { ...a, send: vi.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(send(2)).toBe(9);\n});\n",
+    "tests/fn_typed_true.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  const s = vi.spyOn(api, \"x\").mockReturnValue(1);\n  const f = vi.fn<(x: number) => number>(() => 1);\n  expect(checkout(2)).toBe(5);\n});\n",
+    "tests/exp_plain.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/exp_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect<number>(price(2)).toBe(4);\n});\n",
+    "tests/exp_match_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect(new Cart()).toEqual<Cart>({ total: 3 });\n});\n",
+    "tests/exp_match_T2.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect(new Cart()).toMatchObject<Partial<Cart>>({ total: 3 });\n});\n",
+    "tests/exp_soft_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect.soft<number>(price(2)).toBe(4);\n});\n",
+    "tests/exp_soft.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect.soft(price(2)).toBe(4);\n});\n",
+    "tests/exp_poll_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", async () => {\n  await expect.poll<number>(() => price(2)).toBe(4);\n});\n",
+    "tests/exp_poll.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", async () => {\n  await expect.poll(() => price(2)).toBe(4);\n});\n",
+    "tests/exp_res_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", async () => {\n  await expect<Promise<number>>(Promise.resolve(price(2))).resolves.toBe(4);\n});\n",
+    "tests/exp_throw_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  expect<() => void>(() => price(2)).not.toThrow();\n});\n",
+    "tests/helper.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction same(a: number, b: number) { expect(a).toBe(b); }\ntest(\"price\", () => {\n  same(price(2), 4);\n});\n",
+    "tests/helper_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction same<T>(a: T, b: T) { expect(a).toBe(b); }\ntest(\"price\", () => {\n  same<number>(price(2), 4);\n});\n",
+    "tests/helper_Tdecl.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction same<T>(a: T, b: T) { expect(a).toBe(b); }\ntest(\"price\", () => {\n  same(price(2), 4);\n});\n",
+    "tests/helper_T_arrow.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst same = <T,>(a: T, b: T) => { expect(a).toBe(b); };\ntest(\"price\", () => {\n  same<number>(price(2), 4);\n});\n",
+    "tests/node_T.test.ts": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { price } from \"../src/service\";\ntest(\"price\", () => {\n  assert.deepStrictEqual<number>(price(2), 4);\n});\n",
+    "tests/node_plain.test.ts": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { price } from \"../src/service\";\ntest(\"price\", () => {\n  assert.deepStrictEqual(price(2), 4);\n});\n",
+    "tests/node_eq_T.test.ts": "import test from \"node:test\";\nimport { equal } from \"node:assert/strict\";\nimport { price } from \"../src/service\";\ntest(\"price\", () => {\n  equal<number>(price(2), 4);\n});\n",
+    "tests/chai_T.test.ts": "import { expect } from \"chai\";\nimport { price } from \"../src/service\";\nit(\"price\", () => {\n  expect<number>(price(2)).to.equal(4);\n});\n",
+    "tests/test_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest<{ a: number }>(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/each_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest.each<[number, number]>([[2, 4]])(\"price %i\", (a, b) => {\n  expect(price(a)).toBe(b);\n});\n",
+    "tests/extend_T.test.ts": "import { test as base, expect } from \"vitest\";\nimport { price } from \"../src/service\";\nconst test = base.extend<{ n: number }>({ n: 2 });\ntest(\"price\", ({ n }) => {\n  expect(price(n)).toBe(4);\n});\n",
+    "tests/ra_alias.test.ts": "import { price, send, checkout, Cart } from \"../src/service\";\njest.mock(\"../src/service\", () => ({ ...jest.requireActual<Svc>(\"../src/service\"), send: jest.fn(() => 9) }));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ra_var.test.ts": "import { price, send, checkout, Cart } from \"../src/service\";\njest.mock(\"../src/service\", () => { const a = jest.requireActual<Svc>(\"../src/service\"); return { ...a, send: jest.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/ra_var_plain.test.ts": "import { price, send, checkout, Cart } from \"../src/service\";\njest.mock(\"../src/service\", () => { const a = jest.requireActual(\"../src/service\"); return { ...a, send: jest.fn(() => 9) }; });\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/io_noawait_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nvi.mock(\"../src/service\", (importOriginal) => importOriginal<Svc>().then((a) => ({ ...a, send: vi.fn(() => 9) })));\ntest(\"price\", () => {\n  expect(price(2)).toBe(4);\n});\n",
+    "tests/await_plain.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nasync function isPrice<T>(a: T) { expect(a).toBe(4); }\ntest(\"price\", async () => {\n  await isPrice(price(2));\n});\n",
+    "tests/await_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nasync function isPrice<T>(a: T) { expect(a).toBe(4); }\ntest(\"price\", async () => {\n  await isPrice<number>(price(2));\n});\n",
+    "tests/await_exp_plain.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\n\ntest(\"price\", async () => {\n  await expect(Promise.resolve(price(2))).resolves.toBe(4);\n});\n",
+    "tests/await_res_eq_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\n\ntest(\"price\", async () => {\n  await expect(Promise.resolve(price(2))).resolves.toEqual<number>(4);\n});\n"
+   },
+   "tests": 42,
+   "findings": {
+    "tests/fn_typed_true.test.ts": [
+     "excessive_mocking:price"
+    ],
+    "tests/io_typed_mocked.test.ts": [
+     "critical_behavior_hidden_behind_mocks:price"
+    ]
+   }
+  },
+  "s4b": {
+   "files": {
+    "src/service.ts": "export function price(q: number): number { return q * 2; }\nexport function send(x: number): number { return 1; }\nexport function checkout(q: number): number { return price(q) + send(q); }\nexport class Cart { total = 3; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/helpers.ts": "import { expect } from \"vitest\";\nexport function same<T>(a: T, b: T) { expect(a).toBe(b); }\n",
+    "tests/infile_same.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction same<T>(a: T, b: T) { expect(a).toBe(b); }\ntest(\"price\", () => {\n  same(price(2), 4);\n});\n",
+    "tests/infile_same_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction same<T>(a: T, b: T) { expect(a).toBe(b); }\ntest(\"price\", () => {\n  same<number>(price(2), 4);\n});\n",
+    "tests/infile_fnT.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction expectPrice<T extends number>(a: T) { expect(a).toBe(4); }\ntest(\"price\", () => {\n  expectPrice(price(2));\n});\n",
+    "tests/infile_fnT_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction expectPrice<T extends number>(a: T) { expect(a).toBe(4); }\ntest(\"price\", () => {\n  expectPrice<number>(price(2));\n});\n",
+    "tests/arrow_check.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst check = <T,>(a: T, b: T): void => { expect(a).toEqual(b); };\ntest(\"price\", () => {\n  check(price(2), 4);\n});\n",
+    "tests/arrow_check_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst check = <T,>(a: T, b: T): void => { expect(a).toEqual(b); };\ntest(\"price\", () => {\n  check<number>(price(2), 4);\n});\n",
+    "tests/obj.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst h = { same<T>(a: T, b: T) { expect(a).toBe(b); } };\ntest(\"price\", () => {\n  h.same(price(2), 4);\n});\n",
+    "tests/obj_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst h = { same<T>(a: T, b: T) { expect(a).toBe(b); } };\ntest(\"price\", () => {\n  h.same<number>(price(2), 4);\n});\n",
+    "tests/cls.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nclass P { static same<T>(a: T, b: T) { expect(a).toBe(b); } }\ntest(\"price\", () => {\n  P.same(price(2), 4);\n});\n",
+    "tests/cls_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nclass P { static same<T>(a: T, b: T) { expect(a).toBe(b); } }\ntest(\"price\", () => {\n  P.same<number>(price(2), 4);\n});\n",
+    "tests/inner.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  const same = <T,>(a: T, b: T) => { expect(a).toBe(b); };\n  same(price(2), 4);\n});\n",
+    "tests/inner_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  const same = <T,>(a: T, b: T) => { expect(a).toBe(b); };\n  same<number>(price(2), 4);\n});\n",
+    "tests/innerf.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  function same<T>(a: T, b: T) { expect(a).toBe(b); }\n  same(price(2), 4);\n});\n",
+    "tests/innerf_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  function same<T>(a: T, b: T) { expect(a).toBe(b); }\n  same<number>(price(2), 4);\n});\n",
+    "tests/imp.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nimport { same } from \"./helpers\";\ntest(\"price\", () => {\n  same(price(2), 4);\n});\n",
+    "tests/imp_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nimport { same } from \"./helpers\";\ntest(\"price\", () => {\n  same<number>(price(2), 4);\n});\n"
+   },
+   "tests": 16,
+   "findings": {}
+  },
+  "s4c": {
+   "files": {
+    "src/service.ts": "export function price(q: number): number { return q * 2; }\nexport function send(x: number): number { return 1; }\nexport function checkout(q: number): number { return price(q) + send(q); }\nexport class Cart { total = 3; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/neutral.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction isPrice(a: number) { expect(a).toBe(4); }\ntest(\"price\", () => {\n  isPrice(price(2));\n});\n",
+    "tests/neutral_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction isPrice<T>(a: T) { expect(a).toBe(4); }\ntest(\"price\", () => {\n  isPrice<number>(price(2));\n});\n",
+    "tests/neutral_Tinf.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction isPrice<T>(a: T) { expect(a).toBe(4); }\ntest(\"price\", () => {\n  isPrice(price(2));\n});\n",
+    "tests/typedvar.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst isPrice: (a: number) => void = (a) => { expect(a).toBe(4); };\ntest(\"price\", () => {\n  isPrice(price(2));\n});\n",
+    "tests/typedvar_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nconst isPrice: <T>(a: T) => void = (a) => { expect(a).toBe(4); };\ntest(\"price\", () => {\n  isPrice<number>(price(2));\n});\n",
+    "tests/helper_expT.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction isPrice(a: number) { expect<number>(a).toBe(4); }\ntest(\"price\", () => {\n  isPrice(price(2));\n});\n",
+    "tests/asserts.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nfunction isPrice(a: unknown): asserts a is number { if (a !== 4) throw new Error(\"no\"); }\ntest(\"price\", () => {\n  isPrice(price(2));\n});\n",
+    "tests/await_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nasync function isPrice<T>(a: T) { expect(a).toBe(4); }\ntest(\"price\", async () => {\n  await isPrice<number>(price(2));\n});\n",
+    "tests/sub_expT.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\nimport { describe } from \"vitest\";\ndescribe(\"x\", () => {\n  test(\"price\", () => {\n    expect<number>(price(2)).toBe(4);\n  });\n});\n",
+    "tests/inner_neutral_T.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  const isPrice = <T,>(a: T) => { expect(a).toBe(4); };\n  isPrice<number>(price(2));\n});\n",
+    "tests/inner_neutral.test.ts": "import { test, expect, vi } from \"vitest\";\nimport { price, send, checkout, Cart } from \"../src/service\";\ntest(\"price\", () => {\n  const isPrice = <T,>(a: T) => { expect(a).toBe(4); };\n  isPrice(price(2));\n});\n"
+   },
+   "tests": 11,
+   "findings": {}
+  }
+ },
+ "destructured_checks": {
+  "s6": {
+   "files": {
+    "src/service.js": "export function price(q) { return q * 2; }\n",
+    "package.json": "{\"type\":\"module\"}",
+    "tests/tap_plain.test.js": "import t from \"tap\";\nimport { price } from \"../src/service.js\";\nt.test(\"price\", async (t) => {\n  t.equal(price(2), 4);\n});\n",
+    "tests/tap_destr.test.js": "import t from \"tap\";\nimport { price } from \"../src/service.js\";\nt.test(\"price\", async ({ equal }) => {\n  equal(price(2), 4);\n});\n",
+    "tests/tap_destr2.test.js": "import { test } from \"tap\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", async ({ equal, same }) => {\n  same(price(2), 4);\n});\n",
+    "tests/tap_destr_inner.test.js": "import { test } from \"tap\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", async (t) => {\n  const { equal } = t;\n  equal(price(2), 4);\n});\n",
+    "tests/tap_strict.test.js": "import { test } from \"tap\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ strictSame, end }) => {\n  strictSame(price(2), 4);\n  end();\n});\n",
+    "tests/tape_destr.test.js": "import test from \"tape\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ equal, end }) => {\n  equal(price(2), 4);\n  end();\n});\n",
+    "tests/ava_destr.test.js": "import test from \"ava\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ is }) => {\n  is(price(2), 4);\n});\n",
+    "tests/node_destr.test.js": "import test from \"node:test\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ assert }) => {\n  assert.equal(price(2), 4);\n});\n"
+   },
+   "tests": 6,
+   "findings": {}
+  }
+ },
+ "kotlin": {
+  "s3k": {
+   "files": {
+    "src/main/kotlin/shop/Repo.kt": "package shop\nopen class Repo { fun find(id: Int): Int = 5\n fun total(id: Int): Int = find(id) * 2 }\nobject Shop { fun find(id: Int): Int = 5\n fun total(id: Int): Int = find(id) * 2 }\nfun getOrder(id: Int): Int = 5\nclass Service(val r: Repo) { fun total(id: Int): Int = r.find(id) * 2 }\n",
+    "src/test/kotlin/shop/ownTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    repo.find(1)\n    verify(exactly = 1) { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/own_retTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>()\n    every { repo.find(1) } returns 7\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/spykTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(1) } returns 7\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/spyk_tTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk<Repo>()\n    every { repo.find(1) } returns 7\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/objectTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkObject(Shop)\n    every { Shop.find(1) } returns 7\n    assertEquals(7, Shop.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/ctorTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkConstructor(Repo::class)\n    every { anyConstructed<Repo>().find(1) } returns 7\n    assertEquals(7, Repo().find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/staticTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkStatic(::getOrder)\n    every { getOrder(1) } returns 7\n    assertEquals(7, getOrder(1))\n  }\n}\n",
+    "src/test/kotlin/shop/legitTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>()\n    every { repo.find(1) } returns 7\n    assertEquals(14, Service(repo).total(1))\n    verify(exactly = 1) { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_spyTest.kt": "package shop\nimport io.mockk.*\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(1) } returns 7\n    assertEquals(14, repo.total(1))\n  }\n}\n",
+    "src/test/kotlin/shop/own_sharedTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  private val repo = mockk<Repo>(relaxed = true)\n\n  @Test fun `gets it`() {\n    repo.find(1)\n    verify(exactly = 1) { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/own_besideTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    val other = Shop.total(1)\n    repo.find(1)\n    verify { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/own_mockitoTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mock<Repo>()\n    repo.find(1)\n    verify(repo, times(1)).find(1)\n  }\n}\n",
+    "src/test/kotlin/shop/anyTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(any()) } returns 7\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/ctor_varTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkConstructor(Repo::class)\n    every { anyConstructed<Repo>().find(any()) } returns 7\n    val repo = Repo()\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/mockitoTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spy(Repo())\n    whenever(repo.find(1)).thenReturn(7)\n    assertEquals(7, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/infixTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkObject(Shop)\n    every { Shop.find(1) } returns 7\n    Shop.find(1) shouldBe 7\n  }\n}\n",
+    "src/test/kotlin/shop/own_runTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() = runTest {\n    val repo = mockk<Repo>(relaxed = true)\n    val id = 1\n    repo.find(id)\n    coVerify { repo.find(id) }\n  }\n}\n",
+    "src/test/kotlin/shop/own_bothTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>()\n    every { repo.find(1) } returns 7\n    assertEquals(7, repo.find(1))\n    verify { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_sharedTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  private val repo = mockk<Repo>(relaxed = true)\n  private val service = Service(repo)\n\n  @Test fun `gets it`() {\n    service.total(1)\n    repo.find(1)\n    verify { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_helperTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  private val repo = mockk<Repo>(relaxed = true)\n\n  @Test fun `gets it`() {\n    repo.find(2)\n    total()\n    verify { repo.find(1) }\n  }\n  private fun total() = Service(repo).total(1)\n}\n",
+    "src/test/kotlin/shop/legit_lambdaTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    repo.find(2)\n    runIt { repo.find(1) }\n    verify { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_mockitoTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mock<Repo>()\n    repo.find(2)\n    Service(repo).total(1)\n    verify(repo).find(1)\n  }\n}\n",
+    "src/test/kotlin/shop/legit_asked_valueTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    val id = getOrder(1)\n    repo.find(5)\n    verify { repo.find(id) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_argTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(1) } returns 7\n    assertEquals(5, repo.find(2))\n  }\n}\n",
+    "src/test/kotlin/shop/legit_beforeTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    assertEquals(5, repo.find(1))\n    every { repo.find(1) } returns 7\n  }\n}\n",
+    "src/test/kotlin/shop/legit_unmockkTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkObject(Shop)\n    every { Shop.find(1) } returns 7\n    unmockkObject(Shop)\n    assertEquals(5, Shop.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/legit_originalTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(any()) } returns 7\n    every { repo.find(1) } answers { callOriginal() }\n    assertEquals(5, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/legit_otherTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = spyk(Repo())\n    every { repo.find(1) } returns 7\n    val id = repo.total(2)\n    assertEquals(10, id)\n  }\n}\n",
+    "src/test/kotlin/shop/legit_reboundTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    var repo = spyk(Repo())\n    every { repo.find(1) } returns 7\n    repo = Repo()\n    assertEquals(5, repo.find(1))\n  }\n}\n",
+    "src/test/kotlin/shop/legit_objectTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    mockkObject(Shop)\n    every { Shop.find(1) } returns 7\n    assertEquals(14, Shop.total(1))\n  }\n}\n",
+    "src/test/kotlin/shop/legit_codeTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    Service(repo).total(1)\n    verify { repo.find(1) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_code_argTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    repo.find(getOrder(1))\n    verify { repo.find(5) }\n  }\n}\n",
+    "src/test/kotlin/shop/legit_code_askedTest.kt": "package shop\nimport io.mockk.*\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.Assertions.*\nclass XTest {\n  @Test fun `gets it`() {\n    val repo = mockk<Repo>(relaxed = true)\n    repo.find(5)\n    verify { repo.find(getOrder(1)) }\n  }\n}\n"
+   },
+   "tests": 33,
+   "findings": {
+    "src/test/kotlin/shop/anyTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/ctorTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/ctor_varTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/infixTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/mockitoTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/objectTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/ownTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_besideTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_bothTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_mockitoTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_retTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_runTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/own_sharedTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/spykTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/spyk_tTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/staticTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ]
+   }
+  }
+ },
+ "written_as_meant": {
+  "s9": {
+   "files": {
+    "src/main/kotlin/A.kt": "package shop\nimport kotlinx.coroutines.flow.*\nfun prices(): Flow<Int> = flowOf(1)\nclass Solo private constructor() {}\nclass Solo2 private constructor() { val a = 1 }\nobject K { fun x(): Int = 1 }\n",
+    "src/main/java/shop/Util.java": "package shop;\npublic final class Util {\n  private Util() {}\n  public static int two() { return 2; }\n}\n",
+    "src/main/java/shop/Jobs.java": "package shop;\nimport java.util.concurrent.*;\npublic class Jobs {\n  public Future<Integer> run(ExecutorService e) { return e.submit(() -> 2); }\n}\n",
+    "src/ts/a.ts": "export class Solo {\n  static readonly it = new Solo();\n  private constructor() {}\n  two(): number { return 2; }\n}\n",
+    "src/ts/b.ts": "export class Solo {\n  constructor() {}\n  two(): number { return 2; }\n}\n",
+    "src/ts/c.ts": "export class Solo {\n  private constructor(readonly a: number) {}\n  two(): number { return 2; }\n}\n",
+    "src/py/a.py": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    def reveal(x: int) -> int: ...\n    def other(x: int) -> str:\n        pass\nelse:\n    from fast import reveal, other\n",
+    "src/py/b.pyi": "def reveal(x: int) -> int: ...\n",
+    "src/test/kotlin/itemsTest.kt": "package shop\nimport app.cash.turbine.test\nimport kotlinx.coroutines.test.runTest\nimport kotlinx.coroutines.flow.flowOf\nimport kotlin.test.*\nclass ATest {\n  @Test fun a() = runTest {\n    prices().test {\n      awaitItem()\n      awaitComplete()\n    }\n  }\n}\n",
+    "src/test/kotlin/assertedTest.kt": "package shop\nimport app.cash.turbine.test\nimport kotlinx.coroutines.test.runTest\nimport kotlinx.coroutines.flow.flowOf\nimport kotlin.test.*\nclass ATest {\n  @Test fun a() = runTest {\n    prices().test {\n      assertEquals(1, awaitItem())\n      awaitComplete()\n    }\n  }\n}\n",
+    "src/test/kotlin/completeTest.kt": "package shop\nimport app.cash.turbine.test\nimport kotlinx.coroutines.test.runTest\nimport kotlinx.coroutines.flow.flowOf\nimport kotlin.test.*\nclass ATest {\n  @Test fun a() = runTest {\n    prices().test {\n      awaitComplete()\n    }\n  }\n}\n",
+    "src/test/java/shop/GetInTest.java": "package shop;\nimport org.junit.jupiter.api.Test;\nimport java.util.concurrent.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass GetInTest {\n  @Test void a() throws Exception {\n    ExecutorService e = Executors.newFixedThreadPool(1);\n    Future<?> f = e.submit(() -> assertEquals(2, Util.two()));\n    f.get();\n  }\n}\n",
+    "src/test/java/shop/GetEqTest.java": "package shop;\nimport org.junit.jupiter.api.Test;\nimport java.util.concurrent.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass GetEqTest {\n  @Test void a() throws Exception {\n    ExecutorService e = Executors.newFixedThreadPool(1);\n    assertEquals(2, new Jobs().run(e).get());\n  }\n}\n",
+    "src/test/java/shop/GetInTaskTest.java": "package shop;\nimport org.junit.jupiter.api.Test;\nimport java.util.concurrent.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass GetInTaskTest {\n  @Test void a() throws Exception {\n    ExecutorService e = Executors.newFixedThreadPool(1);\n    Future<?> f = e.submit(() -> { assertEquals(2, Util.two()); return null; });\n    f.get(5, TimeUnit.SECONDS);\n  }\n}\n",
+    "src/py/c.py": "import typing as t\n\nif t.TYPE_CHECKING:\n    def reveal(x: int) -> str:\n        pass\n",
+    "src/py/d.py": "from typing import TYPE_CHECKING\n\nif not TYPE_CHECKING:\n    def reveal(x: int) -> str:\n        pass\n",
+    "src/py/e.py": "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from fast import reveal\nelse:\n    def reveal(x: int) -> str:\n        pass\n"
+   },
+   "tests": 6,
+   "findings": {
+    "src/py/d.py": [
+     "placeholder_impl:reveal"
+    ],
+    "src/py/e.py": [
+     "placeholder_impl:reveal"
+    ],
+    "src/ts/b.ts": [
+     "placeholder_impl:constructor"
+    ]
+   }
+  }
+ }
+}
