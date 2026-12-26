@@ -61,7 +61,7 @@ These can change a verdict or an exit code.
 - **Stand-ins from `conftest.py`, a base class or a helper** are not seen.
 - All others are in [docs/AUDIT_1.0_RC9.md](docs/AUDIT_1.0_RC9.md#known-limitations).
 
-Test suite growth: 731 to @@N@@ tests (+@@P@@%) in @@B@@ binaries, almost all of it regression tests for the eight audits and the reviews of their fixes.
+Test suite growth: 731 to 1679 tests (+129.7%) in 97 binaries, almost all of it regression tests for the eight audits and the reviews of their fixes.
 
 ## [1.0.0-rc.9] - 2026-12-25
 
