@@ -1,10 +1,10 @@
 [project]
 name = "codeproof"
 test_command = "cargo test"
-# On the Windows CI runners the tests alone take about 1,350 s, and building
-# them up to 600 s more. CI builds them before `verify`; a first run elsewhere
-# does both within this limit.
-test_timeout_secs = 2700
+# On the Windows CI runners the tests alone take 1,800 to 2,900 s, by the
+# runner, and building them up to 600 s more. CI builds them before `verify`; a
+# first run elsewhere does both within this limit.
+test_timeout_secs = 5400
 exclude = [
     "fixtures/**",
     "target/**",
