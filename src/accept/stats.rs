@@ -309,6 +309,19 @@ pub fn whole_items(value: f64, n: usize) -> (usize, usize) {
     (x.floor() as usize, x.ceil() as usize)
 }
 
+/// `stated` as the number of whole items behind the share `value` of `n`, if
+/// they agree: 295 of 300 is 0.983 when that is written with three decimals.
+/// A number does not keep the zeros at its end, so 0.9 may be 0.90, and 1 is
+/// not taken for half of anything.
+pub fn stated_items(value: f64, n: usize, stated: f64) -> Option<usize> {
+    let written = value.to_string();
+    let decimals = written.split_once('.').map_or(0, |(_, d)| d.len()).max(2);
+    let half = 0.5 * 10_f64.powi(-i32::try_from(decimals).ok()?);
+    let whole = stated.fract() == 0.0 && (0.0..=n as f64).contains(&stated);
+    let near = (stated / n as f64 - value).abs() <= half + 4.0 * f64::EPSILON;
+    (whole && near).then_some(stated as usize)
+}
+
 /// Deterministic xorshift64* generator for resampling.
 #[derive(Debug, Clone)]
 pub struct Rng(u64);

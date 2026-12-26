@@ -807,7 +807,11 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
     // as the next one down for `min` and up for `max`: the nearest one made a
     // failure of some, and the interval alone is no test at every level
     // (review of 1.0.0-rc.10).
-    let (at_least, at_most) = super::stats::whole_items(est.value, est.n);
+    // A count that the report states with it is no guess.
+    let stated = check.measurements.get("successes");
+    let stated = stated.and_then(|s| super::stats::stated_items(est.value, est.n, *s));
+    let (at_least, at_most) =
+        stated.map_or_else(|| super::stats::whole_items(est.value, est.n), |s| (s, s));
     let mut out = Vec::new();
     for (lower_side, bound) in [(true, rule.min), (false, rule.max)] {
         let Some(t) = bound else { continue };

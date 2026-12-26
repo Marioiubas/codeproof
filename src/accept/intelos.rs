@@ -341,6 +341,8 @@ struct About<'a> {
     judged: Option<String>,
     /// Its parents when it is a merge.
     parents: &'a [String],
+    /// The changed paths were a list: nothing compared it with that commit.
+    listed: bool,
     /// It was made with changes that no commit holds.
     uncommitted: bool,
 }
@@ -354,6 +356,7 @@ impl<'a> About<'a> {
             sources: &r.sources,
             judged: judged.map(|c| c.trim().to_ascii_lowercase()),
             parents: &[],
+            listed: false,
             uncommitted: r.has_uncommitted(),
         }
     }
@@ -625,6 +628,8 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
                         "{c} is the commit that the gate had checked out in its --repo{}",
                         if in_submodule {
                             ", a submodule of this repository: it judged nothing else here, so export with --repo at the submodule"
+                        } else if !about.listed {
+                            ""
                         } else {
                             ": it is the one that a decision is about, whatever a list of changed files names, so run the gate with --repo at a checkout of the commit to judge"
                         }
@@ -1377,6 +1382,7 @@ fn decision_base(
             .as_deref()
             .map(|c| c.trim().to_ascii_lowercase()),
         parents: &decision.protection.changed_paths_parents,
+        listed: decision.protection.changed_paths_base.is_none(),
         uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
     };
     let binds = build_binds(opts, &judged, &about)?;
