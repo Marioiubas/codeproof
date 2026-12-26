@@ -515,7 +515,7 @@ fn branches<'t>(n: Node<'t>) -> (Option<Node<'t>>, Vec<Node<'t>>) {
     (then, other)
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .filter(|w| !w.is_empty())
 }

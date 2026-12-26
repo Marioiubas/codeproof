@@ -150,7 +150,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
-    let suppressing = suppressing_lines(&analyses);
+    let suppressing = lines_of(&analyses, |a| &a.suppressing_lines);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -164,6 +164,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     });
 
     let tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
+    let unwaited = lines_of(&analyses, |a| &a.unwaited);
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -390,6 +391,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             expected,
             dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files, MAX_IGNORED),
             left_out: left_out(&root, &config)?,
+            unwaited,
             focuses,
             skips,
             root: &root,
@@ -568,12 +570,14 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
         .collect()
 }
 
-/// The files and lines of the `codeproof:ignore` comments that suppressed a
-/// finding.
-fn suppressing_lines(analyses: &[crate::model::FileAnalysis]) -> BTreeSet<(String, usize)> {
+/// The files and lines that the analyses note as `which` tells.
+fn lines_of(
+    analyses: &[crate::model::FileAnalysis],
+    which: impl Fn(&crate::model::FileAnalysis) -> &[usize],
+) -> BTreeSet<(String, usize)> {
     analyses
         .iter()
-        .flat_map(|a| a.suppressing_lines.iter().map(|l| (a.path.clone(), *l)))
+        .flat_map(|a| which(a).iter().map(|l| (a.path.clone(), *l)))
         .collect()
 }
 
@@ -590,7 +594,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
     crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
-    let suppressing = suppressing_lines(&analyses);
+    let suppressing = lines_of(&analyses, |a| &a.suppressing_lines);
     let mut findings: Vec<Finding> = analyses
         .iter()
         .flat_map(|a| a.findings.clone())
@@ -1062,6 +1066,8 @@ struct Beside<'a> {
     dead_patterns: BTreeMap<String, bool>,
     /// See [`left_out`].
     left_out: Vec<String>,
+    /// The tests that check only in tasks nothing visibly waits for.
+    unwaited: BTreeSet<(String, usize)>,
     root: &'a Path,
 }
 
@@ -1555,6 +1561,12 @@ fn evaluate_single_requirement(
     for t in &active_tests {
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
+        }
+        if beside.unwaited.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only inside a task that nothing visibly waits for; if it does not end in time, its failure is not seen.",
+                t.name, t.file, t.line
+            ));
         }
     }
 

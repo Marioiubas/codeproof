@@ -220,6 +220,10 @@ pub struct FileAnalysis {
     /// The lines of the `codeproof:ignore` comments that suppressed one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suppressing_lines: Vec<usize>,
+    /// The lines of the tests that check only in a task or a thread that
+    /// nothing in them visibly waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwaited: Vec<usize>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]

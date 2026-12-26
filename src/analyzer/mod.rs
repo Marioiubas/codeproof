@@ -34,6 +34,7 @@ mod subtest_judge;
 mod subtest_names;
 pub(crate) mod subtests;
 mod tags;
+mod unwaited;
 pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
@@ -1898,6 +1899,7 @@ fn analyze_files(
                     tests: Vec::new(),
                     suppressed_findings: 0,
                     suppressing_lines: Vec::new(),
+                    unwaited: Vec::new(),
                     unanalyzed: Some(u.reason.clone()),
                 });
             }
@@ -2036,6 +2038,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2866,6 +2869,7 @@ fn analyze_source_with_helpers(
                 tests: Vec::new(),
                 suppressed_findings: 0,
                 suppressing_lines: Vec::new(),
+                unwaited: Vec::new(),
                 unanalyzed: Some(reason),
             });
         }
@@ -2879,6 +2883,7 @@ fn analyze_source_with_helpers(
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
 
