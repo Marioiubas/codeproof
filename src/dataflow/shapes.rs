@@ -32,7 +32,8 @@ pub struct Shape {
     pub by_fields: bool,
 }
 
-/// By `py:Order` and `js:Order`; `None` for one that is not of this kind.
+/// By `py:Order` and `js:Order`; `None` for one that is not of this kind. A
+/// function `pay` is there as `py:.pay`.
 pub type Shapes = BTreeMap<String, Option<Shape>>;
 
 /// Those of the whole project. Of two classes of one name it is not known
@@ -42,6 +43,10 @@ pub fn settle(files: Vec<(String, Shapes)>) -> Shapes {
     for (path, shapes) in files {
         let home = path.rsplit_once('.').map_or(&*path, |(stem, _)| stem);
         for (name, mut shape) in shapes {
+            if name.contains(":.") {
+                all.insert(name, shape);
+                continue;
+            }
             if let Some(shape) = &mut shape {
                 shape.home = home.to_string();
             }
@@ -184,6 +189,14 @@ impl<'t, 's> Reader<'t, 's> {
             .or_insert(shape);
     }
 
+    /// `name` is that of a function.
+    fn function(&mut self, name: Option<Node<'t>>) {
+        let name = name.map(|n| self.text(n)).unwrap_or_default();
+        let name = name.rsplit('.').next().unwrap_or(name);
+        let name = format!("{}:.{name}", self.language);
+        self.out.insert(name, Some(Shape::default()));
+    }
+
     /// `Order` or `models.Order`, used where it may be changed.
     fn touch(&mut self, n: Node<'t>) {
         let member = n.child_by_field_name("attribute");
@@ -242,6 +255,7 @@ impl<'t, 's> Reader<'t, 's> {
                     self.above.insert(d.id(), above.collect());
                 }
             }
+            "function_definition" => self.function(field("name")),
             "class_definition" => {
                 if let Some(name) = field("name") {
                     let shape = self.python_class(n);
@@ -437,7 +451,24 @@ impl<'t, 's> Reader<'t, 's> {
     fn js(&mut self, n: Node<'t>) -> Visit {
         let field = |f| n.child_by_field_name(f);
         let plain = |n: Option<Node<'t>>, all: &mut BTreeSet<usize>| all.extend(n.map(|n| n.id()));
+        // `pay: () => 1`, `exports.Order = class { … }`
+        let value = field("value").or_else(|| field("right"));
+        let name = ["name", "key", "property", "left"]
+            .into_iter()
+            .find_map(field);
+        match value.map(|v| v.kind()) {
+            Some("arrow_function" | "function_expression") => self.function(name),
+            Some("class") => self.js_class_of(value, name),
+            // `const Order = require("./order")`
+            Some("call_expression")
+                if value.is_some_and(|v| self.text(v).starts_with("require(")) =>
+            {
+                plain(name, &mut self.plain);
+            }
+            _ => {}
+        }
         match n.kind() {
+            "method_definition" | "function_declaration" => self.function(field("name")),
             "export_clause" | "class_heritage" | "type_annotation" => return Visit::Skip,
             "import_specifier" => {
                 self.alias(n);
@@ -485,7 +516,13 @@ impl<'t, 's> Reader<'t, 's> {
                     {
                         plain(field("right"), &mut self.plain);
                     }
-                    self.touch_all(left);
+                    // What it is called there is no change of it.
+                    let last = self.text(left).rsplit('.').next();
+                    let is_class = |r: Node<'t>| r.kind() == "class" || last == Some(self.text(r));
+                    match field("right").is_some_and(is_class) {
+                        true => plain(Some(left), &mut self.plain),
+                        false => self.touch_all(left),
+                    }
                 }
             }
             "member_expression" => {
@@ -505,6 +542,23 @@ impl<'t, 's> Reader<'t, 's> {
             _ => {}
         }
         Visit::Descend
+    }
+
+    /// `exports.Order = class { … }`, `module.exports = class Order { … }`
+    fn js_class_of(&mut self, class: Option<Node<'t>>, name: Option<Node<'t>>) {
+        let (Some(class), Some(name)) = (class, name) else {
+            return;
+        };
+        let own = class.child_by_field_name("name");
+        self.plain.extend(own.iter().chain([&name]).map(|n| n.id()));
+        let name = match self.text(name) {
+            "module.exports" => own.map(|n| self.text(n)),
+            name => name.rsplit('.').next(),
+        };
+        if let Some(name) = name {
+            let shape = self.js_class(class);
+            self.note(name, shape);
+        }
     }
 
     fn js_class(&self, class: Node<'t>) -> Option<Shape> {
@@ -591,10 +645,18 @@ impl<'t, 's> Reader<'t, 's> {
 /// The shape of the class that is imported from `path`; `name` is what the
 /// file calls it.
 pub(super) fn find<'s>(shapes: &'s Shapes, of: &str, path: &str, name: &str) -> Option<&'s Shape> {
-    let (module, last) = path.rsplit_once(super::stand_in::SEP)?;
+    // `const Order = require("./order")`
+    let whole = (path, "default");
+    let (module, last) = path.rsplit_once(super::stand_in::SEP).unwrap_or(whole);
     let name = if last == "default" { name } else { last };
     let shape = shapes.get(&format!("{of}:{name}"))?.as_ref()?;
     shape.is_of(module).then_some(shape)
+}
+
+/// Whether a file of the project has a function `name`; so it is where the
+/// project is not known.
+pub(super) fn defines(shapes: Option<&Shapes>, of: &str, name: &str) -> bool {
+    shapes.is_none_or(|s| s.contains_key(&format!("{of}:.{name}")))
 }
 
 /// Whether a test that gives its stand-ins the objects made at `made` reads

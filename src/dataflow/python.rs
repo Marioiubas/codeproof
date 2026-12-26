@@ -443,13 +443,15 @@ pub(super) fn analyze_python_test_body<'a>(
         params.retain(|p| !matches!(*p, "self" | "cls"));
         super::plain::judge(body, decorators, params, source, shapes?, stand_ins)
     };
-    let certain = first_mock
-        .filter(|_| !stand_ins.is_empty() && !has_other_assertion)
+    let dead = first_mock.filter(|_| !stand_ins.is_empty() && !has_other_assertion);
+    let certain = dead
         .filter(|_| is_given())
         .or_else(|| (!stand_ins.is_empty() && stand_ins.is_alone()).then(plain)?);
     let unclear = certain.is_none() && !stand_ins.is_empty() && {
         let all = state.assertions.iter().map(|rec| rec.node);
-        super::unclear::says_nothing(body, source, state.data.clone(), all, stand_ins).is_some()
+        let (data, dead) = (state.data.clone(), dead.is_some());
+        let defines = |name: &str| super::shapes::defines(shapes, "py", name);
+        super::unclear::says_nothing(body, source, data, all, stand_ins, &defines, dead).is_some()
     };
     if let Some((first_mock, only_asks)) = certain {
         let what = super::plain::what(only_asks);

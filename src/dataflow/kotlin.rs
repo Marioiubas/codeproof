@@ -42,6 +42,7 @@ pub fn analyze_kotlin_tests(
     let (stubs_placed, real_placed) = (placed(&cx.stubs), placed(&cx.real));
     let members_positions: Vec<usize> = cx.members.iter().map(|(_, _, pos)| *pos).collect();
     let members_placed = Placed::new(&members_positions, &bodies);
+    let mut unclear = BTreeSet::new();
     for (t, body) in tests.iter().zip(&bodies) {
         let mut st = St::default();
         let applies = |list: &[(String, usize)], placed: &Placed| -> BTreeSet<String> {
@@ -90,7 +91,11 @@ pub fn analyze_kotlin_tests(
             source,
             out,
         );
+        if cx.is_unclear(t.body, &st) {
+            unclear.insert(t.node.start_position().row + 1);
+        }
     }
+    super::unclear::note(&unclear, out);
 }
 
 /// What the file tells about the names its tests use.
@@ -1317,6 +1322,35 @@ impl<'a> Kt<'a> {
         }
         let own = |(on, _): &(String, String)| mocks.contains(on);
         (called.is_subset(&known) && known.iter().all(own)).then_some(out)
+    }
+
+    /// Whether a test asserts what a mock answers and otherwise only how one
+    /// was called, by whom is not known, and visibly calls no code itself.
+    fn is_unclear(&self, body: Node<'_>, st: &St<'_>) -> bool {
+        let (mut mocked, mut asks) = (false, false);
+        for r in &st.flow.assertions {
+            match r.origin {
+                ValueOrigin::LocalPure => {}
+                ValueOrigin::MockedProduction => mocked = true,
+                _ if asks_a_mock(r.text) => asks = true,
+                _ => return false,
+            }
+        }
+        mocked
+            && asks
+            && !crate::analyzer::common::descendants(body)
+                .into_iter()
+                .any(|c| match call_parts(c, self.source) {
+                    Some((f, None)) => {
+                        let known = self.production.contains(f) || self.declared.contains(f);
+                        known && !f.starts_with(|c: char| c.is_ascii_uppercase())
+                    }
+                    Some((_, Some(_))) => {
+                        let on = c.child(0).and_then(|f| f.child(0));
+                        on.is_some_and(|on| self.eval(on, st) == ValueOrigin::ProductionDerived)
+                    }
+                    None => false,
+                })
     }
 
     /// `repo` and `find` of `repo.find(1)`.
