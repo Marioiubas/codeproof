@@ -55,6 +55,8 @@ fn evaluate_http_inner(
     cfg: &ContractRunConfig,
 ) -> Result<(String, u16, ContractOutcome, String), (String, String)> {
     let raw_url = build_full_url(spec, cfg)?;
+    let method = spec.method.trim().to_ascii_uppercase();
+    one_line(&method, &raw_url).map_err(|e| (raw_url.escape_debug().to_string(), e))?;
     let parsed = parse_http_url(&raw_url).map_err(|e| (raw_url.clone(), e))?;
 
     if !is_loopback_host(&parsed.host) && !cfg.allow_remote {
@@ -101,7 +103,6 @@ fn evaluate_http_inner(
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
 
-    let method = spec.method.trim().to_ascii_uppercase();
     let mut req = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: codeproof/0.5.0\r\n",
         parsed.path_and_query, parsed.host_header
@@ -214,12 +215,31 @@ fn evaluate_http_inner(
     ))
 }
 
+/// Refuses what would end the first line of the request: what follows would be
+/// headers of its own, or a second request (1.0.0-rc.9 audit).
+fn one_line(method: &str, url: &str) -> Result<(), String> {
+    let of_token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    if method.is_empty() || !method.chars().all(of_token) {
+        return Err(format!(
+            "`method` is not the name of an HTTP method: `{}`",
+            method.escape_debug()
+        ));
+    }
+    if url.chars().any(char::is_control) {
+        return Err(
+            "The address has a line break or another control character in it: write it as `%0D`, `%0A` or `%09` if it belongs there"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn build_full_url(
     spec: &ContractSpec,
     cfg: &ContractRunConfig,
 ) -> Result<String, (String, String)> {
     let trimmed = spec.path.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if has_own_address(spec) {
         return Ok(trimmed.to_string());
     }
     let Some(base) = &cfg.base_url else {
@@ -236,6 +256,12 @@ fn build_full_url(
     ))
 }
 
+/// Whether the contract names the server itself, and not only a path.
+pub(crate) fn has_own_address(spec: &ContractSpec) -> bool {
+    let path = spec.path.trim();
+    path.starts_with("http://") || path.starts_with("https://")
+}
+
 fn parse_http_url(url: &str) -> Result<ParsedHttpUrl, String> {
     if url.starts_with("https://") {
         return Err(
@@ -246,8 +272,10 @@ fn parse_http_url(url: &str) -> Result<ParsedHttpUrl, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| format!("Contract URL must start with http://, got `{url}`"))?;
-    let (authority, path_and_query) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(idx) if rest[idx..].starts_with('/') => (&rest[..idx], rest[idx..].to_string()),
+        Some(idx) if rest[idx..].starts_with('?') => (&rest[..idx], format!("/{}", &rest[idx..])),
+        Some(idx) => (&rest[..idx], "/".to_string()),
         None => (rest, "/".to_string()),
     };
     if authority.is_empty() {

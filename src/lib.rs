@@ -81,6 +81,7 @@ pub mod confined;
 pub mod contracts;
 #[doc(hidden)]
 pub mod dataflow;
+mod dead_names;
 #[doc(hidden)]
 pub mod deadline;
 #[doc(hidden)]

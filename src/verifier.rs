@@ -396,6 +396,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 .unwrap_or_default(),
             expected,
             dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files, MAX_IGNORED),
+            dead_names: crate::dead_names::dead_names(
+                &root,
+                &config.requirements,
+                &tests,
+                &scanned_files,
+                test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
+            ),
             focuses,
             skips,
             root: &root,
@@ -457,6 +464,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
     limitations.extend(unmeasured);
     limitations.extend(outcome.note());
+    limitations.extend(
+        crate::contracts::notes(&config, &contract_cfg)
+            .iter()
+            .map(|n| crate::term::sanitize(&redact_secrets(n))),
+    );
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
     limitations.extend(crate::analyzer::build_output_note(
         findings.iter().map(|f| f.file.as_str()),
@@ -1050,6 +1062,8 @@ struct Beside<'a> {
     expected: expected::Expected,
     /// The patterns in `files` that no file of the project matches.
     dead_patterns: BTreeMap<String, bool>,
+    /// The same of the entries in `tests`.
+    dead_names: crate::dead_names::DeadNames,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1537,6 +1551,17 @@ fn evaluate_single_requirement(
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
         }
+    }
+
+    // The other entries go on to match, and hide that a test is gone. Without
+    // any, there is a reason above.
+    if !matched.is_empty() {
+        let [gone, doubtful] = crate::dead_names::told(&beside.dead_names, spec);
+        if let Some(gone) = gone {
+            reasons.push(gone);
+            force_inconclusive = true;
+        }
+        limitations.extend(doubtful);
     }
 
     // Check configured behavioral contracts linked to this requirement

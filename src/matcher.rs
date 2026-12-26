@@ -271,17 +271,22 @@ pub(crate) fn only_tags<'a>(tc: &TestCase, spec: &'a RequirementSpec) -> Option<
 
 /// Whether `spec` names the test itself, or its file.
 fn is_named(tc: &TestCase, spec: &RequirementSpec) -> bool {
-    spec.tests.iter().any(|pat| {
-        if tc.name == *pat || is_qualified_name(tc, pat) {
-            true
-        } else if pat.contains('*') || pat.contains('?') {
-            glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))
-        } else if pat.contains('/') || pat.contains('.') {
-            path_matches(&tc.file, pat)
-        } else {
-            tc.name == *pat
-        }
-    })
+    spec.tests.iter().any(|pat| is_named_by(tc, pat))
+}
+
+/// Whether one entry of a requirement's `tests` has this test.
+pub(crate) fn entry_matches(tc: &TestCase, entry: &str) -> bool {
+    is_tagged(tc, entry) || is_named_by(tc, entry)
+}
+
+fn is_named_by(tc: &TestCase, pat: &str) -> bool {
+    if tc.name == pat || is_qualified_name(tc, pat) {
+        true
+    } else if pat.contains('*') || pat.contains('?') {
+        glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))
+    } else {
+        (pat.contains('/') || pat.contains('.')) && path_matches(&tc.file, pat)
+    }
 }
 
 /// `pat` is `file::name` for this test (the form `discover` writes).
