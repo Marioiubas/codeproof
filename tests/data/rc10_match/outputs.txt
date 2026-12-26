@@ -1,6 +1,6 @@
 === can be more control: with fewer skips than tests that can be skipped, each keeps its level
-traced @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file src/calc.js
 exports.add = (a, b) => a + b;
@@ -359,7 +359,7 @@ BUILD SUCCESSFUL in 2s
 === P-gradle-row: Gradle, a row of another method was skipped too
 why the runner says that it was skipped
 no @R-1
-traced @R-2
+noted @R-2
 
 @@@ file src/main/java/com/ex/Pay.java
 package com.ex;
@@ -417,9 +417,8 @@ A4Test > refunds() SKIPPED
 
 BUILD SUCCESSFUL in 2s
 === P-jest-default: Jest counts
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file pay.js
 exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
@@ -464,9 +463,8 @@ Tests:       1 skipped, 1 passed, 2 total
 Snapshots:   0 total
 Time:        0.3 s
 === P-maven: Maven counts for each class
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file src/main/java/com/ex/Pay.java
 package com.ex;
@@ -499,9 +497,8 @@ class A4Test {
 [INFO]
 [INFO] BUILD SUCCESS
 === P-mocha-dot: Mocha counts, dot
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file pay.js
 exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
@@ -522,9 +519,8 @@ describe('pay', () => {
   1 pending
 
 === P-mocha-min: Mocha counts, min
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file pay.js
 exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
@@ -594,9 +590,8 @@ mod tests {
 ------------
      Summary [   0.003s] 1 test run: 1 passed, 1 skipped
 === P-vitest-default: Vitest counts for each file
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file pay.js
 exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
@@ -1030,9 +1025,8 @@ func TestAdd(t *testing.T) {
 {"Time":"2026-12-26T11:19:59.24456832Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
 
 === bun names: Bun names it, and that is only counted
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file src/calc.js
 exports.add = (a, b) => a + b;
@@ -1059,9 +1053,8 @@ test/a.test.js:
 Ran 2 tests across 1 file. [7.00ms]
 
 === bun counts: Bun only counts, as it does for agents
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file src/calc.js
 exports.add = (a, b) => a + b;
@@ -1084,9 +1077,8 @@ bun test v1.4.4 (38afee6c8)
 Ran 2 tests across 1 file. [53.00ms]
 
 === playwright: the list of Playwright names it, and that is only counted
-why every test that can be skipped
-no @R-1
-traced @R-2
+noted @R-1
+noted @R-2
 
 @@@ file src/calc.js
 exports.add = (a, b) => a + b;

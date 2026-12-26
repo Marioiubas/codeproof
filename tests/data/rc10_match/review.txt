@@ -1,7 +1,7 @@
 === pwdot: control: Playwright, two browsers in one sum
 command playwright test
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -25,8 +25,8 @@ Running 6 tests using 3 workers
 
 === pwlist: control: Playwright, two browsers, list
 command playwright test --reporter list
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -53,8 +53,8 @@ Running 6 tests using 3 workers
 
 === pwline: control: Playwright, two browsers, line
 command playwright test
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -78,7 +78,7 @@ Running 4 tests using 3 workers
 
 === jestproj: control: Jest, two projects
 command jest
-traced subs
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -126,8 +126,8 @@ Tests:       1 skipped, 3 passed, 4 total
 
 === vitestws: control: Vitest, two projects
 command vitest run
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -151,8 +151,8 @@ describe("pay", () => {
 
 === vitestws_dot: control: Vitest, two projects, dot
 command vitest run --reporter dot
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -175,7 +175,7 @@ describe("pay", () => {
 
 === toxrs: control: pytest -rs, two runs
 command pytest -q -rs && pytest -q -rs
-traced test_adds
+noted test_adds
 traced test_subs
 
 @@@ file pay.py
@@ -201,8 +201,8 @@ SKIPPED [1] tests/test_pay.py:4: needs 3.12
 
 === toxq: control: pytest -q, two runs
 command pytest -q && pytest -q
-traced test_adds
-traced test_subs
+noted test_adds
+noted test_subs
 
 @@@ file pay.py
 def add(a,b):
@@ -225,7 +225,7 @@ s.                                                                       [100%]
 
 === nettfm: control: .NET, two frameworks, skipped in one
 command dotnet test
-traced Adds
+noted Adds
 traced Subs
 
 @@@ file p.csproj
@@ -248,8 +248,8 @@ Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration:
 
 === vit2: control: Vitest, two runs
 command vitest run && DB=1 vitest run
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -273,8 +273,8 @@ it("subs", () => { expect(add(1,-2)).toBe(-1); });
 
 === vit2dot: control: Vitest, two runs, dot
 command vitest run --reporter dot && DB=1 vitest run --reporter dot
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -294,9 +294,9 @@ it("subs", () => { expect(add(1,-2)).toBe(-1); });
 
 === winonly: control: an alias of `it` that skips, and tests that nothing skips
 command vitest run
-traced joins
-traced splits
-traced other
+noted joins
+noted splits
+noted other
 
 @@@ file package.json
 {"name":"p"}
@@ -343,7 +343,7 @@ Time:        1.2 s
 
 === alias: control: an alias that skips another test
 command jest
-traced subs
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -364,8 +364,8 @@ Time:        1.2 s
 
 === descif: control: a suite that is skipped by an alias
 command jest
-traced subs
-traced adds
+noted subs
+noted adds
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -390,7 +390,7 @@ Time:        1.2 s
 
 === elsewhere: control: the skip is in another file, and `skip` is a word here
 command jest
-traced subs
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -413,7 +413,7 @@ Time:        1.2 s
 
 === helperonly: control: the skip is in another file
 command jest
-traced subs
+noted subs
 
 @@@ file package.json
 {"name":"p","type":"module"}
@@ -613,7 +613,7 @@ public class PayTests {
 <?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(c: USD)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(c: EUR)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(c: USD)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(c: EUR)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
 
 === enum_bad: a row with a constant
-why do not tell whether that is the one
+why that the tag is about did not run
 command dotnet test --logger trx
 no @R-1
 
@@ -1149,7 +1149,7 @@ test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 
 === variants: control: Gradle, a test runs in two tasks and is skipped in one
 command ./gradlew test
-traced refunds
+noted refunds
 
 @@@ file src/main/java/com/ex/Pay.java
 package com.ex;
@@ -1222,7 +1222,7 @@ Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration:
 
 === verbose2: control: Vitest names the skip of one of two projects
 command vitest run --reporter=verbose
-traced adds
+noted adds
 traced subs
 
 @@@ file package.json
@@ -1273,8 +1273,8 @@ describe("pay", () => {
 
 === config: control: Playwright has several browsers in its configuration
 command npx playwright test pay
-traced adds
-traced subs
+noted adds
+noted subs
 
 @@@ file package.json
 {"name":"p"}
@@ -1300,7 +1300,7 @@ Running 2 tests using 2 workers
 === printsok: unittest, a test prints the word that ends a run
 command python3 -m unittest
 no test_adds
-traced test_subs
+noted test_subs
 why every test that can be skipped
 
 @@@ file pay.py
@@ -1330,8 +1330,8 @@ OK (skipped=1)
 
 === tworuns: control: unittest runs twice, and once without a skip
 command python3 -m unittest
-traced test_adds
-traced test_subs
+noted test_adds
+noted test_subs
 
 @@@ file pay.py
 def add(a, b):

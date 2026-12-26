@@ -70,7 +70,7 @@ fn cases(text: &str) -> Vec<Case<'_>> {
                 match line.split_once(' ') {
                     Some(("command", c)) => case.command = c,
                     Some(("why", text)) => case.why = text,
-                    Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
+                    Some((word @ ("ran" | "no" | "failed" | "traced" | "noted"), test)) => {
                         case.tests.push((word, test));
                     }
                     _ => assert!(line.is_empty(), "{line}"),
@@ -189,13 +189,18 @@ fn judged(case: &Case) -> (Value, f64) {
     )
 }
 
-/// `ran` when the test was seen passing, `no` when that is not known.
+/// `ran` when the test was seen passing, `no` when that is not known. When the
+/// exit code is the evidence, `noted` with a remark that the test can have been
+/// skipped, and `traced` without one.
 fn word(requirement: &Value) -> &str {
+    let notes = requirement["limitations"].to_string();
+    let noted = notes.contains("its output does not tell whether");
     match (
         requirement["status"].as_str(),
         requirement["evidence_level"].as_str(),
     ) {
         (Some("verified"), Some("tested")) => "ran",
+        (Some("verified"), Some("traced")) if noted => "noted",
         (Some("verified"), Some("traced")) => "traced",
         (Some("not_tested" | "inconclusive"), Some("none")) => "no",
         (Some("failed"), _) => "failed",
@@ -286,6 +291,64 @@ fn valid_results_in_other_shapes_are_read() {
 #[test]
 fn a_skip_is_held_against_no_other_test_run_or_row() {
     check(include_str!("data/rc10_match/review.txt"), 55);
+}
+
+// A skip left every test without a remark: a count when some other test has a
+// mark in the source, a class that Maven gives a line, a name that is there in
+// each run, or a pass of another package. And a row was taken as run for the
+// mark of a row that ran, or that is no code.
+// @req(CP-76)
+#[test]
+fn an_output_that_shows_a_skip_says_so_of_each_test_that_it_can_be() {
+    check(include_str!("data/rc10_match/notes.txt"), 64);
+}
+
+// Of an output that is cut, only events behind other events are results: the
+// line of `go test -v` before one that a test printed can be in the part that
+// is left out.
+// @req(CP-76)
+#[test]
+fn an_event_behind_the_cut_of_another_output_is_no_result() {
+    let test = |name| {
+        format!(
+            "func {name}(t *testing.T) {{\n\tif Add(1, 2) != 3 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"
+        )
+    };
+    let test = format!(
+        "package pay\n\nimport \"testing\"\n\n{}{}",
+        test("TestAdd"),
+        test("TestSub")
+    );
+    let event = |action| {
+        format!(
+            "{{\"Action\":\"{action}\",\"Package\":\"example.org/pay\",\"Test\":\"TestAdd\"}}\n"
+        )
+    };
+    let said = format!(
+        "{}=== RUN   TestSub\n{}{}{}--- PASS: TestSub (0.00s)\nPASS\nok  \texample.org/pay\t0.01s\n",
+        "a line of a build\n".repeat(40_000),
+        "a line of a log\n".repeat(50_000),
+        event("run"),
+        event("pass"),
+    );
+    let report = report(&Case {
+        name: "noise",
+        tests: vec![("traced", "TestAdd"), ("traced", "TestSub")],
+        command: "go test -v ./...",
+        files: vec![
+            ("go.mod", "module example.org/pay\n\ngo 1.24\n".into()),
+            (
+                "pay.go",
+                "package pay\n\nfunc Add(a, b int) int { return a + b }\n".into(),
+            ),
+            ("pay_test.go", test),
+        ],
+        console: said,
+        ..Case::default()
+    });
+    for r in report["requirements"].as_array().unwrap() {
+        assert_ne!(word(r), "ran", "{:#}", r);
+    }
 }
 
 // The events of `go test -json` for some thousand tests are more than what is
@@ -589,6 +652,96 @@ fn skips_and_rows_are_read_in_linear_time() {
                 + &format!(
                     "============================== {n} passed in 0.01s ===============================\n"
                 ),
+            ..Case::default()
+        }
+    });
+}
+
+// What is looked up for each skip: the fixtures of pytest, the classes of
+// Maven, and the marked rows of a table.
+// @req(CP-76)
+#[test]
+fn the_places_of_skips_are_read_in_linear_time() {
+    stays_linear(|n| {
+        let mut test = "import pytest\nfrom pay import add\n\n@pytest.fixture(params=[1, 2])\ndef f0(request):\n    return 1\n\n".to_string();
+        for i in 1..n {
+            test += &format!("@pytest.fixture\ndef f{i}(f{}):\n    return 1\n\n", i - 1);
+        }
+        let mut line = test.lines().count();
+        let mut said = String::new();
+        for i in 0..n {
+            test += &format!(
+                "def test_{i}():\n    if add({i}, 0) < 0:\n        pytest.skip('x')\n    assert add(1, 2) == 3\n\n"
+            );
+            said += &format!("SKIPPED [1] test_pay.py:{}: x\n", line + 3);
+            line += 5;
+        }
+        Case {
+            name: "fixtures",
+            tests: vec![("no", "test_1")],
+            command: "pytest -q -rs",
+            files: vec![
+                ("pay.py", "def add(a, b):\n    return a + b\n".into()),
+                ("test_pay.py", test),
+            ],
+            console: said + &format!("{n} skipped in 0.01s\n"),
+            ..Case::default()
+        }
+    });
+    stays_linear(|n| {
+        let mut test = "package a;\nimport org.junit.jupiter.api.*;\n".to_string();
+        let mut said = String::new();
+        for i in 0..n {
+            test += &format!(
+                "class A{i}Test {{ @Test void t{i}() {{ Assertions.assertEquals(3, Calc.add(1, 2)); }} }}\n"
+            );
+            said += &format!(
+                "[INFO] Running a.A{i}Test\n[WARNING] Tests run: 1, Failures: 0, Errors: 0, Skipped: {}, Time elapsed: 0.1 s -- in a.A{i}Test\n",
+                i % 2
+            );
+        }
+        Case {
+            name: "classes",
+            tests: vec![("traced", "t0"), ("no", "t1")],
+            command: "mvn test",
+            files: vec![
+                (
+                    "src/main/java/a/Calc.java",
+                    "package a;\npublic class Calc { public static int add(int a, int b) { return a + b; } }\n".into(),
+                ),
+                ("src/test/java/a/PayTest.java", test),
+            ],
+            console: said
+                + &format!(
+                    "[INFO] Results:\n[WARNING] Tests run: {n}, Failures: 0, Errors: 0, Skipped: {}\n",
+                    n / 2
+                ),
+            ..Case::default()
+        }
+    });
+    stays_linear(|n| {
+        let (mut rows, mut said) = (String::new(), String::new());
+        for i in 0..n {
+            let tag = if i == 0 {
+                "T-0".into()
+            } else {
+                format!("X-{i}")
+            };
+            rows += &format!(
+                "    [InlineData({i}.50, Skip = \"no\")]\n    // @req({tag})\n    [InlineData({i}.250)]\n"
+            );
+            said += &format!(
+                "<testcase classname=\"Pay.PayTests\" name=\"Halves(n: {i}.5)\"><skipped/></testcase>\n<testcase classname=\"Pay.PayTests\" name=\"Halves(n: {i}.25)\"></testcase>\n"
+            );
+        }
+        Case {
+            name: "marked rows",
+            tests: vec![("ran", "@T-0")],
+            files: vec![
+                ("Pay.cs", "namespace Pay;\npublic static class Calc { public static double Same(double n) => n; }\n".into()),
+                ("PayTests.cs", format!("using Xunit;\nnamespace Pay;\npublic class PayTests {{\n    [Theory]\n{rows}    public void Halves(double n) {{ Assert.Equal(n, Calc.Same(n)); }}\n}}\n")),
+            ],
+            reports: vec![("o.xml", format!("<testsuites><testsuite name=\"Pay.PayTests\">\n{said}</testsuite></testsuites>\n"))],
             ..Case::default()
         }
     });
