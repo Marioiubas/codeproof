@@ -434,6 +434,8 @@ fn a_check_that_the_tested_code_was_given_is_told() {
             "own.gw.charge = (v) => assert.equal(v, 4);",
             "unknown",
         ),
+        // Not a directory of tests, but called like one.
+        ("require('./support/arm');".into(), "", "unknown"),
         // What it is given checks nothing.
         ("own.onCharge((v) => v);".into(), "", "unchecked"),
         (
@@ -474,6 +476,10 @@ fn a_check_that_the_tested_code_was_given_is_told() {
             ("pay.test.js", test),
             ("shop.js", shop.to_string()),
             ("test/setup.js", format!("{own}{setup}\n")),
+            (
+                "support/arm.js",
+                format!("{own}own.onCharge((v) => assert.equal(v, 4));\n"),
+            ),
             ("saved.txt", TAP.into()),
             ("codeproof.toml", toml("files = [\"shop.js\"]")),
         ];
@@ -512,6 +518,16 @@ fn a_validator_keeps_its_note_under_another_name() {
     ];
     each(&cases, |(top, body, want)| {
         javascript(&(top, body, shop), want)
+    });
+    // An assertion that the tested code has for itself got the note where it is
+    // written out, and none where it is a function of its own.
+    let asserts = [
+        "const assert = require('assert');\nexports.price = (n) => { assert(n > 0); return n; };\n",
+        "function assertValid(n) { if (n < 0) throw new Error('bad'); }\nexports.price = (n) => { assertValid(n); return n; };\n",
+        "exports.assertValid = (n) => { if (n < 0) throw new Error('bad'); };\nexports.price = (n) => { exports.assertValid(n); return n; };\n",
+    ];
+    each(&asserts, |shop| {
+        javascript(&("", "own.price(2);", shop), "unchecked")
     });
 }
 
@@ -874,116 +890,149 @@ fn found_of(product: &str, files: &Files) -> Vec<String> {
 
 const CARGO: &str = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
 
-/// Scans a Rust test with this body, and what else is in its file.
-fn rust_test(top: &str, head: &str, body: &str) -> Vec<String> {
-    let test = format!("use shop::*;\n{top}\n{head}fn works() {{\n    {body}\n}}\n");
-    found(&vec![
-        ("Cargo.toml", CARGO.into()),
-        (
-            "src/lib.rs",
-            "pub fn price(n: u32) -> u32 { n * 2 }\npub async fn later(n: u32) -> u32 { n * 2 }\n"
-                .into(),
-        ),
-        ("tests/works.rs", test),
-    ])
+/// What CodeProof says of a Rust test: `flagged` as one that checks nothing,
+/// `noted` where it says that nothing visibly waits for the task with its
+/// checks, and `counts` otherwise.
+fn rust_test(test: &str) -> &'static str {
+    let ran = "     Running tests/works.rs (target/debug/deps/works-0123456789abcdef)\n\nrunning 1 test\ntest it_works ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    let report = codeproof(
+        &vec![
+            ("Cargo.toml", CARGO.into()),
+            ("src/lib.rs", "pub fn price(n: u32) -> u32 { n * 2 }\npub async fn aprice(n: u32) -> u32 { n * 2 }\n".into()),
+            ("tests/works.rs", format!("use shop::*;\n{}", test.replacen("#[", "// @req(PAY-02)\n#[", 1))),
+            ("saved.txt", ran.into()),
+            ("codeproof.toml", toml("")),
+        ],
+        &["verify", "."],
+    );
+    let r = &report["requirements"][0];
+    let has = |l: &&str| l.contains("only inside a task that nothing visibly waits for");
+    let mut found = report["findings"].as_array().unwrap().iter();
+    match strings(&r["limitations"]).iter().any(has) {
+        _ if found.any(|f| f["kind"] == "assertionless_test") => "flagged",
+        true => "noted",
+        false => "counts",
+    }
+}
+
+/// The cases of a review, by what was reviewed.
+fn reviewed(what: &str) -> Vec<Value> {
+    let all: Value = serde_json::from_str(include_str!("data/rc10_review/cases.json")).unwrap();
+    all[what].as_array().unwrap().clone()
 }
 
 const ASYNC: &str = "#[tokio::test]\nasync ";
 const SYNC: &str = "#[test]\n";
 
 // An assertion in a task or a thread fails the test only if somebody waits for
-// it and looks at how it ended. That was asked of a statement alone, and only
-// if the test waits for nothing else.
+// it. Where nothing does so visibly, that was not said; and it cannot be told
+// from a test that waits by a helper, so it is a note and no finding.
 // @req(CP-76)
 #[test]
-fn a_check_in_a_task_that_nobody_waits_for_is_none() {
-    let task = "tokio::spawn(async { assert_eq!(later(2).await, 4); })";
+fn a_check_in_a_task_that_nothing_visibly_waits_for_is_told() {
+    let task = "tokio::spawn(async { assert_eq!(aprice(2).await, 4); })";
     let block = "tokio::task::spawn_blocking(|| { assert_eq!(price(2), 4); })";
     let thread = "std::thread::spawn(|| { assert_eq!(price(2), 4); })";
-    let other = "later(1).await;";
+    let sends =
+        "tokio::spawn(async move { assert_eq!(aprice(2).await, 4); tx.send(()).unwrap(); })";
+    let pair = "let (tx, rx) = tokio::sync::oneshot::channel();";
+    let other = "aprice(1).await;";
     let cases = [
-        // Reported before.
-        (ASYNC, "", format!("{task};"), true),
-        (ASYNC, "", format!("let h = {task}; let _ = h.await;"), true),
-        (SYNC, "", format!("{thread};"), true),
-        (SYNC, "", format!("let _h = {thread};"), true),
-        // Not reported before.
-        (ASYNC, "", format!("let h = {task}; {other}"), true),
-        (ASYNC, "", format!("let _h = {task}; {other}"), true),
-        (ASYNC, "", format!("let _ = {task}; {other}"), true),
-        (ASYNC, "", format!("let h = {task}; drop(h); {other}"), true),
-        (ASYNC, "", format!("let h = {task}; {other} h.abort();"), true),
-        (ASYNC, "", format!("let h = {task}; let _res = h.await;"), true),
-        (ASYNC, "", format!("{block};"), true),
-        (ASYNC, "", format!("{block}; {other}"), true),
-        (ASYNC, "", format!("let _res = {block}.await;"), true),
-        (ASYNC, "", format!("let (a, b) = ({task}, {task}); let _r = tokio::join!(a, b);"), true),
-        (
-            ASYNC,
-            "use tokio::spawn;",
-            format!("spawn(async {{ assert_eq!(later(2).await, 4); }}); {other}"),
-            true,
-        ),
-        (
-            ASYNC,
-            "",
-            format!("let mut all = Vec::new(); all.push({task}); {other}"),
-            true,
-        ),
-        (SYNC, "", format!("let h = {thread}; let _res = h.join();"), true),
-        (SYNC, "", "rayon::spawn(|| { assert_eq!(price(2), 4); });".into(), true),
-        // What is waited for counts.
-        (ASYNC, "", format!("let h = {task}; h.await.unwrap();"), false),
-        (ASYNC, "", format!("{task}.await.unwrap();"), false),
-        (ASYNC, "", format!("let h = {block}; h.await.expect(\"ran\");"), false),
-        (ASYNC, "", format!("let h = {task}; let res = h.await; assert!(res.is_ok());"), false),
-        (
-            ASYNC,
-            "",
-            format!("let mut all = Vec::new(); all.push({task}); for h in all {{ h.await.unwrap(); }}"),
-            false,
-        ),
-        (
-            ASYNC,
-            "",
-            "let mut s = tokio::task::JoinSet::new(); s.spawn(async { assert_eq!(later(2).await, 4); }); while let Some(r) = s.join_next().await { r.unwrap(); }".into(),
-            false,
-        ),
-        (
-            ASYNC,
-            "",
-            "let (tx, rx) = tokio::sync::oneshot::channel(); tokio::spawn(async move { tx.send(later(2).await).unwrap(); }); assert_eq!(rx.await.unwrap(), 4);".into(),
-            false,
-        ),
-        // The task has something that the test then waits with.
-        (ASYNC, "", "let (tx, rx) = tokio::sync::oneshot::channel(); tokio::spawn(async move { assert_eq!(rx.await.unwrap(), 4); }); tx.send(later(2).await).unwrap(); tx.closed().await;".into(), false),
-        (ASYNC, "", "let l = tokio::net::TcpListener::bind(\"127.0.0.1:0\").await.unwrap(); let addr = l.local_addr().unwrap(); tokio::spawn(async move { let (_s, _) = l.accept().await.unwrap(); assert_eq!(later(2).await, 4); }); tokio::net::TcpStream::connect(addr).await.unwrap();".into(), false),
-        (SYNC, "", "let l = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap(); let addr = l.local_addr().unwrap(); std::thread::spawn(move || { l.accept().unwrap(); assert_eq!(price(2), 4); }); std::net::TcpStream::connect(addr).unwrap();".into(), false),
-        (ASYNC, "", "let (mut a, mut b) = tokio::io::duplex(64); tokio::spawn(async move { assert_eq!(b.read_u8().await.unwrap(), 4); }); a.write_u8(4).await.unwrap(); a.shutdown().await.unwrap();".into(), false),
-        (ASYNC, "", "let ran = Arc::new(AtomicBool::new(false)); let flag = ran.clone(); tokio::spawn(async move { assert_eq!(later(2).await, 4); flag.store(true, SeqCst); }); while !ran.load(SeqCst) { tokio::task::yield_now().await; }".into(), false),
-        (ASYNC, "", "let sem = Arc::new(Semaphore::new(0)); let s = Arc::clone(&sem); tokio::spawn(async move { assert_eq!(later(2).await, 4); s.add_permits(1); }); sem.acquire().await.unwrap().forget();".into(), false),
-        (ASYNC, "", "let token = CancellationToken::new(); let t = token.clone(); tokio::spawn(async move { assert_eq!(later(2).await, 4); t.cancel(); }); token.cancelled().await;".into(), false),
-        // It has, and the test does not: a word is none (`join`, `wait`).
-        (ASYNC, "", format!("let (tx, _rx) = tokio::sync::oneshot::channel(); tokio::spawn(async move {{ assert_eq!(later(2).await, 4); tx.send(()).unwrap(); }}); {other}"), true),
-        (ASYNC, "", format!("let wait = 1; {task}; later(wait).await;"), true),
-        (ASYNC, "", format!("let names = [\"a\"].join(\",\"); {task}; later(1).await; drop(names);"), true),
-        (SYNC, "", format!("let h = {thread}; h.join().unwrap();"), false),
-        (
-            SYNC,
-            "",
-            "std::thread::scope(|s| { s.spawn(|| { assert_eq!(price(2), 4); }); });".into(),
-            false,
-        ),
-        (
-            SYNC,
-            "",
-            "rayon::scope(|s| s.spawn(|_| { assert_eq!(price(2), 4); }));".into(),
-            false,
-        ),
+        // A finding before, and now.
+        (ASYNC, format!("{task};"), "flagged"),
+        (ASYNC, format!("let h = {task}; let _ = h.await;"), "flagged"),
+        (SYNC, format!("{thread};"), "flagged"),
+        (SYNC, format!("let _h = {thread};"), "flagged"),
+        // Nothing was said of these.
+        (ASYNC, format!("let h = {task}; {other}"), "noted"),
+        (ASYNC, format!("let h = {task}; drop(h); {other}"), "noted"),
+        (ASYNC, format!("let h = {task}; {other} h.abort();"), "noted"),
+        (ASYNC, format!("{block};"), "noted"),
+        (ASYNC, format!("let mut all = vec![]; all.push({task}); {other}"), "noted"),
+        (ASYNC, format!("let (tx, _rx) = channel(); {sends}; {other}"), "noted"),
+        (ASYNC, format!("let (a, b) = channel(); {task}; b.recv().await; a.close();"), "noted"),
+        (ASYNC, format!("let wait = 1; {task}; aprice(wait).await;"), "flagged"),
+        (SYNC, "rayon::spawn(|| { assert_eq!(price(2), 4); });".into(), "noted"),
+        (SYNC, "let rt = Runtime::new().unwrap(); rt.spawn(async { assert_eq!(aprice(2).await, 4); }); rt.block_on(aprice(1));".into(), "noted"),
+        (ASYNC, "let done = Arc::new(AtomicBool::new(false)); let d = done.clone(); let _h = tokio::spawn(async move { assert_eq!(aprice(2).await, 4); d.store(true, SeqCst); }); wait_until(&done).await;".into(), "noted"),
+        // One of two is waited for.
+        (ASYNC, format!("let a = {task}; let b = {task}; a.await.unwrap(); b.abort();"), "counts"),
+        (ASYNC, format!("let a = {task}; {other} assert_eq!(price(2), 4); a.abort();"), "counts"),
+        // The handle is waited for.
+        (ASYNC, format!("let h = {task}; h.await.unwrap();"), "counts"),
+        (ASYNC, format!("{task}.await.unwrap();"), "counts"),
+        (ASYNC, format!("let h = {block}; h.await.expect(\"ran\");"), "counts"),
+        (ASYNC, format!("let h = {task}; tokio::time::timeout(D, h).await.unwrap().unwrap();"), "counts"),
+        (ASYNC, format!("let a = {task}; let (r, _) = tokio::join!(a, aprice(1)); r.unwrap();"), "counts"),
+        (ASYNC, format!("let mut all = vec![]; for _ in 0..3 {{ all.push({task}); }} for h in all {{ h.await.unwrap(); }}"), "counts"),
+        (ASYNC, format!("let all: Vec<_> = (0..3).map(|_| {{ let n = 1; {task} }}).collect(); for r in join_all(all).await {{ r.unwrap(); }}"), "counts"),
+        (ASYNC, format!("let env = Env {{ task: {task} }}; env.stop().await;"), "noted"),
+        (ASYNC, "let mut s = JoinSet::new(); s.spawn(async { assert_eq!(aprice(2).await, 4); }); while let Some(r) = s.join_next().await { r.unwrap(); }".into(), "counts"),
+        (SYNC, format!("let h = {thread}; h.join().unwrap();"), "counts"),
+        (SYNC, "std::thread::scope(|s| { s.spawn(|| { assert_eq!(price(2), 4); }); });".into(), "counts"),
+        (SYNC, "rayon::scope(|s| s.spawn(|_| { assert_eq!(price(2), 4); }));".into(), "counts"),
+        // The test receives from, or waits on, what the task has.
+        (ASYNC, format!("{pair} {sends}; rx.await.unwrap();"), "counts"),
+        (ASYNC, format!("{pair} {sends}; tokio::time::timeout(D, rx).await.unwrap().unwrap();"), "counts"),
+        (ASYNC, format!("let (tx, mut rx) = channel(1); {sends}; rx.recv().await.unwrap();"), "counts"),
+        (ASYNC, "let done = Arc::new(Notify::new()); let d = done.clone(); tokio::spawn(async move { assert_eq!(aprice(2).await, 4); d.notify_one(); }); done.notified().await;".into(), "counts"),
+        (SYNC, "let all = Arc::new(Barrier::new(2)); let b = Arc::clone(&all); std::thread::spawn(move || { assert_eq!(price(2), 4); b.wait(); }); all.wait();".into(), "counts"),
     ];
-    each(&cases, |(head, top, body, want)| {
-        let all = rust_test(top, head, body);
-        (all.is_empty() == *want).then(|| format!("{top} {body}: {all:?}"))
+    each(&cases, |(head, body, want)| {
+        let got = rust_test(&format!("{head}fn it_works() {{\n    {body}\n}}\n"));
+        (got != *want).then(|| format!("{body}: want {want}, got {got}"))
+    });
+}
+
+// A later use of anything that the task has too was taken for waiting, so that
+// 17 of these dead tasks counted without a word; and 10 of the live ones, which
+// wait by a helper, were a finding.
+// @req(CP-76)
+#[test]
+fn a_dead_task_is_never_silent_and_a_live_one_no_new_finding() {
+    let dead = reviewed("dead_tasks");
+    let cases: Vec<_> = (dead.iter().map(|c| (c, true)))
+        .chain(reviewed("live_tasks").iter().map(|c| (c, false)))
+        .map(|(c, dead)| (c.clone(), dead))
+        .collect();
+    each(&cases, |(case, dead)| {
+        let got = rust_test(case["test"].as_str().unwrap());
+        // `flagged`: that it was a finding of 1.0.0-rc.9.
+        let right = match case["flagged"] == true {
+            true => got == "flagged",
+            false => got == "noted" || !dead && got == "counts",
+        };
+        (!right).then(|| format!("{}: {got}", case["name"]))
+    });
+}
+
+// Tagged subtests of a review that check something, and what 1.0.0-rc.9 said of
+// each: none is worth less than it was.
+// @req(CP-76)
+#[test]
+fn a_subtest_that_checks_is_credited_as_it_was() {
+    let texts = reviewed("texts");
+    let worth = |said: &str| {
+        ["CRED", "note"]
+            .iter()
+            .position(|s| *s == said)
+            .unwrap_or(2)
+    };
+    each(&reviewed("subtests"), |case| {
+        let of = case["files"].as_object().unwrap().iter();
+        let of = of.map(|(path, i)| {
+            let text = texts[i.as_u64().unwrap() as usize].as_str().unwrap();
+            (path.as_str(), text.to_string())
+        });
+        let r = &codeproof(&of.collect(), &["verify", "."])["requirements"][0];
+        let notes = strings(&r["limitations"]);
+        let got = match r["status"].as_str().unwrap() {
+            "verified" if notes.iter().all(|l| l.starts_with("Traceability links")) => "CRED",
+            "verified" => "note",
+            other => other,
+        };
+        let was = case["rc9"].as_str().unwrap();
+        (worth(got) > worth(was)).then(|| format!("{}: {was}, now {got}", case["name"]))
     });
 }
 
@@ -1048,6 +1097,8 @@ fn a_helper_is_test_code_if_its_path_says_so() {
         ("test-support", empty, "", true),
         ("test-support", asserts, "test-support/src/lib.rs", true),
         ("test-support", asserts, "test-support/**", true),
+        ("test-support", asserts, "**/*.rs", false),
+        ("crates/test-support", asserts, "crates/**", false),
         ("money", asserts, "", true),
         ("latest", asserts, "", true),
         ("ab-testing", asserts, "", true),
@@ -1095,7 +1146,12 @@ fn a_helper_is_test_code_if_its_path_says_so() {
         ("testing/kit", "", true),
         ("test_utils/kit", "", true),
         ("src/test_utils/kit", "", true),
+        // A pattern names it, or the file, or neither.
         ("test_support/kit", "test_support/**", false),
+        ("test_support/kit", "**/test_support/*.*", false),
+        ("test_support/kit", "**/*.*", true),
+        ("test_support/kit", "**", true),
+        ("src/test_utils/kit", "src/**", true),
         // What the product does.
         ("src/test_support/kit", "", false),
         ("src/spec_utils", "", false),
