@@ -102,7 +102,9 @@ pub struct GateArgs {
     /// diff, and a formal result, have to name it (`import … --commit`)
     #[arg(long)]
     pub strict: bool,
-    /// Repository of the change under evaluation (for --diff)
+    /// Repository of the change under evaluation. The commit that is checked
+    /// out there is the one that is judged and recorded, also with
+    /// --changed-files: not a checkout of the base
     #[arg(long, default_value = ".")]
     pub repo: PathBuf,
     /// Base ref of the change; changed files are checked against [protect]

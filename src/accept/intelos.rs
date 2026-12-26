@@ -589,9 +589,24 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
             let mut others = about.commits();
             let known = !others.is_empty();
             let at_head = others.remove(&head);
+            let mut in_submodule = false;
             if !others.is_empty() {
                 let of_submodules = submodule_commits(&abs);
-                others.retain(|c| !of_submodules.contains(c));
+                let judged = about.judged.as_ref();
+                in_submodule = judged.is_some_and(|c| of_submodules.contains(c));
+                // A commit fixes what its submodules hold, so evidence about
+                // one is about this commit too. A gate that ran in one judged
+                // no more than that one, and is not left out (review of
+                // 1.0.0-rc.10).
+                others.retain(|c| {
+                    let kept = judged == Some(c) || !of_submodules.contains(c);
+                    if !kept {
+                        limitations.push(format!(
+                            "the evidence for commit {c} is about a submodule, at the commit that {head} has it at"
+                        ));
+                    }
+                    kept
+                });
             }
             let judged = about.judged.as_ref().filter(|c| others.contains(*c));
             let commit = match judged.or(others.first().filter(|_| !at_head)) {
@@ -605,6 +620,16 @@ fn build_binds(opts: &ExportOptions, judged: &[JudgedFile], about: &About) -> Re
                     "the evidence is for commit {}, but the repository is at {head}: a pass is exported as inconclusive (export at the commit that was judged, or make the evidence again)",
                     ids.join(", ")
                 ));
+                if let Some(c) = judged {
+                    limitations.push(format!(
+                        "{c} is the commit that the gate had checked out in its --repo{}",
+                        if in_submodule {
+                            ", a submodule of this repository: it judged nothing else here, so export with --repo at the submodule"
+                        } else {
+                            ": it is the one that a decision is about, whatever a list of changed files names, so run the gate with --repo at a checkout of the commit to judge"
+                        }
+                    ));
+                }
                 if let (Some(c), false) = (judged, about.parents.is_empty()) {
                     limitations.push(format!(
                         "{c}, which the gate judged, is a merge; one that CI made for a pull request is in no later checkout: export in the job of the gate, from the same checkout, or run both the gate and the export at the head of the pull request (actions/checkout with `ref: ${{{{ github.event.pull_request.head.sha }}}}`)"
