@@ -566,11 +566,12 @@ fn a_list_of_changed_files_with_attributes_is_judged_as_well() {
     let d = repository(&[
         ("docs/.gitattributes", "*.md text\n"),
         ("ci/.gitattributes", "*.md text\n"),
-        (".GitAttributes", "*.md text\n"),
         (inner, "*.md text\n"),
     ]);
     d.write("repo/.gitattributes", "*.sh eol=crlf\n");
     d.commit();
+    // Of its own: macOS cannot have both names in one directory.
+    let respelled = repository(&[(".GitAttributes", "*.md text\n"), (inner, "*.md text\n")]);
     let all = &["ci/check.sh", "golden/g.txt", inner][..];
     let sh = &["ci/check.sh"][..];
     // The list, what counts by it, with a base, and without a repository. A
@@ -584,8 +585,13 @@ fn a_list_of_changed_files_with_attributes_is_judged_as_well() {
         ("docs/.gitattributes", &[], all, &[]),
         ("src/a.sh", &[], sh, &[]),
     ] {
+        let d = if listed == ".GitAttributes" {
+            &respelled
+        } else {
+            &d
+        };
         d.write("list.txt", format!("{listed}\n"));
-        let (code, hits, why) = gated(&d, "repo", &["--changed-files", "list.txt"]);
+        let (code, hits, why) = gated(d, "repo", &["--changed-files", "list.txt"]);
         assert_eq!(hits, want, "{listed}: {why}");
         assert_eq!(code, i32::from(!want.is_empty()), "{listed}: {why}");
         assert_eq!(
