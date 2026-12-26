@@ -34,6 +34,7 @@ use super::ScannedFile;
 use super::inert::Span;
 use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, Follow, Runs};
+use super::subtest_changes::{FILE, Nested};
 use super::subtest_checks::{Call, Code, Helpers, Says, Value};
 use super::subtest_fakes as fakes;
 use super::subtest_held::{Start, Use};
@@ -512,10 +513,15 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     fn function(
         &self,
         helpers: &Helpers<'f>,
-        (path, (from, to)): (&str, (u32, u32)),
+        (path, (from, to), name): (&str, (u32, u32), &str),
     ) -> Option<Part> {
         let file = *self.by_path.get(path)?;
-        Some(self.part(helpers, file, (from as usize, to as usize)))
+        let part = self.part(helpers, file, (from as usize, to as usize));
+        // Whatever the tests call it: `const { assertValid: v } = …`.
+        Some(Part {
+            said: says_it_checks(name),
+            ..part
+        })
     }
 
     fn part(&self, helpers: &Helpers<'f>, file: usize, span: Span) -> Part {
@@ -580,13 +586,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let found = self.lookup().definitions.named(path, place(call), name);
             match found.and_then(|d| self.function(helpers, d)) {
                 Some(part) => out.push(Part {
-                    said: said || says_it_checks(name),
+                    said: said || says_it_checks(name) || from.is != Is::Tested && part.said,
                     ..part
                 }),
                 None => match self.variable_of_package(file, name) {
                     Some(part) => out.push(part),
                     None => match self.tested(helpers, file, name) {
-                        Some(all) => out.extend(all),
+                        Some(all) => {
+                            let said = said || says_it_checks(name);
+                            out.extend(all.into_iter().map(|p| Part { said, ..p }));
+                        }
                         None => runs.open = true,
                     },
                 },
@@ -851,9 +860,31 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         unknown.map_or(Checks::Nothing, Checks::Unknown)
     }
 
-    /// What the tests of a file change that is none of theirs, so that all
-    /// that is tested can come to it; but not in what was read of `done`.
+    /// What the tests give to what is tested, outside of what was read of
+    /// `done`, so that whatever runs that can come to it: they change something
+    /// that is none of theirs, or hand over something that checks. The file
+    /// does so itself, or one that it imports.
     fn reached(&self, helpers: &Helpers<'f>, file: usize, done: &HashSet<Part>) -> Option<Unread> {
+        let (own, mut open, mut seen) = (file, vec![file], HashSet::from([file]));
+        while let Some(file) = open.pop() {
+            if let Some(at) = self.gives(helpers, file, file == own, done) {
+                return Some(Unread::Within(called(&self.files[file].source, at)));
+            }
+            let of = self.index.imports_of(&self.files[file].rel_path);
+            let of = of.into_iter().flatten();
+            let of = of.filter_map(|p| self.by_path.get(p.as_str()));
+            open.extend(of.filter(|f| helpers.is_test_code(**f) && seen.insert(**f)));
+        }
+        None
+    }
+
+    fn gives(
+        &self,
+        helpers: &Helpers<'f>,
+        file: usize,
+        own: bool,
+        done: &HashSet<Part>,
+    ) -> Option<usize> {
         let mut all = self.code(file).code.changes.reached().iter();
         let direct = all.find(|(name, at)| {
             let read = |p: &Part| p.file == file && p.span.0 <= *at && *at < p.span.1;
@@ -861,11 +892,101 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let mut theirs = helpers.declared_in_tests(name).iter();
             theirs.all(|(f, _)| *f == file) && !done.iter().any(read)
         });
-        let at = match direct {
-            Some((_, at)) => *at,
-            None => self.fills_tested(helpers, file)?,
+        if let Some((_, at)) = direct {
+            return Some(*at);
+        }
+        self.fills_tested(helpers, file, own).or_else(|| {
+            // Nor is it told by a call that the subtest is in itself.
+            let near = |s: &Span, p: &Part| {
+                p.file == file
+                    && (p.span.0 <= s.0 && s.1 <= p.span.1 || s.0 <= p.span.0 && p.span.1 <= s.1)
+            };
+            let all = self.handed_over(helpers, file);
+            let calls = &self.code(file).code.calls;
+            let is_called = |name: &str| calls.iter().any(|c| c.name == name);
+            let runs = |at: usize| !own || !self.held(file).is_idle(at, is_called);
+            let mut other = all.iter().filter(|(s, subtest)| {
+                let at = |p: &Part| subtest.0 <= p.span.0 && p.span.0 < subtest.1;
+                let inside = |p: &Part| p.file == file && at(p);
+                !done.iter().any(|p| near(s, p)) && done.iter().any(|p| !own || inside(p))
+            });
+            other.find(|(s, _)| runs(s.0)).map(|(s, _)| s.0)
+        })
+    }
+
+    /// The calls of a file that hand a function or an object of the tests that
+    /// checks to what is tested: `setLogger({ log: (v) => assert.equal(v, 4)
+    /// })`. It may keep that, and run it in whatever subtest comes next. Each
+    /// with the subtest that it is in: what one hands over is not for others.
+    fn handed_over(&self, helpers: &Helpers<'f>, file: usize) -> super::subtest_certain::Calls {
+        if let Some(known) = self.links.handed_over.borrow().get(&file) {
+            return known.clone();
+        }
+        let language = self.files[file].language;
+        let calls = self.code(file).code.calls.iter();
+        let calls = calls.filter(|c| !c.args.iter().all(|a| matches!(a, Expr::Data)));
+        let tested = calls.filter(|c| match self.called(helpers, file, (c.at, c.end)) {
+            Some(of) => of.is == Is::Tested,
+            None => !names::is_harmless(language, c) && helpers.product(c.name).is_some(),
+        });
+        let checks = tested.map(|c| (c.at, c.end));
+        let checks = checks.filter(|call| self.has_check(helpers, file, *call, FILE));
+        let subtests = Nested::new(self.code(file).spans.iter().map(|(s, _)| *s).collect());
+        let within = |s: Span| (s, subtests.innermost(s.0, s.1).unwrap_or(FILE));
+        let out: super::subtest_certain::Calls = Rc::new(checks.map(within).collect());
+        self.links
+            .handed_over
+            .borrow_mut()
+            .insert(file, out.clone());
+        out
+    }
+
+    /// Whether something that a part of the tests has or runs may check.
+    pub(super) fn has_check(
+        &self,
+        helpers: &Helpers<'f>,
+        file: usize,
+        span: Span,
+        within: Span,
+    ) -> bool {
+        let part = Part {
+            within,
+            ..self.part(helpers, file, span)
         };
-        Some(Unread::Within(called(&self.files[file].source, at)))
+        let (mut open, mut done) = (vec![part], HashSet::new());
+        // What a parameter holds is not told apart from the function that has
+        // it: `price(n)` does not hand over what it is in.
+        let around = |p: &Part| p.file == file && p.span.0 <= span.0 && span.1 <= p.span.1;
+        let mut skipped = false;
+        while let Some(part) = open.pop() {
+            if !done.is_empty() && around(&part) {
+                skipped = true;
+                continue;
+            }
+            let known = part.is == Is::Tested || self.links.harmless.borrow().contains(&part);
+            if known || !done.insert(part) {
+                continue;
+            }
+            let code = &self.code(part.file).code;
+            let within = |at: usize| part.span.0 <= at && at < part.span.1;
+            let from = code.throws.partition_point(|at| *at < part.span.0);
+            if done.len() > MOST_FUNCTIONS
+                || code.throws.get(from).is_some_and(|at| within(*at))
+                || self.check_in(helpers, &part, &|_| false).is_some()
+            {
+                return true;
+            }
+            open.extend(self.handed(helpers, &part, None).parts.iter());
+            let from = code.calls.partition_point(|c| c.at < part.span.0);
+            for c in code.calls[from..].iter().take_while(|c| within(c.at)) {
+                count(1);
+                self.does(helpers, &part, code, c, None, &mut open);
+            }
+        }
+        if !skipped {
+            self.links.harmless.borrow_mut().extend(done);
+        }
+        false
     }
 
     /// Gives `add` where the tests declare the class that `m` names in a part,
@@ -1229,6 +1350,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return Does::Unknown;
         }
         if let Some(mut found) = one {
+            found.said &= !tested;
             if go && self.is_receiver_only(helpers, part, call) {
                 found.gives = Gives::Receiver;
             }
@@ -1262,7 +1384,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let path = &self.files[part.file].rel_path;
             let found = self.lookup().definitions.named(path, at, c.root);
             if let Some(found) = found.and_then(|d| self.function(helpers, d)) {
-                open.extend(given(vec![found]));
+                let said = found.said && !tested;
+                open.extend(given(vec![Part { said, ..found }]));
                 return if_known(!given_handle || found.is != Is::Tested);
             }
         }

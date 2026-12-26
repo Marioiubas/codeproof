@@ -386,6 +386,15 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
+            // `exports.price = (n) => n * 2` has no name in the file itself.
+            for (name, ids) in &f.defs.exports {
+                for d in ids {
+                    let own = &mut called[*d as usize];
+                    if own.is_empty() {
+                        *own = name;
+                    }
+                }
+            }
             e.called.push(called);
             e.some
                 .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
@@ -999,7 +1008,12 @@ impl<'a> Engine<'a> {
             let ids = at.names.get(name);
             return ids.map_or_else(Set::default, |ids| self.takes(file, ids, ANY));
         }
-        let ids = defs.exports.get(name).or_else(|| top.names.get(name));
+        // `module.exports = { price(n) { … } }`
+        let whole = || {
+            let of = top.types.get(EXPORTS)?.last()?;
+            defs.scopes[*of as usize].names.get(name)
+        };
+        let ids = (defs.exports.get(name).or_else(whole)).or_else(|| top.names.get(name));
         ids.map_or_else(Set::default, |ids| self.takes(file, ids, ANY))
     }
 
@@ -3081,8 +3095,9 @@ pub(crate) struct Imported<'a> {
     pub files: Vec<&'a str>,
 }
 
-/// A function: the path of its file, and where it is written there.
-pub(crate) type Written<'a> = (&'a str, (u32, u32));
+/// A function: the path of its file, where it is written there, and what it is
+/// declared as.
+pub(crate) type Written<'a> = (&'a str, (u32, u32), &'a str);
 
 impl<'a> Definitions<'a> {
     pub(crate) fn new(files: &'a [File<'a>], mixed: bool) -> Self {
@@ -3158,8 +3173,10 @@ impl<'a> Definitions<'a> {
         let changed =
             (found.on.zip(own)).is_some_and(|(t, own)| !same(t, own) && e.changes(t, own));
         let span = e.def(d).span;
-        (certain && e.certain(&found, last) && !changed && span != (0, 0))
-            .then(|| (e.files[d.0 as usize].path, span))
+        (certain && e.certain(&found, last) && !changed && span != (0, 0)).then(|| {
+            let name = e.called[d.0 as usize][d.1 as usize];
+            (e.files[d.0 as usize].path, span, name)
+        })
     }
 }
 

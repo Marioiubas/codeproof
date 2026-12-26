@@ -878,6 +878,21 @@ impl<'s> Held<'s> {
         let method = f.value.owner != NONE && !f.of_runner;
         f.callers.is_empty() && !f.handed && !method
     }
+
+    /// Whether what stands at `at` is in a function with a name that nothing in
+    /// the file runs, nor the runner.
+    pub fn is_idle(&self, at: usize, is_called: impl Fn(&str) -> bool) -> bool {
+        self.functions.iter().any(|f| {
+            let around = f.value.span.0 <= at && at < f.value.span.1;
+            let Some(name) = f.name.filter(|_| around && !f.handed && !f.of_runner) else {
+                return false;
+            };
+            // `SetupTest` of a suite, `setUp`, `beforeEach`
+            let lower = name.to_ascii_lowercase();
+            let runner = ["setup", "before", "test"];
+            f.callers.is_empty() && !runner.iter().any(|w| lower.starts_with(w)) && !is_called(name)
+        })
+    }
 }
 
 impl<'s, 't> Reader<'_, 's, 't> {
