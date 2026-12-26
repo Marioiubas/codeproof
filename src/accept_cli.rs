@@ -2752,7 +2752,7 @@ pub enum AuditCommand {
         #[arg(long, requires = "key")]
         checkpoint: Option<PathBuf>,
         /// Public key the checkpoint must be signed with
-        #[arg(long)]
+        #[arg(long, requires = "checkpoint")]
         key: Option<PathBuf>,
         /// Key revocation list: a checkpoint, witness or logged record
         /// signed by (or relying on) a revoked key fails
@@ -2853,7 +2853,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             if witnesses > witness_keys.len() {
                 anyhow::bail!("--witnesses {witnesses} needs at least that many --witness-key");
             }
-            let cp = match &checkpoint {
+            let mut cp = match &checkpoint {
                 Some(p) => Some(load_checkpoint(p)?),
                 None => None,
             };
@@ -2866,34 +2866,35 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::from(1));
             }
-            let mut witness_keys = witness_keys;
-            if let (Some(c), Some(p)) = (&cp, &keyring) {
-                let ring = keys::Keyring::load(p)?;
-                if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
-                    say!("INVALID: checkpoint key: {why:#}");
-                    return Ok(ExitCode::from(1));
-                }
-                let mut kept = Vec::new();
-                for k in witness_keys {
-                    let id = keys::key_id(&k)?;
-                    let at = c
-                        .witnesses
-                        .iter()
-                        .find(|w| w.key_id.eq_ignore_ascii_case(&id))
-                        .map_or(c.signed_at, |w| w.signed_at);
-                    match ring.check(&id, "witness", at) {
-                        Ok(_) => kept.push(k),
-                        Err(why) => note!("not counting witness {}: {why:#}", k.display()),
-                    }
-                }
-                witness_keys = kept;
-            }
             if let (Some(c), Some(p)) = (&cp, &revoked) {
                 let list = keys::RevocationList::load(p)?;
                 if let Some(w) = c.witnesses.iter().find(|w| list.is_revoked(&w.key_id)) {
                     say!("INVALID: witness key {} is revoked", w.key_id);
                     return Ok(ExitCode::from(1));
                 }
+            }
+            if let (Some(c), Some(p)) = (&mut cp, &keyring) {
+                let ring = keys::Keyring::load(p)?;
+                if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
+                    say!("INVALID: checkpoint key: {why:#}");
+                    return Ok(ExitCode::from(1));
+                }
+                let mut given = std::collections::BTreeMap::new();
+                for k in &witness_keys {
+                    given.insert(keys::key_id(k)?, k);
+                }
+                // Each signature by the time that it signs, and only by that:
+                // nobody signs the list, so whoever edits the file can put
+                // the same key with another time before it (1.0.0-rc.9 audit).
+                c.witnesses.retain(|w| {
+                    let id = w.key_id.to_ascii_lowercase();
+                    let Some(k) = given.get(&id) else { return true };
+                    let held = ring.check(&id, "witness", w.signed_at);
+                    if let Err(why) = &held {
+                        note!("not counting witness {}: {why:#}", k.display());
+                    }
+                    held.is_ok()
+                });
             }
             let v = translog::verify_with(
                 &log,

@@ -346,8 +346,10 @@ fn hex_runs(text: &str) -> Vec<String> {
             continue;
         }
         let mut end = at + 1;
-        while matches!(between.as_str(), ":" | " " | "-" | ".")
-            && runs[end - 1].1 == *between
+        while matches!(
+            between.as_str(),
+            ":" | " " | "-" | "." | "_" | "/" | "\n" | "\t"
+        ) && runs[end - 1].1 == *between
             && runs
                 .get(end)
                 .is_some_and(|(next, _)| next.len() == run.len())

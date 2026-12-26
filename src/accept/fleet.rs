@@ -25,6 +25,12 @@
 //! report has no latest. With neither option the order is the self-reported
 //! `generated_at`, as before, and `latest_basis` says so.
 //!
+//! A log also tells what is missing. When a logged decision cites a report
+//! about a subject of the directory, first cited after the latest one there,
+//! and that report is in no directory of the list, a newer result exists: a
+//! latest pass counts as `inconclusive` (1.0.0-rc.10). Older reports may be
+//! pruned, and a log may be shared: those of other subjects say nothing here.
+//!
 //! Each point names the subject of its report. A directory whose reports of
 //! one kind are about several is listed with them, and a latest pass that is
 //! about what another repository of the list reports on counts as
@@ -35,7 +41,7 @@ use crate::accept::evidence::{
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "codeproof-fleet/1";
@@ -102,6 +108,8 @@ pub struct RepoSummary {
     pub pass_rate_change: Option<f64>,
     pub history: Vec<Point>,
     /// Files that are not reports, with why.
+    // And newer reports that the log names and that are not here
+    // ([`name_missing`]). The text above is part of the published schema.
     pub skipped: Vec<String>,
     /// What decided `latest` (0.34): `log`, `signed` or `self-reported`.
     #[serde(default = "self_reported")]
@@ -162,6 +170,21 @@ fn point(file: &Path, r: &AcceptanceReport, integrity: Integrity, digest: String
 /// Report digest → sequence of the first logged decision citing it. The
 /// log's chain must verify: an anchor from a rewritten log is no anchor.
 pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
+    let cited = cited_reports(log)?.into_iter();
+    Ok(cited.map(|c| (c.digest, c.seq)).collect())
+}
+
+/// A report as the first logged decision that cites it does.
+struct Cited {
+    seq: u64,
+    digest: String,
+    path: String,
+    /// Kind and name, unless the decision is too old to say.
+    subject: Option<(&'static str, String)>,
+}
+
+/// Every report that a logged decision cites, once, in the order of the log.
+fn cited_reports(log: &Path) -> Result<Vec<Cited>> {
     let v = crate::accept::translog::verify(log, None)?;
     if !v.valid {
         bail!(
@@ -170,7 +193,8 @@ pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
             v.reason.unwrap_or_default()
         );
     }
-    let mut out: HashMap<String, u64> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for e in crate::accept::translog::read(log)? {
         if e.kind != "decision" {
             continue;
@@ -181,8 +205,16 @@ pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
         ) else {
             continue;
         };
-        for ev in &d.evidence {
-            out.entry(ev.digest.clone()).or_insert(e.seq);
+        for (n, ev) in d.evidence.iter().enumerate() {
+            if seen.insert(ev.digest.clone()) {
+                let subject = d.subjects.get(n);
+                out.push(Cited {
+                    seq: e.seq,
+                    digest: ev.digest.clone(),
+                    path: ev.path.clone(),
+                    subject: subject.map(|s| (s.kind.label(), s.name.clone())),
+                });
+            }
         }
     }
     Ok(out)
@@ -444,6 +476,39 @@ fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Adds to each repository the last logged report that is newer than its latest
+/// one and about a subject of its anchored reports, if no directory has it.
+/// With the newest report gone, the one before it was the latest, and nothing
+/// said so (1.0.0-rc.9 audit).
+fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
+    let here: HashSet<&str> = repositories
+        .iter()
+        .flat_map(|r| r.history.iter().map(|p| p.digest.as_str()))
+        .collect();
+    // The last one is enough, and keeps this linear in log and directories.
+    let mut last: HashMap<Named, &Cited> = HashMap::new();
+    for c in cited.iter().filter(|c| !here.contains(c.digest.as_str())) {
+        if let Some((kind, name)) = &c.subject {
+            last.insert((*kind, name.as_str()), c);
+        }
+    }
+    for r in repositories {
+        let Some(latest) = r.latest.as_ref().and_then(|p| p.log_seq) else {
+            continue;
+        };
+        let anchored = r.history.iter().filter(|p| p.log_seq.is_some());
+        let subjects: BTreeSet<Named> = anchored.filter_map(named).collect();
+        let missing = subjects.iter().filter_map(|s| last.get(s));
+        let why = missing.filter(|c| c.seq > latest).map(|c| {
+            format!(
+                "{}: a newer report than the latest one here, cited by entry {} of the log, is in no directory of the list ({}): put it back, or run the gate again and keep its report",
+                c.path, c.seq, c.digest
+            )
+        });
+        r.skipped.extend(why.collect::<Vec<_>>());
+    }
+}
+
 /// Whether `file` is a whole gate decision or approval, and so not a report
 /// that could not be read.
 fn is_gate_record(file: &Path) -> bool {
@@ -460,16 +525,20 @@ pub fn fleet_report(list: &Path) -> Result<FleetReport> {
 }
 
 pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport> {
-    let anchors = match &opts.log {
-        Some(log) => Some(log_anchors(log)?),
+    let cited = match &opts.log {
+        Some(log) => Some(cited_reports(log)?),
         None => None,
     };
+    let anchors: Option<HashMap<String, u64>> = cited
+        .as_ref()
+        .map(|all| all.iter().map(|c| (c.digest.clone(), c.seq)).collect());
     let mut repositories = Vec::new();
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     for (name, dir) in read_repo_list(list)? {
         let s = summarize_repo_with(&name, &dir, opts, anchors.as_ref())?;
         repositories.push(s);
     }
+    name_missing(&mut repositories, cited.as_deref().unwrap_or_default());
     for (s, misfiled) in repositories.iter().zip(misfiled(&repositories)) {
         let v = s
             .latest
