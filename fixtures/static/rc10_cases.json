@@ -695,6 +695,93 @@
     "tests/test_s1_inst_repo.py",
     "tests/test_s1_po.py"
    ]
+  },
+  "q_h_forms": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "def get(i):\n    raise RuntimeError(\"db\")\n",
+    "shop/models.py": "class Base: pass\nclass Order(Base):\n    def __init__(self, n):\n        if n < 0: raise ValueError(n)\n        self.n = n\n",
+    "tests/test_plain.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        assert o.n == 3\n",
+    "tests/test_len.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert len(service.get(1)) == 1\n",
+    "tests/test_in.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert \"n\" in service.get(1)\n",
+    "tests/test_items.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        assert dict(o.items()) == {\"n\": 3}\n",
+    "tests/test_json.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = json.dumps(service.get(1))\n        assert \"3\" in o\n",
+    "tests/test_comp.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = [k for k in service.get(1)]\n        assert o == .n\n",
+    "tests/test_print.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        print(o)\n        assert o.n == 3\n",
+    "tests/test_fstr.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        s = f\"{service.get(1)}\"\n        assert \"3\" in s\n",
+    "tests/test_loop.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        for k, v in service.get(1).items():\n            assert v == 3\n",
+    "tests/test_sorted.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert sorted(service.get(1), key=lambda k: k) == .n\n",
+    "tests/test_if.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        if o:\n            assert o.n == 3\n",
+    "tests/test_try.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        try:\n            o = service.get(1)\n        finally:\n            pass\n        assert o.n == 3\n",
+    "tests/test_called.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        m.assert_called_once_with(1)\n        assert o.n == 3\n",
+    "tests/test_args.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        assert m.call_args[0][0] == 1\n        assert o.n == 3\n",
+    "tests/test_two.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        a = service.get(1); b = service.get(2)\n        assert a == b\n",
+    "tests/test_isinst.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert isinstance(service.get(1), dict)\n",
+    "tests/test_notnone.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert service.get(1) is not None\n",
+    "tests/test_wal.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert (o := service.get(1)) and o.n == 3\n",
+    "tests/test_tern.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1) or {}\n        assert o.n == 3\n",
+    "tests/test_helper.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        def h(): return service.get(1)\n        assert h().n == 3\n",
+    "tests/test_enum.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        r = list(enumerate(service.get(1)))\n        assert r[0][1] == \"n\"\n",
+    "tests/test_any.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert any(v == 3 for v in service.get(1).values())\n",
+    "tests/test_lam.py": "import json, asyncio, pytest\nfrom unittest import mock\nfrom unittest.mock import Mock, MagicMock, AsyncMock, patch\nfrom shop import service\nfrom shop.models import Order\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        f = lambda: service.get(1)\n        assert f().n == 3\n"
+   },
+   "tests": 23,
+   "findings": {
+    "tests/test_fstr.py": [
+     "disconnected_assertion:test_gets"
+    ],
+    "tests/test_notnone.py": [
+     "weak_oracle:test_gets"
+    ]
+   },
+   "noted": [
+    "tests/test_any.py",
+    "tests/test_args.py",
+    "tests/test_called.py",
+    "tests/test_comp.py",
+    "tests/test_enum.py",
+    "tests/test_fstr.py",
+    "tests/test_helper.py",
+    "tests/test_if.py",
+    "tests/test_in.py",
+    "tests/test_isinst.py",
+    "tests/test_items.py",
+    "tests/test_json.py",
+    "tests/test_lam.py",
+    "tests/test_len.py",
+    "tests/test_loop.py",
+    "tests/test_notnone.py",
+    "tests/test_plain.py",
+    "tests/test_print.py",
+    "tests/test_sorted.py",
+    "tests/test_tern.py",
+    "tests/test_try.py",
+    "tests/test_two.py",
+    "tests/test_wal.py"
+   ]
+  },
+  "q_h_lists": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "def get(i): raise RuntimeError\ndef find(i): return get(i)\ndef total(i): return get(i).n*2\n",
+    "shop/models.py": "class Base: pass\nclass Order(Base):\n    def __init__(self, n): self.n = n\n    def add(self, k): self.n += k\n    def get(self): return self.n\n    @property\n    def gross(self): return self.n*2\ndef grow(o): o.n += 1\n",
+    "tests/test_listidx.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=[Order(3)]) as m:\n        assert service.get(1)[0].n == 3\n",
+    "tests/test_sorted.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=[Order(3)]) as m:\n        assert sorted(service.get(1), key=lambda o: o.n)[0].n == 3\n",
+    "tests/test_filter.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=[Order(3)]) as m:\n        assert list(filter(lambda o: o.n > 1, service.get(1)))[0].n == 3\n",
+    "tests/test_comp.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=[Order(3)]) as m:\n        assert [o.n for o in service.get(1)] == [3]\n",
+    "tests/test_copy.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        o = service.get(1)\n        o2 = o\n        assert o2.n == 3\n",
+    "tests/test_wh.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        while True:\n            assert service.get(1).n == 3\n            break\n"
+   },
+   "tests": 6,
+   "findings": {},
+   "noted": [
+    "tests/test_comp.py",
+    "tests/test_copy.py",
+    "tests/test_filter.py",
+    "tests/test_listidx.py",
+    "tests/test_sorted.py",
+    "tests/test_wh.py"
+   ]
   }
  },
  "python_valid": {
@@ -947,6 +1034,7 @@
     "tests/test_order_lt.py",
     "tests/test_own_bool.py",
     "tests/test_own_eq.py",
+    "tests/test_own_format.py",
     "tests/test_own_hash.py",
     "tests/test_own_in.py",
     "tests/test_own_int.py",
@@ -966,6 +1054,7 @@
     "tests/test_pyd_coerce.py",
     "tests/test_pyd_computed.py",
     "tests/test_pyd_conf.py",
+    "tests/test_pyd_dump.py",
     "tests/test_pyd_eq_dflt.py",
     "tests/test_pyd_init.py",
     "tests/test_pyd_val.py",
@@ -1478,6 +1567,23 @@
     "tests/test_pd5.py",
     "tests/test_try.py"
    ]
+  },
+  "q_h_calls": {
+   "files": {
+    "shop/__init__.py": "",
+    "shop/service.py": "def get(i): raise RuntimeError\ndef find(i): return get(i)\ndef total(i): return get(i).n*2\n",
+    "shop/models.py": "class Base: pass\nclass Order(Base):\n    def __init__(self, n): self.n = n\n    def add(self, k): self.n += k\n    def get(self): return self.n\n    @property\n    def gross(self): return self.n*2\ndef grow(o): o.n += 1\n",
+    "tests/test_V_add.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        service.get(1).add(5)\n        assert service.get(1).n == 8\n",
+    "tests/test_V_get.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert service.get(1).get() == 3\n",
+    "tests/test_V_grow.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        grow(service.get(1))\n        assert service.get(1).n == 4\n",
+    "tests/test_V_total.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert service.get(1).n == 3\n        assert service.total(1) == 6\n",
+    "tests/test_V_ref.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\ndef test_gets():\n    with patch(\"shop.service.get\", return_value=Order(3)) as m:\n        assert list(map(service.total, [1])) == [6]\n",
+    "tests/test_V_fix.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\n@pytest.fixture\ndef o(): return Order(3)\ndef test_gets(o):\n    with patch(\"shop.service.get\", return_value=o) as m:\n        assert service.get(1).get() == 3\n",
+    "tests/test_V_hook.py": "from unittest.mock import patch, Mock\nimport pytest\nfrom shop import service\nfrom shop.models import Order, grow\nclass TestA:\n    def setup_method(self):\n        self.p = patch(\"shop.service.get\", return_value=Order(3)); self.p.start()\n    def test_x(self):\n        assert service.get(1).get() == 3\n"
+   },
+   "tests": 7,
+   "findings": {},
+   "noted": []
   }
  },
  "js_wrong": {
@@ -2092,6 +2198,275 @@
     ]
    },
    "noted": []
+  },
+  "q_h_list_modclass": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/order.js": "module.exports = class Order { constructor(n) { this.n = n; } };\n",
+    "src/repo.js": "exports.all = () => { throw new Error(\"db\"); };\n",
+    "tests/map.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.map(o => o.n)).toEqual([3]);\n});\n",
+    "tests/mapinl.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(repo.all().map((o) => o.n)).toEqual([3]);\n});\n",
+    "tests/filter.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.filter(o => o.n > 1).length).toBe(1);\n});\n",
+    "tests/find.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.find(o => o.n === 3)).toBeDefined();\n});\n",
+    "tests/every.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.every(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/some.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.some(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/reduce.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.reduce((a, o) => a + o.n, 0)).toBe(3);\n});\n",
+    "tests/foreach.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  rows.forEach(o => { expect(o.n).toBe(3); });\n});\n",
+    "tests/slice.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.slice(0, 1)).toHaveLength(1);\n});\n",
+    "tests/idx.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows[0].n).toBe(3);\n});\n",
+    "tests/destr.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  const [o] = rows; expect(o.n).toBe(3);\n});\n",
+    "tests/len.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows).toHaveLength(1);\n});\n",
+    "tests/includes.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.includes(o1)).toBe(true);\n});\n",
+    "tests/at.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.at(0).n).toBe(3);\n});\n",
+    "tests/join.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.join()).toBe(\"x\");\n});\n",
+    "tests/flat.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.flat().length).toBe(1);\n});\n",
+    "tests/forof.test.js": "const Order = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  for (const o of rows) expect(o.n).toBe(3);\n});\n"
+   },
+   "tests": 17,
+   "findings": {
+    "tests/destr.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/find.test.js": [
+     "weak_oracle:gets"
+    ],
+    "tests/idx.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/len.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/mapinl.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": [
+    "tests/at.test.js",
+    "tests/every.test.js",
+    "tests/filter.test.js",
+    "tests/find.test.js",
+    "tests/flat.test.js",
+    "tests/foreach.test.js",
+    "tests/forof.test.js",
+    "tests/includes.test.js",
+    "tests/join.test.js",
+    "tests/map.test.js",
+    "tests/reduce.test.js",
+    "tests/slice.test.js",
+    "tests/some.test.js"
+   ]
+  },
+  "q_h_list_esm_ext": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/order.js": "class Base {}\nclass Order extends Base { constructor(n) { super(); this.n = n; } }\nmodule.exports = { Order };\n",
+    "src/repo.js": "exports.all = () => { throw new Error(\"db\"); };\n",
+    "tests/map.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.map(o => o.n)).toEqual([3]);\n});\n",
+    "tests/mapinl.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(repo.all().map((o) => o.n)).toEqual([3]);\n});\n",
+    "tests/filter.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.filter(o => o.n > 1).length).toBe(1);\n});\n",
+    "tests/find.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.find(o => o.n === 3)).toBeDefined();\n});\n",
+    "tests/every.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.every(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/some.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.some(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/reduce.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.reduce((a, o) => a + o.n, 0)).toBe(3);\n});\n",
+    "tests/foreach.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  rows.forEach(o => { expect(o.n).toBe(3); });\n});\n",
+    "tests/slice.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.slice(0, 1)).toHaveLength(1);\n});\n",
+    "tests/idx.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows[0].n).toBe(3);\n});\n",
+    "tests/destr.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  const [o] = rows; expect(o.n).toBe(3);\n});\n",
+    "tests/len.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows).toHaveLength(1);\n});\n",
+    "tests/includes.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.includes(o1)).toBe(true);\n});\n",
+    "tests/at.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.at(0).n).toBe(3);\n});\n",
+    "tests/join.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.join()).toBe(\"x\");\n});\n",
+    "tests/flat.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.flat().length).toBe(1);\n});\n",
+    "tests/forof.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  for (const o of rows) expect(o.n).toBe(3);\n});\n"
+   },
+   "tests": 17,
+   "findings": {
+    "tests/find.test.js": [
+     "weak_oracle:gets"
+    ]
+   },
+   "noted": [
+    "tests/at.test.js",
+    "tests/destr.test.js",
+    "tests/every.test.js",
+    "tests/filter.test.js",
+    "tests/find.test.js",
+    "tests/flat.test.js",
+    "tests/foreach.test.js",
+    "tests/forof.test.js",
+    "tests/idx.test.js",
+    "tests/includes.test.js",
+    "tests/join.test.js",
+    "tests/len.test.js",
+    "tests/map.test.js",
+    "tests/mapinl.test.js",
+    "tests/reduce.test.js",
+    "tests/slice.test.js",
+    "tests/some.test.js"
+   ]
+  },
+  "q_h_list_decl": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/order.js": "class Order { constructor(n) { this.n = n; } }\nmodule.exports = { Order };\n",
+    "src/repo.js": "exports.all = () => { throw new Error(\"db\"); };\n",
+    "tests/map.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.map(o => o.n)).toEqual([3]);\n});\n",
+    "tests/mapinl.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(repo.all().map((o) => o.n)).toEqual([3]);\n});\n",
+    "tests/filter.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.filter(o => o.n > 1).length).toBe(1);\n});\n",
+    "tests/find.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.find(o => o.n === 3)).toBeDefined();\n});\n",
+    "tests/every.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.every(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/some.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.some(o => o.n === 3)).toBe(true);\n});\n",
+    "tests/reduce.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.reduce((a, o) => a + o.n, 0)).toBe(3);\n});\n",
+    "tests/foreach.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  rows.forEach(o => { expect(o.n).toBe(3); });\n});\n",
+    "tests/slice.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.slice(0, 1)).toHaveLength(1);\n});\n",
+    "tests/idx.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows[0].n).toBe(3);\n});\n",
+    "tests/destr.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  const [o] = rows; expect(o.n).toBe(3);\n});\n",
+    "tests/len.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows).toHaveLength(1);\n});\n",
+    "tests/includes.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.includes(o1)).toBe(true);\n});\n",
+    "tests/at.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.at(0).n).toBe(3);\n});\n",
+    "tests/join.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.join()).toBe(\"x\");\n});\n",
+    "tests/flat.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  expect(rows.flat().length).toBe(1);\n});\n",
+    "tests/forof.test.js": "const { Order } = require(\"../src/order\");\nconst repo = require(\"../src/repo\");\njest.mock(\"../src/repo\");\ntest(\"gets\", () => {\n  const o1 = new Order(3);\n  repo.all.mockReturnValue([o1]);\n  const rows = repo.all();\n  for (const o of rows) expect(o.n).toBe(3);\n});\n"
+   },
+   "tests": 17,
+   "findings": {
+    "tests/destr.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/find.test.js": [
+     "weak_oracle:gets"
+    ],
+    "tests/idx.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/len.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ],
+    "tests/mapinl.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": [
+    "tests/at.test.js",
+    "tests/every.test.js",
+    "tests/filter.test.js",
+    "tests/find.test.js",
+    "tests/flat.test.js",
+    "tests/foreach.test.js",
+    "tests/forof.test.js",
+    "tests/includes.test.js",
+    "tests/join.test.js",
+    "tests/map.test.js",
+    "tests/reduce.test.js",
+    "tests/slice.test.js",
+    "tests/some.test.js"
+   ]
+  },
+  "q_h_class_mod": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "module.exports = class Shop { constructor(n) { this.n = n; } price(q) { return q * this.n; } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/a.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(3);\n});\n"
+   },
+   "tests": 1,
+   "findings": {
+    "tests/a.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": []
+  },
+  "q_h_class_decl": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "class Shop { constructor(n) { this.n = n; } price(q) { return q * this.n; } }\nmodule.exports = Shop;\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/a.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(3);\n});\n"
+   },
+   "tests": 1,
+   "findings": {
+    "tests/a.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": []
+  },
+  "q_h_class_exp": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "exports.Shop = class { constructor(n) { this.n = n; } price(q) { return q * this.n; } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/a.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(3);\n});\n"
+   },
+   "tests": 1,
+   "findings": {
+    "tests/a.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": []
+  },
+  "q_h_class_obj": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "module.exports = { Shop: class { constructor(n) { this.n = n; } price(q) { return q * this.n; } } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/a.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(3);\n});\n"
+   },
+   "tests": 1,
+   "findings": {
+    "tests/a.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": []
+  },
+  "q_h_class_const": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "const Shop = class { constructor(n) { this.n = n; } price(q) { return q * this.n; } };\nmodule.exports = { Shop };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/a.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(3);\n});\n"
+   },
+   "tests": 1,
+   "findings": {
+    "tests/a.test.js": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": []
+  },
+  "q_h_more": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"vitest\":\"1\"}}",
+    "src/api.ts": "export const api = { get(i) { throw new Error(\"db\"); }, find(i) { return this.get(i); } };\nexport function total(i) { return api.get(i).n * 2; }\n",
+    "src/order.ts": "class Base {}\nexport class Order extends Base { constructor(n) { super(); this.n = n; } add(k) { this.n += k; return this; } filter(f) { return f(this); } }\n",
+    "tests/find.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).find((o) => o.n === 3).n).toBe(3);\n});\n",
+    "tests/filter.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).filter(o => o.n > 1)[0].n).toBe(3);\n});\n",
+    "tests/destrcb.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).map(({ n }) => n)).toEqual([3]);\n});\n",
+    "tests/fnexpr.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).map(function (o) { return o.n; })).toEqual([3]);\n});\n",
+    "tests/reduce.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).reduce((s, o) => s + o.n, 0)).toBe(3);\n});\n",
+    "tests/json.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  expect(JSON.parse(JSON.stringify(api.get(1))).n).toBe(3);\n});\n",
+    "tests/clone.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  expect(structuredClone(api.get(1)).n).toBe(3);\n});\n",
+    "tests/chain.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  const o = api.get(1);\n  expect(o).toHaveProperty(\"n\", 3);\n});\n",
+    "tests/sw.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  switch (api.get(1).n) { case 3: expect(api.get(1).n).toBe(3); }\n});\n",
+    "tests/sort.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  expect(api.get(1).sort((a, b) => a.n - b.n)[0].n).toBe(3);\n});\n"
+   },
+   "tests": 10,
+   "findings": {},
+   "noted": [
+    "tests/chain.test.ts",
+    "tests/clone.test.ts",
+    "tests/destrcb.test.ts",
+    "tests/filter.test.ts",
+    "tests/find.test.ts",
+    "tests/fnexpr.test.ts",
+    "tests/json.test.ts",
+    "tests/reduce.test.ts",
+    "tests/sort.test.ts",
+    "tests/sw.test.ts"
+   ]
   }
  },
  "js_valid": {
@@ -2346,6 +2721,7 @@
     ]
    },
    "noted": [
+    "tests/async2.test.js",
     "tests/async3.test.js",
     "tests/async_.test.js",
     "tests/clone.test.js",
@@ -2366,6 +2742,9 @@
     "tests/match_get.test.js",
     "tests/n_alias.test.js",
     "tests/n_arr.test.js",
+    "tests/n_arr_find.test.js",
+    "tests/n_arr_map.test.js",
+    "tests/n_arr_red.test.js",
     "tests/n_assign.test.js",
     "tests/n_bracket.test.js",
     "tests/n_child_get.test.js",
@@ -2415,6 +2794,9 @@
     "tests/tmpl.test.js",
     "tests/v_alias.test.js",
     "tests/v_arr.test.js",
+    "tests/v_arr_find.test.js",
+    "tests/v_arr_map.test.js",
+    "tests/v_arr_red.test.js",
     "tests/v_assign.test.js",
     "tests/v_bracket.test.js",
     "tests/v_child_get.test.js",
@@ -2595,6 +2977,100 @@
     "tests/rec_res.test.js",
     "tests/setter.test.js"
    ]
+  },
+  "q_h_class_mod": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "module.exports = class Shop { constructor(n) { this.n = n * 2; } get gross() { return this.n * 2; } price(q) { return q * this.n; } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/ctor.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(6);\n});\n",
+    "tests/getter.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().gross).toBe(12);\n});\n",
+    "tests/method.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().price(2)).toBe(12);\n});\n"
+   },
+   "tests": 3,
+   "findings": {},
+   "noted": [
+    "tests/ctor.test.js",
+    "tests/getter.test.js"
+   ]
+  },
+  "q_h_class_decl": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "class Shop { constructor(n) { this.n = n * 2; } get gross() { return this.n * 2; } price(q) { return q * this.n; } }\nmodule.exports = Shop;\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/ctor.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(6);\n});\n",
+    "tests/getter.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().gross).toBe(12);\n});\n",
+    "tests/method.test.js": "const Shop = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().price(2)).toBe(12);\n});\n"
+   },
+   "tests": 3,
+   "findings": {},
+   "noted": [
+    "tests/ctor.test.js",
+    "tests/getter.test.js"
+   ]
+  },
+  "q_h_class_exp": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "exports.Shop = class { constructor(n) { this.n = n * 2; } get gross() { return this.n * 2; } price(q) { return q * this.n; } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/ctor.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(6);\n});\n",
+    "tests/getter.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().gross).toBe(12);\n});\n",
+    "tests/method.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().price(2)).toBe(12);\n});\n"
+   },
+   "tests": 3,
+   "findings": {},
+   "noted": [
+    "tests/ctor.test.js",
+    "tests/getter.test.js"
+   ]
+  },
+  "q_h_class_obj": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "module.exports = { Shop: class { constructor(n) { this.n = n * 2; } get gross() { return this.n * 2; } price(q) { return q * this.n; } } };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/ctor.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(6);\n});\n",
+    "tests/getter.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().gross).toBe(12);\n});\n",
+    "tests/method.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().price(2)).toBe(12);\n});\n"
+   },
+   "tests": 3,
+   "findings": {},
+   "noted": [
+    "tests/ctor.test.js",
+    "tests/getter.test.js"
+   ]
+  },
+  "q_h_class_const": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/shop.js": "const Shop = class { constructor(n) { this.n = n * 2; } get gross() { return this.n * 2; } price(q) { return q * this.n; } };\nmodule.exports = { Shop };\n",
+    "src/api.js": "exports.get = () => { throw new Error(\"net\"); };\n",
+    "tests/ctor.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().n).toBe(6);\n});\n",
+    "tests/getter.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().gross).toBe(12);\n});\n",
+    "tests/method.test.js": "const { Shop } = require(\"../src/shop\");\njest.mock(\"../src/api\");\nconst api = require(\"../src/api\");\ntest(\"gets\", () => {\n  api.get.mockReturnValue(new Shop(3));\n  expect(api.get().price(2)).toBe(12);\n});\n"
+   },
+   "tests": 3,
+   "findings": {},
+   "noted": [
+    "tests/ctor.test.js",
+    "tests/getter.test.js"
+   ]
+  },
+  "q_h_calls": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"vitest\":\"1\"}}",
+    "src/api.ts": "export const api = { get(i) { throw new Error(\"db\"); }, find(i) { return this.get(i); } };\nexport function total(i) { return api.get(i).n * 2; }\n",
+    "src/order.ts": "class Base {}\nexport class Order extends Base { constructor(n) { super(); this.n = n; } add(k) { this.n += k; return this; } filter(f) { return f(this); } }\n",
+    "tests/V_add.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  expect(api.get(1).add(5).n).toBe(8);\n});\n",
+    "tests/V_addcb.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue([new Order(3)]);\n  api.get(1).forEach((o) => o.add(5));\n  expect(api.get(1)[0].n).toBe(8);\n});\n",
+    "tests/V_total.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\ntest(\"gets\", () => {\n  vi.spyOn(api, \"get\").mockReturnValue(new Order(3));\n  expect(total(1)).toBe(6);\n});\n",
+    "tests/V_hook.test.ts": "import { test, expect, vi, beforeEach } from \"vitest\";\nimport { api, total } from \"../src/api\";\nimport { Order } from \"../src/order\";\nbeforeEach(() => { vi.spyOn(api, \"get\").mockReturnValue(new Order(3)); });\ntest(\"gets\", () => { expect(api.get(1).add(5).n).toBe(8); });\n"
+   },
+   "tests": 4,
+   "findings": {},
+   "noted": []
   }
  },
  "type_arguments": {
@@ -3035,6 +3511,28 @@
    },
    "tests": 123,
    "findings": {}
+  },
+  "q_h_kt": {
+   "files": {
+    "src/main/kotlin/shop/Shop.kt": "package shop\nclass Order(val n: Int)\ninterface Client { fun find(s: String): Order }\nclass Shop(val c: Client) {\n    fun total(s: String): Int = c.find(s).n * 2\n    fun store(s: String) { c.find(s) }\n}\nfun report(c: Client): Int = c.find(\"a\").n\n",
+    "src/test/kotlin/shop/deadTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass deadTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        val o = client.find(\"a\")\n        assertEquals(4, o.n)\n        verify(exactly = 1) { client.find(\"a\") }\n    }\n}\n",
+    "src/test/kotlin/shop/deadcoTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass deadcoTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        assertEquals(4, client.find(\"a\").n)\n        coVerify(exactly = 1) { client.find(\"a\") }\n    }\n}\n",
+    "src/test/kotlin/shop/plainTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass plainTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        assertEquals(4, client.find(\"a\").n)\n    }\n}\n",
+    "src/test/kotlin/shop/usesATest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass usesATest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        val t = Shop(client).total(\"a\")\n        assertEquals(4, client.find(\"a\").n)\n        verify(exactly = 2) { client.find(\"a\") }\n    }\n}\n",
+    "src/test/kotlin/shop/usesBTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass usesBTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        val shop = Shop(client)\n        shop.store(\"a\")\n        assertEquals(4, client.find(\"a\").n)\n        verify(exactly = 2) { client.find(\"a\") }\n    }\n}\n",
+    "src/test/kotlin/shop/usesCTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass usesCTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        report(client)\n        assertEquals(4, client.find(\"a\").n)\n        verify(exactly = 2) { client.find(\"a\") }\n    }\n}\n",
+    "src/test/kotlin/shop/onlyTest.kt": "package shop\nimport io.mockk.*\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\nclass onlyTest {\n    private val client = mockk<Client>()\n    @Test fun gets() {\n        every { client.find(\"a\") } returns Order(4)\n        assertEquals(8, Shop(client).total(\"a\"))\n        verify(exactly = 1) { client.find(\"a\") }\n    }\n}\n"
+   },
+   "tests": 7,
+   "findings": {
+    "src/test/kotlin/shop/plainTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets"
+    ]
+   },
+   "noted": [
+    "src/test/kotlin/shop/deadTest.kt",
+    "src/test/kotlin/shop/deadcoTest.kt"
+   ]
   }
  },
  "written_as_meant": {
