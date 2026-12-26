@@ -1820,7 +1820,8 @@ fn analyze_files(
     with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         crate::deadline::check()?;
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-        let setup = setup::Setup::read(files, config.project.test_command.as_deref());
+        let command = config.project.test_command.as_deref();
+        let setup = setup::Setup::read(files, command).about(files, config);
         let mut packages = PackageIndex::build_for(files, jobs, cache.as_ref(), setup);
         crate::deadline::check()?;
         packages.set_packs(
@@ -1931,7 +1932,10 @@ impl Again {
             .cache_dir
             .as_deref()
             .and_then(crate::analysis_cache::AnalysisCache::new);
-        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        let mut packages = {
+            let setup = setup::Setup::read(files, None).about(files, config);
+            PackageIndex::build_for(files, options.jobs, cache.as_ref(), setup)
+        };
         if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
             packages.set_packs(v);
         }
@@ -2267,6 +2271,7 @@ impl PackageIndex {
                             rel_path: &f.rel_path,
                             abs_path: &f.abs_path,
                             language: f.language,
+                            product: setup.is_product(f),
                             contribution: c,
                         }),
                         _ => keyed = false,
@@ -2275,6 +2280,7 @@ impl PackageIndex {
                         rel_path: &f.rel_path,
                         abs_path: &f.abs_path,
                         language: f.language,
+                        product: setup.is_product(f),
                         helpers: h,
                         symbols: sym,
                     })
@@ -2967,7 +2973,8 @@ fn analyze_source_with_helpers(
             (!is_test_file)
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
-        });
+        })
+        .or(analysis.unanalyzed.take());
     let tags = tags::Tags::new(language, root, source);
     tags.bind(&mut analysis.tests);
     if language != Language::JavaScript

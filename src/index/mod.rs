@@ -138,10 +138,12 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
     let fam = &fam;
     let mut s = FileSymbols::default();
     let mut binds: BTreeMap<String, usize> = BTreeMap::new();
+    // Python: `import_module` is a function of the file, not `importlib`'s.
+    let own_loader = language == Language::Python && source.contains("def import_module(");
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         match language {
-            Language::Python => python_node(n, fam, source, &mut s, &mut binds),
+            Language::Python => python_node(n, fam, source, own_loader, &mut s, &mut binds),
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 js_node(n, fam, source, &mut s, &mut binds)
             }
@@ -308,9 +310,11 @@ fn python_node<'t>(
     n: Node<'t>,
     fam: &Links<'t>,
     source: &str,
+    own_loader: bool,
     s: &mut FileSymbols,
     binds: &mut BTreeMap<String, usize>,
 ) {
+    let loaded = |n: Node<'_>| py_names::of_module(n, source).filter(|_| !own_loader);
     match n.kind() {
         "function_definition" | "class_definition" => {
             if let Some(name) = n.child_by_field_name("name") {
@@ -324,7 +328,7 @@ fn python_node<'t>(
         "parameters" | "lambda_parameters" => bind_targets(n, source, binds),
         "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
             // `shop = importlib.import_module("shop")`
-            if let Some((local, spec)) = py_names::of_module(n, source) {
+            if let Some((local, spec)) = loaded(n) {
                 s.imports.push(Import {
                     local: local.to_string(),
                     spec: spec.to_string(),
@@ -424,7 +428,7 @@ fn python_node<'t>(
                 // One that gives a name to a module is counted there.
                 let named = || {
                     let of = fam.parent(n).filter(|p| p.kind() == "assignment");
-                    of.is_some_and(|p| py_names::of_module(p, source).is_some())
+                    of.is_some_and(|p| loaded(p).is_some())
                 };
                 if matches!(
                     t,
@@ -545,6 +549,18 @@ fn js_node<'t>(
             };
             let spec = unquote(node_text(src, source));
             let mut w = n.walk();
+            // `import "./setup"` runs it, and names nothing.
+            if !n
+                .named_children(&mut w)
+                .any(|c| c.kind() == "import_clause")
+            {
+                s.imports.push(Import {
+                    local: String::new(),
+                    spec: spec.clone(),
+                    kind: ImportKind::Module,
+                    line: line_of(n),
+                });
+            }
             for clause in n.named_children(&mut w) {
                 if clause.kind() != "import_clause" {
                     continue;
@@ -657,6 +673,14 @@ fn js_node<'t>(
             // `require("./shop").price(2)`: named by what is written there.
             let on = n.child_by_field_name("object");
             s.imports.extend(on.and_then(|on| loaded(on, source)));
+        }
+        // `require("./setup")` alone runs it as well.
+        "expression_statement" => {
+            let of = n.named_child(0).and_then(|of| loaded(of, source));
+            s.imports.extend(of.map(|of| Import {
+                local: String::new(),
+                ..of
+            }));
         }
         "call_expression" => {
             // `import(x)` and `require(x)` outside a declaration.
@@ -1061,6 +1085,8 @@ pub struct IndexInput<'a> {
     /// The file's absolute path (to find Go's `go.mod`).
     pub abs_path: &'a Path,
     pub language: Language,
+    /// A requirement is about it.
+    pub product: bool,
     pub helpers: &'a FileHelpers,
     pub symbols: &'a FileSymbols,
 }
@@ -2014,29 +2040,26 @@ fn is_script(input: &IndexInput<'_>) -> bool {
     )
 }
 
-/// Whether a file is a test, or there for what tests share, by the names on its
-/// way ([`names_test_code`]). Unless `any` is set, a name that packages of
-/// production code have too (`shop/spec`, `internal/test`) is one only at the
-/// top, and `spec` there in JavaScript; [`Language::is_test_file`] knows where
-/// else each language keeps its tests.
+/// Whether a file is a test, or in a directory for what tests share. Unless
+/// `any` is set, a name that packages of production code have too (`shop/spec`,
+/// `internal/test`) is one only at the top, and `spec` there in JavaScript, and
+/// none is one for a file that a requirement is about;
+/// [`Language::is_test_file`] knows where else each language keeps its tests.
 fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
     if Language::is_test_file(Path::new(input.rel_path)) {
         return true;
     }
-    let (dirs, file) = input
-        .rel_path
-        .rsplit_once('/')
-        .unwrap_or(("", input.rel_path));
-    // `src/testing.rs`, `test-helpers.js`; what is just called `test.js` or
-    // `spec.js` is left to the language.
-    let stem = file.split('.').next().unwrap_or(file).to_ascii_lowercase();
-    if !matches!(stem.as_str(), "test" | "tests" | "spec" | "specs") && names_test_code(&stem, any)
-    {
+    if input.product && !any {
+        return false;
+    }
+    if !input.product && is_beside_the_source(input) {
         return true;
     }
+    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
     let dirs = dirs.split('/').map(str::to_ascii_lowercase).enumerate();
     let mut dirs = dirs.filter(|(at, seg)| match seg.as_str() {
         _ if any => true,
+        "testing" => false,
         "test" => *at == 0,
         "spec" | "specs" => *at == 0 && is_script(input),
         _ => true,
@@ -2044,78 +2067,48 @@ fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
     dirs.any(|(_, seg)| {
         matches!(
             seg.as_str(),
-            "test" | "tests" | "__tests__" | "spec" | "specs"
-        ) || names_test_code(&seg, any)
+            "test"
+                | "tests"
+                | "testing"
+                | "testutil"
+                | "testutils"
+                | "test_utils"
+                | "testhelpers"
+                | "test_helpers"
+                | "__tests__"
+                | "spec"
+                | "specs"
+                | "testdata"
+                | "testlib"
+                | "testsupport"
+                // Gradle's `src/testFixtures/…`.
+                | "testfixtures"
+        )
     })
 }
 
-/// Whether the name of a directory or a file, in lower case, says that what is
-/// there is for tests. `-`, `_` and `.` only part its words, and its last words
-/// say it: `testutils`, `test-support`, `shop_test_helpers`, `shop-tests`. With
-/// `any` also `testing`, which a package that is under test may be called; `load
-/// testing` and the like are what a product does.
-pub(crate) fn names_test_code(name: &str, any: bool) -> bool {
-    const FOR_TESTS: &[&str] = &[
-        "util",
-        "utils",
-        "utility",
-        "utilities",
-        "helper",
-        "helpers",
-        "support",
-        "lib",
-        "libs",
-        "kit",
-        "common",
-        "shared",
-        // Gradle's `src/testFixtures/…`.
-        "fixture",
-        "fixtures",
-        "harness",
-        "tools",
-        "data",
-        "infra",
-        "assertions",
-    ];
-    const OF_PRODUCTS: &[&str] = &[
-        "a",
-        "b",
-        "ab",
-        "load",
-        "split",
-        "stress",
-        "speed",
-        "pen",
-        "penetration",
-        "multivariate",
-        "usability",
-        "user",
-        "lab",
-        "blood",
-        "genetic",
-        "drug",
-    ];
-    let words: Vec<&str> = name
-        .split(['-', '_', '.'])
-        .filter(|w| !w.is_empty())
-        .collect();
-    let shared = |from: usize| {
-        let whole = words[from..].concat();
-        ["testing", "tests", "test", "spec"].iter().any(|t| {
-            let rest = whole.strip_prefix(t);
-            rest.is_some_and(|r| FOR_TESTS.contains(&r))
-        })
+/// Whether a file is in a directory beside the source whose name is made of
+/// words of testing alone: `test-utils`, `crates/test_support`. Below a source
+/// directory such a name can be what the product does, and with any other word
+/// in it as well: `load-test-tools`, `openapi_spec_utils`.
+fn is_beside_the_source(input: &IndexInput<'_>) -> bool {
+    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let dirs = dirs.to_ascii_lowercase();
+    let dirs: Vec<&str> = dirs.split('/').collect();
+    // Any directory of Python's can be a package, and hold its source.
+    let beside = match input.language {
+        Language::Python => 1,
+        _ => {
+            let source = |d: &&str| matches!(*d, "src" | "lib" | "app");
+            dirs.iter().position(source).unwrap_or(dirs.len())
+        }
     };
-    if (0..words.len().min(8)).any(shared) {
-        return true;
-    }
-    let of_product = |w: &&str| OF_PRODUCTS.contains(w);
-    match words[..] {
-        [.., before, "tests"] => !of_product(&before),
-        [.., before, "test" | "testing"] => any && !of_product(&before),
-        ["testing"] => any,
-        _ => false,
-    }
+    dirs[..beside].iter().any(|name| {
+        let words: Vec<&str> = name.split(['-', '_']).collect();
+        let tests = |w: &&str| matches!(*w, "test" | "tests" | "testing");
+        let with = |w: &&str| matches!(*w, "support" | "helpers" | "utils" | "fixtures");
+        words.len() > 1 && words.iter().any(tests) && words.iter().all(|w| tests(w) || with(w))
+    })
 }
 
 /// Lookup tables over the modules, so resolving an import never scans
