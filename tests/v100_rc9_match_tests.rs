@@ -900,7 +900,7 @@ const DID: [Did; 3] = [Did::Pass, Did::Skip, Did::Nothing];
 fn no_layout_of_two_titles_credits_the_wrong_one() {
     // How a title is written; the titles that it has; and whether one can see
     // in the source that it is never `refunds`.
-    let ways: [(&str, &str, &[&str], bool); 9] = [
+    let ways: [(&str, &str, &[&str], bool); 11] = [
         (
             "literal",
             "TAG\nit(\"refunds\", OPT() => { BODY });\n",
@@ -955,7 +955,21 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
             &["refunds"],
             false,
         ),
+        // Nothing reads these; Vitest says of which file a result is.
+        (
+            "joined",
+            "TAG\nit([\"re\", \"funds\"].join(\"\"), OPT() => { BODY });\n",
+            &["refunds"],
+            false,
+        ),
+        (
+            "function",
+            "function refunds() {}\nTAG\nit(refunds, OPT() => { BODY });\n",
+            &["refunds"],
+            false,
+        ),
     ];
+    const NOT_READ: usize = 9;
     let head = "import { describe, it } from \"node:test\";\nimport assert from \"node:assert\";\nimport fs from \"node:fs\";\nimport { all, refund } from \"./pay.mjs\";\n";
     let write_test = |way: usize, suite: &str, tag: usize, did: Did| {
         let text = ways[way]
@@ -1004,15 +1018,36 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
             }
         }
     };
+    // Vitest has the suites in the name, and the file as the class.
+    let say_file = |file: &str, titles: &[&str], suite: &str, did: Did| -> String {
+        let skip = if did == Did::Skip { "<skipped/>" } else { "" };
+        let of = |t: &&str| {
+            let name = match suite {
+                "" => (*t).to_string(),
+                _ => format!("{suite} &gt; {t}"),
+            };
+            format!(
+                "<testcase classname=\"{file}\" name=\"{name}\" time=\"0.001\">{skip}</testcase>\n"
+            )
+        };
+        let listed = titles.iter().filter(|_| did != Did::Nothing);
+        listed.map(of).collect()
+    };
     let mut all = Vec::new();
     for a in 0..ways.len() {
         for b in 0..ways.len() {
             for (sa, sb) in [("", ""), ("pay", "pay"), ("fees", "pay"), ("", "pay")] {
                 for (n, did) in DID.into_iter().enumerate() {
+                    let by_file = a.max(b) >= NOT_READ || (a + b + sb.len() + n) % 4 == 0;
                     // One of the two ran, the other did not, or both did.
                     for (da, db) in [(Did::Pass, did), (did, Did::Pass)] {
                         // The tables are crossed, not multiplied out.
                         let one_file = (a + b + n) % 3 == 0;
+                        let head = if by_file {
+                            head.replace("node:test", "vitest")
+                        } else {
+                            head.to_string()
+                        };
                         let tap = (a * 2 + b + sa.len() + n) % 2 == 0;
                         if one_file && did == Did::Nothing {
                             continue;
@@ -1046,7 +1081,9 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
                         // What the source says of the two is enough to tell them
                         // apart: the titles that they have, or their suites.
                         let read = |w: usize| {
-                            !ways[w].0.starts_with("json") && !ways[w].0.contains("template")
+                            w < NOT_READ
+                                && !ways[w].0.starts_with("json")
+                                && !ways[w].0.contains("template")
                         };
                         // A result that is in no suite does not say so.
                         let shown = |s: &str, d: Did| !s.is_empty() && d != Did::Nothing;
@@ -1055,11 +1092,16 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
                             let other_title = match (ways[one].0, ways[other].0) {
                                 // It has a title that no file of the project shows.
                                 (_, "json that has it") => false,
+                                // Nor does one see any of this one.
+                                (_, "joined") => false,
                                 // Both have `zero`, or a text that is written
                                 // elsewhere can be in the data.
                                 ("list" | "helper" | "constant", "json") => false,
                                 _ => ways[one].3 != ways[other].3,
                             };
+                            if by_file && !one_file {
+                                return read(one);
+                            }
                             // Who calls a function with a test is not followed.
                             read(one) && (other_title || apart && ways[other].0 != "helper")
                         };
@@ -1071,11 +1113,22 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
                             alone.push(1);
                         }
                         all.push(Made {
-                            name: format!("{} in `{sa}` {da:?}, {} in `{sb}` {db:?}, one file: {one_file}, tap: {tap}", ways[a].0, ways[b].0),
+                            name: format!("{} in `{sa}` {da:?}, {} in `{sb}` {db:?}, one file: {one_file}, tap: {tap}, vitest: {by_file}", ways[a].0, ways[b].0),
                             files,
-                            command: "node --test",
-                            console: if tap { format!("TAP version 13\n{said}1..2\n") } else { String::new() },
-                            report: if tap { String::new() } else { format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{said}</testsuites>\n") },
+                            command: if by_file { "vitest run --reporter=junit" } else { "node --test" },
+                            console: if tap && !by_file { format!("TAP version 13\n{said}1..2\n") } else { String::new() },
+                            report: if by_file {
+                                let mut of = [("a.test.mjs", String::new()), ("b.test.mjs", String::new())];
+                                of[0].1 += &say_file("a.test.mjs", ways[a].2, sa, da);
+                                let two = usize::from(!one_file);
+                                let file = of[two].0;
+                                of[two].1 += &say_file(file, ways[b].2, sb, db);
+                                let suites = of.iter().filter(|(_, cases)| !cases.is_empty());
+                                let suites: String = suites
+                                    .map(|(f, cases)| format!("<testsuite name=\"{f}\">\n{cases}</testsuite>\n"))
+                                    .collect();
+                                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vitest tests\">\n{suites}</testsuites>\n")
+                            } else if tap { String::new() } else { format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{said}</testsuites>\n") },
                             ran: vec![da == Did::Pass, db == Did::Pass],
                             alone,
                         });

@@ -1,0 +1,481 @@
+//! 1.0.0-rc.10: what the results say of skips (CP-76, findings O1, O3, O4,
+//! O6, O7 and T5 of the 1.0.0-rc.9 audit).
+//!
+//! The cases are in `tests/data/rc10_match`: small projects with what a runner
+//! printed or reported for them, so no runner is needed here. Go, Gradle,
+//! Maven, node, pytest and cargo were run for theirs; those of Vitest, Jest,
+//! Mocha, .NET, RSpec and gotestsum are written by hand after their formats.
+//! The format is that of `tests/v100_rc7_outputs_tests.rs`. Those whose name
+//! has `control` are valid work, which must stay credited.
+
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Default)]
+struct Case<'a> {
+    name: &'a str,
+    /// The word expected of each test, and the test.
+    tests: Vec<(&'a str, &'a str)>,
+    command: &'a str,
+    /// What the reasons of the tests that are not credited say.
+    why: &'a str,
+    files: Vec<(&'a str, String)>,
+    console: String,
+    reports: Vec<(&'a str, String)>,
+}
+
+fn cases(text: &str) -> Vec<Case<'_>> {
+    enum To {
+        Head,
+        File,
+        Console,
+        Report,
+    }
+    let mut out: Vec<Case> = Vec::new();
+    let mut to = To::Head;
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("=== ").filter(|n| {
+            // gotestsum has `=== SKIP: pay TestAdd`.
+            n.contains(": ") && !n.starts_with("SKIP")
+        }) {
+            out.push(Case {
+                name,
+                ..Case::default()
+            });
+            to = To::Head;
+            continue;
+        }
+        let Some(case) = out.last_mut() else {
+            continue;
+        };
+        if let Some(part) = line.strip_prefix("@@@ ") {
+            let (kind, path) = part.split_once(' ').unwrap_or((part, ""));
+            to = match kind {
+                "file" => {
+                    case.files.push((path, String::new()));
+                    To::File
+                }
+                "report" => {
+                    case.reports.push((path, String::new()));
+                    To::Report
+                }
+                "console" => To::Console,
+                _ => panic!("{line}"),
+            };
+            continue;
+        }
+        let into = match to {
+            To::Head => {
+                match line.split_once(' ') {
+                    Some(("command", c)) => case.command = c,
+                    Some(("why", text)) => case.why = text,
+                    Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
+                        case.tests.push((word, test));
+                    }
+                    _ => assert!(line.is_empty(), "{line}"),
+                }
+                continue;
+            }
+            To::File => &mut case.files.last_mut().unwrap().1,
+            To::Report => &mut case.reports.last_mut().unwrap().1,
+            To::Console => &mut case.console,
+        };
+        into.push_str(line);
+        into.push('\n');
+    }
+    out
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// The report of `verify` on a case, whose command gives what was recorded.
+fn report(case: &Case) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (path, text) in &case.files {
+        write(dir, path, text);
+    }
+    // Git prints the recorded text: no other tool is needed.
+    let mut run = Vec::new();
+    for (i, (path, text)) in case.reports.iter().enumerate() {
+        write(dir, &format!("recorded/{i}"), text);
+        if let Some((above, _)) = path.rsplit_once('/') {
+            run.push(format!("mkdir -p {above}"));
+        }
+        run.push(format!("git show :recorded/{i} > '{path}'"));
+    }
+    if !case.console.is_empty() {
+        write(dir, "recorded/console", &case.console);
+        run.push("git show :recorded/console".to_string());
+    }
+    let mut command = run.join(" && ");
+    if !case.command.is_empty() {
+        command += &format!(" # {}", case.command);
+    }
+    let results: Vec<&str> = case.reports.iter().map(|(p, _)| *p).collect();
+    let mut toml = format!(
+        "[project]\nname = \"p\"\ntest_command = {}\nresults = {}\n",
+        json!(command),
+        json!(results)
+    );
+    for (i, (_, test)) in case.tests.iter().enumerate() {
+        // `@A-1` is what a tag in the source gives.
+        let (id, tests) = match test.strip_prefix('@') {
+            Some(id) => (id.to_string(), json!([])),
+            None => (format!("T-{i}"), json!([test])),
+        };
+        toml += &format!(
+            "[[requirements]]\nid = \"{id}\"\ntitle = \"t\"\ncriticality = \"high\"\nfiles = []\ntests = {tests}\n",
+        );
+    }
+    write(dir, "codeproof.toml", &toml);
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A", "-f"]);
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "verify", ".", "--format", "json"])
+        .current_dir(dir)
+        .env_remove("GOFLAGS")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
+}
+
+/// `ran` when the test was seen passing, `no` when that is not known.
+fn word(requirement: &Value) -> &str {
+    match (
+        requirement["status"].as_str(),
+        requirement["evidence_level"].as_str(),
+    ) {
+        (Some("verified"), Some("tested")) => "ran",
+        (Some("verified"), Some("traced")) => "traced",
+        (Some("not_tested" | "inconclusive"), Some("none")) => "no",
+        (Some("failed"), _) => "failed",
+        _ => "?",
+    }
+}
+
+/// Checks every case of a file, and says all that are wrong.
+fn check(text: &str, least: usize) {
+    let cases = cases(text);
+    assert!(cases.len() >= least, "{} cases", cases.len());
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for part in cases.chunks(cases.len().div_ceil(4)) {
+            let wrong = &wrong;
+            s.spawn(move || {
+                for case in part {
+                    let report = report(case);
+                    let requirements = report["requirements"].as_array().unwrap();
+                    assert_eq!(requirements.len(), case.tests.len(), "{}", case.name);
+                    for ((expected, test), r) in case.tests.iter().zip(requirements) {
+                        let told = *expected != "no" || r["reasons"].to_string().contains(case.why);
+                        if word(r) != *expected || !told {
+                            wrong.lock().unwrap().push(format!(
+                                "{}: {test} is not `{expected}` {}: {:#}\n{:#}",
+                                case.name,
+                                case.why,
+                                r["reasons"],
+                                report["test_run"]["observed_tests"]
+                            ));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+// O4: a pass of a case or of another test that has the name of a skipped one
+// in the same suite was taken for its own: a value, a title from a loop or a
+// function's name are not in the source as a title.
+// @req(CP-76)
+#[test]
+fn a_name_with_a_skip_and_a_pass_in_one_run_credits_nobody() {
+    check(include_str!("data/rc10_match/both.txt"), 40);
+}
+
+// O1: a test that the output names as skipped was credited by the exit code,
+// and so was one that a count of skips must be about.
+// @req(CP-76)
+#[test]
+fn a_skip_that_the_output_names_or_counts_is_not_credited_by_the_exit_code() {
+    check(include_str!("data/rc10_match/outputs.txt"), 29);
+}
+
+// T5: a tag on a row was verified although the results name that row, by its
+// values, as skipped, or the row is marked as skipped in the source.
+// @req(CP-76)
+#[test]
+fn a_tag_on_a_row_is_about_that_row() {
+    check(include_str!("data/rc10_match/rows.txt"), 20);
+}
+
+// O6: repeated and inherited parameterized tests were refused, and a method
+// beside one of its name with parameters. The report has no name for them, but
+// it shows that all of them ran.
+// @req(CP-76)
+#[test]
+fn cases_without_a_name_are_credited_when_all_of_them_ran() {
+    check(include_str!("data/rc10_match/cases.txt"), 8);
+}
+
+// O3: results that were not read, or read by chance: behind what a test
+// prints, of `#[ignore]` tests that ran, of a mixin, with a letter as a
+// number, and of two crates that have the same test.
+// @req(CP-76)
+#[test]
+fn valid_results_in_other_shapes_are_read() {
+    check(include_str!("data/rc10_match/shapes.txt"), 8);
+}
+
+/// Eight times the parts take less than 16 times as long: see `stays_linear`
+/// in `tests/v100_rc7_outputs_tests.rs`. The whole command is measured.
+fn stays_linear(case: impl Fn(usize) -> Case<'static>) {
+    let (small, large) = (case(300), case(2400));
+    let (mut few, mut many) = (f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        for (case, best) in [(&small, &mut few), (&large, &mut many)] {
+            let start = std::time::Instant::now();
+            let report = report(case);
+            *best = best.min(start.elapsed().as_secs_f64());
+            for ((expected, _), r) in case
+                .tests
+                .iter()
+                .zip(report["requirements"].as_array().unwrap())
+            {
+                assert_eq!(word(r), *expected, "{}: {:#}", case.name, r["reasons"]);
+            }
+        }
+        eprintln!("{}: {few:.2} s for 300, {many:.2} s for 2400", small.name);
+        if many < 16.0 * few.max(0.5) {
+            return;
+        }
+    }
+    panic!("{}: {few} {many}", small.name);
+}
+
+// Each result, each line of an output and each row of a table is looked at
+// once.
+// @req(CP-76)
+#[test]
+fn skips_and_rows_are_read_in_linear_time() {
+    // One suite in which each name has a skip and a pass.
+    stays_linear(|n| {
+        let mut test =
+            "import { it, expect } from 'vitest';\nimport { add } from './pay';\n".to_string();
+        let mut said = String::new();
+        for i in 0..n {
+            let tag = if i == 0 { "// @req(T-0)\n" } else { "" };
+            test += &format!(
+                "{tag}it('adds {i}', (ctx) => {{ if (add(1, i) == 0) ctx.skip(); expect(add(1, 2)).toBe(3); }});\n"
+            );
+            for skip in ["<skipped/>", ""] {
+                said += &format!(
+                    "<testcase classname=\"a.test.ts\" name=\"adds {i}\">{skip}</testcase>\n"
+                );
+            }
+        }
+        Case {
+            name: "both",
+            tests: vec![("no", "@T-0")],
+            files: vec![
+                (
+                    "pay.ts",
+                    "export const add = (a: number, b: number) => a + b;\n".into(),
+                ),
+                ("a.test.ts", test),
+            ],
+            reports: vec![(
+                "o.xml",
+                format!(
+                    "<testsuites><testsuite name=\"a.test.ts\">\n{said}</testsuite></testsuites>\n"
+                ),
+            )],
+            ..Case::default()
+        }
+    });
+    // An output that names each test, and events of `go test -json`.
+    for json in [false, true] {
+        stays_linear(|n| {
+            let mut test = "package pay\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n".to_string();
+            let mut said = String::new();
+            for i in 0..n {
+                let tag = if i < 2 {
+                    format!("// @req(T-{i})\n")
+                } else {
+                    String::new()
+                };
+                test += &format!(
+                    "{tag}func TestRefund{i}(t *testing.T) {{\n\tif os.Getenv(\"DB\") == \"\" {{\n\t\tt.Skip(\"db\")\n\t}}\n\tif Add(1, 2) != 3 {{\n\t\tt.Fatal(\"no\")\n\t}}\n}}\n"
+                );
+                let (one, two) = if i % 2 == 0 {
+                    ("PASS", "pass")
+                } else {
+                    ("SKIP", "skip")
+                };
+                if json {
+                    for action in ["run", two] {
+                        said += &format!(
+                            "{{\"Action\":\"{action}\",\"Package\":\"example.org/pay\",\"Test\":\"TestRefund{i}\"}}\n"
+                        );
+                    }
+                } else {
+                    said += &format!("{one} . TestRefund{i} (0.00s)\n");
+                }
+            }
+            said += &if json {
+                "{\"Action\":\"pass\",\"Package\":\"example.org/pay\",\"Elapsed\":0.1}\n"
+                    .to_string()
+            } else {
+                format!("PASS .\n\nDONE {n} tests, {} skipped in 0.210s\n", n / 2)
+            };
+            Case {
+                name: if json { "events" } else { "lines" },
+                tests: vec![
+                    (if json { "ran" } else { "traced" }, "@T-0"),
+                    ("no", "@T-1"),
+                ],
+                command: "go test ./...",
+                files: vec![
+                    ("go.mod", "module example.org/pay\n\ngo 1.24\n".into()),
+                    (
+                        "pay.go",
+                        "package pay\n\nfunc Add(a, b int) int { return a + b }\n".into(),
+                    ),
+                    ("pay_test.go", test),
+                ],
+                console: said,
+                ..Case::default()
+            }
+        });
+    }
+    // A table with a tag on a row, and results that name every row.
+    stays_linear(|n| {
+        let mut rows = String::new();
+        let mut said = String::new();
+        for i in 0..n {
+            let tag = if i == 1 { "    // @req(T-0)\n" } else { "" };
+            rows += &format!("{tag}    [InlineData({i}, {})]\n", i * 2);
+            let skip = if i == 0 { "<skipped/>" } else { "" };
+            said += &format!(
+                "<testcase classname=\"Pay.PayTests\" name=\"Doubles(n: {i}, w: {})\">{skip}</testcase>\n",
+                i * 2
+            );
+        }
+        Case {
+            name: "rows",
+            tests: vec![("ran", "@T-0")],
+            files: vec![
+                ("Pay.cs", "namespace Pay;\npublic static class Calc { public static int Twice(int n) => n * 2; }\n".into()),
+                ("PayTests.cs", format!("using Xunit;\nnamespace Pay;\npublic class PayTests {{\n    [Theory]\n{rows}    public void Doubles(int n, int w) {{ Assert.Equal(w, Calc.Twice(n)); }}\n}}\n")),
+            ],
+            reports: vec![("o.xml", format!("<testsuites><testsuite name=\"Pay.PayTests\">\n{said}</testsuite></testsuites>\n"))],
+            ..Case::default()
+        }
+    });
+    // Classes with repeated tests that the report does not name.
+    stays_linear(|n| {
+        let mut files = vec![(
+            "src/main/java/a/Calc.java",
+            "package a;\npublic class Calc { public static int add(int a, int b) { return a + b; } }\n".to_string(),
+        )];
+        let mut said = String::new();
+        let mut classes = String::new();
+        for i in 0..n {
+            let tag = if i == 0 { "  // @req(T-0)\n" } else { "" };
+            classes += &format!(
+                "  @Nested class C{i} {{\n{tag}  @RepeatedTest(2) void adds() {{ assertEquals(3, Calc.add(1, 2)); }}\n  }}\n"
+            );
+            said += &format!(
+                "<testsuite name=\"a.PayTest$C{i}\" tests=\"2\"><testcase name=\"repetition 1 of 2\" classname=\"a.PayTest$C{i}\"/><testcase name=\"repetition 2 of 2\" classname=\"a.PayTest$C{i}\"/></testsuite>\n"
+            );
+        }
+        files.push(("src/test/java/a/PayTest.java", format!("package a;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass PayTest {{\n{classes}}}\n")));
+        Case {
+            name: "repetitions",
+            tests: vec![("ran", "@T-0")],
+            files,
+            reports: vec![("o.xml", format!("<testsuites>\n{said}</testsuites>\n"))],
+            ..Case::default()
+        }
+    });
+    // What tests print before their results, and mixins.
+    stays_linear(|n| {
+        let mut test = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n".to_string();
+        let mut said = format!(
+            "     Running unittests src/lib.rs (target/debug/deps/pay-0123456789abcdef)\n\nrunning {n} tests\n"
+        );
+        for i in 0..n {
+            let tag = if i == 0 { "    // @req(T-0)\n" } else { "" };
+            test += &format!(
+                "{tag}    #[test]\n    fn adds_{i}() {{\n        print!(\"x\");\n        assert_eq!(add(1, 2), 3);\n    }}\n"
+            );
+            said += &format!("xtest tests::adds_{i} ... ok\n");
+        }
+        said += &format!(
+            "\ntest result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        );
+        Case {
+            name: "printed",
+            tests: vec![("ran", "@T-0")],
+            command: "cargo test -- --nocapture",
+            files: vec![
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".into(),
+                ),
+                ("src/lib.rs", test + "}\n"),
+            ],
+            console: said,
+            ..Case::default()
+        }
+    });
+    stays_linear(|n| {
+        let mut base = "from pay import add\n\n\n".to_string();
+        let mut test = "from contracts import *\n\n\n".to_string();
+        let mut said =
+            "============================= test session starts ==============================\n"
+                .to_string();
+        for i in 0..n {
+            let tag = if i == 0 { "    # @req(T-0)\n" } else { "" };
+            base += &format!(
+                "class Contract{i}:\n{tag}    def test_adds(self):\n        assert add(1, 2) == 3\n\n\n"
+            );
+            test += &format!("class TestPay{i}(Contract{i}):\n    pass\n\n\n");
+            said += &format!("test_pay.py::TestPay{i}::test_adds PASSED [ 50%]\n");
+        }
+        Case {
+            name: "mixins",
+            tests: vec![("ran", "@T-0")],
+            command: "pytest -v",
+            files: vec![
+                ("pay.py", "def add(a, b):\n    return a + b\n".into()),
+                ("contracts.py", base),
+                ("test_pay.py", test),
+            ],
+            console: said
+                + &format!(
+                    "============================== {n} passed in 0.01s ===============================\n"
+                ),
+            ..Case::default()
+        }
+    });
+}
