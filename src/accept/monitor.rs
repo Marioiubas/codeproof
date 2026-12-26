@@ -33,7 +33,9 @@
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
-use crate::accept::stats::{sequential_confidence, wilson_interval, z_for_confidence};
+use crate::accept::stats::{
+    sequential_confidence, whole_successes, wilson_interval, z_for_confidence,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -91,10 +93,10 @@ pub fn newcombe_difference(
 }
 
 fn proportion(e: &Estimate) -> Option<(usize, usize)> {
-    if e.method != "wilson" || e.n == 0 || !(0.0..=1.0).contains(&e.value) {
+    if e.method != "wilson" {
         return None;
     }
-    Some(((e.value * e.n as f64).round() as usize, e.n))
+    whole_successes(e.value, e.n).map(|x| (x, e.n))
 }
 
 #[derive(Debug, Clone, Serialize)]

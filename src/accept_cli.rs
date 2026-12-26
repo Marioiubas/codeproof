@@ -1719,6 +1719,9 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     ..Default::default()
                 },
             );
+            if let Some(why) = model::same_predictions(&trials) {
+                note!("warning: {why}");
+            }
             finish(&report, a.output.as_deref())
         }
         EvalCommand::Perturb(a) => {
@@ -1778,8 +1781,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
-                "{n} independent items give a {:.0}% interval of about ±{} at p = {} (normal approximation; Wilson is close for p away from 0 and 1)",
-                a.confidence * 100.0,
+                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5)",
+                codeproof::accept::policy::percent(a.confidence),
                 a.margin,
                 a.p
             );

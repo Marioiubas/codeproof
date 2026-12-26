@@ -273,18 +273,35 @@ pub fn wilson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64
     if n == 0 {
         return (0.0, 1.0);
     }
+    wilson_interval_of(successes as f64 / n as f64, n, confidence)
+}
+
+/// [`wilson_interval`] of the share `p` of `n` items, which need not be one of
+/// whole items: the mean over several trials is not.
+pub fn wilson_interval_of(p: f64, n: usize, confidence: f64) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
     let z = z_for_confidence(confidence);
-    if z.is_nan() {
+    if z.is_nan() || p.is_nan() {
         // `f64::max`/`min` would turn NaN bounds into [0, 1] below.
         return (f64::NAN, f64::NAN);
     }
     let n_f = n as f64;
-    let p = successes as f64 / n_f;
     let z2 = z * z;
     let denom = 1.0 + z2 / n_f;
     let centre = (p + z2 / (2.0 * n_f)) / denom;
     let half = z * ((p * (1.0 - p) / n_f + z2 / (4.0 * n_f * n_f)).sqrt()) / denom;
     ((centre - half).max(0.0), (centre + half).min(1.0))
+}
+
+/// How many of `n` items the share `value` is, if it is one of whole items, to
+/// the four decimals that a report may have rounded it to. A method that
+/// counts items has no number for any other.
+pub fn whole_successes(value: f64, n: usize) -> Option<usize> {
+    let x = (value * n as f64).round();
+    let is_whole = n > 0 && (0.0..=1.0).contains(&value) && (x / n as f64 - value).abs() <= 1e-4;
+    is_whole.then_some(x as usize)
 }
 
 /// Deterministic xorshift64* generator for resampling.
@@ -428,8 +445,12 @@ pub fn quantile(values: &[f64], q: f64) -> f64 {
     quantile_sorted(&v, q)
 }
 
-/// Smallest sample size whose Wilson interval half-width at proportion `p`
-/// is at most `margin` (normal approximation `z² p(1-p) / margin²`).
+/// Smallest sample size whose Wilson interval at proportion `p` has a
+/// half-width of at most `margin`.
+///
+/// The half-width is `z √(p(1-p)n + z²/4) / (n + z²)`, which only falls with
+/// `n`; solved for `n + z²`. The normal approximation `z² p(1-p) / margin²`
+/// says 1 at `p = 1` (1.0.0-rc.9 audit).
 pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
     if margin <= 0.0 {
         return usize::MAX;
@@ -440,9 +461,10 @@ pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
         return usize::MAX;
     }
     let p = p.clamp(0.0, 1.0);
-    ((z * z * p * (1.0 - p)) / (margin * margin))
-        .ceil()
-        .max(1.0) as usize
+    let (z2, pq, m2) = (z * z, p * (1.0 - p), margin * margin);
+    let whole = z2 * (pq + (pq * pq + m2 * (1.0 - 4.0 * pq)).max(0.0).sqrt()) / (2.0 * m2);
+    // A hair less, so that rounding errors do not add an item.
+    ((whole - z2) * (1.0 - 1e-12)).ceil().max(1.0) as usize
 }
 
 #[cfg(test)]

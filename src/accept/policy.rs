@@ -697,7 +697,8 @@ pub struct ConfidenceLevels {
 }
 
 /// A percentage without the noise of its multiplication.
-fn percent(share: f64) -> f64 {
+#[doc(hidden)]
+pub fn percent(share: f64) -> f64 {
     (share * 1e8).round() / 1e6
 }
 
@@ -799,14 +800,14 @@ fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
     if !est.defects().is_empty() {
         return vec![];
     }
-    let exact = matches!(est.method.as_str(), "wilson" | "clopper-pearson")
-        && est.trials == 1
-        && (0.0..=1.0).contains(&est.value);
-    let x = (est.value * est.n as f64).round() as usize;
+    // The exact test counts items; a share that is none of whole items is
+    // judged by its interval.
+    let counted = matches!(est.method.as_str(), "wilson" | "clopper-pearson") && est.trials == 1;
+    let successes = super::stats::whole_successes(est.value, est.n).filter(|_| counted);
     let mut out = Vec::new();
     for (lower_side, bound) in [(true, rule.min), (false, rule.max)] {
         let Some(t) = bound else { continue };
-        let (p, p_method) = if exact {
+        let (p, p_method) = if let Some(x) = successes {
             let p = if lower_side {
                 // H0: rate <= t. Evidence against it: many successes.
                 if t <= 0.0 {
