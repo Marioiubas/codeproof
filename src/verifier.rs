@@ -206,10 +206,16 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     } else {
         None
     };
-    let (test_run, expected_failures) = test_run.unzip();
+    let (mut test_run, expected_failures) = test_run.unzip();
     crate::deadline::check()?;
 
     let runtime_status = classify_runtime_status(test_run.as_ref());
+    let outcome = match &mut test_run {
+        Some(run) if runtime_status == RuntimeEvidenceStatus::Passed => {
+            crate::run_outcome::judge_summary(run, &tests)
+        }
+        _ => crate::run_outcome::Outcome::default(),
+    };
     let source_tree_hash = compute_source_tree_hash(&scanned_files);
     let container_rt_label = policy
         .isolation
@@ -295,6 +301,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     let mutation = if opts.run_mutation
         && runtime_status == RuntimeEvidenceStatus::Passed
+        && outcome.failed.is_none()
         && config.project.test_command.is_some()
     {
         let resolved_cache = if opts.use_cache {
@@ -392,12 +399,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             focuses,
             skips,
             root: &root,
+            outcome: &outcome,
         },
         config.thresholds.min_evidence_level,
         config.project.test_command.as_deref(),
     );
     // The results are matched by now: the report needs no names in full.
-    let mut test_run = test_run;
     if let Some(observed) = test_run.as_mut().and_then(|t| t.observed_tests.as_mut()) {
         observed.redact();
     }
@@ -413,6 +420,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
 
     let mut inconclusive_gates = inconclusive_gates;
+    inconclusive_gates.extend(outcome.gate());
     for (path, reason) in &unanalyzed {
         inconclusive_gates.push(format!(
             "{}: not analysed: {reason}",
@@ -448,6 +456,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_evidence.as_ref(),
     );
     limitations.extend(unmeasured);
+    limitations.extend(outcome.note());
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
     limitations.extend(crate::analyzer::build_output_note(
         findings.iter().map(|f| f.file.as_str()),
@@ -1042,6 +1051,8 @@ struct Beside<'a> {
     /// The patterns in `files` that no file of the project matches.
     dead_patterns: BTreeMap<String, bool>,
     root: &'a Path,
+    /// What a run that exited 0 says of failures.
+    outcome: &'a crate::run_outcome::Outcome,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1441,6 +1452,14 @@ fn evaluate_single_requirement(
                 }
             }
             None => unlisted.extend(active_tests.iter().copied()),
+        }
+        // Any of those that failed can be the one that is mapped.
+        if !unlisted.is_empty() && beside.outcome.failed.is_some() {
+            reasons.push(format!(
+                "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {}. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) or results files",
+                unlisted.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+            force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;

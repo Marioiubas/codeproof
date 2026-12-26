@@ -2,6 +2,7 @@ use crate::model::{
     EvidenceStatus, Finding, FindingKind, RequirementStatus, RuntimeEvidenceStatus, Severity,
     VerificationReport,
 };
+use crate::run_outcome::gate_in;
 use owo_colors::OwoColorize;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -78,6 +79,16 @@ fn evidence_regressions(
     match (&baseline.test_run, &current.test_run) {
         (Some(b), Some(c)) if b.passed && !c.passed => {
             out.push("the test suite passed and now fails".to_string());
+        }
+        (Some(b), Some(_))
+            if b.passed
+                && gate_in(&baseline.inconclusive_gates).is_none()
+                && gate_in(&current.inconclusive_gates).is_some() =>
+        {
+            out.push(
+                "the test suite passed, and now its command exits 0 although tests failed"
+                    .to_string(),
+            );
         }
         (Some(_), None) => out.push("the test suite is no longer run".to_string()),
         _ => {}
@@ -217,6 +228,8 @@ fn scope_notes(baseline: &VerificationReport, current: &VerificationReport) -> V
             "the baseline covers the whole project and the current report only the changes since {base}: what lies outside them was not compared"
         ));
     }
+    // What the current report does not show, whether or not that is new.
+    out.extend(crate::limitations::of_report(current));
     out
 }
 

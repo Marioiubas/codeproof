@@ -640,6 +640,9 @@ pub struct TestRunSummary {
     /// Skips in an output that does not name each test. Not in the report.
     #[serde(skip)]
     pub skips: RunSkips,
+    /// What the sums in the output say of failures. Not in the report.
+    #[serde(skip)]
+    pub(crate) failures: crate::run_outcome::Failures,
 }
 
 /// What an output says of skipped tests without naming those that passed.
@@ -744,6 +747,11 @@ pub struct ResultHints {
     pub sessions: Vec<std::collections::BTreeSet<String>>,
     /// The paths that other results name.
     pub other_paths: std::collections::BTreeSet<String>,
+    /// Tests that failed, and that a later result of the same source says
+    /// passed: by name, file and what they are within.
+    pub passed_again: std::collections::BTreeSet<(String, String, Vec<String>)>,
+    /// What the results files list as failed, or only count.
+    pub failed_in_files: Vec<String>,
 }
 
 /// One test result with where the runner says the test is.

@@ -228,6 +228,74 @@ struct Part {
     end: End,
 }
 
+/// What a command line starts, for one who reads the sums in its output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// One program, with these words.
+    One(Vec<String>),
+    /// The same again if it failed, and its exit code is that of the last
+    /// try: `pytest || pytest --lf`.
+    Again(Vec<String>),
+    /// More than one, or what cannot be told.
+    Several,
+}
+
+/// Programs that run no test, and do not change what another one printed.
+const QUIET: &[&str] = &[
+    "true", ":", "echo", "printf", "cd", "export", "set", "exit", "tee", "cat", "head", "tail",
+    "grep", "mkdir", "rm", "cp", "mv", "touch", "sleep", "date", "test", "[",
+];
+
+/// Options with which a runner takes only the tests that failed before.
+const ONLY_FAILED: &[&str] = &[
+    "--lf",
+    "--last-failed",
+    "--ff",
+    "--failed-first",
+    "--only-failures",
+    "--onlyFailures",
+    "--rerun-failed",
+];
+
+pub(crate) fn shape(command: &str) -> Shape {
+    if command.contains('`') || command.contains("$(") {
+        return Shape::Several;
+    }
+    let Some(parts) = split(command) else {
+        return Shape::Several;
+    };
+    let parts: Vec<&Part> = parts.iter().filter(|p| !p.words.is_empty()).collect();
+    let mut runs: Vec<(usize, Vec<String>)> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let words = p.words.iter().skip_while(|w| setting(w).is_some());
+        let words: Vec<String> = words.map(|w| w.text.clone()).collect();
+        const BLOCKS: &[&str] = &["if", "while", "until", "for", "case", "{", "function", "!"];
+        match words.first() {
+            Some(w) if BLOCKS.contains(&w.as_str()) => return Shape::Several,
+            Some(w) if !QUIET.contains(&name_of(w)) => runs.push((i, words)),
+            _ => {}
+        }
+    }
+    let without = |words: &[String]| -> Vec<String> {
+        let words = words.iter();
+        let left = words.filter(|w| !ONLY_FAILED.contains(&w.as_str()));
+        left.cloned().collect()
+    };
+    match runs.as_slice() {
+        [(_, words)] => Shape::One(words.clone()),
+        [(from, first), .., (to, _)] => {
+            let same = runs.iter().all(|(_, w)| without(w) == without(first));
+            let if_failed = parts[*from..*to].iter().all(|p| p.end == End::Or);
+            let is_last = to + 1 == parts.len() && parts[*to].end != End::Pipe;
+            match same && if_failed && is_last {
+                true => Shape::Again(first.clone()),
+                false => Shape::Several,
+            }
+        }
+        [] => Shape::Several,
+    }
+}
+
 /// The words of a line that is no command, such as the options in a file.
 pub(crate) fn words_of(line: &str) -> Vec<Word> {
     let parts = split(line).unwrap_or_default();

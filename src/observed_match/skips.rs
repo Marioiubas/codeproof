@@ -294,18 +294,6 @@ impl Listed {
                 }
             }
         }
-        // A run that passed and lists a failure did not count it: the test
-        // went on after its `skip()`, or is still to be done.
-        let mut obs = obs.clone();
-        skipped.extend(obs.failed.iter().map(|n| squeeze(n)));
-        obs.ignored.append(&mut obs.failed);
-        for r in &mut obs.located {
-            if r.outcome == "failed" {
-                skipped.insert(squeeze(&r.name));
-                r.outcome = "ignored".to_string();
-            }
-        }
-        let obs = &obs;
         let whole = obs.complete;
         let read_for = super::ReadFor::Skips { whole };
         Self {

@@ -22,6 +22,7 @@
 
 use crate::listing::{Plan, plan_at};
 use crate::run_config::{self, Place};
+use crate::run_outcome::{Failures, Sums, WORDS_OF_SUMS};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,12 @@ pub(crate) struct Said {
     unread: bool,
     /// What the lines before say of the next one.
     around: Around,
+    /// What the sums say of failures, for each of the two streams, and which
+    /// of them is read: see `run_outcome`.
+    sums: [Sums; 2],
+    stream: usize,
+    /// The command of the one script that ran.
+    script: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -112,6 +119,20 @@ impl Said {
         self.unread = true;
     }
 
+    /// Puts the sums of the part that is not kept in their place. `stream` is
+    /// 0 for the standard output.
+    pub(crate) fn fill(&mut self, stream: usize, part: &Said) {
+        self.sums[stream].fill(&part.sums[0]);
+    }
+
+    /// What this says of failures, for `run_outcome::judge`.
+    pub(crate) fn into_failures(self) -> Failures {
+        Failures {
+            sums: self.sums,
+            script: self.script,
+        }
+    }
+
     /// Reads one line, for what it says by itself or together with those just
     /// before it. Every line goes through here, whether it is kept or not, so
     /// that a long output says no other than a short one. Returns whether it
@@ -119,6 +140,7 @@ impl Said {
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
         let line = from_go.as_deref().unwrap_or(raw).trim();
+        self.sums[self.stream].read(line);
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
             // What npm and yarn say of a script is not of its making.
@@ -217,6 +239,7 @@ impl Said {
     }
 
     fn echo(&mut self, name: &str, command: &str) {
+        self.script = self.echoes.is_empty().then(|| command.to_string());
         *self.echoes.entry(name.to_string()).or_default() += 1;
         let mut nowhere = Place::new(None);
         self.echoed
@@ -325,22 +348,32 @@ pub(crate) const MAX_LINE: usize = 64 * 1024;
 /// What a line says, also behind the name of a package: with several, that
 /// may stand before it.
 fn says_with_name(line: &str) -> impl Iterator<Item = Says> {
-    let without_name = [&*PACKAGE, &*PACKAGE_TASK]
+    std::iter::once(line)
+        .chain(without_name(line))
+        .filter_map(says)
+}
+
+/// The line behind what can be the name of a package.
+pub(crate) fn without_name(line: &str) -> impl Iterator<Item = &str> {
+    [&*PACKAGE, &*PACKAGE_TASK]
         .into_iter()
-        .filter_map(move |p| p.find(line).map(|m| &line[m.end()..]));
-    std::iter::once(line).chain(without_name).filter_map(says)
+        .filter_map(move |p| p.find(line).map(|m| &line[m.end()..]))
 }
 
 /// Reads what a run printed. `root` is where it ran.
 pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     let mut said = Said::default();
     let mut node = NodeFiles::new(root);
-    for text in [stdout, stderr] {
+    for (stream, text) in [stdout, stderr].into_iter().enumerate() {
+        said.stream = stream;
         let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
         let mut echo = Echo::default();
         said.around = Around::default();
         for raw in text.lines() {
+            if raw == crate::runner::CUT_LINE {
+                said.sums[stream].cut_here();
+            }
             echo.read(raw, &mut said);
             node.read(raw);
             tap.read(raw, &node);
@@ -728,8 +761,8 @@ fn go_json(line: &str) -> Option<String> {
 }
 
 macro_rules! pattern {
-    ($name:ident, $text:literal) => {
-        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).expect("a pattern"));
+    ($see:vis $name:ident, $text:literal) => {
+        $see static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).expect("a pattern"));
     };
 }
 
@@ -739,20 +772,20 @@ pattern!(PACKAGE, r"^(?:\[[^\]]+\]:?|\S+:|\S+ +\|) +");
 pattern!(PACKAGE_TASK, r"^\S+ \S+: +");
 // unittest. How many it skipped, which it says below, does not tell whether
 // others ran: a class or a subtest that is skipped is not counted here.
-pattern!(UNITTEST, r"^Ran (\d+) tests? in ");
+pattern!(pub(crate) UNITTEST, r"^Ran (\d+) tests? in ");
 pattern!(
     SUREFIRE_GOAL,
     r"^(\[INFO\] )?--- (maven-)?(surefire|failsafe)(-plugin)?:\S+:(test|integration-test)\b"
 );
 // Cargo.
-pattern!(CARGO, r"^test result: \w+\. (\d+) passed; (\d+) failed\b");
-pattern!(NEXTEST, r"^Summary \[.*\] +(\d+)(?:/\d+)? tests? run:");
+pattern!(pub(crate) CARGO, r"^test result: \w+\. (\d+) passed; (\d+) failed\b");
+pattern!(pub(crate) NEXTEST, r"^Summary \[.*\] +(\d+)(?:/\d+)? tests? run:");
 // Go: `ok  	pkg	0.1s`, and `--- PASS: TestA`.
-pattern!(GO_PACKAGE, r"^ok\s*\t\S+\t");
+pattern!(pub(crate) GO_PACKAGE, r"^ok\s*\t\S+\t");
 pattern!(GO_TEST, r"^--- (PASS|FAIL): \S");
 // Node's own runner: in TAP `# pass 1`, in its spec reporter `ℹ pass 1`.
 // Its JUnit reporter has the TAP sum in comments.
-pattern!(NODE, r"^(?:#|ℹ|<!--) (pass|fail) +(\d+)(?: -->)?$");
+pattern!(pub(crate) NODE, r"^(?:#|ℹ|<!--) (pass|fail) +(\d+)(?: -->)?$");
 // A point that is in no other: of a test or of a file.
 pattern!(NODE_SPEC_POINT, r"^✔ (.+) \(\d+(?:\.\d+)?ms\)$");
 pattern!(NODE_TAP_POINT, r"^ok \d+ - (.+)$");
@@ -776,13 +809,13 @@ pattern!(
 );
 pattern!(TAP_SKIP, r"(?i)#\s*skip");
 // Of a test that is yet to do, a failure is no failure.
-pattern!(TAP_NO_RUN, r"(?i)#\s*(?:skip|todo)");
+pattern!(pub(crate) TAP_NO_RUN, r"(?i)#\s*(?:skip|todo)");
 pattern!(TAP_POINT, r"^\s*(?:not )?ok \d+\b");
 // Mocha: `1 passing (5ms)`.
-pattern!(MOCHA, r"^(\d+) (passing|failing)\b");
+pattern!(pub(crate) MOCHA, r"^(\d+) (passing|failing)\b");
 // Jest: `Tests: 1 skipped, 2 passed, 3 total`; Vitest: `Tests  1 passed (1)`.
-pattern!(JEST, r"^Tests:\s+(.*)\b\d+ total$");
-pattern!(VITEST, r"^Tests  +(.*)\(\d+\)$");
+pattern!(pub(crate) JEST, r"^Tests:\s+(.*)\b\d+ total$");
+pattern!(pub(crate) VITEST, r"^Tests  +(.*)\(\d+\)$");
 pattern!(
     PASSED_OR_FAILED,
     r"\b(\d+) (?:passed|failed|errors?|xfailed|xpassed)\b"
@@ -791,7 +824,7 @@ pattern!(
 pattern!(JEST_JSON, r#""numPassedTests": ?(\d+)"#);
 // Pytest: `=== 1 passed, 2 deselected in 0.01s ===`.
 pattern!(
-    PYTEST,
+    pub(crate) PYTEST,
     r"^(?:=+ )?(\d+ [a-z]+(?:, \d+ (?:subtests )?[a-z]+)*) in \d[\d.:]*s?\b"
 );
 // `1 test collected in 0.01s`: with `--collect-only`, and then none ran.
@@ -803,10 +836,10 @@ pattern!(
 // AVA.
 pattern!(AVA, r"^([1-9]\d*) tests? passed$");
 // Playwright and AVA, if nothing passed: `2 skipped`, `1 test skipped`.
-pattern!(PLAYWRIGHT, r"^(\d+) passed \(");
+pattern!(pub(crate) PLAYWRIGHT, r"^(\d+) passed \(");
 pattern!(PLAYWRIGHT_FLAKY, r"^[1-9]\d* flaky$");
 pattern!(
-    PLAYWRIGHT_STARTS,
+    pub(crate) PLAYWRIGHT_STARTS,
     r"^Running \d+ tests? using \d+ workers?\b"
 );
 pattern!(PLAYWRIGHT_SKIPPED, r"^\d+ skipped$");
@@ -846,7 +879,7 @@ pattern!(
 pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
 // The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
 // subtests.
-pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(pub(crate) PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
 // `test_a.py::test_a PASSED [100%]`, below the same name without a result
 // if the test has subtests.
 pattern!(
@@ -876,23 +909,23 @@ pattern!(TURBO, r"^Tasks: +0 successful, 0 total$");
 pattern!(NONE_FOUND, r"^No .+ found, exiting with code 0");
 // Minitest and test-unit.
 pattern!(
-    RUBY,
+    pub(crate) RUBY,
     r"^(\d+) (?:runs|tests), \d+ assertions, \d+ failures, \d+ errors(?:, (\d+) pendings, (\d+) omissions|, (\d+) skips)?"
 );
 pattern!(
-    RSPEC,
+    pub(crate) RSPEC,
     r"^(\d+) examples?, \d+ failures?(?:, (\d+) pending)?"
 );
 pattern!(
-    PHPUNIT,
+    pub(crate) PHPUNIT,
     r"^(?:OK \((\d+) tests?, |Tests: (\d+), Assertions: \d+(?:.*\bSkipped: (\d+))?)"
 );
 // Maven, without the counts of a single class being told from the sum.
 pattern!(
-    SUREFIRE,
+    pub(crate) SUREFIRE,
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
-pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
+pattern!(pub(crate) GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
 pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
 // Of any other, a build may well be the one that runs its tests (`smoke`).
 pattern!(
@@ -900,8 +933,8 @@ pattern!(
     r"(?:^|:)(?:(?:compile|process|generate|lint|checkstyle|pmd|spotbugs|spotless|detekt|ktlint|merge|package|assemble|bundle)(?:[A-Z]\w*)?|\w*(?:[cC]lasses|[jJ]ar|[wW]ar|[zZ]ip|[tT]ar|[jJ]avadoc|Scripts)|build|clean|check|installDist)$"
 );
 pattern!(DOTNET, r"\bPassed: +(\d+)\b");
-pattern!(DENO, r"^(?:ok|FAILED) \| (\d+) passed.* \| (\d+) failed\b");
-pattern!(BUN, r"^Ran (\d+) tests? across ");
+pattern!(pub(crate) DENO, r"^(?:ok|FAILED) \| (\d+) passed.* \| (\d+) failed\b");
+pattern!(pub(crate) BUN, r"^Ran (\d+) tests? across ");
 pattern!(XCTEST, r"^Executed (\d+) tests?, with ");
 pattern!(SWIFT_TESTING, r"Test run with (\d+) tests? ");
 pattern!(GTEST, r"^\[==========\] Running (\d+) tests? from ");
@@ -1052,8 +1085,11 @@ fn words_of_rules() -> String {
 }
 
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&words_of_rules()).expect("a pattern"));
-static WORDS_BYTES: LazyLock<regex::bytes::Regex> =
-    LazyLock::new(|| regex::bytes::Regex::new(&words_of_rules()).expect("a pattern"));
+static WORDS_BYTES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    let more = WORDS_OF_SUMS.iter().map(|w| regex::escape(w));
+    let all: Vec<String> = std::iter::once(words_of_rules()).chain(more).collect();
+    regex::bytes::Regex::new(&all.join("|")).expect("a pattern")
+});
 
 /// Whether one of the numbers of `passed` and `failed` in `counts` is not 0.
 fn any(counts: &str) -> bool {

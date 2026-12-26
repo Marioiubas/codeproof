@@ -1234,6 +1234,15 @@ fn decide_inner(
         Outcome::Accept
     };
 
+    // What the evidence does not show, whatever the rules make of it.
+    let checks = reports.iter().flat_map(|r| &r.checks);
+    let limitations = checks.flat_map(|c| {
+        let reasons = c.reasons.iter();
+        let texts = reasons.filter_map(|r| r.strip_prefix(crate::limitations::MARK));
+        texts.map(|text| (c.id.as_str(), text))
+    });
+    warnings.extend(crate::limitations::by_text(limitations));
+
     let mut d = Decision {
         schema_version: DECISION_SCHEMA_VERSION.into(),
         tool_version: env!("CARGO_PKG_VERSION").into(),

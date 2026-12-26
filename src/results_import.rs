@@ -202,6 +202,9 @@ pub fn import_new(
                 if let Some(why) = &parsed.contradiction {
                     out.refused
                         .push(format!("{rel_s}: only its failures were read: {why}"));
+                    hints
+                        .failed_in_files
+                        .extend(parsed.counts_more.then(|| format!("{rel_s} ({why})")));
                     complete = false;
                 } else if let Some((listed, total)) = parsed.short {
                     out.refused.push(format!(
@@ -218,6 +221,8 @@ pub fn import_new(
                 if of_one_run {
                     hints.sessions.push(paths.clone());
                 }
+                // A test that failed is tried again within its suite.
+                let mut failing: BTreeSet<(usize, String, Place)> = BTreeSet::new();
                 for mut r in parsed.results {
                     if !of_one_run {
                         hints.other_paths.insert(r.place.file.clone());
@@ -237,6 +242,21 @@ pub fn import_new(
                         Outcome::Failed => (&mut failed, "failed"),
                         Outcome::Ignored => (&mut ignored, "ignored"),
                     };
+                    let key = || (r.name.clone(), r.place.file.clone(), class_of(&r.place));
+                    match r.outcome {
+                        Outcome::Failed => {
+                            hints.passed_again.remove(&key());
+                            hints.failed_in_files.push(r.name.clone());
+                            failing.insert((r.block, r.name.clone(), r.place.clone()));
+                        }
+                        Outcome::Passed
+                            if !failing.is_empty()
+                                && failing.remove(&(r.block, r.name.clone(), r.place.clone())) =>
+                        {
+                            hints.passed_again.insert(key());
+                        }
+                        _ => {}
+                    }
                     // Every name is listed, but for the results that say
                     // which file they are from.
                     if r.place.file.is_empty() {
@@ -435,6 +455,10 @@ fn is_fresh(modified: SystemTime, since: SystemTime) -> bool {
     secs(modified) >= secs(since)
 }
 
+fn class_of(place: &Place) -> Vec<String> {
+    place.class.iter().cloned().collect()
+}
+
 /// Combines runner-output observations with imported ones.
 pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<ObservedTests> {
     match (a, b) {
@@ -469,6 +493,8 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.moved_ids |= b.hints.moved_ids;
             hints.sessions.extend(b.hints.sessions);
             hints.other_paths.extend(b.hints.other_paths);
+            hints.passed_again.extend(b.hints.passed_again);
+            hints.failed_in_files.extend(b.hints.failed_in_files);
             for (key, n) in b.hints.first_cases {
                 let most = hints.first_cases.entry(key).or_default();
                 *most = n.max(*most);
@@ -508,7 +534,7 @@ struct Reported {
 }
 
 /// Where the format says that a test is.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     file: String,
     class: Option<String>,
@@ -525,6 +551,8 @@ struct Parsed {
     /// Why the file's passes are not believed: it is damaged, or it says
     /// elsewhere that something failed. Only its failures then count.
     contradiction: Option<String>,
+    /// It says so of a failure, and is not only damaged.
+    counts_more: bool,
     /// How many tests it lists and how many it counts, when it counts more.
     short: Option<(u64, u64)>,
     /// Node.js writes a test that has subtests as a suite and lists only the
@@ -553,6 +581,7 @@ impl Parsed {
             results,
             contradiction: (failed > listed_failed)
                 .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
+            counts_more: failed > listed_failed,
             short: (total > listed).then_some((listed, total)),
             says_some_passed: false,
             by_node: false,
@@ -641,6 +670,7 @@ fn parse(text: &str) -> Option<Parsed> {
             let outside = count("errors_outside_of_examples_count");
             if outside > 0 {
                 p.contradiction = Some(format!("{outside} error(s) occurred outside its examples"));
+                p.counts_more = true;
             }
             return Some(p);
         }
@@ -809,6 +839,7 @@ fn parse_trx(text: &str) -> Parsed {
         && listed_failed == 0
     {
         p.contradiction = Some(format!("the run ended as `{s}` and no test failed"));
+        p.counts_more = true;
     }
     if let Err(e) = read {
         p.contradiction = Some(e);
@@ -976,6 +1007,10 @@ fn parse_junit(text: &str) -> Parsed {
         failures: u64,
         /// Marked as still to be done: that it fails is expected.
         todo: bool,
+        /// Has the attribute that only node writes to a test that failed.
+        by_node: bool,
+        /// It failed when it was tried again. The last result stands beside.
+        failed_again: bool,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
@@ -1090,7 +1125,9 @@ fn parse_junit(text: &str) -> Parsed {
                         },
                         outcome,
                         failures: 0,
+                        by_node: attr(tag, "failure").is_some(),
                         todo: false,
+                        failed_again: false,
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -1099,12 +1136,18 @@ fn parse_junit(text: &str) -> Parsed {
                         c.failures += 1;
                     }
                 }
+                "rerunFailure" | "rerunError" if parent == Some("testcase") => {
+                    case.iter_mut().for_each(|c| c.failed_again = true);
+                }
                 "failure" | "error" if matches!(parent, Some("testsuite" | "testsuites")) => {
                     contradiction = Some("a suite reports an error outside its tests".to_string());
                 }
                 "skipped" if parent == Some("testcase") => {
                     if let Some(c) = &mut case {
-                        c.todo |= attr(tag, "type").is_some_and(|t| t.eq_ignore_ascii_case("todo"));
+                        // Node counts a test that fails after its `skip()`
+                        // as skipped.
+                        c.todo |= attr(tag, "type").is_some_and(|t| t.eq_ignore_ascii_case("todo"))
+                            || c.by_node;
                         if c.outcome == Outcome::Passed {
                             c.outcome = Outcome::Ignored;
                         }
@@ -1118,6 +1161,12 @@ fn parse_junit(text: &str) -> Parsed {
             match name {
                 "testcase" if !path.contains(&"testcase") => {
                     let Some(c) = case.take() else { return };
+                    if c.failed_again && c.outcome == Outcome::Passed {
+                        contradiction = Some(format!(
+                            "`{}` failed when it was run again, and has no last result",
+                            c.name
+                        ));
+                    }
                     if c.outcome == Outcome::Failed {
                         failures += c.failures.max(1);
                     }
@@ -1153,6 +1202,7 @@ fn parse_junit(text: &str) -> Parsed {
         of_one_run: one_run.is_sure(),
         format: "junit-xml",
         results,
+        counts_more: contradiction.is_some(),
         contradiction: read.err().or(contradiction),
         short,
         says_some_passed,
