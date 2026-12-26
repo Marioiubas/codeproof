@@ -755,26 +755,61 @@ fn same_file(a: &Path, b: &Path) -> Result<bool> {
 /// Whether `file` is the content that the Git LFS pointer in `pointer` names.
 fn is_lfs_content(file: &Path, pointer: &Path) -> Result<bool> {
     use sha2::{Digest, Sha256};
-    // As git-lfs writes one; longer ones it does not read either.
-    if std::fs::metadata(pointer)?.len() > 1024 {
-        return Ok(false);
-    }
-    let text = std::fs::read_to_string(pointer)?;
-    let [version, oid, size] = text.lines().collect::<Vec<_>>()[..] else {
+    let Some((oid, size)) = lfs_pointer(pointer)? else {
         return Ok(false);
     };
-    let (Some(oid), Some(size)) = (oid.strip_prefix("oid sha256:"), size.strip_prefix("size "))
-    else {
-        return Ok(false);
-    };
-    if version != "version https://git-lfs.github.com/spec/v1"
-        || size.parse::<u64>().ok() != Some(std::fs::metadata(file)?.len())
-    {
+    if size != std::fs::metadata(file)?.len() {
         return Ok(false);
     }
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
     Ok(hex::encode(hash.finalize()) == oid)
+}
+
+/// The SHA-256 and the size in the Git LFS pointer that `file` is, if it is
+/// one.
+fn lfs_pointer(file: &Path) -> Result<Option<(String, u64)>> {
+    // As git-lfs writes one; longer ones it does not read either.
+    if std::fs::metadata(file)?.len() > 1024 {
+        return Ok(None);
+    }
+    let Ok(text) = String::from_utf8(std::fs::read(file)?) else {
+        return Ok(None);
+    };
+    let [version, oid, size] = text.lines().collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let (Some(oid), Some(size)) = (oid.strip_prefix("oid sha256:"), size.strip_prefix("size "))
+    else {
+        return Ok(None);
+    };
+    let is_hash = oid.len() == 64 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let known = version == "version https://git-lfs.github.com/spec/v1" && is_hash;
+    Ok(size.parse().ok().filter(|_| known).map(|s| (oid.into(), s)))
+}
+
+/// For those of `paths` in the work tree at `top` where the pointer of a Git
+/// LFS file lies in place of its content: the SHA-256 of that content. Only
+/// where the tracked attributes give the file to Git LFS: any other file with
+/// such a text is that text.
+pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<String, String>> {
+    let pointer = |path: &String| {
+        let full = top.join(path);
+        let plain = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file());
+        let (oid, _) = plain.then(|| lfs_pointer(&full).ok().flatten()).flatten()?;
+        Some((path.clone(), oid))
+    };
+    let mut found: Vec<(String, String)> = paths.iter().filter_map(pointer).collect();
+    if !found.is_empty() {
+        let names: Vec<&[u8]> = found.iter().map(|(p, _)| p.as_bytes()).collect();
+        let read = crate::accept::checkout::tracked_attributes(top, hardened_git, &names)?;
+        let mut read = read.iter();
+        found.retain(|_| {
+            read.next()
+                .is_some_and(|ways| ways.iter().all(|attributes| attributes[5] == "lfs"))
+        });
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// The paths in the output of `git status --porcelain=v1 -z` that differ from
