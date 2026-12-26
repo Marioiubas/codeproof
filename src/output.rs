@@ -20,6 +20,34 @@ pub fn write_file(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
 }
 
 fn write(path: &Path, content: &[u8]) -> Result<()> {
+    if is_stream(path) {
+        // What a pipe has taken is not given to it again.
+        return write_once(path, content);
+    }
+    with_patience(|| write_once(path, content))
+}
+
+/// Tries again, for a third of a second, what Windows refuses while another
+/// process has the file: it says "Access is denied" of one that is being
+/// removed, and that it is in use of one that is held (by another gate, or a
+/// virus scanner that looks at each new file). Neither says whether that will
+/// pass. Other systems have no such state.
+pub(crate) fn with_patience<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let may_pass = |e: &anyhow::Error| {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+        let code = e.downcast_ref().and_then(std::io::Error::raw_os_error);
+        cfg!(windows) && matches!(code, Some(5 | 32))
+    };
+    for _ in 0..30 {
+        match attempt() {
+            Err(e) if may_pass(&e) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn write_once(path: &Path, content: &[u8]) -> Result<()> {
     refuse_planted_links(path)?;
     std::fs::create_dir_all(parent(path))?;
     let is_link = is_link(path);
@@ -200,7 +228,7 @@ pub fn is_stream(path: &Path) -> bool {
 /// emptied. A link in the repository is removed. Pipes, devices and
 /// directories are left alone.
 pub fn empty_older(path: &Path) -> Result<bool> {
-    empty(path).with_context(|| format!("Failed to empty {}", path.display()))
+    with_patience(|| empty(path)).with_context(|| format!("Failed to empty {}", path.display()))
 }
 
 fn empty(path: &Path) -> Result<bool> {
@@ -261,8 +289,8 @@ fn exchange(path: &Path, there: &Metadata) -> bool {
 
 /// Prepares to write `content` to `path`, as [`write_file`] would.
 pub fn prepare(path: &Path, content: Vec<u8>) -> Result<Prepared> {
-    let place =
-        place(path, &content).with_context(|| format!("Failed to write {}", path.display()))?;
+    let place = with_patience(|| place(path, &content))
+        .with_context(|| format!("Failed to write {}", path.display()))?;
     Ok(Prepared {
         path: path.to_path_buf(),
         content,

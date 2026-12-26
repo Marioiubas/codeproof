@@ -1154,6 +1154,42 @@ fn a_gate_does_not_fail_when_another_removes_its_file() {
     assert_eq!(valid(&g.log), 25);
 }
 
+// Windows refuses to write a file that another process holds, or is removing.
+// That passes, and is no error (elsewhere nobody can hold a file so).
+// @req(CP-76)
+#[test]
+fn a_file_that_is_held_for_a_moment_is_written_when_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("d.json");
+    let held = || {
+        std::fs::write(path, "older").unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let file = options.open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(file);
+        })
+    };
+    let holder = held();
+    codeproof::output::write_file(path, "new").unwrap();
+    holder.join().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+
+    let holder = held();
+    let prepared = codeproof::output::prepare(path, b"newer".to_vec()).unwrap();
+    holder.join().unwrap();
+    prepared.put().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "newer");
+
+    let holder = held();
+    assert!(codeproof::output::empty_older(path).unwrap());
+    holder.join().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+}
+
 /// The report on a project with one requirement.
 fn a_report() -> codeproof::model::VerificationReport {
     let dir = tempfile::tempdir().unwrap();

@@ -122,7 +122,7 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
 #[doc(hidden)]
 pub fn refuse_as_output(path: &Path, out: &Path) -> Result<()> {
     crate::output::refuse_planted_links(out)?;
-    if super::log_lock::is_file_of(path, out)
+    if crate::output::with_patience(|| Ok(super::log_lock::is_file_of(path, out)?))
         .with_context(|| format!("Failed to write {}", out.display()))?
     {
         bail!(

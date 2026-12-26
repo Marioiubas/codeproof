@@ -55,6 +55,7 @@ These can change a verdict or an exit code.
 
 **Other**
 - **A write that reaches a file-size limit** no longer ends CodeProof halfway through a log entry: the entry is taken back and the command exits 2. Interrupts wait for the write. rc.8 was said to do this and did not with the default signal action.
+- **On Windows, an output file that another process holds or removes for a moment** (another gate, a virus scanner) made the command fail with "Access is denied". It is tried again for a third of a second.
 - **One witness key in two spellings** counted as two witnesses.
 - **A linked directory below `.codeproof/aside`** could lead writes out of the checkout.
 - **A closed pipe on stdout** ended some commands with a panic. The verdict's exit code stays.
@@ -69,7 +70,7 @@ These can change a verdict or an exit code.
 - **A kill or a power cut** during a write to the log can still leave half an entry ([docs/OPERATIONS.md](docs/OPERATIONS.md#a-log-that-is-refused)).
 - All others are in [docs/AUDIT_1.0_RC8.md](docs/AUDIT_1.0_RC8.md#known-limitations).
 
-Test suite growth: 731 to 1573 tests (+115.2%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
+Test suite growth: 731 to 1574 tests (+115.3%) in 91 binaries, almost all of it regression tests for the seven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.8] - 2026-12-24
 
