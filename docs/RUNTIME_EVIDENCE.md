@@ -46,6 +46,35 @@ A pass credits a test only when nothing else in the project can have made it, go
 - **A Go result** without its package, or with only the last part of it, is a test's when no other package has a test of that name.
 - **A skip** that names the test is made up for only by a pass of the same test: in a second run, or in a class that inherits that very method. A pass of another class with a method of that name, from a mixin for example, makes up for nothing. This holds where a runner prints a line for each test, as `unittest -v`, Django and `minitest -v` do, and in reports.
 
+### One name with a skip and a pass in one run (`1.0.0-rc.10`)
+
+Within one run of one suite, a name that has both a skip and a pass credits nobody, whatever the source says. A row of a table that is called `refunds()`, a test in a loop, a `@DisplayName` that a case has too, or tests that a package makes can have made the pass, and the results cannot say it. The requirement is inconclusive: give the test and the cases beside it names of their own. When nothing under that name was skipped, a plain test beside such cases keeps its credit.
+
+One run of one suite is: a `<testsuite>` element of JUnit XML with the results directly in it; in TRX, CTRF and the JSON of RSpec and Jest, the results of one class or file in one report; on the console, one block of TAP, one package of Go up to the line that ends it, one binary of Cargo. A skip in one report or element and a pass in another are two tasks or two runs (`gradle test integrationTest`, a second `pytest --lf`), and the pass counts as before. Results that are in no suite and name neither class nor file, such as those of node outside a `describe`, are told apart by the source, as above. When a test is known by two names (`adds` and `@DisplayName("sum")`), a skip under one and a pass under the other in one suite are a skip and a pass of it.
+
+This also refuses some valid work: a report that merges the runs of several projects or browsers into one `<testsuite>`, in which a test was skipped in one of them, and a test of pytest that has the same name in the report as a subtest of it that was skipped.
+
+### Cases that a report numbers (`1.0.0-rc.10`)
+
+Gradle writes the cases of `@ParameterizedTest` and `@RepeatedTest` without the method: `[1] 2`, `repetition 1 of 3`, with the class that ran. They are credited when they show that all such tests of the class ran: at least as many first cases passed as it has of these tests, with those of its bases, and none was skipped. When one was, nobody can say which, and each of them is inconclusive. `{displayName}` in the name tells them apart: `junit.jupiter.params.displayname.default = {displayName} [{index}] {argumentsWithNames}`, `@RepeatedTest(value = 3, name = "{displayName} {currentRepetition}")`. `adds()` and `adds(int)[1]` in one class are two tests.
+
+### A tag on a row (`1.0.0-rc.10`)
+
+A tag above a row of a table is about that row: `[InlineData]`, `[TestCase]`, `[DataRow]`, `#[case]`, `#[test_case]`, a text of `@CsvSource`, `arguments(…)`, an element of the list of `each`. It is not verified when the row is marked as skipped (`Skip = "…"`, `Ignore = "…"`, `ignore`), or when the results name it as skipped, by its values (`Doubles(n: 2, w: 5)`), its number or its name. When a row was skipped and the results do not tell which (`doubles(int, int)[2]`, which has no values), the requirement is inconclusive: have the values in the name. Without a skipped row nothing changes. In Python, tag the test, or give each row a test.
+
+### Skips that a console names or counts (`1.0.0-rc.10`)
+
+What names no test that ran is no evidence for one, but it can be evidence against one:
+
+- **`go test -json`** is read by its fields `Action`, `Package` and `Test`, and gives results like `-v` with the whole path of the package. The text in `Output` is what tests print, and is not read.
+- **A test that the output names as skipped** is not verified: by the lines of Jest and Vitest with `verbose`, Mocha, Bun, Deno, Playwright, gotestsum, `dotnet test`, Gradle, nextest, and `pytest -rs`, which gives the file and line. A pass on another line of the same output makes up for it as in a report.
+- **Skips that are only counted** (Jest, Vitest, Mocha, `dotnet test`, Maven for each class, `cargo test -q`, pytest, unittest, Minitest) can be of the tests that have a skip in the source. When the count covers all of them, each is inconclusive; with fewer, the level stays `traced` and the report says that one of them was skipped. A test that nothing can skip is never refused for the skip of another.
+- **Node's `dot` reporter** shows a skip like a pass. Nothing is seen there.
+
+A test that failed and passed when the runner ran it again (`<flakyFailure>` of Surefire) is credited, and `limitations` names it.
+
+A `#[ignore]` test that ran, with `--ignored` or `--include-ignored`, is not skipped in this run: it is judged like any other, and `CP002` does not report it. What tests print between libtest's words with `--nocapture` does not change the verdict: a result behind other text on its line counts when all of them together are as many as `test result:` says.
+
 Titles that are a constant, a sum of texts, a template of constants, or a member of an object (`T.refunds`), in the same file or imported from one of the project, are read like written ones. Escapes in a JavaScript title (`"\u00e9"`) are read as the letters that they stand for.
 
 A test is said to have been "never observed running" only when CodeProof knows the whole name that it is reported by. When its title, a suite around it or its display name is not written out (a constant in `@DisplayName`, `@ParameterizedTest(name = …)`, `@TestFactory`, `[TestCase(TestName = …)]`, `parameterized.expand`, a title that a function makes), and the results have some that no test of the source explains, the requirement is inconclusive and the reason names one of them.
@@ -125,7 +154,8 @@ Valid tests that are not credited, or not matched:
 - a Rust test in more than 64 modules, one in the other;
 - on node's console, a test with subtests, when a subtest of another test has its name and was skipped, and the run has a `describe`: the reason then says that the test was skipped;
 - a subtest of `unittest -v` whose name differs only by brackets from that of a skipped one;
-- tests that `@DisplayNameGeneration` names, under Gradle, and a `@RepeatedTest` in a class with a parameterized test;
+- tests that `@DisplayNameGeneration` names, under Gradle, and the parameterized and repeated tests of a class when a case without the test's name was skipped;
+- a test with a skip and a pass under its name in one suite (above), also when the source shows whose they are;
 - a Minitest test in a module that the test class includes;
 - with `pytest -v -s`, a test that prints text without a line end;
 - when a computed title of the project has values that are not written (`Object.keys`, say), a test whose name fits it in the way above, in the same suites;
