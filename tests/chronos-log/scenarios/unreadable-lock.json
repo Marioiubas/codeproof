@@ -1,0 +1,20 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "unreadable-lock",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "unreadable-lock",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 100},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 900, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 200, "kind": "kill", "node": "n1", "during": "write-lock"}
+  ],
+  "description": "Known from trial T5. A writer killed halfway through the text of its lock."
+}

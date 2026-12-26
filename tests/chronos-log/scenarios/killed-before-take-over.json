@@ -1,0 +1,22 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "killed-before-take-over",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "killed-before-take-over",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 600, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 800, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 200, "kind": "kill", "node": "n1", "before": "write-entry"},
+    {"at": 400, "kind": "kill", "node": "n1", "before": "take-over"}
+  ],
+  "description": "Not tried. A writer killed as it takes over a dead lock; the next one takes it over."
+}

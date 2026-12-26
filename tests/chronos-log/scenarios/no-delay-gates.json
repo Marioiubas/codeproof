@@ -1,0 +1,19 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "no-delay-gates",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "no-delay-gates",
+  "seed": 1,
+  "conditions": {"jitter": 20, "loss": 0},
+  "cluster": {"writers": 2, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "gate": {"verdict": "accept", "key": "k1", "layer": "org", "serial": 3}},
+    {"at": 400, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "gate": {"verdict": "accept", "key": "k1", "layer": "org", "serial": 4}},
+    {"at": 400, "node": "n2", "gate": {"verdict": "accept", "key": "k1", "layer": "org", "serial": 5}},
+    {"at": 2500, "node": "n1", "verify": {}}
+  ],
+  "faults": [],
+  "description": "Not tried. No delay: a gate with an older layer follows an append at once, while another gate logs a newer layer."
+}
