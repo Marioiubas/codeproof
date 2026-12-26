@@ -126,6 +126,9 @@ struct Cs<'a> {
     chains: crate::analyzer::common::ChainMemo,
 }
 
+/// How deep the classes are nested of which each has its seed kept.
+const KEPT_CLASSES: usize = 32;
+
 /// The bindings a test starts from (see [`Cs::seed_enclosing`]).
 #[derive(Clone)]
 struct Seed {
@@ -649,23 +652,22 @@ impl<'a> Cs<'a> {
                 st.budget.abstain();
             }
         }
-        let Some(innermost) = pending.first().copied() else {
-            return;
-        };
-        self.seed_classes(&pending, st);
-        self.seeds
-            .borrow_mut()
-            .entry(behaviour)
-            .or_default()
-            .insert(
-                innermost.id(),
-                Seed {
+        // Kept for each: classes that hold one test each share that around
+        // them. Of those nested deeper than any that is written, the last.
+        for (i, class) in pending.iter().rev().enumerate() {
+            self.seed_classes(&[*class], st);
+            if i < KEPT_CLASSES || i + 1 == pending.len() {
+                let seed = Seed {
                     env: st.env.clone(),
                     mocks: st.mocks.clone(),
                     holders: st.holders.clone(),
                     too_deep: st.budget.exceeded(),
-                },
-            );
+                };
+                let mut seeds = self.seeds.borrow_mut();
+                let known = seeds.entry(behaviour.clone()).or_default();
+                known.insert(class.id(), seed);
+            }
+        }
     }
 
     fn seed_classes(&self, classes: &[Node<'_>], st: &mut St<'_>) {

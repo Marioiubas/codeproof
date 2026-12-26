@@ -33,7 +33,7 @@ impl FileSymbolTable {
 /// Runs conservative intraprocedural data-flow analysis on TypeScript/JS test files.
 pub fn analyze_ts_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
     let empty_helpers = BTreeMap::new();
-    analyze_ts_dataflow_with_helpers(root, source, file, out, &empty_helpers);
+    analyze_ts_dataflow_with_helpers(root, source, file, out, &empty_helpers, None);
 }
 
 /// Runs TS/JS assertion data-flow analysis with cross-file test-helper export provenance.
@@ -43,6 +43,7 @@ pub fn analyze_ts_dataflow_with_helpers(
     file: &str,
     out: &mut FileAnalysis,
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
+    package: Option<&super::helpers::FileHelpers>,
 ) {
     let stand_ins = FileStandIns::new(root, source);
     let symbols = collect_file_symbols(root, source, &stand_ins);
@@ -53,6 +54,7 @@ pub fn analyze_ts_dataflow_with_helpers(
         &symbols,
         &stand_ins,
         helper_exports,
+        package.map(|p| &p.shapes),
         out,
     );
 }
@@ -253,6 +255,7 @@ pub(super) fn parse_require_declaration(node: Node<'_>, source: &str, table: &mu
 
 /// Analyses every active test declared under `root`, in document order.
 /// Iterative: a test's callback is not searched for nested tests.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn visit_tests(
     root: Node<'_>,
     source: &str,
@@ -260,15 +263,17 @@ pub(super) fn visit_tests(
     symbols: &FileSymbolTable,
     stand_ins: &FileStandIns<'_, '_>,
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
+    shapes: Option<&super::shapes::Shapes>,
     out: &mut FileAnalysis,
 ) {
     let js = crate::analyzer::decl::JsFile::new(root, source);
     let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
+    let mut unclear = BTreeSet::new();
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
             && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
         {
-            analyze_test_body(
+            let is_unclear = analyze_test_body(
                 test_info.callback,
                 source,
                 file,
@@ -276,12 +281,15 @@ pub(super) fn visit_tests(
                 symbols,
                 &stand_ins.test(test_info.callback),
                 helper_exports,
+                shapes,
                 out,
             );
+            unclear.extend(is_unclear.then(|| node.start_position().row + 1));
             return Visit::Skip;
         }
         Visit::Descend
     });
+    super::unclear::note(&unclear, out);
 }
 
 pub(super) struct TestBlock<'a> {
@@ -345,6 +353,8 @@ pub(super) struct DataflowState<'a> {
     budget: Budget,
 }
 
+/// Whether it cannot be told if the test says anything of the code (see
+/// [`super::unclear`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_test_body<'a>(
     callback: Node<'a>,
@@ -354,8 +364,9 @@ pub(super) fn analyze_test_body<'a>(
     symbols: &FileSymbolTable,
     stand_ins: &'a TestStandIns<'a, 'a, 'a>,
     helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
+    shapes: Option<&'a super::shapes::Shapes>,
     out: &mut FileAnalysis,
-) {
+) -> bool {
     let body = callback.child_by_field_name("body").unwrap_or(callback);
 
     let mut state = DataflowState {
@@ -403,7 +414,7 @@ pub(super) fn analyze_test_body<'a>(
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`), or calls a helper that
     // was: not judged.
     if state.budget.exceeded() {
-        return;
+        return false;
     }
 
     let mut emitted_disconnected = false;
@@ -467,18 +478,41 @@ pub(super) fn analyze_test_body<'a>(
     }
 
     // CP013: CriticalBehaviorHiddenBehindMocks
-    if !has_other_assertion
-        && let Some(first_mock) = mocked_assertions.first()
-        && !(asks_a_mock && stand_ins.code_runs())
-    {
+    let first_mock = mocked_assertions.first().map(|rec| (rec.node, false));
+    let is_given = || {
+        let made = stand_ins.made(callback.byte_range());
+        let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
+        super::shapes::only_given(shapes, "js", made, &[body], source, path, before)
+    };
+    let all = state.assertions.iter().map(|rec| rec.node);
+    let nothing = match stand_ins.is_empty() {
+        true => None,
+        false => {
+            super::unclear::says_nothing(body, source, BTreeSet::new(), all.clone(), stand_ins)
+        }
+    };
+    // Nothing but the stand-ins is called, and one is asked how often.
+    let counts = || {
+        let asks = |n: &Node<'a>| asks_for_calls(*n, source) || stand_ins.asks_for_a_record(*n);
+        let first = all.clone().find(asks)?;
+        let alone = stand_ins.is_alone() && nothing == Some(true);
+        alone.then(|| (first, all.clone().all(|n| asks(&n))))
+    };
+    let certain = first_mock
+        .filter(|_| !has_other_assertion && !(asks_a_mock && stand_ins.code_runs()))
+        .filter(|_| is_given())
+        .or_else(counts);
+    let unclear = certain.is_none() && nothing.is_some();
+    if let Some((first_mock, only_asks)) = certain {
+        let what = super::plain::what(only_asks);
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
             Severity::High,
             file,
-            first_mock.node,
+            first_mock,
             test_name,
             format!(
-                "Test `{test_name}` replaces what it calls with a stand-in of its own and asserts only what that gives back: call the real code, and mock only what it depends on"
+                "Test `{test_name}` {what}: call the real code, and mock only what it depends on"
             ),
             source,
         );
@@ -521,6 +555,7 @@ pub(super) fn analyze_test_body<'a>(
             out.findings.push(finding);
         }
     }
+    unclear
 }
 
 pub(super) fn analyze_statement_sequence<'a>(
@@ -1132,8 +1167,11 @@ pub(super) fn find_root_expect_call<'a>(
         if node.kind() == "call_expression"
             && let Some(func) = node.child_by_field_name("function")
         {
-            let txt = node_text(func, source).trim();
-            if symbols.dealias(txt) == "expect" {
+            let func = match func.kind() {
+                "await_expression" => func.named_child(0).unwrap_or(func),
+                _ => func,
+            };
+            if symbols.dealias(node_text(func, source)) == "expect" {
                 return Some(node);
             }
             node = func;

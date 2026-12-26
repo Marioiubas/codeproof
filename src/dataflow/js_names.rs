@@ -281,6 +281,12 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
             _ => {}
         }
     }
+    for (local, name) in handed(root, source) {
+        out.entry(local).or_insert(name);
+    }
+    let mut bind = |local: &str, stands_for: Option<String>| {
+        out.extend(stands_for.map(|s| (local.to_string(), s)));
+    };
     // Vitest hands each test its own `expect`: `test("…", (ctx) =>
     // ctx.expect(…))`.
     if source.contains("vitest") {
@@ -290,6 +296,89 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
             }
         }
     }
+    out
+}
+
+/// The assertions that a test of AVA, tap or tape takes out of what it is
+/// handed, each as one of `t`: `test("…", ({ equal, end }) => …)`,
+/// `const { equal } = t`. Not a name the file has from elsewhere too.
+fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
+    const LIBRARIES: &[&str] = &["ava", "tap", "@tapjs/tap", "tape", "tape-promise/tape"];
+    let quoted = |l: &str| {
+        ['"', '\'']
+            .iter()
+            .any(|q| source.contains(&format!("{q}{l}{q}")))
+    };
+    if !LIBRARIES.iter().any(|l| quoted(l)) {
+        return Vec::new();
+    }
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    // What the tests call the object itself.
+    let mut objects: BTreeSet<&str> = BTreeSet::new();
+    let mut take = |pattern: Node<'_>| {
+        let mut w = pattern.walk();
+        for p in pattern.named_children(&mut w) {
+            let (name, local) = match p.kind() {
+                "shorthand_property_identifier_pattern" => (Some(p), Some(p)),
+                "pair_pattern" => (p.child_by_field_name("key"), p.child_by_field_name("value")),
+                _ => continue,
+            };
+            if let (Some(name), Some(local)) = (name, local) {
+                let name = format!("t.{}", text(name));
+                if local.kind() != "object_pattern" && super::helpers::js_callee_asserts(&name) {
+                    out.push((text(local).to_string(), name));
+                }
+            }
+        }
+    };
+    crate::walk::preorder(root, |n, _| {
+        match n.kind() {
+            "import_specifier" => {
+                let local = n
+                    .child_by_field_name("alias")
+                    .or(n.child_by_field_name("name"));
+                taken.extend(local.map(text));
+            }
+            "function_declaration" => taken.extend(n.child_by_field_name("name").map(text)),
+            "call_expression" => {
+                let args = n.child_by_field_name("arguments");
+                let last = args.and_then(|a| a.named_child(a.named_child_count().checked_sub(1)?));
+                let given = last
+                    .filter(|f| matches!(f.kind(), "arrow_function" | "function_expression"))
+                    .and_then(|f| {
+                        (f.child_by_field_name("parameters")
+                            .and_then(|p| p.named_child(0)))
+                        .or_else(|| f.child_by_field_name("parameter"))
+                    });
+                let callee = n.child_by_field_name("function");
+                let callee = callee.map(|c| c.child_by_field_name("object").unwrap_or(c));
+                if let (Some(g), Some(c)) = (given, callee)
+                    && matches!(text(c), "ava" | "t" | "tap" | "tape" | "test")
+                {
+                    let g = g.child_by_field_name("pattern").unwrap_or(g);
+                    match g.kind() {
+                        "object_pattern" => take(g),
+                        _ => drop(objects.insert(text(g))),
+                    }
+                }
+            }
+            "variable_declarator" => {
+                if let (Some(pattern), Some(value)) = (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("value"),
+                ) && pattern.kind() == "object_pattern"
+                    && objects.contains(text(value))
+                {
+                    take(pattern);
+                }
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    out.retain(|(local, _)| !taken.contains(local.as_str()));
     out
 }
 

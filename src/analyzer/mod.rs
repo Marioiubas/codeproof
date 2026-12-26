@@ -2109,6 +2109,8 @@ pub struct PackageIndex {
     /// The project's own framework-pack skip and focus names per family.
     markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
     setup: setup::Setup,
+    /// The classes of the Python, JavaScript and TypeScript files.
+    shapes: crate::dataflow::shapes::Shapes,
     /// Kotlin: whether all functions of a name return a flow.
     flows: std::collections::BTreeMap<String, bool>,
 }
@@ -2309,11 +2311,16 @@ impl PackageIndex {
         };
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
+        let mut shapes = Vec::new();
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
             let defs = std::mem::take(&mut h.defs);
+            let own = std::mem::take(&mut h.shapes);
+            if !own.is_empty() {
+                shapes.push((f.rel_path.clone(), own));
+            }
             if !reused {
                 let symbols = file_syms.as_mut();
                 calls.push(Calls {
@@ -2464,6 +2471,7 @@ impl PackageIndex {
             packs: Default::default(),
             markers: Default::default(),
             setup,
+            shapes: crate::dataflow::shapes::settle(shapes),
             flows,
         }
     }
@@ -2597,6 +2605,19 @@ impl PackageIndex {
                 .iter()
                 .filter(|i| self.flows.get(**i) == Some(&true));
             out.flows.extend(used.map(|i| i.to_string()));
+        }
+        let of = match file.language {
+            Language::Python => "py",
+            Language::JavaScript | Language::TypeScript | Language::Tsx => "js",
+            _ => "",
+        };
+        // Only a test is judged by them.
+        if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
+            for i in idents() {
+                let found = self.shapes.get_key_value(&format!("{of}:{i}"));
+                out.shapes
+                    .extend(found.map(|(k, s)| (k.clone(), s.clone())));
+            }
         }
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
             out.calls_to = v.clone();
@@ -2894,17 +2915,15 @@ fn analyze_source_with_helpers(
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file {
-                if let Some(helpers) = ts_helpers {
-                    crate::dataflow::analyze_ts_dataflow_with_helpers(
-                        root,
-                        source,
-                        rel_path,
-                        &mut analysis,
-                        helpers,
-                    );
-                } else {
-                    crate::dataflow::analyze_ts_dataflow(root, source, rel_path, &mut analysis);
-                }
+                let none = std::collections::BTreeMap::new();
+                crate::dataflow::analyze_ts_dataflow_with_helpers(
+                    root,
+                    source,
+                    rel_path,
+                    &mut analysis,
+                    ts_helpers.unwrap_or(&none),
+                    package,
+                );
             }
         }
         Language::Python => {

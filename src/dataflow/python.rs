@@ -122,6 +122,7 @@ pub(super) fn visit_python_tests(
 ) {
     let fam = crate::walk::Links::new(root);
     let stand_ins = super::py_stand_ins::FileStandIns::new(root, source, file);
+    let mut unclear = BTreeSet::new();
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_definition" {
             return Visit::Descend;
@@ -163,12 +164,14 @@ pub(super) fn visit_python_tests(
             // The nearest first, as they are applied.
             above.reverse();
             let stand_ins = stand_ins.test(node, body, &above, class);
-            analyze_python_test_body(
+            let is_unclear = analyze_python_test_body(
                 node, body, source, file, &fn_name, &above, &stand_ins, imports, out,
             );
+            unclear.extend(is_unclear.then(|| node.start_position().row + 1));
         }
         Visit::Skip
     });
+    super::unclear::note(&unclear, out);
 }
 
 pub(super) struct PyTestState<'a, 'f> {
@@ -312,6 +315,8 @@ impl<'a> PyTestState<'a, '_> {
     }
 }
 
+/// Whether it cannot be told if the test says anything of the code (see
+/// [`super::unclear`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_python_test_body<'a>(
     func: Node<'a>,
@@ -323,7 +328,7 @@ pub(super) fn analyze_python_test_body<'a>(
     stand_ins: &TestStandIns<'_, 'a, 'a>,
     imports: &PyImportTable,
     out: &mut FileAnalysis,
-) {
+) -> bool {
     let mut escaped = BTreeSet::new();
     collect_py_escaped(body, source, false, &mut escaped);
     let mut state = PyTestState {
@@ -365,7 +370,7 @@ pub(super) fn analyze_python_test_body<'a>(
     analyze_python_block(body, source, imports, &mut state);
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
     if state.budget.exceeded() {
-        return;
+        return false;
     }
 
     let mut has_non_pure_assertion = false;
@@ -419,18 +424,41 @@ pub(super) fn analyze_python_test_body<'a>(
         }
     }
 
-    if !has_other_assertion
-        && !stand_ins.is_empty()
-        && let Some(first_mock) = mocked_assertions.first()
-    {
+    let first_mock = mocked_assertions.first().map(|rec| (rec.node, false));
+    let from = decorators
+        .last()
+        .map_or(body.start_byte(), |d| d.start_byte());
+    let shapes = imports.helpers.as_ref().map(|h| &h.shapes);
+    let is_given = || {
+        let made = stand_ins.made(from..body.end_byte());
+        let parts = [decorators, &[body]].concat();
+        let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
+        super::shapes::only_given(shapes, "py", made, &parts, source, path, before)
+    };
+    // One that calls the code may still say nothing of it.
+    let plain = || {
+        let mut params = super::py_stand_ins::parameters(func, source);
+        params.retain(|p| !matches!(*p, "self" | "cls"));
+        super::plain::judge(body, decorators, params, source, shapes?, stand_ins)
+    };
+    let certain = first_mock
+        .filter(|_| !stand_ins.is_empty() && !has_other_assertion)
+        .filter(|_| is_given())
+        .or_else(|| (!stand_ins.is_empty() && stand_ins.is_alone()).then(plain)?);
+    let unclear = certain.is_none() && !stand_ins.is_empty() && {
+        let all = state.assertions.iter().map(|rec| rec.node);
+        super::unclear::says_nothing(body, source, state.data.clone(), all, stand_ins).is_some()
+    };
+    if let Some((first_mock, only_asks)) = certain {
+        let what = super::plain::what(only_asks);
         let mut finding = make_finding(
             FindingKind::CriticalBehaviorHiddenBehindMocks,
             Severity::High,
             file,
-            first_mock.node,
+            first_mock,
             fn_name,
             format!(
-                "Python test `{fn_name}` replaces what it calls with a stand-in of its own and asserts only what that gives back: call the real code, and replace only what it depends on"
+                "Python test `{fn_name}` {what}: call the real code, and replace only what it depends on"
             ),
             source,
         );
@@ -468,6 +496,7 @@ pub(super) fn analyze_python_test_body<'a>(
             out.findings.push(finding);
         }
     }
+    unclear
 }
 
 /// The columns of the tables of a test: `code` and `want` of

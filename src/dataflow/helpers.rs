@@ -292,6 +292,10 @@ pub struct FileHelpers {
     /// mock that checks itself as the test ends.
     #[serde(default)]
     pub go_makes: BTreeMap<String, String>,
+    /// The classes of the project, for what the tests make of them: those a
+    /// file defines, or those the whole project has by the names it uses.
+    #[serde(default)]
+    pub shapes: super::shapes::Shapes,
     /// Hooks and helpers that skip the test they run for.
     #[serde(default)]
     pub parked: super::shared::Held<crate::analyzer::parked::Parked>,
@@ -930,6 +934,8 @@ impl FileHelpers {
 
     /// These helpers plus the package's, if any.
     pub fn with_package(mut self, package: Option<&FileHelpers>) -> FileHelpers {
+        // Of a file alone it is not known which class a name means.
+        self.shapes = package.map(|p| p.shapes.clone()).unwrap_or_default();
         if let Some(p) = package {
             self.extend(p);
             self.in_package = true;
@@ -1110,6 +1116,7 @@ impl FileHelpers {
             && self.free.is_empty()
             && self.methods.is_empty()
             && self.calls_to.is_empty()
+            && self.shapes.is_empty()
             && !self.production_indexed
     }
 
@@ -3802,6 +3809,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let imported = python_testing_imports(root, source);
+    h.shapes = super::shapes::python(root, source);
     h.py_names = super::py_names::imported(root, source);
     h.mocks = super::py_names::mocks(root, source);
     let fam = crate::walk::Links::new(root);
@@ -4485,6 +4493,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }),
         lost: crate::analyzer::chains::lost(root, source),
         js_names: super::js_names::read(root, source),
+        shapes: super::shapes::js(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded, and those known
@@ -4588,15 +4597,16 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && let Some(guards) = &guards
                 && reach.counts(c)
             {
+                s.asserts |= guards.is_said_to_assert(c) && guards.checks(c);
                 s.asserts |= guards.in_check(c)
                     && guards.checks(c)
                     && (throws_assertion_error(node_text(c, source)) || guards.compares(c));
             }
             if c.kind() == "call_expression"
-                && let Some(f) = c.child_by_field_name("function")
+                && let Some(f) = js_callee(c)
                 && reach.counts(c)
             {
-                let text = node_text(f, source).trim();
+                let text = &*without_types(node_text(f, source));
                 // Only an assertion that is not tautological
                 // (`expect(v).toEqual(v)`) checks something.
                 if (js_callee_asserts(&js_dealias(&h.js_names.aliases, text))
@@ -4746,12 +4756,69 @@ fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
     out
 }
 
-/// `text` with a leading name from [`super::js_names::JsNames::aliases`] replaced by
-/// what it stands for (`equal(a, b)` → `assert.equal(a, b)`).
+/// What a JavaScript or TypeScript call calls. `await load<Row>()` is read as
+/// a call of `await load`.
+pub(crate) fn js_callee(call: Node<'_>) -> Option<Node<'_>> {
+    let f = call.child_by_field_name("function")?;
+    match f.kind() {
+        "await_expression" | "instantiation_expression" => f.named_child(0),
+        _ => Some(f),
+    }
+}
+
+/// A callee, or a call, as it is written without the types it is given, and
+/// without the `await` before them: `expect.soft<number>(x).toBe` is
+/// `expect.soft(x).toBe`. Every comparison with the name of a function has to
+/// be made on this.
+pub(crate) fn without_types(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let text = text.trim();
+    let text = match text.strip_prefix("await") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => text,
+    };
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | '?' | '#');
+    let head = text.find(|c: char| !is_name(c)).unwrap_or(text.len());
+    if head == 0 || !text[head..].starts_with('<') {
+        return Cow::Borrowed(text);
+    }
+    let (mut depth, mut quote, mut last) = (0usize, None, ' ');
+    for (i, c) in text[head..].char_indices() {
+        match (quote, c) {
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '<') => depth += 1,
+            // Not that of `() => void`.
+            (None, '>') if last != '=' => depth -= 1,
+            _ => {}
+        }
+        last = c;
+        if depth == 0 {
+            let rest = text[head + i + 1..].trim_start();
+            return match rest.is_empty() || rest.starts_with('(') {
+                true => Cow::Owned(format!("{}{rest}", &text[..head])),
+                false => Cow::Borrowed(text),
+            };
+        }
+    }
+    Cow::Borrowed(text)
+}
+
+/// `text` [`without_types`], and with a leading name from
+/// [`super::js_names::JsNames::aliases`] replaced by what it stands for
+/// (`equal(a, b)` → `assert.equal(a, b)`).
 pub fn js_dealias<'t>(
     aliases: &BTreeMap<String, String>,
     text: &'t str,
 ) -> std::borrow::Cow<'t, str> {
+    let text = match without_types(text) {
+        std::borrow::Cow::Borrowed(text) => text,
+        std::borrow::Cow::Owned(text) => {
+            let named = js_dealias(aliases, &text).into_owned();
+            return std::borrow::Cow::Owned(named);
+        }
+    };
     if aliases.is_empty() {
         return std::borrow::Cow::Borrowed(text);
     }

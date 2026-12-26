@@ -1227,6 +1227,7 @@ impl<'s> Reader<'s> {
         // Kotlin: `with(page) { … }` is a call of a call.
         let function = match self.family {
             Family::Go => super::helpers::go_callee(n, self.source),
+            Family::JavaScript => super::helpers::js_callee(n),
             _ => n.child_by_field_name("function"),
         };
         let written_there = |f: Node<'_>| {
@@ -2287,7 +2288,7 @@ impl<'s> Reader<'s> {
             }
             "expression_statement" => down.alone = true,
             "call_expression" => {
-                let callee = n.child_by_field_name("function");
+                let callee = super::helpers::js_callee(n);
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
                 let name = callee.as_deref().unwrap_or("");

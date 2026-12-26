@@ -187,6 +187,16 @@ impl<'t, 's> Guards<'t, 's> {
             .is_some_and(|f| self.is_named_check(f))
     }
 
+    /// TypeScript: whether the function of a `throw` says that it asserts:
+    /// `(a: unknown): asserts a is number`.
+    pub fn is_said_to_assert(&self, throw: Node<'t>) -> bool {
+        let mut above = self.links.ancestors(throw).take(DEPTH);
+        above
+            .find(|p| is_function(p.kind()))
+            .and_then(|f| f.child_by_field_name("return_type"))
+            .is_some_and(|t| t.kind() == "asserts_annotation")
+    }
+
     /// JavaScript: whether what decides about a `throw` compares two values.
     pub fn compares(&self, throw: Node<'t>) -> bool {
         let mut child = throw;

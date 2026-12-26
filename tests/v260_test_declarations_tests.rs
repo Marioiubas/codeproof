@@ -405,6 +405,7 @@ fn spec(tests: &[&str]) -> RequirementSpec {
 
 fn tc(file: &str, name: &str) -> TestCase {
     TestCase {
+        only_stand_ins: false,
         reported_as: Vec::new(),
         scope: Vec::new(),
         titles: Vec::new(),
