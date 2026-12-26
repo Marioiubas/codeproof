@@ -11,7 +11,10 @@
 //! `k8s.<Kind>.<namespace>.<name>.<rule>`, which fails when any container or
 //! init container breaks the rule. The rules are those of `K8S_RULES`: some
 //! are in the Kubernetes Pod Security Standards ("restricted") as well, but
-//! that profile asks for more, and the report's limitations say what.
+//! that profile asks for more, and the report's limitations say what. An
+//! object of any other kind that has containers in it (an Argo `Rollout`, a
+//! `PodTemplate`, a Knative `Service`) is inconclusive, by
+//! `k8s.<Kind>.<namespace>.<name>.unknown_kind`: what runs is not judged.
 //!
 //! Terraform: `terraform.changes` counts creates, updates, deletes and
 //! replacements as an `info` check that policy rules can bound (`metric =
@@ -77,6 +80,10 @@ pub const K8S_RULES: &[&str] = &[
     "capabilities",
 ];
 
+/// The rule for an object that holds containers and is of no kind that the
+/// others are about.
+const UNKNOWN_KIND: &str = "unknown_kind";
+
 #[derive(Debug, Clone, Default)]
 pub struct ManifestOptions {
     /// Rules reported as `info` instead of judged (a documented exception).
@@ -125,18 +132,56 @@ pub fn load(path: &Path) -> Result<(Manifest, String)> {
 // ---------------------------------------------------------------------------
 
 fn flatten(v: &Value, out: &mut Vec<Value>) {
-    match v.get("items").and_then(Value::as_array) {
-        Some(items)
-            if v.get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|k| k.ends_with("List")) =>
-        {
+    let list = v.get("kind").and_then(Value::as_str);
+    let of = list.and_then(|k| k.strip_suffix("List"));
+    match (of, v.get("items").and_then(Value::as_array)) {
+        (Some(of), Some(items)) => {
             for i in items {
-                flatten(i, out);
+                let mut i = i.clone();
+                // The items of a `DeploymentList` need not say what they are.
+                if let Some(o) = i.as_object_mut().filter(|_| !of.is_empty()) {
+                    for (key, value) in [
+                        ("kind", Some(of.into())),
+                        ("apiVersion", v.get("apiVersion").cloned()),
+                    ] {
+                        if let Some(value) = value.filter(|_| !o.contains_key(key)) {
+                            o.insert(key.into(), value);
+                        }
+                    }
+                }
+                flatten(&i, out);
             }
         }
         _ => out.push(v.clone()),
     }
+}
+
+/// Whether `v`, an object of a kind that this check does not know, has
+/// containers to run in it: a `spec` with a list of them in which one names
+/// its image. Without any it is a part of a template that is merged with
+/// another one, and in the schema of a CRD `containers` is no list.
+fn holds_containers(v: &Value) -> bool {
+    let whole = |spec: &Value| {
+        let all = spec.get("containers").and_then(Value::as_array);
+        all.is_some_and(|all| {
+            all.iter()
+                .any(|c| c.get("image").is_some_and(Value::is_string))
+        })
+    };
+    match v {
+        Value::Object(m) => m.get("spec").is_some_and(whole) || m.values().any(holds_containers),
+        Value::Array(a) => a.iter().any(holds_containers),
+        _ => false,
+    }
+}
+
+/// Whether an object is of Kubernetes itself: such kinds are known, and but
+/// for `PodTemplate` those that run something are judged.
+fn is_built_in(obj: &Value) -> bool {
+    let version = obj.get("apiVersion").and_then(Value::as_str);
+    let version = version.unwrap_or_default();
+    let group = version.split_once('/').map_or("", |(group, _)| group);
+    !group.contains('.') || group.ends_with(".k8s.io")
 }
 
 /// The pod spec of a workload object, or None for other kinds.
@@ -279,12 +324,8 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
     let mut checks = Vec::new();
     let mut workloads = 0usize;
     let mut others = 0usize;
+    let mut unknown: std::collections::BTreeMap<&str, usize> = Default::default();
     for obj in &objs {
-        let Some(pod) = pod_spec(obj) else {
-            others += 1;
-            continue;
-        };
-        workloads += 1;
         let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("?");
         let ns = obj
             .pointer("/metadata/namespace")
@@ -294,6 +335,33 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
             .pointer("/metadata/name")
             .and_then(Value::as_str)
             .unwrap_or("?");
+        let Some(pod) = pod_spec(obj) else {
+            others += 1;
+            // A definition says what others may hold, by example too.
+            if kind == "CustomResourceDefinition" {
+                continue;
+            }
+            if holds_containers(obj) {
+                let c = Check::new(
+                    format!("k8s.{kind}.{ns}.{name}.{UNKNOWN_KIND}"),
+                    format!("{kind} {ns}/{name}: containers in a kind this check does not know"),
+                    EvidenceKind::Static,
+                )
+                .attr("rule", UNKNOWN_KIND);
+                checks.push(if opts.skip.contains(UNKNOWN_KIND) {
+                    c.verdict(CheckVerdict::Info)
+                        .reason("rule skipped by --skip; not judged")
+                } else {
+                    c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                        "`{kind}` is not one of the kinds that are judged here, and it holds containers: check the pods it makes (`kubectl get pods -o json`), or have a policy engine judge it and import its result, and pass --skip {UNKNOWN_KIND}"
+                    ))
+                });
+            } else if !is_built_in(obj) {
+                *unknown.entry(kind).or_default() += 1;
+            }
+            continue;
+        };
+        workloads += 1;
         let containers: Vec<&Value> = ["containers", "initContainers", "ephemeralContainers"]
             .iter()
             .filter_map(|k| pod.get(*k).and_then(Value::as_array))
@@ -342,15 +410,19 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
             checks.push(c);
         }
     }
-    checks.push(
-        Check::new(
-            "k8s.summary",
-            "Kubernetes objects read",
-            EvidenceKind::Static,
-        )
-        .measure("workloads", workloads as f64)
-        .measure("other_objects", others as f64),
-    );
+    let mut summary = Check::new(
+        "k8s.summary",
+        "Kubernetes objects read",
+        EvidenceKind::Static,
+    )
+    .measure("workloads", workloads as f64)
+    .measure("other_objects", others as f64);
+    for (kind, n) in &unknown {
+        summary = summary.reason(format!(
+            "{n} `{kind}` object(s) are not judged by this check"
+        ));
+    }
+    checks.push(summary);
     checks
 }
 
@@ -1877,8 +1949,11 @@ fn load_and_check(
     opts: &ManifestOptions,
 ) -> Result<(Manifest, AcceptanceReport)> {
     for s in &opts.skip {
-        if !K8S_RULES.contains(&s.as_str()) {
-            bail!("unknown rule {s:?}; rules are {}", K8S_RULES.join(", "));
+        if !K8S_RULES.contains(&s.as_str()) && s != UNKNOWN_KIND {
+            bail!(
+                "unknown rule {s:?}; rules are {}, {UNKNOWN_KIND}",
+                K8S_RULES.join(", ")
+            );
         }
     }
     let (m, digest) = load(path)?;
