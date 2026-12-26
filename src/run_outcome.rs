@@ -34,7 +34,7 @@
 //! takes a mapped test that is named, or an exit code. It makes it
 //! INCONCLUSIVE.
 
-use crate::listing::{Shape, name_of, shape, starts};
+use crate::listing::{Shape, name_of, shape, starts, unwrapped};
 use crate::model::{ObservedTests, TestRunSummary};
 use crate::zero_tests as lines;
 use regex::{Captures, Regex, RegexSet};
@@ -561,48 +561,42 @@ impl Sums {
 }
 
 /// The runner that a command starts, if it is one that is known here.
-fn runner_of(words: &[String]) -> Option<By> {
-    let mut words = words.iter().map(String::as_str).peekable();
-    while let Some(word) = words.next() {
-        return Some(match name_of(word) {
-            "pytest" | "py.test" => By::Pytest,
-            "unittest" => By::Unittest,
-            "jest" => By::Jest,
-            "vitest" => By::Vitest,
-            "mocha" => By::Mocha,
-            "rspec" => By::Rspec,
-            "phpunit" => By::Phpunit,
-            "playwright" => By::Playwright,
-            "mvn" | "mvnw" => By::Surefire,
-            "gradle" | "gradlew" => By::Gradle,
-            "node" if words.any(|w| w == "--test" || is_test_file(w, "")) => By::Tap,
-            "node" => return None,
-            "cargo" => match words.find(|w| !w.starts_with(['-', '+'])) {
-                Some("test" | "t") => By::Cargo,
-                Some("nextest") => By::Nextest,
-                _ => return None,
-            },
-            "go" if words.peek() == Some(&"test") => By::Go,
-            "deno" if words.peek() == Some(&"test") => By::Deno,
-            "bun" if words.peek() == Some(&"test") => By::Bun,
-            "npx" | "bunx" | "env" | "time" | "exec" | "poetry" | "pipenv" | "uv" | "pdm"
-            | "hatch" | "run" | "bundle" | "coverage" | "-m" => continue,
-            "manage.py" if words.peek() == Some(&"test") => By::Unittest,
-            // A file of tests that is started as a program runs those in it.
-            // What it starts else, such as `ci.py`, may run several.
-            python if python.starts_with("python") => match words.peek() {
-                Some(file) if is_test_file(file, ".py") => By::Unittest,
-                _ => continue,
-            },
-            "ruby" => match words.find(|w| !w.starts_with('-')) {
-                Some(file) if is_test_file(file, ".rb") => By::Ruby,
-                _ => return None,
-            },
-            _ if word.contains('=') => continue,
+fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
+    let (first, rest) = unwrapped(words).split_first()?;
+    let next = rest.first().map_or("", |w| w.as_ref());
+    let mut given = rest.iter().map(AsRef::as_ref);
+    Some(match name_of(first.as_ref()) {
+        "pytest" | "py.test" => By::Pytest,
+        "unittest" => By::Unittest,
+        "jest" => By::Jest,
+        "vitest" => By::Vitest,
+        "mocha" => By::Mocha,
+        "rspec" => By::Rspec,
+        "phpunit" => By::Phpunit,
+        "playwright" => By::Playwright,
+        "mvn" | "mvnw" => By::Surefire,
+        "gradle" | "gradlew" => By::Gradle,
+        "cargo" => match given.find(|w| !w.starts_with(['-', '+'])) {
+            Some("test" | "t") => By::Cargo,
+            Some("nextest") => By::Nextest,
             _ => return None,
-        });
-    }
-    None
+        },
+        "go" if next == "test" => By::Go,
+        "deno" if next == "test" => By::Deno,
+        "bun" if next == "test" => By::Bun,
+        "manage.py" if next == "test" => By::Unittest,
+        "node" if given.any(|w| w == "--test" || is_test_file(w, "")) => By::Tap,
+        // `node node_modules/jest/bin/jest.js`, `yarn jest`
+        "node" | "ruby" | "yarn" | "pnpm" => {
+            let at = rest.iter().position(|w| !w.as_ref().starts_with('-'))?;
+            return runner_of(&rest[at..]);
+        }
+        // A file of tests that is started as a program runs those in it. What
+        // it starts else, such as `ci.py`, may run several.
+        file if is_test_file(file, ".py") => By::Unittest,
+        file if is_test_file(file, ".rb") => By::Ruby,
+        _ => return None,
+    })
 }
 
 /// The one runner that a command starts, if it is known, and whether the
@@ -671,14 +665,31 @@ fn runs_of(command: &str, script: Option<&str>) -> Vec<(By, bool, String)> {
 }
 
 /// A run whose exit code the command hides, and of which no sum is there. A
-/// file of tests that is started as a program may use any runner.
+/// file of tests that is started as a program may use any runner, but for what
+/// the command starts itself: of that, only what is one too many.
 fn silent(runs: &[(By, bool, String)], told: &[Vec<Sum>; 2]) -> Option<String> {
-    let ends = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
+    let is_file = |by: By| matches!(by, By::Unittest | By::Ruby | By::Tap);
+    let sums = |of: &dyn Fn(By) -> bool| {
+        let ends = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
+        told.iter()
+            .flatten()
+            .filter(ends)
+            .filter(|s| of(s.by))
+            .count()
+    };
+    let started = |by: By| runs.iter().filter(|r| r.0 == by).count();
     let missing = |by: By| {
-        let any = matches!(by, By::Unittest | By::Ruby | By::Tap);
-        let wanted = runs.iter().filter(|r| any || r.0 == by).count();
-        let of = |s: &&Sum| any || s.by == by || by.ignores_failures() && s.by == By::Build;
-        told.iter().flatten().filter(ends).filter(of).count() < wanted
+        if !is_file(by) {
+            return sums(&|b| b == by || by.ignores_failures() && b == By::Build) < started(by);
+        }
+        let mut there = sums(&|b| is_file(b) || b != By::Build && started(b) == 0);
+        for (i, (b, ..)) in runs.iter().enumerate() {
+            let is_first = runs[..i].iter().all(|r| r.0 != *b);
+            if is_first && !is_file(*b) && !b.has_many_sums() {
+                there += sums(&|of| of == *b).saturating_sub(started(*b));
+            }
+        }
+        there < runs.iter().filter(|r| is_file(r.0)).count()
     };
     let hidden = runs.iter().find(|r| r.1 && missing(r.0));
     hidden.map(|r| crate::term::sanitize(&crate::exec::redact_secrets(&r.2)))
@@ -839,7 +850,7 @@ pub(crate) fn judge(
         in_files = &o.hints.failed_in_files;
         let from_files = |f: &String| crate::results_import::is_file_format(f);
         let has_file = o.complete && o.formats.iter().any(from_files);
-        silent = silent.filter(|_| own.is_none() || !has_file);
+        silent = silent.filter(|_| !has_file || starts(command).len() != 1);
         twice = in_files.iter().any(|f| o.passed.contains(f));
         if has_file && in_files.is_empty() {
             // The runner that is known wrote them, and what it says on the

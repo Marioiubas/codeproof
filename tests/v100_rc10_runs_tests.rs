@@ -600,6 +600,59 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
         ("jest || true", "Validation Error\n", true),
         ("pytest -q || true", "", true),
         ("mvn -q test || true", "", true),
+        // Behind what starts a runner, with options of its own.
+        (
+            "timeout 300 python3 -m pytest -q 2>&1 | tee log",
+            TRACE,
+            true,
+        ),
+        (
+            "timeout -k 5 -s KILL 5m python3 test_a.py | tee log",
+            TRACE,
+            true,
+        ),
+        ("python3 -u -m pytest -q 2>&1 | tee log", TRACE, true),
+        ("python3 -W ignore -X dev test_a.py || true", TRACE, true),
+        ("nice -n 5 python3 test_a.py || true", TRACE, true),
+        ("command python3 test_a.py || true", TRACE, true),
+        ("env -u X A=1 python3 test_a.py || true", TRACE, true),
+        (
+            "xvfb-run -a -s '-screen 0' python3 test_a.py || true",
+            TRACE,
+            true,
+        ),
+        ("sudo -n -u ci python3 test_a.py || true", TRACE, true),
+        (
+            "node --no-warnings node_modules/jest/bin/jest.js || true",
+            "",
+            true,
+        ),
+        ("bash -c \"python3 test_a.py || true\"", TRACE, true),
+        ("bash -lc \"python3 test_a.py\" | tee log", TRACE, true),
+        ("trap \"exit 0\" EXIT; python3 test_a.py", TRACE, true),
+        // In a block.
+        ("{ python3 -m pytest -q; } 2>&1 | tee log", TRACE, true),
+        ("{ python3 test_a.py; echo done; }", TRACE, true),
+        ("{ true && python3 test_a.py; } || true", TRACE, true),
+        // An exit code is asked for, but not that of the runner.
+        ("python3 test_a.py 2>&1 | tee log; exit $?", TRACE, true),
+        ("python3 test_a.py | tee log; rc=$?; exit $rc", TRACE, true),
+        ("python3 test_a.py | tee log; exit", TRACE, true),
+        ("python3 test_a.py; echo done; exit $?", TRACE, true),
+        (
+            "python3 test_a.py; rc=$?; echo done; exit $other",
+            TRACE,
+            true,
+        ),
+        (
+            "python3 test_a.py || true; [ -n \"$CI\" ] || echo local",
+            TRACE,
+            true,
+        ),
+        ("python3 test_a.py || true; test -n \"$PATH\"", TRACE, true),
+        // Go prints a sum for each of its packages.
+        ("python3 test_a.py || true; go test ./...", TRACE, true),
+        ("go test ./... | tee log; pytest -q || true", TRACE, true),
         // Two runs, one sum.
         (
             "python3 test_a.py || true; python3 test_a.py >&2; cat out.txt",
@@ -616,7 +669,65 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
         ("python3 test_a.py || true", OK, false),
         ("python3 test_a.py || true", "1 passed in 0.01s\n", false),
         ("jest || true", "Tests:       1 passed, 1 total\n", false),
+        (
+            "timeout 300 python3 -m pytest -q 2>&1 | tee log",
+            "1 passed in 0.01s\n",
+            false,
+        ),
+        (
+            "{ python3 -m pytest -q; } 2>&1 | tee log",
+            "1 passed in 0.01s\n",
+            false,
+        ),
+        ("bash -c \"python3 test_a.py || true\"", OK, false),
+        ("python3 test_a.py 2>&1 | tee log; exit $?", OK, false),
+        ("python3 test_a.py || true; go test ./...", OK, false),
+        ("go test ./... | tee log", TRACE, false),
+        // The file of tests starts pytest itself.
+        (
+            "python3 test_a.py || true; pytest -q || true",
+            "1 passed in 0.01s\n",
+            false,
+        ),
         // Nothing is hidden: as before.
+        ("timeout 300 python3 -u test_a.py", TRACE, false),
+        ("{ python3 test_a.py; }", TRACE, false),
+        ("bash -c \"python3 test_a.py\"", TRACE, false),
+        (
+            "bash -eo pipefail -c \"python3 test_a.py | cat; echo done\"",
+            TRACE,
+            false,
+        ),
+        ("trap \"rm -f x\" EXIT; python3 test_a.py", TRACE, false),
+        (
+            "bash -c \"python3 test_a.py | tee log; exit \\${PIPESTATUS[0]}\"",
+            TRACE,
+            false,
+        ),
+        (
+            "bash -c \"python3 test_a.py | tee log; rc=\\${PIPESTATUS[0]}; echo x; exit \\$rc\"",
+            TRACE,
+            false,
+        ),
+        ("python3 test_a.py; exit $?", TRACE, false),
+        ("python3 test_a.py; exit", TRACE, false),
+        ("python3 test_a.py; [ $? -eq 0 ]", TRACE, false),
+        (
+            "python3 test_a.py; if [ $? -ne 0 ]; then exit 1; fi",
+            TRACE,
+            false,
+        ),
+        (
+            "rc=0; python3 test_a.py || rc=1; echo x; exit \"$rc\"",
+            TRACE,
+            false,
+        ),
+        (
+            "python3 test_a.py || { rc=$?; echo x; exit ${rc}; }",
+            TRACE,
+            false,
+        ),
+        ("python3 test_a.py && echo ok | cat", TRACE, false),
         ("python3 test_a.py", TRACE, false),
         ("cd . && python3 test_a.py", TRACE, false),
         ("echo a; python3 test_a.py", TRACE, false),
@@ -639,7 +750,11 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
     ] {
         // Of these runners, only the output counts here.
         let d = printing("python3", "", err, None);
-        for name in ["ruby", "node", "jest", "pytest", "mvn"] {
+        d.write(
+            "bin/go",
+            "#!/bin/sh\nprintf 'ok  \\tx/a\\t0.1s\\nok  \\tx/b\\t0.1s\\n'\n",
+        );
+        for name in ["ruby", "node", "jest", "pytest", "mvn", "sudo", "xvfb-run"] {
             std::fs::copy(d.path("bin/python3"), d.path(&format!("bin/{name}"))).unwrap();
         }
         d.write("tool", "#!/bin/sh\n");
@@ -658,6 +773,8 @@ fn a_hidden_run_without_a_sum_does_not_pass() {
     // A complete results file of this run stands in for the sum.
     let green = junit(&case("test_add", ""), 0);
     let r = printing("jest --silent || true", "", "", Some(&green)).report(&[]);
+    assert_eq!(r["verdict"], "pass", "{}", gates(&r));
+    let r = printing("timeout 60 jest --silent | cat", "", "", Some(&green)).report(&[]);
     assert_eq!(r["verdict"], "pass", "{}", gates(&r));
 }
 

@@ -192,6 +192,12 @@ pub(crate) struct Word {
     quoted: bool,
 }
 
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
 impl Word {
     pub(crate) fn new(text: &str) -> Self {
         Self {
@@ -226,6 +232,19 @@ enum End {
 struct Part {
     words: Vec<Word>,
     end: End,
+}
+
+impl Part {
+    fn text(&self, i: usize) -> &str {
+        self.words.get(i).map_or("", |w| w.text.as_str())
+    }
+
+    /// The words behind those that only say when it runs.
+    fn bare(&self) -> Vec<&str> {
+        const WHEN: &[&str] = &["{", "if", "then", "else", "elif", "!"];
+        let words = self.words.iter().map(|w| w.text.as_str());
+        words.skip_while(|w| WHEN.contains(w)).collect()
+    }
 }
 
 /// What a command line starts, for one who reads the sums in its output.
@@ -308,8 +327,8 @@ pub(crate) struct Start {
 }
 
 /// What a command starts, but for what only lists tests, what is run if
-/// another one failed, and what stands in a block. Nothing of a command that
-/// repeats a runner: its last try has the say.
+/// another one failed, and what stands in an `if` or a loop. Nothing of a
+/// command that repeats a runner: its last try has the say.
 pub(crate) fn starts(command: &str) -> Vec<Start> {
     if command.contains('`') || command.contains("$(") || matches!(shape(command), Shape::Again(_))
     {
@@ -317,21 +336,45 @@ pub(crate) fn starts(command: &str) -> Vec<Start> {
     }
     let parts = split(command).unwrap_or_default();
     let mut all = Vec::new();
-    let (mut strict, mut piped) = (false, false);
+    let (mut strict, mut piped, mut trapped) = (false, false, false);
     for (i, p) in parts.iter().enumerate() {
-        let settings = p.words.iter().take_while(|w| setting(w).is_some()).count();
-        let words: Vec<String> = p.words[settings..].iter().map(|w| w.text.clone()).collect();
-        let Some(first) = words.first() else { continue };
+        // `{ x; }` is `(x)` in the same shell.
+        let block = usize::from(p.text(0) == "{");
+        let words = unwrapped(&p.words[block..]);
+        let Some(first) = words.first().map(|w| name_of(&w.text)) else {
+            continue;
+        };
+        let has = |of: &[&str]| words.iter().any(|w| of.contains(&w.text.as_str()));
         if first == "set" {
-            let short = |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('e');
-            strict |= words.iter().any(|w| short(w) || w == "errexit");
-            piped |= words.iter().any(|w| w == "pipefail");
+            let short = |w: &Word| {
+                let letters = w.text.strip_prefix('-').filter(|w| !w.starts_with('-'));
+                letters.is_some_and(|l| l.contains('e'))
+            };
+            strict |= words.iter().any(short) || has(&["errexit"]);
+            piped |= has(&["pipefail"]);
+        }
+        // `trap 'exit 0' EXIT`
+        if first == "trap" && has(&["EXIT", "0"]) {
+            let then = words.get(1).and_then(|w| split(&w.text));
+            let is_zero = |p: &Part| p.text(0) == "exit" && p.text(1) == "0";
+            trapped |= then.is_some_and(|parts| parts.iter().any(is_zero));
         }
         let if_failed = i > 0 && parts[i - 1].end == End::Or;
-        let plan = part(&p.words, &mut Place::new(None));
+        let plan = part(words, &mut Place::new(None));
         let runs = plan.other || !plan.scripts.is_empty();
-        if runs && !if_failed && !QUIET.contains(&name_of(first)) {
-            let hidden = hides(&parts[i..], strict, piped);
+        // `} 2>&1`
+        let is_none = QUIET.contains(&first) || first == "trap" || first.contains(['}', '>']);
+        if !runs || if_failed || is_none {
+            continue;
+        }
+        let hidden = trapped || hides(&parts[i..], strict, piped);
+        if let Some((Some(script), _)) = in_shell(words) {
+            all.extend(starts(&script).into_iter().map(|s| Start {
+                hidden: s.hidden || hidden,
+                ..s
+            }));
+        } else {
+            let words = words.iter().map(|w| w.text.clone()).collect();
             all.push(Start { words, hidden });
         }
     }
@@ -340,44 +383,79 @@ pub(crate) fn starts(command: &str) -> Vec<Start> {
 
 /// Whether the exit code of the first of these gets lost.
 fn hides(parts: &[Part], strict: bool, piped: bool) -> bool {
-    let word = |p: &Part, i: usize| p.words.get(i).map_or(String::new(), |w| w.text.clone());
-    // `exit $?`, `test $rc = 0`. With `exit` alone, it is that of the last.
-    let reads = |p: &Part| {
-        matches!(word(p, 0).as_str(), "exit" | "return" | "test" | "[" | "[[")
-            && (p.words.len() == 1 || p.words.iter().any(|w| w.text.contains('$')))
-    };
     let mut direct = true;
     for (i, p) in parts.iter().enumerate() {
         let rest = &parts[i + 1..];
+        let ends_block = p.end == End::Next && rest.first().is_some_and(|p| p.text(0) == "}");
         match p.end {
-            End::Pipe if piped => {}
+            _ if ends_block => direct = true,
+            End::Close => direct = true,
+            // `x && y | tee log` ends with `x` if that fails.
+            End::Pipe if piped || !direct => {}
             End::And => direct = false,
-            End::Open | End::Close => {}
-            End::Pipe => return !rest.iter().any(reads),
+            End::Open => {}
+            End::Pipe => {
+                // Of what stands in the pipe, `$?` is only the last.
+                let end = rest.iter().position(|p| p.end != End::Pipe);
+                let behind = end.map_or(&[][..], |i| &rest[i + 1..]);
+                return !passes_on(behind, "PIPESTATUS");
+            }
             End::Next => {
                 let is_last = rest.iter().all(|p| p.words.is_empty());
-                return !(is_last || strict && direct || rest.iter().any(reads));
+                let ends = rest.first().is_some_and(|p| p.bare() == ["exit"]);
+                return !(is_last || ends || strict && direct || passes_on(rest, "$?"));
             }
             // `|| exit 1`, `|| { cat log; exit 1; }`, `|| false`
             End::Or => {
-                let block = rest.iter().position(|p| match word(&rest[0], 0).as_str() {
-                    "{" => word(p, 0) == "}",
+                let block = rest.iter().position(|p| match rest[0].text(0) {
+                    "{" => p.text(0) == "}",
                     "" => p.end == End::Close,
                     _ => true,
                 });
-                let fails = |p: &Part| {
-                    let at = usize::from(word(p, 0) == "{");
-                    match word(p, at).as_str() {
-                        "exit" | "return" => word(p, at + 1) != "0",
-                        name => name == "false",
-                    }
+                let fails = |p: &Part| match p.bare().as_slice() {
+                    ["exit" | "return", code, ..] => *code != "0",
+                    [name, ..] => matches!(*name, "exit" | "return" | "false"),
+                    [] => false,
                 };
                 let block = &rest[..block.map_or(rest.len(), |i| i + 1)];
-                return !(block.iter().any(fails) || rest.iter().any(reads));
+                return !(block.iter().any(fails) || passes_on(rest, ""));
             }
         }
     }
     false
+}
+
+/// Whether what comes next looks at the exit code, which is `code` only right
+/// here, or saves it for one that does: `rc=$?; …; exit $rc`. After `||`, any
+/// value that is set is one (`|| failed=1`).
+fn passes_on(parts: &[Part], code: &str) -> bool {
+    let Some(next) = parts.first() else {
+        return false;
+    };
+    let looks = |p: &Part, at: &dyn Fn(&str) -> bool| {
+        let words = p.bare();
+        let asks = matches!(
+            words.first(),
+            Some(&("exit" | "return" | "test" | "[" | "[["))
+        );
+        asks && words.iter().any(|w| at(w))
+    };
+    if !code.is_empty() && looks(next, &|w| w.contains(code)) {
+        return true;
+    }
+    let saved = next.words.iter().filter_map(setting);
+    let saved: Vec<&str> = saved
+        .filter(|(_, value)| value.contains(code))
+        .map(|(name, _)| name)
+        .collect();
+    let reads = |w: &str| {
+        let mut read = w.split('$').skip(1).map(|w| w.trim_start_matches('{'));
+        read.any(|w| {
+            let end = w.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            saved.contains(&&w[..end.unwrap_or(w.len())])
+        })
+    };
+    parts[1..].iter().any(|p| looks(p, &reads))
 }
 
 /// The words of a line that is no command, such as the options in a file.
@@ -449,48 +527,173 @@ fn split(command: &str) -> Option<Vec<Part>> {
     Some(parts)
 }
 
-/// What stands before a runner and runs just that.
-const WRAPPERS: &[&str] = &[
-    "npx",
-    "bunx",
-    "pnpx",
-    "env",
-    "time",
-    "nice",
-    "exec",
-    "command",
-    "xvfb-run",
-    "poetry",
-    "pipenv",
-    "uv",
-    "pdm",
-    "hatch",
-    "rye",
-    "run",
-    "bundle",
-    "python",
-    "python2",
-    "python3",
-    "py",
-    "coverage",
-    "php",
-    "node",
-    "ruby",
-    "sudo",
-    "timeout",
-    "nohup",
-    "setsid",
-    "cross-env",
-    "dotenv",
-    "npm",
-    "pnpm",
-    "yarn",
-    "bun",
+/// What stands before a runner and runs just that, with those of its options
+/// that take the next word.
+const WRAPPERS: &[(&str, &[&str])] = &[
+    ("npx", &["-p", "--package"]),
+    ("bunx", &[]),
+    ("pnpx", &[]),
+    ("uvx", &["--with", "--from", "-p", "--python"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("time", &["-f", "-o"]),
+    ("nice", &["-n"]),
+    ("ionice", &["-c", "-n"]),
+    ("stdbuf", &["-i", "-o", "-e"]),
+    ("exec", &["-a"]),
+    ("command", &[]),
+    (
+        "xvfb-run",
+        &[
+            "-e",
+            "-f",
+            "-n",
+            "-p",
+            "-s",
+            "-w",
+            "--server-args",
+            "--server-num",
+        ],
+    ),
+    ("poetry", &["-C", "--directory", "-P", "--project"]),
+    ("pipenv", &[]),
+    (
+        "uv",
+        &[
+            "--with",
+            "--extra",
+            "--group",
+            "-p",
+            "--python",
+            "--package",
+            "--directory",
+            "--project",
+        ],
+    ),
+    ("pdm", &["-p", "--project"]),
+    ("hatch", &["-e", "--env"]),
+    ("rye", &[]),
+    ("run", &[]),
+    ("bundle", &[]),
+    ("python", &["-W", "-X", "-c"]),
+    ("py", &["-W", "-X", "-c"]),
+    (
+        "coverage",
+        &[
+            "--source",
+            "--rcfile",
+            "--omit",
+            "--include",
+            "--data-file",
+            "--context",
+            "--concurrency",
+        ],
+    ),
+    ("php", &["-c", "-d"]),
+    ("node", &[]),
+    ("ruby", &[]),
+    ("sudo", &["-u", "-g", "-h", "-p", "-C", "-D"]),
+    ("timeout", &["-k", "-s", "--kill-after", "--signal"]),
+    ("nohup", &[]),
+    ("setsid", &[]),
+    ("cross-env", &[]),
+    ("dotenv", &["-f", "-e"]),
+    ("npm", &[]),
+    ("pnpm", &[]),
+    ("yarn", &[]),
+    ("bun", &[]),
 ];
+
+/// The options that a program takes a value for, if it is one of those.
+fn wrapper(name: &str) -> Option<&'static [&'static str]> {
+    // `python3.12`
+    let version = |v: &str| v.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let name = match name.strip_prefix("python") {
+        Some(v) if version(v) => "python",
+        _ => name,
+    };
+    let known = WRAPPERS.iter().find(|(n, _)| *n == name);
+    known.map(|(_, values)| *values)
+}
+
+/// The words from the runner on: `timeout 60 python3 -u -m pytest -q` is
+/// `pytest -q`. What is given to Node or Ruby, or names a script of a
+/// package, stays as it is.
+pub(crate) fn unwrapped<T: AsRef<str>>(mut words: &[T]) -> &[T] {
+    loop {
+        let sets = words.iter().take_while(|w| is_setting(w.as_ref())).count();
+        words = &words[sets..];
+        let [first, rest @ ..] = words else {
+            return words;
+        };
+        let name = name_of(first.as_ref());
+        let sub = rest.first().map_or("", |w| w.as_ref());
+        let is_own = match name {
+            "node" | "ruby" => true,
+            "npm" | "pnpm" | "yarn" | "bun" => !matches!(sub, "exec" | "x" | "dlx"),
+            _ => false,
+        };
+        let Some(values) = wrapper(name).filter(|_| !is_own) else {
+            return words;
+        };
+        words = rest;
+        while let Some(w) = words.first().map(|w| w.as_ref()) {
+            let passes = w.starts_with('-')
+                || is_setting(w)
+                || w.trim_end_matches(['s', 'm', 'h', 'd'])
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.')
+                || matches!(w, "run" | "exec" | "x" | "dlx");
+            if !passes {
+                break;
+            }
+            let taken = if values.contains(&w) { 2 } else { 1 };
+            words = words.get(taken..).unwrap_or_default();
+            if w == "-m" {
+                break;
+            }
+        }
+    }
+}
+
+/// What `sh -c '…'` runs, below its own options as `set` would give them; and
+/// whether it only looks at the syntax (`sh -n x`). `None` if it is no shell.
+fn in_shell<T: AsRef<str>>(words: &[T]) -> Option<(Option<String>, bool)> {
+    let (first, rest) = words.split_first()?;
+    if !matches!(name_of(first.as_ref()), "sh" | "bash" | "dash" | "zsh") {
+        return None;
+    }
+    let mut runs = false;
+    let mut set = String::from("set");
+    let mut rest = rest.iter().map(AsRef::as_ref);
+    let mut next = rest.next();
+    while let Some(flags) = next.filter(|w| w.starts_with(['-', '+']) && *w != "--") {
+        let letters = flags.starts_with('-') && !flags.starts_with("--");
+        // `-euo pipefail`
+        let named = (!flags.starts_with("--") && flags.contains('o'))
+            .then(|| rest.next())
+            .flatten();
+        if letters && (flags.contains('n') || named == Some("noexec")) {
+            return Some((None, true));
+        }
+        runs |= letters && flags.contains('c');
+        for word in [Some(flags), named].into_iter().flatten() {
+            set.push(' ');
+            set.push_str(word);
+        }
+        next = rest.next();
+    }
+    let script = next.filter(|_| runs);
+    Some((script.map(|script| format!("{set}\n{script}")), false))
+}
 
 /// `CI=1`
 fn setting(w: &Word) -> Option<(&str, &str)> {
-    w.text.split_once('=').filter(|(name, _)| {
+    let (name, value) = w.text.split_once('=')?;
+    is_setting(&w.text).then_some((name, value))
+}
+
+fn is_setting(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
 }
@@ -534,31 +737,14 @@ fn part(words: &[Word], place: &mut Place) -> Plan {
     place
         .vars
         .extend(sets.iter().filter_map(setting).map(owned));
-    if let "sh" | "bash" | "dash" | "zsh" = name_of(first) {
-        let mut runs = false;
-        let mut rest = words[1..].iter().map(|w| w.text.as_str());
-        let mut next = rest.next();
-        while let Some(flags) = next.filter(|w| w.starts_with(['-', '+']) && *w != "--") {
-            // `-euo pipefail`
-            let named = if flags.starts_with("--") {
-                None
-            } else {
-                flags.contains('o').then(|| rest.next()).flatten()
-            };
-            // `sh -n x` looks at the syntax.
-            let letters = flags.starts_with('-') && !flags.starts_with("--");
-            if letters && (flags.contains('n') || named == Some("noexec")) {
-                return Plan {
-                    lists: true,
-                    ..Plan::default()
-                };
-            }
-            runs |= letters && flags.contains('c');
-            next = rest.next();
-        }
-        return match next {
-            Some(script) if runs => plan_at(script, &mut place),
-            _ => Plan::other(),
+    if let Some((script, only_reads)) = in_shell(words) {
+        return match script {
+            _ if only_reads => Plan {
+                lists: true,
+                ..Plan::default()
+            },
+            Some(script) => plan_at(&script, &mut place),
+            None => Plan::other(),
         };
     }
     for (i, word) in words.iter().enumerate() {
@@ -569,8 +755,7 @@ fn part(words: &[Word], place: &mut Place) -> Plan {
         if !scripts && let Some(plan) = of_runner(name, &words[i + 1..], &place) {
             return plan;
         }
-        let passes = WRAPPERS.contains(&name)
-            || name.starts_with("python3.")
+        let passes = wrapper(name).is_some()
             || word.text.starts_with('-')
             || is_number(&word.text)
             || setting(word).is_some()
