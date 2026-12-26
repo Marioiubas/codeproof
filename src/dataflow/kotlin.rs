@@ -99,6 +99,8 @@ struct Kt<'a> {
     h: &'a helpers::FileHelpers,
     /// Classes, objects and functions this file declares.
     declared: BTreeSet<String>,
+    /// What it imports that is of no known library.
+    imported: BTreeSet<String>,
     /// Names of production classes, objects and functions.
     production: BTreeSet<String>,
     /// Mocks given behaviour (`every { m.f() } returns x`,
@@ -709,6 +711,7 @@ impl<'a> Kt<'a> {
         h: &'a helpers::FileHelpers,
     ) -> Self {
         let mut declared = BTreeSet::new();
+        let mut imported = BTreeSet::new();
         let mut production = BTreeSet::new();
         let mut stubs = Vec::new();
         let mut real = Vec::new();
@@ -733,7 +736,7 @@ impl<'a> Kt<'a> {
                         }
                     }
                 }
-                "import" if !h.production_indexed => {
+                "import" => {
                     let mut w = n.walk();
                     let kids: Vec<Node<'_>> = n.children(&mut w).collect();
                     if kids.iter().any(|c| c.kind() == "*") {
@@ -755,7 +758,11 @@ impl<'a> Kt<'a> {
                         .find(|c| c.kind() == "identifier")
                         .map(|a| node_text(*a, source).trim().to_string());
                     let last = path.rsplit('.').next().unwrap_or(&path).to_string();
-                    production.insert(alias.unwrap_or(last));
+                    let name = alias.unwrap_or(last);
+                    if !h.production_indexed {
+                        production.insert(name.clone());
+                    }
+                    imported.insert(name);
                 }
                 "call_expression" => {
                     if !h.production_indexed
@@ -797,6 +804,7 @@ impl<'a> Kt<'a> {
             source,
             h,
             declared,
+            imported,
             production,
             stubs,
             real,
@@ -1313,7 +1321,9 @@ impl<'a> Kt<'a> {
     /// `repo` and `find` of `repo.find(1)`.
     fn called(&self, call: Node<'_>) -> Option<(String, String)> {
         let (name, on) = call_parts(call, self.source)?;
-        call_args(call).1.is_none().then_some(())?;
+        // `fun Repo.find(name: String)` is no member of the mock.
+        let extends = self.declared.contains(name) || self.imported.contains(name);
+        (call_args(call).1.is_none() && !extends).then_some(())?;
         Some((on?.trim().to_string(), name.to_string()))
     }
 
