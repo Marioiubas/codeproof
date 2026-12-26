@@ -435,6 +435,7 @@ fn a_list_judged_beside_a_base_says_what_was_checked_out() {
     let (d, base, x) = Dir::repository();
     let model = [passing("model", None)];
     let said = "had checked out in its --repo";
+    let of_list = "whatever a list of changed files names";
     for (at, want) in [(&base, "inconclusive"), (&x, "pass")] {
         d.git("repo", &["checkout", "-q", "--detach", at]);
         d.gate("list.json", &model, &["--changed-files", "changed"]);
@@ -442,7 +443,21 @@ fn a_list_judged_beside_a_base_says_what_was_checked_out() {
         let (status, commit, limits) = d.export(&["--decision", "list.json"], Some("repo"));
         assert_eq!((&*status, commit.as_ref()), (want, Some(at)), "{limits}");
         assert_eq!(limits.contains(said), at == &base, "{limits}");
+        assert_eq!(limits.contains(of_list), at == &base, "{limits}");
     }
+    // A decision with `--diff` has no list, and is told in short.
+    d.gate("diff.json", &model, &["--diff", &base]);
+    d.git("repo", &["checkout", "-q", "--detach", &base]);
+    let (status, commit, limits) = d.export(&["--decision", "diff.json"], Some("repo"));
+    assert_eq!(
+        (&*status, commit.as_ref()),
+        ("inconclusive", Some(&x)),
+        "{limits}"
+    );
+    assert!(
+        limits.contains(said) && !limits.contains(of_list),
+        "{limits}"
+    );
     let help = d
         .ok(&["gate", "--help"])
         .split_whitespace()
@@ -876,8 +891,53 @@ fn a_missing_report_counts_by_what_its_decision_said() {
             ],
             vec![],
             "a a\n",
+            "pass",
+            Some((gone, true)),
+        ),
+        (
+            "accepted, then another refused",
+            vec![
+                vec![("a/1", "pass")],
+                vec![("pr", "pass")],
+                vec![("f", "fail")],
+            ],
+            vec![],
+            "a a\n",
             "inconclusive",
             Some((gone, false)),
+        ),
+        (
+            "refused among others, then accepted",
+            vec![
+                vec![("a/1", "pass")],
+                vec![("b/f", "fail")],
+                vec![("b/other", "pass")],
+                vec![("pr", "pass")],
+            ],
+            vec![],
+            "a a\nb b\n",
+            "pass",
+            Some((gone, true)),
+        ),
+        // The log does not say that it was the other one that failed.
+        (
+            "beside the failure of another",
+            vec![vec![("a/1", "pass"), ("pr", "pass"), ("x/other", "fail")]],
+            vec![],
+            "a a\n",
+            "inconclusive",
+            Some((gone, false)),
+        ),
+        (
+            "beside another that passes",
+            vec![
+                vec![("a/1", "pass")],
+                vec![("pr", "pass"), ("x/other", "pass")],
+            ],
+            vec![],
+            "a a\n",
+            "pass",
+            Some((gone, true)),
         ),
         (
             "refused before",
@@ -963,6 +1023,8 @@ fn a_missing_report_counts_by_what_its_decision_said() {
             } else {
                 "app"
             });
+            // No two of them are the same file.
+            r["checks"][0]["title"] = json!(file);
             d.write(&format!("{file}.json"), r.to_string());
         };
         for (at, cited) in decisions.iter().enumerate() {
@@ -1032,6 +1094,49 @@ fn a_missing_report_counts_by_what_its_decision_said() {
         // The library reads a relative list and paths from its own directory.
         assert!(fleet::fleet_report_with(&d.path("repos.txt"), &opts).is_ok());
     }
+}
+
+// A policy can accept a report that is FAIL itself. With its file gone, the
+// note said that this changes no result.
+// @req(CP-76)
+#[test]
+fn a_note_says_what_the_log_does_not_know() {
+    let d = Dir::new();
+    d.write("p.toml", POLICY).write("repos.txt", "app a\n");
+    for (i, lint) in ["pass", "fail"].iter().enumerate() {
+        let mut r = report("software", None, lint, &format!("2026-12-22T0{i}:00:00Z"));
+        r["checks"] = json!([{"id": "m.a", "title": "t", "kind": "observed", "verdict": "pass"},
+            {"id": "lint.b", "title": "t", "kind": "observed", "verdict": lint}]);
+        let file = format!("a/{i}.json");
+        d.write(&file, r.to_string());
+        d.ok(&[
+            "gate", "--policy", "p.toml", "--log", "a.jsonl", "--report", &file,
+        ]);
+    }
+    let args = [
+        "fleet",
+        "report",
+        "--repos",
+        "repos.txt",
+        "--log",
+        "a.jsonl",
+    ];
+    let unknown = "the verdict of the report itself is not in the log";
+    let there = d.ok(&args);
+    assert!(
+        there.contains("| app | FAIL |") && !there.contains(unknown),
+        "{there}"
+    );
+    std::fs::remove_file(d.path("a/1.json")).unwrap();
+    let gone = d.ok(&args);
+    assert!(
+        gone.contains("| app | PASS |") && gone.contains(unknown),
+        "{gone}"
+    );
+    assert!(!gone.contains("changes no result"), "{gone}");
+    let json = [&args[..], &["--format", "json", "--output", "f.json"]].concat();
+    assert!(d.ok(&json).contains(unknown));
+    assert!(!d.json("f.json").to_string().contains(unknown));
 }
 
 // The missing reports of a long log are looked up once for all repositories.
@@ -1264,6 +1369,56 @@ fn a_corrected_bound_is_exact_for_every_share() {
             let estimates: Vec<Value> = shares.iter().map(|(v, n)| share(*v, *n)).collect();
             let (code, adjusted) = gate(how, &format!("min = {min}"), &estimates);
             assert_eq!(code, want, "{how} {shares:?} at {min}: {adjusted:?}");
+        }
+    }
+    // A count that the report states is used if it is the share as written.
+    for (value, n, stated, want) in [
+        (0.983, 300, Some(295.0), 295),
+        (0.98, 300, Some(295.0), 295),
+        (295.0 / 300.0, 300, Some(295.0), 295),
+        (0.983, 300, None, 294),
+        (0.983, 300, Some(296.0), 294),
+        (0.983, 300, Some(294.0), 294),
+        (0.983, 300, Some(294.9), 294),
+        (0.983, 300, Some(-1.0), 294),
+        (0.5, 300, Some(160.0), 150),
+        (1.0, 300, Some(200.0), 300),
+    ] {
+        let mut r = measured(&[share(value, n)]);
+        if let Some(stated) = stated {
+            r["checks"][0]["measurements"] = json!({"successes": stated});
+        }
+        for (bound, exact) in [
+            ("min", upper_tail(want, n, 0.9)),
+            ("max", upper_tail(n - want, n, 0.1)),
+        ] {
+            // Without a count, the other side counts one more.
+            let exact = match (bound, stated) {
+                ("max", s) if value == 0.983 && s != Some(295.0) => upper_tail(n - 295, n, 0.1),
+                _ => exact,
+            };
+            let policy = std::fs::read_to_string(d.path("p.toml")).unwrap();
+            let (head, _) = policy.split_once("metric = \"accuracy\"\n").unwrap();
+            d.write(
+                "p.toml",
+                format!("{head}metric = \"accuracy\"\n{bound} = 0.9\n"),
+            );
+            d.write("r.json", r.to_string());
+            d.run(&[
+                "gate",
+                "--policy",
+                "p.toml",
+                "--report",
+                "r.json",
+                "--decision-out",
+                "d.json",
+            ]);
+            let a = d.json("d.json")["rules"][0]["adjustments"][0].clone();
+            let p = a["p_value"].as_f64().unwrap();
+            assert!(
+                (p - exact).abs() < 1e-9,
+                "{value} of {n}, {stated:?}, {bound}: {p}, {exact}"
+            );
         }
     }
     for (value, n, want) in [
