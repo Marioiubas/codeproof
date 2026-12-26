@@ -5,39 +5,131 @@
 //! when they have a skipped one: see `observed_match::subtests`.
 
 use super::ScannedFile;
+use super::csharp::Mark;
 use super::subtests::{Focus, Row};
 use super::tags::Tags;
 use crate::language::Language;
 use crate::model::{TestCase, TestKind};
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 /// The row that a tag stands on.
 #[derive(Debug, Clone)]
 pub(crate) struct Case {
     pub line: usize,
-    /// What it gives to the test, as [`words`]: none when that is not read.
+    /// What it gives to the test, as [`words`]: none when that is not read, as
+    /// with `[MemberData]`.
     pub words: Vec<String>,
     /// `Skip = "later"`, `=> ignore`: it never runs.
     pub skipped: bool,
     pub table: Arc<Table>,
 }
 
-/// The rows of a table that are marked as skipped.
+/// The rows of a table.
 #[derive(Debug, Default)]
 pub(crate) struct Table {
-    /// The words of each, but not of those that some runners leave out.
+    /// The words of each that is marked as skipped, but not of those that some
+    /// runners leave out.
     pub marked: Vec<Vec<String>>,
-    /// A mark has a condition, or is in a part that may not be compiled.
+    /// A mark has a condition, is in a part that may not be compiled, or skips
+    /// rows that are not in the source.
     pub unsure: bool,
+    /// The words of each row, when all of them are compiled.
+    pub known: HashSet<Vec<String>>,
 }
 
 /// A row as it is read, with how many marks it has.
 struct Read {
     case: Case,
     marks: usize,
-    conditional: bool,
+    unsure: bool,
+    /// `[MemberData(nameof(Rows))]`: one attribute for rows that are written
+    /// elsewhere, and no other on its line.
+    elsewhere: bool,
+}
+
+/// A character of code, or a text with its quotes.
+pub(super) enum Piece {
+    Code(char),
+    Text(String),
+}
+
+/// What `code` consists of, without its comments. A text ends with its line,
+/// but for C#'s `@"…"`.
+pub(super) fn pieces(code: impl Iterator<Item = char>) -> impl Iterator<Item = Piece> {
+    let mut code = code.peekable();
+    let mut before = [' '; 2];
+    std::iter::from_fn(move || {
+        let c = code.next()?;
+        let verbatim = before == ['@', '$'] || before[1] == '@';
+        before = [before[1], c];
+        match (c, code.peek()) {
+            ('/', Some('/')) => {
+                while code.next_if(|c| *c != '\n').is_some() {}
+                Some(Piece::Code(' '))
+            }
+            ('/', Some('*')) => {
+                code.next();
+                while let Some(c) = code.next() {
+                    if c == '*' && code.next_if_eq(&'/').is_some() {
+                        break;
+                    }
+                }
+                Some(Piece::Code(' '))
+            }
+            ('"' | '\'' | '`', _) => {
+                let mut text = c.to_string();
+                while let Some(d) = code.next_if(|d| verbatim || *d != '\n') {
+                    text.push(d);
+                    if d == c {
+                        break;
+                    }
+                    if d == '\\' && !verbatim {
+                        text.extend(code.next());
+                    }
+                }
+                Some(Piece::Text(text))
+            }
+            _ => Some(Piece::Code(c)),
+        }
+    })
+}
+
+/// The code of the row that begins on `row`, to the end of the line on which
+/// its brackets are closed.
+fn code(lines: &[&str], row: usize) -> String {
+    let lines = lines.iter().skip(row).take(LONGEST);
+    let (mut out, mut depth) = (String::new(), 0_usize);
+    for piece in pieces(lines.flat_map(|l| l.trim().chars().chain(['\n']))) {
+        match piece {
+            Piece::Text(text) => out.push_str(&text),
+            Piece::Code(c) => {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                    '\n' if depth == 0 => break,
+                    _ => {}
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a line of a table without attributes gives values alone, as its
+/// last row does: `2` of a `@ValueSource`, `"2, 4"`, `[2, 4]`, `Kind.EUR`. The
+/// name of a test comes with its function.
+fn is_values(code: &str) -> bool {
+    let code = code.trim().trim_end_matches(',').trim_end();
+    let is_value = |c: char| c.is_alphanumeric() || "_\"'`)]}".contains(c);
+    code.ends_with(is_value)
+        && !["=>", "->", "function"].iter().any(|w| code.contains(w))
+        && (code.starts_with(|c: char| c.is_ascii_digit() || "-\"'`([{".contains(c))
+            || code
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._".contains(c)))
 }
 
 /// The last part of each constant among `words`: `currency.eur` is reported as
@@ -90,23 +182,30 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
                 .replace("# ", "#");
             parts.iter().any(|p| line.contains(p))
         };
+        let mut cases: HashMap<usize, Read> = rows.clone().filter_map(of_row).collect();
+        let maybe = rows.clone().any(is_maybe);
         let mut table = Table {
-            unsure: rows.clone().any(is_maybe),
+            unsure: maybe,
             ..Table::default()
         };
-        let live = |row: &usize| !lines.get(*row).is_some_and(|l| l.trim().starts_with("//"));
-        let mut cases: HashMap<usize, Read> = rows.filter(live).filter_map(of_row).collect();
         for r in cases.values() {
-            table.unsure |= r.conditional;
-            table
-                .marked
-                .extend((0..r.marks).map(|_| r.case.words.clone()));
+            table.unsure |= r.unsure;
+            let words = &r.case.words;
+            table.marked.extend((0..r.marks).map(|_| words.clone()));
+            if !maybe && !words.is_empty() {
+                table.known.extend([last_parts(words), words.clone()]);
+            }
         }
         let table = Arc::new(table);
+        let alone = cases.len() == 1;
         for (row, ids) in tagged {
             let Some(read) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
                 continue;
             };
+            // Such a tag is about the whole test.
+            if alone && read.elsewhere && !read.case.skipped {
+                continue;
+            }
             let case = Case {
                 table: table.clone(),
                 ..read.case
@@ -124,24 +223,13 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     out
 }
 
-/// NUnit: whether the day until which a row is ignored, `2030-01-31`, is
-/// still to come. One that is written otherwise may be over.
-fn is_to_come(until: &str) -> bool {
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
-    let day = until.get(..10);
-    let day = day.and_then(|d| d.parse::<jiff::civil::Date>().ok());
-    day.is_some_and(|d| d > today)
-}
-
 /// The most lines that one row has.
 const LONGEST: usize = 40;
 
 /// The row of a table that begins on `row`.
 fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
     static CSHARP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(?:InlineData|DataRow|TestCase)(?:Attribute)?\s*\(").expect("a pattern")
+        Regex::new(r"\b(?:InlineData|DataRow|TestCase|(MemberData|ClassData|TestCaseSource|DynamicData))(?:Attribute)?(?:<[^()]*>)?\s*[(,\]]").expect("a pattern")
     });
     static RUST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"#\[\s*(?:[\w:]*::)?(?:test_case|case)(?:::\w+)?\s*\(").expect("a pattern")
@@ -152,22 +240,13 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         LazyLock::new(|| Regex::new(r"=>\s*(?:ignore|inconclusive)\b").expect("a pattern"));
     static TEXT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("a pattern"));
-    static UNTIL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\bUntil\s*=\s*"([^"]*)"#).expect("a pattern"));
-    let first = lines.get(row)?.trim();
-    let text = || {
-        let mut out = String::new();
-        let mut depth = 0;
-        for line in lines.iter().skip(row).take(LONGEST) {
-            out.push_str(line.trim());
-            depth += line.matches(['(', '[', '{']).count();
-            depth = depth.saturating_sub(line.matches([')', ']', '}']).count());
-            if depth == 0 {
-                break;
-            }
-            out.push(' ');
-        }
-        out
+    let text = code(lines, row);
+    let first = text.lines().next()?;
+    let row = |words, skipped| Case {
+        line: row + 1,
+        words,
+        skipped,
+        table: Arc::default(),
     };
     let attribute = match language {
         Language::CSharp => &CSHARP,
@@ -176,57 +255,45 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
             let is_call = ["Arguments.", "arguments(", "Arguments("]
                 .iter()
                 .any(|c| first.starts_with(c));
-            return (is_call || super::tags::is_row(first)).then(|| {
-                let code = text();
-                let code = code.split(" //").next().unwrap_or_default();
-                let at = code.find('(').filter(|_| is_call).unwrap_or(0);
-                Read {
-                    case: Case {
-                        line: row + 1,
-                        words: words(&code[at..]),
-                        skipped: false,
-                        table: Arc::default(),
-                    },
-                    marks: 0,
-                    conditional: false,
-                }
+            let at = text.find('(').filter(|_| is_call).unwrap_or(0);
+            return (is_call || super::tags::is_row(first) || is_values(&text)).then(|| Read {
+                case: row(words(&text[at..]), false),
+                marks: 0,
+                unsure: false,
+                elsewhere: false,
             });
         }
     };
     if !attribute.is_match(first) {
         return None;
     }
-    let text = text();
-    let starts: Vec<(usize, usize)> = attribute
-        .find_iter(&text)
-        .map(|m| (m.start(), m.end()))
+    // Where each begins and ends, and whether its rows are elsewhere.
+    let starts: Vec<(usize, usize, bool)> = attribute
+        .captures_iter(&text)
+        .filter_map(|c| {
+            let all = c.get(0)?;
+            let elsewhere = language == Language::CSharp && c.get(1).is_some();
+            Some((all.start(), all.end(), elsewhere))
+        })
         .collect();
     let ends = starts.iter().skip(1).map(|s| s.0).chain([text.len()]);
-    let each = starts.iter().zip(ends).map(|(s, end)| &text[s.0..end]);
-    let (mut skipped, mut marks, mut conditional) = (true, 0, false);
-    for a in each {
-        let is = match language {
-            Language::CSharp => super::csharp::is_row_skipped(a),
+    let (mut skipped, mut marks, mut unsure) = (true, 0, false);
+    for (&(from, _, elsewhere), end) in starts.iter().zip(ends) {
+        let a = &text[from..end];
+        let mark = match language {
+            Language::CSharp => super::csharp::mark(a),
             // Not in the name of the case, a text.
-            _ => IGNORED.is_match(&TEXT.replace_all(a, "")),
+            _ if IGNORED.is_match(&TEXT.replace_all(a, "")) => Mark::Always,
+            _ => Mark::No,
         };
-        // One that is skipped only under a condition may run.
-        let until = UNTIL.captures(a).map(|c| is_to_come(&c[1]));
-        let may_run = a.contains("SkipUnless") || a.contains("SkipWhen") || until == Some(false);
-        skipped &= is && !may_run;
-        // What is behind `//` is no mark, and not each runner reports an
-        // explicit one.
-        let live = a.split("//").next().unwrap_or(a);
-        let is = is && (language != Language::CSharp || super::csharp::is_row_skipped(live));
-        marks += usize::from(is && !a.contains("Explicit"));
-        conditional |= is
-            && ["SkipUnless", "SkipWhen", "Until"]
-                .iter()
-                .any(|w| a.contains(w));
+        skipped &= mark == Mark::Always;
+        // Not each runner reports an explicit one.
+        marks += usize::from(mark != Mark::No && !a.contains("Explicit"));
+        unsure |= mark == Mark::Sometimes || elsewhere && mark != Mark::No;
     }
     // Of two on one line, nobody knows which is meant.
     let words = match &starts[..] {
-        [(_, from)] => {
+        [(_, from, false)] => {
             let args = &text[*from..];
             let args = &args[..args.rfind(')').unwrap_or(args.len())];
             // `; "two"` is the name of the case.
@@ -239,13 +306,9 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         _ => Vec::new(),
     };
     Some(Read {
-        case: Case {
-            line: row + 1,
-            words,
-            skipped,
-            table: Arc::default(),
-        },
+        case: row(words, skipped),
         marks,
-        conditional,
+        unsure,
+        elsewhere: matches!(starts[..], [(_, _, true)]),
     })
 }

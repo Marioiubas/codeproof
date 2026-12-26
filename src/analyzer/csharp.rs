@@ -2,6 +2,7 @@
 //! (placeholders, swallowed exceptions, mocks).
 
 use super::common::{self, Assertion, ChainMemo, FoundTest, Link};
+use super::table_rows::Piece;
 use super::{make_finding, node_text};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
@@ -76,7 +77,8 @@ pub(crate) fn analyze_with<'t>(
             // what.
             let expects_result = returns
                 && attrs.iter().any(|a| {
-                    named_argument(a, &["ExpectedResult"]) || attribute_name(a) == "TestCaseSource"
+                    value_of(&code_of(a).0, "ExpectedResult").is_some()
+                        || attribute_name(a) == "TestCaseSource"
                 });
             let t = FoundTest {
                 name,
@@ -194,54 +196,84 @@ fn attributes(n: Node<'_>, source: &str) -> Vec<String> {
 
 /// The attribute's class name: `Xunit.FactAttribute(Skip = "x")` → `Fact`.
 fn attribute_name(a: &str) -> &str {
-    let path = a.split('(').next().unwrap_or(a).trim();
+    // `ClassData<Rows>`.
+    let path = a.split(['(', '<']).next().unwrap_or(a).trim();
     let last = path.rsplit('.').next().unwrap_or(path);
     last.strip_suffix("Attribute").unwrap_or(last)
 }
 
-/// Whether an attribute gives one of the named arguments `names`
-/// (`TestCase(1, Ignore = "flaky")`), other than inside a string.
-fn named_argument(a: &str, names: &[&str]) -> bool {
-    let mut code = String::new();
-    let mut chars = a.chars().filter(|c| !c.is_whitespace());
-    while let Some(c) = chars.next() {
-        code.push(c);
-        if c == '"' {
-            while let Some(d) = chars.next() {
-                match d {
-                    '\\' => {
-                        chars.next();
-                    }
-                    '"' => break,
-                    _ => {}
-                }
+/// What an attribute of a test, or of one of its rows, says of skipping it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    No,
+    /// Under a condition, or until a day that may be over: it can run.
+    Sometimes,
+    Always,
+}
+
+/// The code of an attribute without its comments, with `"` for each text, and
+/// the texts.
+fn code_of(attribute: &str) -> (String, Vec<String>) {
+    let (mut code, mut texts) = (String::new(), Vec::new());
+    for piece in super::table_rows::pieces(attribute.chars()) {
+        match piece {
+            Piece::Code(c) if c.is_whitespace() => {}
+            Piece::Code(c) => code.push(c),
+            Piece::Text(text) => {
+                code.push('"');
+                texts.push(text);
             }
         }
     }
-    // `Skip = null` and `Explicit = false` say that it is not.
-    let is_set = |start: String| {
-        let mut values = code
-            .match_indices(&start)
-            .map(|(i, _)| &code[i + start.len()..]);
-        values.any(|v| !v.starts_with("null") && !v.starts_with("false"))
-    };
-    names
-        .iter()
-        .any(|n| is_set(format!("({n}=")) || is_set(format!(",{n}=")))
+    (code, texts)
 }
 
-/// Whether the row that an attribute gives never runs.
-pub(super) fn is_row_skipped(attribute: &str) -> bool {
-    named_argument(
-        attribute,
-        &[
-            "Ignore",
-            "IgnoreReason",
-            "Skip",
-            "IgnoreMessage",
-            "Explicit",
-        ],
-    )
+/// Where the value of a named argument begins in what [`code_of`] gives.
+/// `Skip = null` and `Explicit = false` say nothing.
+fn value_of(code: &str, name: &str) -> Option<usize> {
+    let mut starts = ['(', ',']
+        .into_iter()
+        .filter_map(|c| Some(code.find(&format!("{c}{name}="))? + name.len() + 2));
+    starts.find(|&at| !(code[at..].starts_with("null") || code[at..].starts_with("false")))
+}
+
+/// What `attribute` says: `TestCase(1, Ignore = "flaky")`.
+pub(super) fn mark(attribute: &str) -> Mark {
+    let (code, texts) = code_of(attribute);
+    let value = |name: &str| value_of(&code, name);
+    let skips = [
+        "Ignore",
+        "IgnoreReason",
+        "Skip",
+        "IgnoreMessage",
+        "Explicit",
+    ];
+    // NUnit: the day until which it is ignored.
+    let is_over = |at: usize| {
+        let day = texts.get(code[..at].matches('"').count());
+        !(code[at..].starts_with('"') && day.is_some_and(|d| is_to_come(d)))
+    };
+    if !skips.iter().any(|n| value(n).is_some()) {
+        Mark::No
+    } else if value("SkipUnless").is_some()
+        || value("SkipWhen").is_some()
+        || value("Until").is_some_and(is_over)
+    {
+        Mark::Sometimes
+    } else {
+        Mark::Always
+    }
+}
+
+/// Whether `"2030-01-31"` is still to come. A day that is written otherwise
+/// may be over.
+fn is_to_come(day: &str) -> bool {
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    let day = day.get(1..11);
+    let day = day.and_then(|d| d.parse::<jiff::civil::Date>().ok());
+    day.is_some_and(|d| d > today)
 }
 
 /// Whether a test runs only for the rows given here, and each of them is
@@ -250,8 +282,10 @@ fn every_row_skipped(attrs: &[String]) -> bool {
     let mut rows = 0;
     for a in attrs {
         match attribute_name(a) {
-            "TestCase" | "InlineData" | "DataRow" => {
-                if !is_row_skipped(a) {
+            // Of the last four, one mark skips all rows.
+            "TestCase" | "InlineData" | "DataRow" | "MemberData" | "ClassData"
+            | "TestCaseSource" | "DynamicData" => {
+                if mark(a) != Mark::Always {
                     return false;
                 }
                 rows += 1;
@@ -352,7 +386,9 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         let k = match attribute_name(a) {
             "Fact" | "Test" | "TestMethod" | "SkippableFact" => TestKind::Normal,
             "Theory" | "TestCase" | "TestCaseSource" | "DataTestMethod" | "SkippableTheory"
-            | "InlineData" | "MemberData" => TestKind::Parameterised,
+            | "InlineData" | "DataRow" | "MemberData" | "ClassData" | "DynamicData" => {
+                TestKind::Parameterised
+            }
             _ => continue,
         };
         // `[Theory]` with `[InlineData]` rows is parameterised whatever
@@ -370,8 +406,7 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         let name = attribute_name(a);
         // xUnit `[Fact(Skip = "…")]`; NUnit/MSTest `[Ignore]`, NUnit
         // `[Explicit]` (runs only when named).
-        let compact: String = a.chars().filter(|c| !c.is_whitespace()).collect();
-        let skip_arg = matches!(name, "Fact" | "Theory") && compact.contains("Skip=");
+        let skip_arg = matches!(name, "Fact" | "Theory") && mark(a) == Mark::Always;
         if skip_arg
             || crate::packs::is_skip("csharp", name)
             || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
