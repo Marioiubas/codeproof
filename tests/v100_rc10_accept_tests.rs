@@ -515,6 +515,365 @@ fn a_link_that_is_not_followed_is_said() {
     assert_eq!(since_base(&d).hits, ["shared/v.json"]);
 }
 
+/// A pattern without a fixed beginning was followed through a link to another
+/// directory only. One to a directory above it, or to nothing, was passed over
+/// in silence (`m/golden -> .` for `**/golden/*.json`), and with two links to
+/// one directory the second was not followed to the end.
+// @req(CP-76)
+#[test]
+fn patterns_are_followed_through_links_of_any_direction() {
+    let glob = r#""**/golden/*.json""#;
+    let x: Edit = ("m/x.json", "1\n");
+    let x2: Edit = ("m/x.json", "2\n");
+    let s: Edit = ("s/x.json", "1\n");
+    let s2: Edit = ("s/x.json", "2\n");
+    let above = "a directory that it lies in";
+    let nothing = "to nothing that git has";
+    // (case, what is protected, at the base, the change, what counts, what is
+    // said of a link that is not followed)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Edits<'a>,
+        Edits<'a>,
+        &'a [&'a str],
+        &'a str,
+    );
+    let cases: &[Case] = &[
+        (
+            "here",
+            glob,
+            &[x, ("m/golden", "-> .")],
+            &[x2],
+            &["m/x.json"],
+            "",
+        ),
+        (
+            "up",
+            glob,
+            &[("x.json", "1\n"), ("m/golden", "-> ..")],
+            &[("x.json", "2\n")],
+            &["x.json"],
+            "",
+        ),
+        (
+            "up, stated",
+            r#""m/golden/*.json""#,
+            &[("x.json", "1\n"), ("m/golden", "-> ..")],
+            &[("x.json", "2\n")],
+            &["x.json"],
+            "",
+        ),
+        (
+            "a sibling",
+            glob,
+            &[s, ("m/golden", "-> ../s")],
+            &[s2],
+            &["s/x.json"],
+            "",
+        ),
+        (
+            "nothing is there",
+            glob,
+            &[x, ("m/golden", "-> ../gone")],
+            &[x2],
+            &[],
+            nothing,
+        ),
+        (
+            "in a circle",
+            glob,
+            &[x, ("m/golden", "-> silver"), ("m/silver", "-> golden")],
+            &[x2],
+            &[],
+            nothing,
+        ),
+        (
+            "out of the repository",
+            glob,
+            &[x, ("m/golden", "-> ../../other")],
+            &[x2],
+            &[],
+            "out of the repository",
+        ),
+        (
+            "two links",
+            r#""a/**/x.json""#,
+            &[s, ("t/k", "-> ../s"), ("a/l", "-> ../t")],
+            &[s2],
+            &["s/x.json"],
+            "",
+        ),
+        (
+            "two links, no beginning",
+            r#""**/l/*/x.json""#,
+            &[s, ("t/k", "-> ../s"), ("a/l", "-> ../t")],
+            &[s2],
+            &["s/x.json"],
+            "",
+        ),
+        (
+            "the second of two on the way",
+            r#""a/**/x.json""#,
+            &[
+                s,
+                ("r/x.json", "1\n"),
+                ("t/k", "-> ../s"),
+                ("a/l", "-> ../t"),
+            ],
+            &[("t/k", "-> ../r")],
+            &["t/k"],
+            "",
+        ),
+        (
+            "on the way of a pattern that was looked for there",
+            r#""*/*/x.json""#,
+            &[("s/d/x.json", "1\n"), ("a", "-> s"), ("b", "-> a")],
+            &[("a", "-> t"), ("t/y", "1\n")],
+            &["a"],
+            "",
+        ),
+        (
+            "begins with a linked directory",
+            r#""a/*/x.json""#,
+            &[("s/d/x.json", "1\n"), ("a", "-> s")],
+            &[("s/d/x.json", "2\n")],
+            &["s/d/x.json"],
+            "",
+        ),
+        (
+            "two that lead to each other",
+            r#""a/**/x.json""#,
+            &[s, ("a/l", "-> ../s"), ("s/back", "-> ../a")],
+            &[s2],
+            &["s/x.json"],
+            "",
+        ),
+        (
+            "both protected, one leads back",
+            r#""p/a", "q/a""#,
+            &[
+                ("p/o", "1\n"),
+                ("p/a", "-> ../s"),
+                ("q/a", "-> ../s"),
+                ("s/l", "-> ../p"),
+            ],
+            &[("p/o", "2\n")],
+            &["p/o"],
+            "",
+        ),
+        (
+            "all below it",
+            r#""golden/**""#,
+            &[x, ("golden", "-> .")],
+            &[x2],
+            &[],
+            above,
+        ),
+        (
+            "CONTROL a bare name",
+            r#""x.lock""#,
+            &[
+                x,
+                ("m/x.lock", "1\n"),
+                ("n/m", "-> ../m"),
+                ("m/n", "-> ../n"),
+            ],
+            &[x2],
+            &[],
+            "",
+        ),
+        (
+            "CONTROL a glob for a name",
+            r#""**/x.lock""#,
+            &[
+                x,
+                ("m/x.lock", "1\n"),
+                ("n/m", "-> ../m"),
+                ("m/n", "-> ../n"),
+                ("m/me", "-> ."),
+            ],
+            &[x2],
+            &[],
+            "",
+        ),
+        (
+            "CONTROL not of that name",
+            glob,
+            &[x, ("m/silver", "-> .")],
+            &[x2],
+            &[],
+            "",
+        ),
+        (
+            "CONTROL a pattern with a beginning",
+            r#""a/**/x.json""#,
+            &[x, s, ("a/l", "-> ../s"), ("m/golden", "-> .")],
+            &[x2],
+            &[],
+            "",
+        ),
+    ];
+    for (case, protect, before, change, want, told) in cases {
+        let d = repository(protect, before);
+        edit(&d, change);
+        for how in ["in the work tree", "committed"] {
+            let said = since_base(&d);
+            assert_eq!(said.hits, *want, "{case}, {how}: {}", said.reasons);
+            assert_eq!(said.code, i32::from(!want.is_empty()), "{case}, {how}");
+            let warned = said.warnings.contains("a link at or above");
+            assert_eq!(warned, !told.is_empty(), "{case}: {}", said.warnings);
+            assert!(said.warnings.contains(told), "{case}: {}", said.warnings);
+            // A pattern that something matches through a link is not misspelt.
+            if !want.is_empty() {
+                assert!(!said.warnings.contains("matches no file"), "{case}");
+            }
+            d.commit();
+        }
+    }
+}
+
+/// Packages of one repository that link each other, as package managers lay
+/// them out: every way through these links was gone, more than can be
+/// counted, and then all of it was protected.
+// @req(CP-76)
+#[test]
+fn packages_that_link_each_other_are_not_protected_for_it() {
+    let took = |n: usize, all: bool| {
+        let d = repository(
+            r#""**/fixtures.lock", "*.snap", "packages/**/golden.json", "packages/p0/x""#,
+            &[],
+        );
+        for i in 0..n {
+            for file in ["src/a.py", "src/b.py", "fixtures.lock", "golden.json"] {
+                d.write(&format!("repo/packages/p{i}/{file}"), "1\n");
+            }
+            for j in (0..n).filter(|j| if all { *j != i } else { *j < i }) {
+                let link = format!("packages/p{i}/node_modules/p{j}");
+                edit(&d, &[(&link, &format!("-> ../../p{j}"))]);
+            }
+        }
+        d.commit();
+        d.git(&["tag", "-f", "base"]);
+        edit(&d, &[("packages/p1/src/a.py", "2\n")]);
+        let start = std::time::Instant::now();
+        let said = since_base(&d);
+        let took = start.elapsed();
+        assert_eq!((said.code, said.hits.len()), (0, 0), "{n}, {all}");
+        assert!(!said.warnings.contains("a link at or above"), "{n}, {all}");
+        edit(&d, &[("packages/p1/golden.json", "2\n")]);
+        assert_eq!(since_base(&d).hits, ["packages/p1/golden.json"]);
+        took
+    };
+    took(16, false);
+    let (few, many) = (took(16, true), took(60, true));
+    // Fourteen times as many links, and what a busy machine adds.
+    let most = few * 60 + std::time::Duration::from_secs(5);
+    assert!(many < most, "{few:?}, {many:?}");
+}
+
+/// A link that a change replaces by a directory was a directory to bind, which
+/// cannot be done, so nobody could approve that change.
+// @req(CP-76)
+#[test]
+fn a_link_that_becomes_a_directory_can_be_approved() {
+    let v: Edit = ("one/v", "1\n");
+    // (case, at the base, the change, a later edit)
+    let cases: &[(&str, Edits, Edits, Edit)] = &[
+        (
+            "on the way",
+            &[v, ("cur", "-> one"), ("golden/a", "-> ../cur/v")],
+            &[("cur", ""), ("cur/v", "2\n")],
+            ("cur/v", "3\n"),
+        ),
+        (
+            "the protected one",
+            &[v, ("golden/a", "-> ../one")],
+            &[("golden/a", ""), ("golden/a/v", "2\n")],
+            ("golden/a/w", "3\n"),
+        ),
+        (
+            "without the file that was behind it",
+            &[v, ("cur", "-> one"), ("golden/a", "-> ../cur/v")],
+            &[("cur", ""), ("cur/w", "2\n")],
+            ("cur/v", "3\n"),
+        ),
+    ];
+    for (case, before, change, later) in cases {
+        let d = repository(r#""golden/**""#, before);
+        d.ok(&["keygen", "--out-dir", "boss"]);
+        edit(&d, change);
+        assert_eq!(since_base(&d).code, 1, "{case}");
+        for _ in ["in the work tree", "committed"] {
+            approve(&d);
+            let said = with_approval(&d);
+            assert_eq!(said.code, 0, "{case}: {}", said.reasons);
+            d.commit();
+        }
+        edit(&d, &[*later]);
+        assert_eq!(with_approval(&d).code, 1, "{case}: a later edit");
+    }
+    // A list that names the directory alone says nothing of its files.
+    let d = repository(r#""golden/**""#, &[v, ("golden/a", "-> ../one")]);
+    d.ok(&["keygen", "--out-dir", "boss"]);
+    edit(&d, &[("golden/a", ""), ("golden/a/v", "2\n")]);
+    approve(&d);
+    d.write("list", "golden/a\n");
+    let key = public("boss");
+    let approval = ["--approval", "approval.json", "--approver-key", &key];
+    let base = ["gate", "--policy", "policy.toml", "--report", "e.json"];
+    let list = ["--repo", "repo", "--changed-files", "list"];
+    let (code, out) = d.run(&[&base[..], &list, &approval].concat());
+    assert!(code != 0 && out.contains("cannot be bound"), "{out}");
+}
+
+/// The lines that an approval binds are parted by line ends, and a file name
+/// can have one: the approval of one such file held for two others.
+// @req(CP-76)
+#[test]
+fn an_approval_of_a_name_with_a_line_end_is_one_of_that_file() {
+    let odd = format!("golden/a\tsha256:{}\ngolden/b", sha256("bad\n"));
+    let d = repository(r#""golden/**""#, &[]);
+    d.ok(&["keygen", "--out-dir", "boss"]);
+    edit(&d, &[(&odd, "good\n")]);
+    d.commit();
+    approve(&d);
+    let said = with_approval(&d);
+    assert_eq!((said.code, said.hits.len()), (0, 1), "{}", said.reasons);
+    std::fs::remove_dir_all(d.path("repo/golden")).unwrap();
+    let two = [("golden/a", "bad\n"), ("golden/b", "good\n")];
+    edit(&d, &two);
+    d.commit();
+    let said = with_approval(&d);
+    assert_eq!((said.code, said.hits.len()), (1, 2), "{}", said.reasons);
+    // And one that was made of the ordinary names before still holds.
+    let line = |(path, text): &Edit| format!("{path}\tsha256:{}", sha256(text));
+    approve_as_before(&d, &two.iter().map(line).collect::<Vec<_>>());
+    assert_eq!(with_approval(&d).code, 0);
+}
+
+/// `approve` named five links and how many more there were: the approver is
+/// told of each.
+// @req(CP-76)
+#[test]
+fn approve_names_every_link() {
+    let d = repository(r#""golden/**""#, &[]);
+    d.ok(&["keygen", "--out-dir", "boss"]);
+    for i in 0..8 {
+        let target = format!("-> ../s/{i}");
+        edit(&d, &[(&format!("golden/l{i}"), &target)]);
+        edit(&d, &[(&format!("s/{i}"), "1\n")]);
+    }
+    let out = approve(&d);
+    for i in 0..8 {
+        let (is, leads) = (
+            format!("golden/l{i} is a link to s/{i}"),
+            format!("golden/l{i} leads to s/{i}"),
+        );
+        assert!(out.contains(&is) && out.contains(&leads), "{i}: {out}");
+    }
+}
+
 /// An approval of a link bound its target's name and not its content, which
 /// a later commit could change, and the approver was shown a path as of any
 /// file.
@@ -830,6 +1189,34 @@ fn a_layer_does_not_lower_the_confidence_that_the_base_asks_for() {
             false,
         ),
         (
+            "a new rule, and one of the base about fewer",
+            every,
+            rule("r", "model.exact_match", ""),
+            rule("mine", "model.*", low),
+            true,
+        ),
+        (
+            "a new rule, and one of the base about another metric",
+            every,
+            same("metric = \"other\"\nmin = 0.5"),
+            other(low),
+            true,
+        ),
+        (
+            "CONTROL a new rule about fewer",
+            every,
+            rule("r", "model.*", low),
+            other("min_confidence = 0.6"),
+            false,
+        ),
+        (
+            "CONTROL a new rule, and one of the base that still asks for 80%",
+            every,
+            same(""),
+            other(low),
+            false,
+        ),
+        (
             "CONTROL a new rule, not looked at before",
             "",
             same(""),
@@ -907,17 +1294,24 @@ fn what_a_clone_puts_in_place_of_the_base_is_not_read() {
         assert_eq!(said.code, 1, "{what}: {}", said.reasons);
         assert_eq!(said.hits, ["golden/a.json"], "{what}");
     }
-    // A name that was moved to the change itself: that is said.
+    // A name that was moved to the change itself: that is said, and not where
+    // there is a change to look at, or where nothing else was asked for.
     let d = replace("nothing");
     d.git(&["branch", "main2", "HEAD"]);
-    let said = gated(&d, &["--diff", "main2"]);
-    assert!(
-        said.warnings.contains("is not committed"),
-        "{}",
-        said.warnings
-    );
-    let said = gated(&d, &["--diff", "HEAD"]);
-    assert!(!said.warnings.contains("is not committed"), "asked for");
+    for (base, edited, told) in [
+        ("main2", false, true),
+        ("main2", true, false),
+        ("HEAD", false, false),
+        ("@", false, false),
+    ] {
+        if edited {
+            edit(&d, &[("readme.md", "2\n")]);
+        }
+        let said = gated(&d, &["--diff", base]);
+        let has = said.warnings.contains("no change was looked at");
+        assert_eq!(has, told, "{base}, {edited}: {}", said.warnings);
+        d.git(&["checkout", "-q", "--", "."]);
+    }
 }
 
 // ------------------------------------------------- reports of a directory
@@ -934,14 +1328,17 @@ fn project(d: &Dir, at: &str, name: &str) {
 }
 
 /// A report of `tools/x` was taken for one of the repository, and nothing in
-/// the decision said otherwise.
+/// the decision said otherwise; at first still, when it was made at the path
+/// where the repository is now, as in a container. Of a report on sources that
+/// are not here it was said that it is not about the whole, which nobody knows.
 // @req(CP-76)
 #[test]
 fn a_report_of_a_directory_says_which() {
     let d = repository(r#""golden/**""#, &[]);
     project(&d, "repo", "demo");
-    project(&d, "repo/tools/x", "demo");
+    project(&d, "repo/tools/x", "other");
     project(&d, "repo/tools/y", "demo");
+    d.write("repo/.gitignore", ".wt/\n");
     d.commit();
     d.git(&["tag", "-f", "base"]);
     d.write(
@@ -958,18 +1355,44 @@ fn a_report_of_a_directory_says_which() {
     verify("repo/tools/y", "y.json");
     verify("clone", "ctop.json");
     verify("clone/tools/x", "cx.json");
+    d.write("clone/made.py", "x = 1\n");
+    verify("clone", "made.json");
     std::fs::rename(d.path("clone"), d.path("gone")).unwrap();
-    // (case, reports, directories that are named, whether none is of the top)
-    let cases: &[(&str, &[&str], &[&str], bool)] = &[
-        ("one directory", &["x.json"], &["tools/x"], true),
-        ("two", &["x.json", "y.json"], &["tools/x", "tools/y"], true),
-        ("another checkout", &["cx.json"], &["tools/x"], true),
-        ("CONTROL the top", &["top.json"], &[], false),
-        ("CONTROL the top elsewhere", &["ctop.json"], &[], false),
-        ("CONTROL both", &["x.json", "top.json"], &["tools/x"], false),
-        ("CONTROL about no source", &["e.json"], &[], false),
+    d.git(&["worktree", "add", "-q", ".wt/pr"]);
+    verify("repo/.wt/pr", "wt.json");
+    d.write("repo/.wt/pr/made.py", "x = 1\n");
+    verify("repo/.wt/pr", "wtmade.json");
+    // `tools/x` where the repository will be.
+    std::fs::rename(d.path("repo"), d.path("kept")).unwrap();
+    std::fs::rename(d.path("kept/tools/x"), d.path("repo")).unwrap();
+    verify("repo", "mount.json");
+    std::fs::rename(d.path("repo"), d.path("kept/tools/x")).unwrap();
+    std::fs::rename(d.path("kept"), d.path("repo")).unwrap();
+    let (none, unknown) = (
+        "no report is about the whole repository",
+        "it is not known whether a report is about the whole repository",
+    );
+    // (case, reports, directories that are named, what the gate warns of)
+    let cases: &[(&str, &[&str], &[&str], &str)] = &[
+        ("one directory", &["x.json"], &["tools/x"], none),
+        ("two", &["x.json", "y.json"], &["tools/x", "tools/y"], none),
+        ("another checkout", &["cx.json"], &["tools/x"], none),
+        ("one at the path of the top", &["mount.json"], &[], unknown),
+        ("a file that is not here", &["made.json"], &[], unknown),
+        ("a worktree with one", &["wtmade.json"], &[], unknown),
+        (
+            "one of each",
+            &["x.json", "made.json"],
+            &["tools/x"],
+            unknown,
+        ),
+        ("CONTROL a worktree", &["wt.json"], &[], ""),
+        ("CONTROL the top", &["top.json"], &[], ""),
+        ("CONTROL the top elsewhere", &["ctop.json"], &[], ""),
+        ("CONTROL both", &["x.json", "top.json"], &["tools/x"], ""),
+        ("CONTROL about no source", &["e.json"], &[], ""),
     ];
-    for (case, reports, named, partial) in cases {
+    for (case, reports, named, warns) in cases {
         let mut args = vec!["gate", "--policy", "policy.toml", "--repo", "repo"];
         args.extend(["--diff", "base", "--decision-out", "decision.json"]);
         for r in *reports {
@@ -978,8 +1401,10 @@ fn a_report_of_a_directory_says_which() {
         let (_, out) = d.run(&args);
         let decision = d.json("decision.json");
         let warned = decision["warnings"].to_string();
-        let told = warned.contains("no report is about the whole repository");
-        assert_eq!(told, *partial, "{case}: {out}");
+        for what in [none, unknown] {
+            assert_eq!(warned.contains(what), what == *warns, "{case}: {out}");
+        }
+        assert_eq!(out.contains("was made in"), *warns == unknown, "{case}");
         let evidence = decision["evidence"].to_string();
         for dir in *named {
             let want = format!("about the directory {dir} alone");
@@ -1038,7 +1463,41 @@ fn containers_in_a_kind_that_is_not_known_are_not_passed() {
         "spec": {"properties": {"containers": {"type": "array", "items": {"type": "object"}}}}}}}}]}});
     let partial = json!({"spec": {"podTemplate": {"spec": {"containers": [
         {"name": "main", "resources": {"limits": {"cpu": "1"}}}]}}}});
+    let only = json!({"initContainers": bad["containers"]});
+    let revision = json!({"revision": 1, "data": of("", "", &bad)});
+    let rules = json!({"spec": {"rules": [{"validate": {"pattern":
+        {"spec": {"containers": [{"image": "*:*"}]}}}}]}});
     let cases = [
+        (
+            "initContainers alone",
+            of("argoproj.io/v1alpha1", "Rollout", &only),
+            "inconclusive",
+            "Rollout",
+        ),
+        (
+            "a name like that of a policy engine",
+            of("notkyverno.io/v1", "ClusterPolicy", &bad),
+            "inconclusive",
+            "ClusterPolicy",
+        ),
+        (
+            "CONTROL a policy",
+            plain("kyverno.io/v1", "ClusterPolicy", rules.clone()),
+            "pass",
+            "ClusterPolicy",
+        ),
+        (
+            "CONTROL a constraint",
+            plain("constraints.gatekeeper.sh/v1beta1", "K8sImages", rules),
+            "pass",
+            "K8sImages",
+        ),
+        (
+            "CONTROL what a DaemonSet was before",
+            plain("apps/v1", "ControllerRevision", revision),
+            "pass",
+            "",
+        ),
         (
             "Rollout",
             of("argoproj.io/v1alpha1", "Rollout", &bad),
@@ -1154,15 +1613,17 @@ fn an_approval_of_an_lfs_file_holds_whether_it_was_fetched_or_not() {
                     said.reasons
                 );
             }
-            for other in ["three\n".to_string(), pointer("three\n")] {
+            let resized = pointer(two).replace("size 4", "size 5");
+            assert_ne!(resized, pointer(two));
+            for other in ["three\n".to_string(), pointer("three\n"), resized] {
                 d.write("repo/golden/a.bin", &other);
                 assert_eq!(with_approval(&d).code, 1, "{made} {other}");
             }
         }
-        // Made by 1.0.0-rc.9 where only the pointer was.
-        if same {
-            d.write("repo/golden/a.bin", &forms[1]);
-            let line = format!("golden/a.bin\tsha256:{}", sha256(&forms[1]));
+        // Made by 1.0.0-rc.9, of what lay there.
+        for form in forms.iter().filter(|_| same) {
+            d.write("repo/golden/a.bin", form);
+            let line = format!("golden/a.bin\tsha256:{}", sha256(form));
             approve_as_before(&d, &[line]);
             assert_eq!(with_approval(&d).code, 0, "of the release before");
         }
