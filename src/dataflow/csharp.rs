@@ -649,23 +649,24 @@ impl<'a> Cs<'a> {
                 st.budget.abstain();
             }
         }
-        let Some(innermost) = pending.first().copied() else {
-            return;
-        };
-        self.seed_classes(&pending, st);
-        self.seeds
-            .borrow_mut()
-            .entry(behaviour)
-            .or_default()
-            .insert(
-                innermost.id(),
-                Seed {
+        // Each scope is remembered, not the innermost alone: one can hold
+        // thousands of others. Not below a depth that nobody writes, where
+        // each has all the names of those around it.
+        let each = pending.len() <= MAX_EVAL_DEPTH;
+        let mut seeds = self.seeds.borrow_mut();
+        let seeds = seeds.entry(behaviour).or_default();
+        for (i, class) in pending.iter().enumerate().rev() {
+            self.seed_classes(&[*class], st);
+            if each || i == 0 {
+                let seed = Seed {
                     env: st.env.clone(),
                     mocks: st.mocks.clone(),
                     holders: st.holders.clone(),
                     too_deep: st.budget.exceeded(),
-                },
-            );
+                };
+                seeds.insert(class.id(), seed);
+            }
+        }
     }
 
     fn seed_classes(&self, classes: &[Node<'_>], st: &mut St<'_>) {
@@ -673,6 +674,7 @@ impl<'a> Cs<'a> {
         for &list in classes.iter().rev() {
             let mut w = list.walk();
             let members: Vec<Node<'_>> = list.named_children(&mut w).collect();
+            crate::walk::count(members.len());
             for m in &members {
                 if !matches!(m.kind(), "field_declaration" | "property_declaration") {
                     continue;

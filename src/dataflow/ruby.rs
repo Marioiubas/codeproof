@@ -28,9 +28,10 @@ pub fn analyze_ruby_tests(
     }
     let cx = Rb::new(root, source, h);
     let links = crate::walk::Links::new(root);
+    let mut groups = Groups::default();
     for t in tests {
         let mut st = St::default();
-        cx.seed_enclosing(t.node, &links, &mut st);
+        cx.seed_enclosing(t.node, &links, &mut groups, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
         cx.body(t.body, &mut st);
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
@@ -69,6 +70,27 @@ struct Rb<'a> {
     /// What [`Rb::seed_enclosing`] found for the groups around an example,
     /// by those groups.
     seeds: std::cell::RefCell<BTreeMap<Vec<usize>, Seed>>,
+}
+
+/// What the example groups of a file say for all that is in them, read once
+/// for each: a group can hold thousands of others, and each of those starts
+/// from what it says.
+#[derive(Default)]
+struct Groups<'t> {
+    read: BTreeMap<usize, std::rc::Rc<Group<'t>>>,
+    /// How many of their statements were gone through, for the whole file.
+    steps: usize,
+}
+
+/// How many that may be: a file past it is not judged further.
+const MOST_SEEDED: usize = 1_000_000;
+
+#[derive(Default)]
+struct Group<'t> {
+    /// `let(:cart) { … }`: the names, and what they are.
+    lets: Vec<(Vec<String>, Node<'t>)>,
+    /// `before { … }`, `def setup`, and whether it asserts.
+    hooks: Vec<(Node<'t>, bool)>,
 }
 
 /// The bindings an example starts from (see [`Rb::seed_enclosing`]).
@@ -615,7 +637,13 @@ impl<'a> Rb<'a> {
     /// `let`/`subject` definitions and `before`/`setup` assignments of
     /// the groups around an example: production objects and doubles it
     /// can use. Anything else stays unknown.
-    fn seed_enclosing<'t>(&self, test: Node<'t>, links: &crate::walk::Links<'t>, st: &mut St<'_>) {
+    fn seed_enclosing<'t>(
+        &self,
+        test: Node<'t>,
+        links: &crate::walk::Links<'t>,
+        groups: &mut Groups<'t>,
+        st: &mut St<'_>,
+    ) {
         let mut bodies: Vec<Node<'t>> = links
             .ancestors(test)
             .filter(|p| matches!(p.kind(), "body_statement" | "block_body"))
@@ -641,7 +669,16 @@ impl<'a> Rb<'a> {
             }
             return;
         }
-        self.seed_groups(&bodies, st);
+        let all: Vec<_> = bodies.iter().map(|b| self.group(*b, groups)).collect();
+        // The names are gone through twice, see `seed_groups`.
+        let steps: usize = all.iter().map(|g| 2 * g.lets.len() + g.hooks.len()).sum();
+        groups.steps += steps;
+        crate::walk::count(steps);
+        if groups.steps > MOST_SEEDED {
+            st.budget.abstain();
+            return;
+        }
+        self.seed_groups(&all, st);
         self.seeds.borrow_mut().insert(
             key,
             Seed {
@@ -654,95 +691,99 @@ impl<'a> Rb<'a> {
         );
     }
 
-    fn seed_groups(&self, bodies: &[Node<'_>], st: &mut St<'_>) {
+    /// What the group with this body says itself.
+    fn group<'t>(&self, body: Node<'t>, groups: &mut Groups<'t>) -> std::rc::Rc<Group<'t>> {
+        if let Some(known) = groups.read.get(&body.id()) {
+            return known.clone();
+        }
+        let source = self.source;
+        let mut group = Group::default();
+        let mut w = body.walk();
+        for c in body.named_children(&mut w) {
+            crate::walk::count(1);
+            let call = call_parts(c, source).filter(|(_, on)| on.is_none());
+            let m = call.map_or("", |(m, _)| m);
+            if matches!(m, "let" | "let!" | "subject" | "subject!") {
+                let value = block_of(c).and_then(|b| statements(b).last().copied());
+                let Some(value) = value else { continue };
+                let mut names = Vec::new();
+                if let Some(first) = args_of(c).first() {
+                    names.push(text(*first, source).trim_start_matches(':').to_string());
+                }
+                if m.starts_with("subject") {
+                    names.push("subject".to_string());
+                }
+                group.lets.push((names, value));
+                continue;
+            }
+            let setup = c.kind() == "method"
+                && (c.child_by_field_name("name")).is_some_and(|n| text(n, source) == "setup");
+            let hook = match m {
+                "before" => block_of(c),
+                _ => setup.then_some(c),
+            };
+            if let Some(hook) = hook {
+                group.hooks.push((hook, self.asserts_within(hook)));
+            }
+        }
+        let group = std::rc::Rc::new(group);
+        groups.read.insert(body.id(), group.clone());
+        group
+    }
+
+    fn seed_groups(&self, groups: &[std::rc::Rc<Group<'_>>], st: &mut St<'_>) {
         let source = self.source;
         // Lets are lazy and may name each other: two passes.
         for _ in 0..2 {
-            for body in bodies {
-                let mut w = body.walk();
-                for c in body.named_children(&mut w) {
-                    let Some((m, None)) = call_parts(c, source) else {
-                        continue;
-                    };
-                    if !matches!(m, "let" | "let!" | "subject" | "subject!") {
-                        continue;
+            for (names, value) in groups.iter().flat_map(|g| &g.lets) {
+                if let Some(stubbed) = creates_double(*value, source) {
+                    for n in names {
+                        let s = st.mocks.get(n).copied().unwrap_or(false) || stubbed;
+                        st.mocks.insert(n.clone(), s);
                     }
-                    let Some(value) = block_of(c).and_then(|b| statements(b).last().copied())
-                    else {
-                        continue;
-                    };
-                    let mut names = Vec::new();
-                    if let Some(first) = args_of(c).first() {
-                        names.push(text(*first, source).trim_start_matches(':').to_string());
-                    }
-                    if m.starts_with("subject") {
-                        names.push("subject".to_string());
-                    }
-                    if let Some(stubbed) = creates_double(value, source) {
-                        for n in names {
-                            let s = st.mocks.get(&n).copied().unwrap_or(false) || stubbed;
-                            st.mocks.insert(n, s);
-                        }
-                        continue;
-                    }
-                    let o = self.eval(value, st);
-                    if matches!(
-                        o,
-                        ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
-                    ) {
-                        for n in names {
-                            st.env.insert(n, o);
-                        }
+                    continue;
+                }
+                let o = self.eval(*value, st);
+                if matches!(
+                    o,
+                    ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+                ) {
+                    for n in names {
+                        st.env.insert(n.clone(), o);
                     }
                 }
             }
         }
         // `before { allow(x).to receive(:m) }`, `before { @calc = … }`,
         // and Minitest's `def setup`.
-        for body in bodies {
-            let mut w = body.walk();
-            for c in body.named_children(&mut w) {
-                let hook = match c.kind() {
-                    "call" => call_parts(c, source)
-                        .filter(|(m, r)| r.is_none() && *m == "before")
-                        .and_then(|_| block_of(c)),
-                    "method" => c
-                        .child_by_field_name("name")
-                        .filter(|n| text(*n, source) == "setup")
-                        .map(|_| c),
-                    _ => None,
-                };
-                let Some(hook) = hook else { continue };
-                if self.asserts_within(hook) {
-                    st.hook_asserts = true;
-                }
-                for s in statements(hook) {
-                    match s.kind() {
-                        "assignment" => {
-                            if let (Some(l), Some(r)) = (
-                                s.child_by_field_name("left"),
-                                s.child_by_field_name("right"),
-                            ) && l.kind() == "instance_variable"
-                            {
-                                let name = text(l, source).to_string();
-                                if let Some(stubbed) = creates_double(r, source) {
-                                    st.mocks.insert(name, stubbed);
-                                    continue;
-                                }
-                                let o = self.eval(r, st);
-                                if matches!(
-                                    o,
-                                    ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
-                                ) {
-                                    st.env.insert(name, o);
-                                }
+        for (hook, asserts) in groups.iter().flat_map(|g| &g.hooks) {
+            st.hook_asserts |= asserts;
+            for s in statements(*hook) {
+                match s.kind() {
+                    "assignment" => {
+                        if let (Some(l), Some(r)) = (
+                            s.child_by_field_name("left"),
+                            s.child_by_field_name("right"),
+                        ) && l.kind() == "instance_variable"
+                        {
+                            let name = text(l, source).to_string();
+                            if let Some(stubbed) = creates_double(r, source) {
+                                st.mocks.insert(name, stubbed);
+                                continue;
+                            }
+                            let o = self.eval(r, st);
+                            if matches!(
+                                o,
+                                ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+                            ) {
+                                st.env.insert(name, o);
                             }
                         }
-                        "call" => {
-                            self.note_stub(s, st);
-                        }
-                        _ => {}
                     }
+                    "call" => {
+                        self.note_stub(s, st);
+                    }
+                    _ => {}
                 }
             }
         }

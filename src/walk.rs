@@ -5,7 +5,33 @@
 //! stack, so the depth of a file's syntax tree costs heap, never call stack.
 //! A 50,000-level nested file is analysed on an ordinary 8 MB thread stack.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use tree_sitter::Node;
+
+/// How much this process has read: nodes of syntax trees, and what else a
+/// file can have many of that are looked through again and again. For tests:
+/// how it grows with a file says more than the time that takes.
+static WORK: AtomicU64 = AtomicU64::new(0);
+
+/// Adds to [`work`].
+pub(crate) fn count(steps: usize) {
+    WORK.fetch_add(steps as u64, Ordering::Relaxed);
+}
+
+/// The steps that were counted since the process began.
+#[doc(hidden)]
+pub fn work() -> u64 {
+    WORK.load(Ordering::Relaxed)
+}
+
+/// Counts what one walk visits, at once when it is over.
+struct Counted(usize);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        count(self.0);
+    }
+}
 
 /// What a pre-order visitor wants done after seeing a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +50,9 @@ pub enum Visit {
 pub fn preorder<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>, usize) -> Visit) {
     let mut cursor = root.walk();
     let mut depth = 0usize;
+    let mut seen = Counted(0);
     loop {
+        seen.0 += 1;
         let descend = match f(cursor.node(), depth) {
             Visit::Stop => return,
             Visit::Descend => true,
@@ -69,7 +97,9 @@ pub fn preorder_with<'t, C: Clone>(
 ) {
     let mut stack: Vec<(Node<'t>, C)> = vec![(root, ctx)];
     let mut kids: Vec<Node<'t>> = Vec::new();
+    let mut seen = Counted(0);
     while let Some((node, ctx)) = stack.pop() {
+        seen.0 += 1;
         let Some(child_ctx) = f(node, &ctx) else {
             continue;
         };

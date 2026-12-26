@@ -822,24 +822,26 @@ impl<'a> Kt<'a> {
                 st.budget.abstain();
             }
         }
-        let Some(innermost) = pending.first().copied() else {
-            return;
-        };
-        self.seed_scopes(&pending, st);
-        self.seeds
-            .borrow_mut()
-            .entry(behaviour)
-            .or_default()
-            .insert(
-                innermost.id(),
-                (st.env.clone(), st.mocks.clone(), st.budget.exceeded()),
-            );
+        // Each scope is remembered, not the innermost alone: one can hold
+        // thousands of others. Not below a depth that nobody writes, where
+        // each has all the names of those around it.
+        let each = pending.len() <= MAX_EVAL_DEPTH;
+        let mut seeds = self.seeds.borrow_mut();
+        let seeds = seeds.entry(behaviour).or_default();
+        for (i, scope) in pending.iter().enumerate().rev() {
+            self.seed_scopes(&[*scope], st);
+            if each || i == 0 {
+                let seed = (st.env.clone(), st.mocks.clone(), st.budget.exceeded());
+                seeds.insert(scope.id(), seed);
+            }
+        }
     }
 
     fn seed_scopes(&self, scopes: &[Node<'_>], st: &mut St<'_>) {
         for &scope in scopes.iter().rev() {
             let mut w = scope.walk();
             for p in scope.named_children(&mut w) {
+                crate::walk::count(1);
                 if p.kind() != "property_declaration" {
                     continue;
                 }
