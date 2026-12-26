@@ -333,6 +333,10 @@ fn write_line(disk: &Disk, path: &Path, held: u64, line: &str, seq: u64) -> Resu
         return Err(anyhow::anyhow!("another program changed the log meanwhile"))
             .with_context(not_logged);
     }
+    // An append goes to the end wherever we are, but macOS measures a limit
+    // on the size of files from here: with a log beyond the limit it wrote the
+    // first bytes, and then refused to cut the log back to a size beyond it.
+    f.seek(SeekFrom::Start(held)).with_context(not_logged)?;
     let Err(e) = (disk.write)(&mut f, line.as_bytes()).and_then(|()| (disk.sync)(&f)) else {
         return Ok(());
     };
