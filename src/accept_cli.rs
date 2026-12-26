@@ -577,6 +577,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
+    let partial = gate::note_directories(&a.repo, &reports, &mut evidence);
     let (changed_paths_base, changed_paths_head) = match &a.diff {
         Some(base) => (
             Some(codeproof::git::resolve_commit(&a.repo, base)?),
@@ -626,6 +627,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     )?;
     decision.warnings.extend(trust.notes());
     decision.warnings.extend(unused);
+    decision.warnings.extend(partial);
     decision.warnings.extend(no_commits);
     for name in &missing_layers {
         decision.warnings.push(format!(

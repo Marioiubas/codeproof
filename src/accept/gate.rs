@@ -1522,6 +1522,79 @@ pub fn bind_evidence(
     Ok(None)
 }
 
+/// How the notes of [`note_directories`] begin.
+const ABOUT: &str = "about the directory ";
+const MADE_IN: &str = "made in ";
+
+/// Says of each verification report which directory of the repository at
+/// `repo` it is about, in its `evidence` note, and returns a warning if none is
+/// about all of it: a report of `tools/x` was taken for one of the repository
+/// (1.0.0-rc.9 audit).
+///
+/// A report has the directory it was made in, in full. One that was made in
+/// another checkout is known by its source digest: it is about the top, or
+/// about a directory that the end of its path names, if that has the same
+/// sources here.
+pub fn note_directories(
+    repo: &Path,
+    reports: &[AcceptanceReport],
+    evidence: &mut [EvidenceIntegrity],
+) -> Option<String> {
+    let top = repo_toplevel(repo).ok()?.canonical().ok()?;
+    // Each directory is read once, however many reports there are.
+    let mut known: std::collections::HashMap<PathBuf, Option<(String, String)>> =
+        Default::default();
+    let mut is_of = |dir: PathBuf, scanned: &super::evidence::ScannedTree| {
+        let read = |dir: &PathBuf| crate::artifact::tree_digests(dir, None).ok();
+        let digests = known.entry(dir).or_insert_with_key(read);
+        digests.as_ref().is_some_and(|(source, config)| {
+            *source == scanned.source_tree_hash && *config == scanned.config_digest
+        })
+    };
+    let mut only = Vec::new();
+    let mut whole = false;
+    for (report, evidence) in reports.iter().zip(evidence) {
+        let Some(scanned) = &report.scanned else {
+            continue;
+        };
+        let real = PathBuf::from(&scanned.root).canonical().ok();
+        let inside = real.as_deref().and_then(|r| r.strip_prefix(&top).ok());
+        let about = inside.map(crate::paths::to_slash).or_else(|| {
+            if is_of(top.clone(), scanned) {
+                return Some(String::new());
+            }
+            let root = scanned.root.replace('\\', "/");
+            let ends = root.match_indices('/').map(|(at, _)| &root[at + 1..]);
+            let mut ends = ends.filter(|end| !end.is_empty() && !end.split('/').any(|c| c == ".."));
+            ends.find(|end| top.join(end).is_dir() && is_of(top.join(end), scanned))
+                .map(String::from)
+        });
+        let note = match about.as_deref() {
+            Some("") => {
+                whole = true;
+                continue;
+            }
+            Some(dir) => format!("{ABOUT}{dir} alone"),
+            None => format!(
+                "{MADE_IN}{}, and which directory of this repository that is cannot be told",
+                scanned.root
+            ),
+        };
+        only.push(format!("{} is {note}", evidence.path));
+        evidence.note = Some(match evidence.note.take() {
+            Some(n) if !n.is_empty() => format!("{n}; {note}"),
+            _ => note,
+        });
+    }
+    let only: Vec<&str> = only.iter().map(String::as_str).collect();
+    (!whole && !only.is_empty()).then(|| {
+        format!(
+            "no report is about the whole repository ({}): what a change does elsewhere was not verified. Run `verify` at the top as well, or have the policy name what must be there (`checks = \"requirement.ID\"`)",
+            few(&only)
+        )
+    })
+}
+
 /// Whether a report judges configuration as it is written in files: a plan
 /// or manifests, or what a policy engine said of them. One that observed a
 /// cluster is about what runs there, which no commit names; if it was
@@ -2231,8 +2304,13 @@ pub fn render_decision(d: &Decision) -> String {
             .unwrap_or_default()
     ));
     for e in &d.evidence {
+        let about = e.note.as_deref().and_then(|n| {
+            let at = [ABOUT, MADE_IN].iter().find_map(|w| n.find(w))?;
+            Some(format!(" ({})", &n[at..]))
+        });
+        let about = about.unwrap_or_default();
         line(format!(
-            "  evidence: {} [{}]{}",
+            "  evidence: {} [{}]{}{about}",
             e.path,
             e.integrity.label(),
             match (e.key_id.as_deref(), e.claimed_key()) {
