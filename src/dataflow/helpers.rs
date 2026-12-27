@@ -34,7 +34,7 @@
 
 use super::defs::{Defs, Judged};
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileHelpers {
@@ -2900,8 +2900,12 @@ pub fn package_scope(
 }
 
 /// A callee as written, without whitespace (`thing\n  .check` →
-/// `thing.check`) or optional-chaining marks.
+/// `thing.check`) or optional-chaining marks. What is longer than any name
+/// is not written out: each of the calls in one another holds the rest.
 pub(crate) fn as_written(callee: &str) -> String {
+    if callee.len() > 4096 {
+        return "…".to_string();
+    }
     callee
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -3948,6 +3952,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             by_itself |= reach.counts(c);
                         }
                         "call" if reach.counts(c) => {
+                            // Its text is looked through: that of each call
+                            // in one another holds the rest.
+                            crate::walk::count(c.byte_range().len() / 16);
                             if python_call_asserts(c, source, &h.py_names)
                                 && !is_chain_receiver(c, source)
                                 && checks_something(c, source, super::assertion::Family::Python)
@@ -4432,6 +4439,16 @@ fn python_stdlib_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
     out
 }
 
+/// `assert.end()`, in tape and QUnit tests that call their `t` so.
+pub(super) fn js_only_runs(fn_text: &str) -> bool {
+    fn_text.strip_prefix("assert.").is_some_and(|m| {
+        matches!(
+            m,
+            "end" | "plan" | "comment" | "expect" | "async" | "timeout" | "step" | "teardown"
+        )
+    })
+}
+
 /// True for a JavaScript/TypeScript callee that asserts: `expect(...)`,
 /// `assert`/`assert.*`, `expect.assertions`, a supertest-style
 /// `request(app)...expect(...)` chain, or a should.js chain.
@@ -4446,13 +4463,7 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
         || fn_text == "assert"
         // Jasmine's, and Jest's before 27.
         || fn_text == "fail"
-        // Not `assert.end()`, in tape and QUnit tests that call their `t` so.
-        || fn_text.strip_prefix("assert.").is_some_and(|m| {
-            !matches!(
-                m,
-                "end" | "plan" | "comment" | "expect" | "async" | "timeout" | "step" | "teardown"
-            )
-        })
+        || fn_text.starts_with("assert.") && !js_only_runs(fn_text)
         // node:test's assertions on the test's context.
         || ["t.assert.", "ctx.assert.", "context.assert.", "tc.assert."]
             .iter()
@@ -4492,10 +4503,15 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
                         | "deepLooseEqual"
                         | "doesNotMatch"
                         | "doesNotThrow"
+                        | "emits"
                         | "equals"
                         | "error"
                         | "fail"
                         | "has"
+                        | "hasOwnProp"
+                        | "hasOwnProps"
+                        | "hasProp"
+                        | "hasProps"
                         | "hasStrict"
                         | "ifErr"
                         | "ifError"
@@ -4504,18 +4520,22 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
                         | "isNot"
                         | "isNotEqual"
                         | "looseEqual"
+                        | "matchSnapshot"
                         | "notDeepEquals"
                         | "notEqual"
                         | "notEquals"
+                        | "notMatch"
                         | "notOk"
                         | "notSame"
                         | "notStrictEqual"
                         | "rejects"
                         | "resolveMatch"
+                        | "resolveMatchSnapshot"
                         | "resolves"
                         | "strictEqual"
                         | "strictNotSame"
                         | "strictSame"
+                        | "type"
                 )
         })
 }
@@ -4951,26 +4971,50 @@ pub fn python_is_unconditional_skip_marker(decorator: &str) -> bool {
 }
 
 /// The names that a module gives a skip, and nothing else:
-/// `later = pytest.mark.skip(reason="…")`, used as `@later`.
-pub fn python_skips_by_name(source: &str) -> BTreeSet<String> {
-    let mut names = BTreeMap::new();
-    if !source.contains("skip") {
-        return BTreeSet::new();
+/// `later = pytest.mark.skip(reason="…")`, used as `@later`. Any place of the
+/// name that is no plain use of it may give it something else.
+pub fn python_skips_by_name(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut names = BTreeSet::new();
+    if !source.contains("skip") || source.contains("globals()") {
+        return names;
     }
-    for line in source.lines() {
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        let bare = name.trim();
-        if value.starts_with('=') || !bare.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            continue;
+    let mut given = BTreeSet::new();
+    let mut w = root.walk();
+    for a in root
+        .named_children(&mut w)
+        .filter_map(|s| s.named_child(0).filter(|a| a.kind() == "assignment"))
+    {
+        if let (Some(l), Some(r)) = (
+            a.child_by_field_name("left"),
+            a.child_by_field_name("right"),
+        ) && l.kind() == "identifier"
+            && matches!(r.kind(), "attribute" | "call")
+            && python_is_unconditional_skip_marker(text(r))
+        {
+            given.insert(l.id());
+            names.insert(text(l).to_string());
         }
-        // One that is set within an `if` may be something else.
-        let skips = !name.starts_with([' ', '\t']) && python_is_unconditional_skip_marker(value);
-        *names.entry(bare).or_insert(true) &= skips;
     }
-    let skips = names.into_iter().filter(|(_, skips)| *skips);
-    skips.map(|(name, _)| name.to_string()).collect()
+    if names.is_empty() {
+        return names;
+    }
+    crate::walk::preorder_with(root, root, |n, above| {
+        if n.kind() == "identifier" && !given.contains(&n.id()) {
+            let used = match above.kind() {
+                "argument_list" | "decorator" | "list" => true,
+                "call" => above.child(0) == Some(n),
+                "assignment" => above.child_by_field_name("right") == Some(n),
+                "keyword_argument" => above.child_by_field_name("value") == Some(n),
+                _ => false,
+            };
+            if !used {
+                names.remove(text(n));
+            }
+        }
+        Some(n)
+    });
+    names
 }
 
 /// Why a Python test function always skips, if it does: an unconditional

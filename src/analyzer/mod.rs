@@ -1315,9 +1315,9 @@ pub fn collect_source_files_reporting(
 
 /// What the paths of a scan begin with in the project around it: `tests/unit/`
 /// where that directory of a project is scanned by itself. The project is the
-/// nearest directory above that has a manifest or a repository; where there is
-/// none, it is what the scanned one is in. Nothing for a project of its own,
-/// and for one that tests are given as data.
+/// nearest directory above that has a manifest or a repository. Nothing where
+/// there is none, for a project of its own, and for one that tests are given
+/// as data.
 fn within_project(files: &[ScannedFile]) -> Option<String> {
     const PROJECT: &[&str] = &[
         ".git",
@@ -1326,6 +1326,7 @@ fn within_project(files: &[ScannedFile]) -> Option<String> {
         "pyproject.toml",
         "setup.py",
         "setup.cfg",
+        "requirements.txt",
         "Cargo.toml",
         "go.mod",
         "pom.xml",
@@ -1340,8 +1341,8 @@ fn within_project(files: &[ScannedFile]) -> Option<String> {
     if is_project(&root) || !root.join(&first.rel_path).exists() {
         return None;
     }
-    let project = root.ancestors().skip(1).find(|d| is_project(d));
-    let inside = root.strip_prefix(project.or_else(|| root.parent())?).ok()?;
+    let project = root.ancestors().skip(1).find(|d| is_project(d))?;
+    let inside = root.strip_prefix(project).ok()?;
     let inside = inside.to_str()?.replace('\\', "/");
     let data = |d: &str| matches!(d, "fixtures" | "fixture" | "testdata" | "data" | "examples");
     (!inside.split('/').any(data)).then(|| format!("{inside}/"))
@@ -1914,7 +1915,17 @@ fn analyze_files(
             {
                 return (Ok(hit), true);
             }
-            let analysis = analyze_contained(file, &ts_helpers, package, declared_test);
+            let mut analysis = analyze_contained(file, &ts_helpers, package, declared_test);
+            if let Err(e) = crate::deadline::check() {
+                return (Err(e), false);
+            }
+            // What others take from it could not be read.
+            if let Ok(a) = &mut analysis
+                && a.unanalyzed.is_none()
+                && packages.unread.contains(&file.rel_path)
+            {
+                *a = unanalysed(&a.path, a.language, a.is_test_file, TOO_MUCH.into());
+            }
             if let (Some(c), Some(k), Ok(a)) = (&cache, &key, &analysis) {
                 c.put(k, a);
             }
@@ -1941,17 +1952,9 @@ fn analyze_files(
         }
         if !unreadable.is_empty() {
             for u in unreadable {
-                analyses.push(FileAnalysis {
-                    path: u.rel_path.clone(),
-                    language: u.language,
-                    is_test_file: Language::is_test_file(Path::new(&u.rel_path)),
-                    findings: Vec::new(),
-                    tests: Vec::new(),
-                    suppressed_findings: 0,
-                    suppressing_lines: Vec::new(),
-                    unwaited: Vec::new(),
-                    unanalyzed: Some(u.reason.clone()),
-                });
+                let is_test_file = Language::is_test_file(Path::new(&u.rel_path));
+                let why = u.reason.clone();
+                analyses.push(unanalysed(&u.rel_path, u.language, is_test_file, why));
             }
             analyses.sort_by(|a, b| a.path.cmp(&b.path));
         }
@@ -2022,6 +2025,26 @@ fn go_package_of_one(file: &ScannedFile) -> Option<crate::dataflow::helpers::Fil
     })
 }
 
+/// Why a file that takes more than [`crate::walk::bounded`] allows is not judged.
+const TOO_MUCH: &str = "it takes too much work to analyse: something in it is nested or repeated \
+                        far more often than in code that people write; split or simplify the file";
+
+/// What is said of a file that is not analysed.
+fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -> FileAnalysis {
+    FileAnalysis {
+        path: path.to_string(),
+        language,
+        is_test_file,
+        findings: Vec::new(),
+        tests: Vec::new(),
+        suppressed_findings: 0,
+        suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
+        unsure: Vec::new(),
+        unanalyzed: Some(why),
+    }
+}
+
 /// Analyzes one file, containing an analyzer panic to that file so one
 /// pathological input yields a clear error naming the file instead of
 /// aborting the whole process with exit 101.
@@ -2089,6 +2112,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
+        unsure: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2171,6 +2195,8 @@ pub struct PackageIndex {
     shapes: crate::dataflow::shapes::Shapes,
     /// Kotlin: whether all functions of a name return a flow.
     flows: std::collections::BTreeMap<String, bool>,
+    /// The files that gave nothing.
+    unread: std::collections::BTreeSet<String>,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -2269,7 +2295,7 @@ impl PackageIndex {
                 _ => None,
             };
             let (extract, contribution): (Extract, Option<String>) = cached.unwrap_or_else(|| {
-                let fresh = (|| {
+                let fresh = crate::walk::bounded(&f.source, || {
                     let tree = parse_guarded(f.language, &f.source).ok()?;
                     let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         helpers::file_helpers(f.language, tree.root_node(), &f.source)
@@ -2292,13 +2318,17 @@ impl PackageIndex {
                         })
                         .flatten();
                     Some((h, classes, symbols))
-                })();
+                })
+                .flatten();
                 let contribution = cache.and_then(|_| {
                     let (h, _, sym) = fresh.as_ref()?;
                     crate::index::cache::contribution_digest(&(h, sym.as_ref()?))
                 });
                 let stored = (fresh, contribution);
-                if let (Some(c), Some(k)) = (cache, &key) {
+                // Past the deadline it is not all of it.
+                if let (Some(c), Some(k)) = (cache, &key)
+                    && !crate::deadline::expired()
+                {
                     c.put_extract(k, &stored);
                 }
                 stored
@@ -2308,6 +2338,9 @@ impl PackageIndex {
             let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
+        let read = files.iter().zip(&extracted);
+        let unread = read.filter(|(_, e)| e.is_none());
+        let unread = unread.map(|(f, _)| f.rel_path.clone()).collect();
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
         let started = std::time::Instant::now();
@@ -2538,6 +2571,7 @@ impl PackageIndex {
             setup,
             shapes: crate::dataflow::shapes::settle(shapes),
             flows,
+            unread,
         }
     }
 
@@ -2684,8 +2718,8 @@ impl PackageIndex {
         };
         // Only a test is judged by them.
         if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
-            for i in idents() {
-                for key in ["", ".", "@", "#"].map(|kind| format!("{of}:{kind}{i}")) {
+            for i in idents().iter().copied().chain([""]) {
+                for key in ["", ".", "@", "#", "!"].map(|kind| format!("{of}:{kind}{i}")) {
                     let found = self.shapes.get_key_value(&key);
                     out.shapes
                         .extend(found.map(|(k, s)| (k.clone(), s.clone())));
@@ -2934,10 +2968,48 @@ fn analyze_source_with_helpers(
     // A file is test code by its path, or by a `#[cfg(test)] mod x;` that
     // declares it (see [`declared_test_modules`]).
     let is_test_file = declared_test || Language::is_test_source(Path::new(rel_path), source);
+    let whole = crate::walk::bounded(source, || {
+        analyze_whole(
+            rel_path,
+            language,
+            source,
+            ts_helpers,
+            package,
+            is_test_file,
+        )
+    });
+    whole.unwrap_or_else(|| {
+        Ok(unanalysed(
+            rel_path,
+            language,
+            is_test_file,
+            TOO_MUCH.into(),
+        ))
+    })
+}
+
+fn analyze_whole(
+    rel_path: &str,
+    language: Language,
+    source: &str,
+    ts_helpers: Option<&std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>>,
+    package: Option<&crate::dataflow::helpers::FileHelpers>,
+    is_test_file: bool,
+) -> Result<FileAnalysis> {
+    let _reading = setup::Reading::enter(package.map(|p| p.setup).unwrap_or_default());
+    let tree = match parse_guarded(language, source) {
+        Ok(t) => t,
+        Err(reason) => {
+            return Ok(unanalysed(rel_path, language, is_test_file, reason));
+        }
+    };
     // The project's own skip and focus names, for this file's analysis.
     let mut skips = package.map(|p| p.pack_skips.clone()).unwrap_or_default();
     if language == Language::Python {
-        skips.extend(crate::dataflow::helpers::python_skips_by_name(source));
+        skips.extend(crate::dataflow::helpers::python_skips_by_name(
+            tree.root_node(),
+            source,
+        ));
     }
     let _markers = crate::packs::ProjectMarkers::enter(
         crate::packs::language_family(language),
@@ -2946,34 +3018,10 @@ fn analyze_source_with_helpers(
             focus: package.map(|p| p.pack_focus.clone()).unwrap_or_default(),
         },
     );
-    let _reading = setup::Reading::enter(package.map(|p| p.setup).unwrap_or_default());
-    let tree = match parse_guarded(language, source) {
-        Ok(t) => t,
-        Err(reason) => {
-            return Ok(FileAnalysis {
-                path: rel_path.to_string(),
-                language,
-                is_test_file,
-                findings: Vec::new(),
-                tests: Vec::new(),
-                suppressed_findings: 0,
-                suppressing_lines: Vec::new(),
-                unwaited: Vec::new(),
-                unanalyzed: Some(reason),
-            });
-        }
-    };
 
     let mut analysis = FileAnalysis {
-        path: rel_path.to_string(),
-        language,
-        is_test_file,
-        findings: Vec::new(),
-        tests: Vec::new(),
-        suppressed_findings: 0,
-        suppressing_lines: Vec::new(),
-        unwaited: Vec::new(),
         unanalyzed: None,
+        ..unanalysed(rel_path, language, is_test_file, String::new())
     };
 
     let root = tree.root_node();

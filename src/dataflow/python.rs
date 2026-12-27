@@ -428,10 +428,8 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 
     let shapes = imports.helpers.as_ref().map(|h| &h.shapes);
-    let parts = [decorators, &[body]].concat();
     for rec in &state.assertions {
-        let Some((method, class)) = asserts_a_method(rec.node, source, &parts, stand_ins, shapes)
-        else {
+        let Some((method, class)) = asserts_a_method(rec.node, source, stand_ins, shapes) else {
             continue;
         };
         out.findings.push(make_finding(
@@ -454,6 +452,7 @@ pub(super) fn analyze_python_test_body<'a>(
         .map_or(body.start_byte(), |d| d.start_byte());
     let is_given = || {
         let made = stand_ins.made(from..body.end_byte());
+        let parts = [decorators, &[body]].concat();
         let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
         super::shapes::only_given(shapes, "py", made, &parts, source, path, before)
     };
@@ -554,44 +553,21 @@ pub(crate) fn asserted<'t>(assertion: Node<'t>, source: &str) -> Option<Node<'t>
 }
 
 /// The method that an assertion names and does not call, `paid` of `assert
-/// order.paid`, and its class: where the object is one of a class of the
-/// project that has it as a method, without a decorator, and nothing gives it
-/// another value.
+/// order.paid`, and its class: where the object is one that the test makes, of
+/// a class of the project that extends nothing, and nothing in the project
+/// sets a member of that name (see [`super::shapes`]).
 fn asserts_a_method<'t>(
     assertion: Node<'t>,
     source: &'t str,
-    // The decorators and the body of the test.
-    parts: &[Node<'t>],
     stand_ins: &TestStandIns<'_, 't, 't>,
     shapes: Option<&super::shapes::Shapes>,
 ) -> Option<(&'t str, String)> {
     let member = asserted(assertion, source).filter(|n| n.kind() == "attribute")?;
     let name = node_text(member.child_by_field_name("attribute")?, source).trim();
     let class = stand_ins.class_of(member.child_by_field_name("object")?)?;
-    let is_method = super::shapes::has_method(shapes?, &class, name);
-    // `order.paid = …`, `patch.object(Order, "paid", …)`,
-    // `patch("shop.Order.paid")`, `patch.multiple(Order, paid=…)`
-    let names = |n: Node<'_>| {
-        let of = node_text(n, source).strip_suffix(name);
-        of.is_some_and(|before| before.is_empty() || before.ends_with('.'))
-    };
-    let changed = || {
-        let mut changes = false;
-        for part in parts {
-            crate::walk::preorder(*part, |n, _| {
-                let set = n.child_by_field_name("left");
-                let set = set.and_then(|l| l.child_by_field_name("attribute"));
-                changes |= set.is_some_and(|a| node_text(a, source) == name)
-                    || n.kind() == "string_content" && names(n)
-                    || n.kind() == "keyword_argument"
-                        && n.child_by_field_name("name").is_some_and(names);
-                if changes { Visit::Stop } else { Visit::Descend }
-            });
-        }
-        changes
-    };
     let of = class.rsplit(super::stand_in::SEP).next()?.to_string();
-    (is_method && !stand_ins.is_set(member) && !changed()).then_some((name, of))
+    let certain = super::shapes::has_method(shapes?, &class, name) && !stand_ins.is_set(member);
+    certain.then_some((name, of))
 }
 
 /// The columns of the tables of a test: `code` and `want` of

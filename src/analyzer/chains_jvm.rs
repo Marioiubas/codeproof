@@ -324,19 +324,18 @@ struct Tell<'t, 's> {
     name: &'s str,
 }
 
-struct Declared<'s> {
+struct Declared<'t, 's> {
     at: usize,
     /// Its type as written, or how its value starts.
     ty: &'s str,
-    /// How the value starts that it is declared with.
-    value: &'s str,
+    value: Option<Node<'t>>,
 }
 
 struct Chains<'t, 's> {
     source: &'s str,
     links: Links<'t>,
     names: HashMap<&'s str, Vec<Node<'t>>>,
-    declared: HashMap<&'s str, Vec<Declared<'s>>>,
+    declared: HashMap<&'s str, Vec<Declared<'t, 's>>>,
     tells: Vec<Tell<'t, 's>>,
     /// The type of what each method of the file returns; empty when two of
     /// one name differ.
@@ -353,6 +352,10 @@ struct Chains<'t, 's> {
     /// What a `subscribe` drops is kept: a hook of Reactor or RxJava that
     /// the file sets takes it, or RxJava 1 throws it.
     hooked: bool,
+    /// The names that were asked about, and whether each is an executor.
+    executors: RefCell<HashMap<&'s str, bool>>,
+    /// `Executors` is not that of `java.util.concurrent`.
+    own_executors: bool,
 }
 
 /// How many variables deep a value is followed, and in how many lambdas a
@@ -405,6 +408,12 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> (Vec<Span>, Unsettled) {
                 .strip_prefix("import ")
                 .is_some_and(|i| i.trim_start().starts_with("rx."))
         }),
+        executors: RefCell::default(),
+        own_executors: source.contains("class Executors")
+            || source.lines().any(|l| {
+                let of = l.trim().trim_end_matches(';').strip_suffix(".Executors");
+                of.is_some_and(|i| i.starts_with("import ") && !i.ends_with(".concurrent"))
+            }),
     };
     let mut lost = Vec::new();
     let mut unsettled = Vec::new();
@@ -546,13 +555,10 @@ impl<'t, 's> Chains<'t, 's> {
     }
 
     fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>, value: Option<Node<'t>>) {
-        let starts = |n: Option<Node<'t>>| {
-            n.map_or("", |t| {
-                let t = self.text(t);
-                t.lines().next().unwrap_or(t)
-            })
-        };
-        let (ty, value) = (starts(ty), starts(value));
+        let ty = ty.map_or("", |t| {
+            let t = self.text(t);
+            t.lines().next().unwrap_or(t)
+        });
         self.declared
             .entry(self.text(name))
             .or_default()
@@ -700,7 +706,7 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// The last declaration of a name before `at`, or that of a field below
     /// it.
-    fn declaration(&self, name: &str, at: usize) -> Option<&Declared<'s>> {
+    fn declaration(&self, name: &str, at: usize) -> Option<&Declared<'t, 's>> {
         let all = self.declared.get(name)?;
         all[..all.partition_point(|x| x.at < at)]
             .last()
@@ -805,61 +811,58 @@ impl<'t, 's> Chains<'t, 's> {
             && call.object.is_some_and(|o| self.is_executor(o))
     }
 
-    /// Whether an object runs what it is given on another thread: by the type
-    /// it is declared with, or by what it is made with where that is `var` or
-    /// `val`; by its name only where the file does not say. Not one that runs
+    /// Whether an object runs what it is given on another thread: where all
+    /// that its name is given in the file is made by `java.util.concurrent`,
+    /// and by its name only where the file declares none. Any other may run
     /// it at once, for its caller.
     fn is_executor(&self, o: Node<'t>) -> bool {
-        let at_once = |t: &str| {
-            const WORDS: &[&str] = &[
-                "Direct",
-                "direct",
-                "SyncTask",
-                "SameThread",
-                "Runnable::run",
-            ];
-            // `r -> r.run()`; not the one that makes a pool's threads.
-            let lambda = t
-                .find("->")
-                .is_some_and(|i| !t[..i].trim_start_matches('(').contains('('));
-            lambda || WORDS.iter().any(|w| t.contains(w))
-        };
-        let is = |t: &str| {
-            [
-                "Executor",
-                "ExecutorService",
-                "Pool",
-                "Scheduler",
-                "Timer",
-                "CompletionService",
-            ]
-            .iter()
-            .any(|w| t.ends_with(w))
-        };
-        let declared = (self.call(o).is_none())
-            .then(|| self.declaration(self.root(o)?, o.start_byte()))
-            .flatten();
-        let (ty, value) = match declared {
-            Some(d) => (evident(d.ty), d.value),
-            None => (self.declared_type(o), self.text(o)),
-        };
-        if at_once(value) || ty.is_some_and(at_once) {
+        if self.call(o).is_some() || o.kind() == "object_creation_expression" {
+            return self.makes_executor(o);
+        }
+        let Some(name) = self.root(o) else {
             return false;
+        };
+        if let Some(known) = self.executors.borrow().get(name) {
+            return *known;
         }
-        // `Executors.newCachedThreadPool()`, `ForkJoinPool.commonPool()`.
-        let made = value.trim_start_matches("java.util.concurrent.");
-        if made.starts_with("Executors.") || made.starts_with("ForkJoinPool.") {
-            return true;
-        }
-        ty.map_or_else(
-            || {
-                let r = self.text(o).to_ascii_lowercase();
-                ["exec", "pool", "service", "scheduler", "timer"]
-                    .iter()
-                    .any(|w| r.contains(w))
-            },
-            is,
-        )
+        let is = match self.declared.get(name) {
+            Some(all) => {
+                let set = self.names.get(name).into_iter().flatten().filter_map(|n| {
+                    let left = self.links.parent(*n)?;
+                    let of = match left.kind() {
+                        "field_access" | "navigation_expression" => self.links.parent(left)?,
+                        _ => left,
+                    };
+                    let is_set = matches!(of.kind(), "assignment_expression" | "assignment");
+                    named(of).last().copied().filter(|v| is_set && v != n)
+                });
+                let mut given = all.iter().filter_map(|d| d.value).chain(set).peekable();
+                given.peek().is_some() && given.all(|v| self.makes_executor(v))
+            }
+            None => {
+                let name = name.to_ascii_lowercase();
+                let words = ["exec", "pool", "service", "scheduler", "timer"];
+                words.iter().any(|w| name.contains(w))
+            }
+        };
+        self.executors.borrow_mut().insert(name, is);
+        is
+    }
+
+    /// `Executors.newFixedThreadPool(2)`, `new ThreadPoolExecutor(…)`.
+    fn makes_executor(&self, n: Node<'t>) -> bool {
+        const MADE: &[&str] = &[
+            "Executors.new",
+            "ForkJoinPool.commonPool(",
+            "ForkJoinPool(",
+            "ThreadPoolExecutor(",
+            "ScheduledThreadPoolExecutor(",
+        ];
+        let text = self.text(n);
+        let text = text.strip_prefix("new ").unwrap_or(text);
+        let text = text.strip_prefix("java.util.concurrent.").unwrap_or(text);
+        let extends = named(n).iter().any(|c| c.kind() == "class_body");
+        !extends && !self.own_executors && MADE.iter().any(|m| text.starts_with(m))
     }
 
     /// What the chain of calls that ends with `o` is known to be of.
@@ -1076,7 +1079,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 "lambda_expression" => self.lambda_value(p),
                 "lambda_literal" => {
-                    if named(p).last() == Some(&n) {
+                    if self.is_last(n) {
                         self.lambda_value(p)
                     } else {
                         Err(Value::Dropped)
@@ -1084,7 +1087,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 // Kotlin: a statement, or the value of what is around it.
                 "block" => {
-                    let last = named(p).last() == Some(&n);
+                    let last = self.is_last(n);
                     match self.links.parent(p) {
                         Some(q)
                             if last
@@ -1111,6 +1114,13 @@ impl<'t, 's> Chains<'t, 's> {
             self.known.extend(path.into_iter().map(|k| (k, v)));
         }
         v
+    }
+
+    /// Whether nothing but comments comes after `n` in its block. Not by the
+    /// list of what is there: each of its statements may ask.
+    fn is_last(&self, n: Node<'t>) -> bool {
+        let next = |n: &Node<'t>| self.links.next_sibling(*n);
+        !std::iter::successors(next(&n), next).any(|s| s.is_named() && !s.is_extra())
     }
 
     /// What calling a method on a pipeline does with its failure: `Ok` when
@@ -1307,7 +1317,11 @@ impl<'t, 's> Chains<'t, 's> {
     fn is_asserted(&self, node: Node<'t>) -> bool {
         let around = self.links.ancestors(node);
         around
-            .take_while(|p| !is_lambda(*p) && !p.kind().ends_with("statement"))
+            .take_while(|p| {
+                // Kotlin's calls stand in their block without a statement.
+                let ends = ["statement", "statements", "block", "body", "declaration"];
+                !is_lambda(*p) && !ends.iter().any(|e| p.kind().ends_with(e))
+            })
             .any(|p| p != node && self.call(p).is_some_and(|c| c.name.starts_with("assert")))
     }
 

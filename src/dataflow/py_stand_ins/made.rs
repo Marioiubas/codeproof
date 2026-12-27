@@ -5,24 +5,25 @@
 //! its definition says. Where that calls nothing of the code but
 //! constructors, it is an object that the test made; where it does, or where
 //! the project has no definition of it, it is of the code, and nothing is
-//! said. What a fixture that runs the code asked for may have been changed by
-//! it, and is of the code too. The fixtures of a `conftest.py` are read with
-//! that file ([`fixtures`]), and count where nothing else that the test asks
-//! for may have changed what they gave.
+//! said. Where anything before the test runs the code, all of them may have
+//! been changed by it. So it is where the class of the test extends one of
+//! the project. The fixtures of a `conftest.py` are read with that file
+//! ([`fixtures`]), and count where nothing else that the test asks for may
+//! have changed what they gave.
 
 use super::super::node_text;
 use super::super::shapes::children;
 use super::super::stand_in::{Index, Place, Says};
 use super::super::unclear::{self, Names};
-use super::{FIXTURES, FileStandIns, GIVEN, TestStandIns, is_set_up, own, parameters};
+use super::{FIXTURES, FileStandIns, GIVEN, TestStandIns, is_set_up, own};
 use crate::walk::{Visit, preorder};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
-/// How many classes above a class are looked at.
-const ABOVE: usize = 16;
+/// How many members of members are followed.
+const DEEP: usize = 16;
 
 /// What pytest and its plugins give a test to work with.
 const TOOLS: &[&str] = &["caplog", "capsys", "mocker", "monkeypatch", "tmp_path"];
@@ -42,9 +43,8 @@ pub(super) struct Makes<'s> {
 struct SetUp<'s> {
     /// What it puts on `self`.
     sets: BTreeSet<&'s str>,
-    /// Whether it runs the code, and the fixtures that it asks for then.
+    /// Whether it runs the code, or may.
     runs: bool,
-    changed: BTreeSet<&'s str>,
 }
 
 impl<'t, 's> FileStandIns<'t, 's> {
@@ -76,31 +76,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
 
     /// The set-up of the class at `class`, or at 0 that of all tests.
     fn set_up(&self, class: usize, defines: &dyn Fn(&str) -> bool) -> Rc<SetUp<'s>> {
-        // Those above it first.
-        let mut line = vec![class];
-        while let Some(base) = line.last().and_then(|c| self.bases.get(c))
-            && line.len() < ABOVE
-            && !self.makes.set_ups.borrow().contains_key(base)
-            && !line.contains(base)
-        {
-            line.push(*base);
-        }
-        let all = line.into_iter().rev();
-        let last = all.map(|c| self.read_set_up(c, defines)).last();
-        last.unwrap_or_default()
-    }
-
-    fn read_set_up(&self, class: usize, defines: &dyn Fn(&str) -> bool) -> Rc<SetUp<'s>> {
-        let known = |c: &usize| self.makes.set_ups.borrow().get(c).cloned();
-        if let Some(known) = known(&class) {
-            return known;
+        if let Some(known) = self.makes.set_ups.borrow().get(&class) {
+            return known.clone();
         }
         let text = |n: Node<'_>| node_text(n, self.source).trim();
-        let above = self.bases.get(&class).and_then(known);
         let mut out = SetUp {
-            sets: above.iter().flat_map(|a| a.sets.clone()).collect(),
-            runs: above.iter().any(|a| a.runs),
-            changed: above.iter().flat_map(|a| a.changed.clone()).collect(),
+            runs: self.extends_code(class),
+            ..SetUp::default()
         };
         let mut all: Vec<Node<'t>> = Vec::new();
         let body = self.bodies.get(&class);
@@ -120,54 +102,28 @@ impl<'t, 's> FileStandIns<'t, 's> {
             all.push(*hook);
         }
         // While it is read, what it sets is what it says.
-        let sets = out.sets.clone();
-        let keep = |s: SetUp<'s>| {
-            let s = Rc::new(s);
+        let keep = |sets, runs| {
+            let s = Rc::new(SetUp { sets, runs });
             self.makes.set_ups.borrow_mut().insert(class, s.clone());
             s
         };
-        keep(SetUp {
-            sets,
-            ..SetUp::default()
-        });
-        for n in all {
-            if !self.only_makes(n, Some(class).filter(|c| *c > 0), defines) {
-                out.runs = true;
-                let asks_for = parameters(n, self.source);
-                out.changed.extend(self.asked_for(asks_for));
-            }
+        keep(out.sets.clone(), false);
+        let of = Some(class).filter(|c| *c > 0);
+        match out.runs || all.into_iter().any(|n| !self.only_makes(n, of, defines)) {
+            true => keep(BTreeSet::new(), true),
+            false => keep(out.sets, false),
         }
-        if out.runs {
-            out.sets.clear();
-        }
-        keep(out)
     }
 
-    /// Whether all that a class extends is read, or of the library.
-    fn is_above_known(&self, class: usize) -> bool {
+    /// Whether a class extends one that is not of a library.
+    fn extends_code(&self, class: usize) -> bool {
         let of = self.bodies.get(&class).and_then(|b| b.parent());
         let of = of.and_then(|c| c.child_by_field_name("superclasses"));
-        self.bases.contains_key(&class)
-            || of.map(children).unwrap_or_default().iter().all(|b| {
-                let root = self.roots.of(*b, self.source);
-                let own = self.code.contains(root) || self.of_tests.contains(root);
-                !own && !self.star && self.imports.contains_key(root)
-            })
-    }
-
-    /// These fixtures of the file, and those that they ask for.
-    fn asked_for(&self, names: Vec<&'s str>) -> BTreeSet<&'s str> {
-        let mut all = BTreeSet::new();
-        let mut next = names;
-        while let Some(name) = next.pop() {
-            if let Some((function, ..)) = self.fixtures.get(name)
-                && all.len() < FIXTURES
-                && all.insert(name)
-            {
-                next.extend(parameters(*function, self.source));
-            }
-        }
-        all
+        of.map(children).unwrap_or_default().iter().any(|b| {
+            let root = self.roots.of(*b, self.source);
+            let own = self.code.contains(root) || self.of_tests.contains(root);
+            own || self.star || !(self.imports.contains_key(root) || root == "object")
+        })
     }
 }
 
@@ -227,24 +183,15 @@ impl<'a, 'f, 't, 's> Known<'a, 'f, 't, 's> {
         let of_self = test.scope.class.map(|c| file.set_up(c, defines));
         let (of_self, of_all) = (of_self.unwrap_or_default(), file.set_up(0, defines));
         let mut ran = of_self.runs || of_all.runs;
-        let (mut made, mut changed) = (BTreeSet::new(), BTreeSet::new());
+        let mut made = BTreeSet::new();
         for name in &test.scope.fixtures {
             let Some((function, class, _)) = file.fixtures.get(name) else {
                 continue;
             };
-            // `return self.order`
-            let known = class.is_none() || !of_self.runs;
-            if known && file.only_makes(*function, *class, defines) {
-                made.insert(*name);
-            } else {
-                ran = true;
-                changed.extend(file.asked_for(vec![name]));
-            }
+            made.insert(*name);
+            ran |= !file.only_makes(*function, *class, defines);
         }
-        made.retain(|n| {
-            let changed = [&changed, &of_self.changed, &of_all.changed];
-            test.scope.params.contains(n) && !changed.iter().any(|c| c.contains(n))
-        });
+        made.retain(|n| !ran && test.scope.params.contains(n));
         let of_file = |n: &str| file.fixtures.contains_key(n) || file.imports.contains_key(n);
         let known = |n: &&str| {
             made.contains(n)
@@ -280,7 +227,7 @@ impl<'t> Names<'t> for Known<'_, '_, 't, '_> {
         matches!(says, Some(Says::Yes | Says::Since(_)))
             || !self.mocks.is_empty() && {
                 let mut of = callee;
-                for _ in 0..ABOVE {
+                for _ in 0..DEEP {
                     let object = Some(of).filter(|n| n.kind() == "attribute");
                     of = object
                         .and_then(|n| n.child_by_field_name("object"))
@@ -320,8 +267,7 @@ impl<'t> Names<'t> for Known<'_, '_, 't, '_> {
         // `super().setUp()`
         if root == "super" {
             let name = callee.child_by_field_name("attribute");
-            return name.is_none_or(|n| is_set_up(self.text(n)))
-                && scope.class.is_some_and(|c| file.is_above_known(c));
+            return name.is_none_or(|n| is_set_up(self.text(n)));
         }
         if scope.params.contains(root) {
             let name = callee.child_by_field_name("attribute");

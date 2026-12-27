@@ -1127,7 +1127,7 @@ fn record_assertion_call<'a>(
             if (fn_text.contains("equal") || fn_text.contains("Equal")) && named.len() >= 3 {
                 named.pop();
             }
-            if fn_text == "assert.fail" {
+            if fn_text == "assert.fail" || super::helpers::js_only_runs(&fn_text) {
                 return true;
             }
             let origins = named.iter().map(|arg| {
@@ -1149,6 +1149,8 @@ fn record_assertion_call<'a>(
                 })
                 .map(|(_, o)| *o)
                 .reduce(join_strict)
+                // What was handed to `assert.step(…)` until then.
+                .filter(|_| fn_text != "assert.verifySteps")
                 .unwrap_or(ValueOrigin::Unknown);
             state.assertions.push(AssertionRecord {
                 node,

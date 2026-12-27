@@ -63,6 +63,25 @@ pub(super) fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> 
     }
 }
 
+/// What follows in the name of a test that prepares others or clears up after
+/// them: `fixtures` of `setup fixtures`, nothing of `teardown`.
+pub(super) fn prepares(name: &str) -> Option<&str> {
+    let words = [
+        "setup",
+        "set up",
+        "teardown",
+        "tear down",
+        "cleanup",
+        "clean up",
+    ];
+    words.iter().find_map(|w| {
+        let start = name.get(..w.len())?;
+        let rest = &name[w.len()..];
+        (start.eq_ignore_ascii_case(w) && (rest.is_empty() || rest.starts_with(' ')))
+            .then(|| rest.trim())
+    })
+}
+
 /// Classifies a call expression as a JS/TS test or suite declaration.
 ///
 /// `file` holds the root names the file binds itself (`function test()`),
@@ -240,6 +259,10 @@ pub fn js_declaration<'a>(
         .first()
         .map(|n| js_name_text(*n, source))
         .unwrap_or_else(|| "<unnamed test>".to_string());
+    // `tape("teardown", (t) => { … })`: tape has no hooks, and this is one.
+    if file.runner(written).is_some() && prepares(&name) == Some("") {
+        return None;
+    }
     let is_fn = |n: &Node<'_>| {
         matches!(
             n.kind(),
@@ -571,6 +594,13 @@ impl JsFile {
         let own = rest.first().is_some_and(|p| is_declaration_root(p));
         let test = (!own).then(|| "test".to_string());
         Some(test.into_iter().chain(rest.iter().cloned()).collect())
+    }
+
+    /// The runner that `callee` begins with, where nothing else says that it
+    /// declares a test: `tape`, `nt` of `nt.test`.
+    pub(super) fn runner<'c>(&self, callee: &'c str) -> Option<&'c str> {
+        let first = callee.split('.').next()?;
+        (self.runners.contains(first) && !is_declaration_root(first)).then_some(first)
     }
 
     /// Whether `name` is `test` or the like, under its own name or another.

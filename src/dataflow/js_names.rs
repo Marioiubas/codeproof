@@ -274,9 +274,15 @@ fn unquote(text: &str) -> &str {
 /// `https://deno.land/std@0.224.0/testing/asserts.ts`, and the file that a
 /// project hands its dependencies on from.
 fn of_deno(spec: &str) -> bool {
+    is_std(spec, &["assert", "asserts.ts"])
+        || spec == "asserts"
+        || spec.ends_with("deps.ts") && spec.starts_with('.')
+}
+
+/// Whether `spec` is one of these modules of Deno's standard library.
+fn is_std(spec: &str, names: &[&str]) -> bool {
     let has = |names: &[&str]| spec.split(['/', '@', ':', '$']).any(|s| names.contains(&s));
-    has(&["std"]) && has(&["assert", "asserts.ts"])
-        || has(&["deps.ts", "dev_deps.ts", "test_deps.ts"])
+    has(&["std"]) && has(names)
 }
 
 /// What a module itself stands for, if its members assert.
@@ -286,6 +292,7 @@ fn module(spec: &str) -> Option<&'static str> {
             Some("assert")
         }
         spec if of_deno(spec) => Some("assert"),
+        spec if is_std(spec, &["expect", "expect.ts"]) => Some(""),
         "chai" | "vitest" | "@jest/globals" | "@playwright/test" | "bun:test" => Some(""),
         _ => None,
     }
@@ -293,6 +300,10 @@ fn module(spec: &str) -> Option<&'static str> {
 
 /// What a member of the module stands for, if it asserts.
 fn member(spec: &str, name: &str) -> Option<String> {
+    // `assertSpyCalls`, `assertSnapshot`
+    if name.starts_with("assert") && is_std(spec, &["mock", "mock.ts", "snapshot", "snapshot.ts"]) {
+        return Some("assert.deepEqual".to_string());
+    }
     match module(spec)? {
         "" => matches!(name, "expect" | "assert").then(|| name.to_string()),
         whole if matches!(name, "strict" | "default") => Some(whole.to_string()),
@@ -480,13 +491,16 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
         "tape-catch",
         "tape-promise/tape",
         "node:test",
+        "qunit",
     ];
+    let qunit = source.contains("QUnit");
+    let of = if qunit { "assert" } else { "t" };
     let quoted = |l: &str| {
         ['"', '\'']
             .iter()
             .any(|q| source.contains(&format!("{q}{l}{q}")))
     };
-    if !LIBRARIES.iter().any(|l| quoted(l)) {
+    if !qunit && !LIBRARIES.iter().any(|l| quoted(l)) {
         return Vec::new();
     }
     let text = |n: Node<'_>| node_text(n, source).trim();
@@ -504,7 +518,7 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
                 _ => continue,
             };
             if let (Some(name), Some(local)) = (name, local) {
-                let name = format!("t.{}", text(name));
+                let name = format!("{of}.{}", text(name));
                 if local.kind() != "object_pattern" && super::helpers::js_callee_asserts(&name) {
                     out.push((text(local).to_string(), name));
                 }
@@ -565,7 +579,7 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
     });
     // Those of `assert` are read by that name.
     let named = objects.iter().filter(|o| !matches!(**o, "t" | "assert"));
-    out.extend(named.map(|o| (o.to_string(), "t".to_string())));
+    out.extend(named.map(|o| (o.to_string(), of.to_string())));
     out.retain(|(local, _)| !taken.contains(local.as_str()));
     out
 }
