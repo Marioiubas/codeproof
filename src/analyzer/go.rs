@@ -429,14 +429,13 @@ fn fuzz_checks(
         if n.kind() == "call_expression"
             && let Some(f) = n.child_by_field_name("function")
             && let Some((of, method)) = node_text(f, source).trim().rsplit_once('.')
+            && method == "Fuzz"
             && given.iter().any(|g| g == of)
         {
-            if method == "Fuzz" {
-                target = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0))
-                    .filter(|a| a.kind() == "func_literal");
-            }
+            target = n
+                .child_by_field_name("arguments")
+                .and_then(|a| a.named_child(0))
+                .filter(|a| a.kind() == "func_literal");
         }
         Visit::Descend
     });
