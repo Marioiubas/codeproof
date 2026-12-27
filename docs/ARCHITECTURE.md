@@ -199,6 +199,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   `[workspace]` but `[project] name` and `exclude` would apply to nothing
   and is an error. The API and the MCP server verify one
   project at a time and refuse the root of a workspace.
+  The report of the workspace has, for each member, the reasons why it did
+  not pass, how many of its requirements are verified, and its limitations
+  (1.0.0-rc.11).
 
 ## Symbol index (`index`)
 
