@@ -21,6 +21,7 @@
 //! at its word.
 
 use crate::listing::{Plan, plan_at};
+use crate::not_again::{self, Tasks, Tool};
 use crate::run_config::{self, Place};
 use crate::run_outcome::{Failures, Sums};
 use regex::Regex;
@@ -80,8 +81,11 @@ pub(crate) struct Said {
     /// of them is read: see `run_outcome`.
     sums: [Sums; 2],
     stream: usize,
-    /// The command of the one script that ran.
-    script: Option<String>,
+    /// The scripts that were printed, with their names where they have one.
+    scripts: Vec<(String, String)>,
+    /// What was not run again, and whether Gradle named a task.
+    cached: Tasks,
+    names_tasks: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -116,6 +120,8 @@ impl Said {
         self.cargo.started |= part.cargo.started;
         self.cargo.result |= part.cargo.result;
         self.done.extend(part.done.iter().cloned());
+        self.cached.extend(part.cached.iter().cloned());
+        self.names_tasks |= part.names_tasks;
         self.unread = true;
     }
 
@@ -126,10 +132,17 @@ impl Said {
     }
 
     /// What this says of failures, for `run_outcome::judge`.
-    pub(crate) fn into_failures(self) -> Failures {
+    pub(crate) fn into_failures(self, command: &str, root: Option<&Path>) -> Failures {
+        let started = crate::exit_path::read(command, root, &self.scripts);
+        let mut cached = self.cached;
+        if !self.names_tasks {
+            cached.extend(not_again::asked_quietly(&started.runs));
+        }
         Failures {
+            started,
             sums: self.sums,
-            script: self.script,
+            cached,
+            not_again: Vec::new(),
         }
     }
 
@@ -153,6 +166,7 @@ impl Said {
         if let Some(says) = self.around.says(line) {
             self.add(says);
         }
+        self.read_cached(line);
         // The logs of a task that ran before are not shown again.
         self.ran |= line.contains("cache hit, suppressing logs");
         self.surefire |= SUREFIRE_GOAL.is_match(line);
@@ -171,6 +185,24 @@ impl Said {
             }
         }
         NODE.is_match(line)
+    }
+
+    /// The tests that did not run, as their result was there.
+    fn read_cached(&mut self, line: &str) {
+        self.names_tasks |= line.starts_with("> Task :");
+        const FROM: &[(&LazyLock<Regex>, Tool)] = &[
+            (&GRADLE_CACHED, Tool::Gradle),
+            (&TURBO_CACHED, Tool::Turbo),
+            (&NX_CACHED, Tool::Nx),
+        ];
+        for (pattern, tool) in FROM {
+            if let Some(c) = pattern.captures(line)
+                && self.cached.len() < not_again::MAX_TASKS
+                && !GRADLE_BUILDS.is_match(&c[1])
+            {
+                self.cached.insert((*tool, c[1].to_string()));
+            }
+        }
     }
 
     /// What Cargo and make say of what they start.
@@ -242,7 +274,9 @@ impl Said {
     }
 
     fn echo(&mut self, name: &str, command: &str) {
-        self.script = self.echoes.is_empty().then(|| command.to_string());
+        if self.scripts.len() < MAX_SCRIPTS {
+            self.scripts.push((name.to_string(), command.to_string()));
+        }
         *self.echoes.entry(name.to_string()).or_default() += 1;
         let mut nowhere = Place::new(None);
         self.echoed
@@ -347,6 +381,8 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
 }
 
 pub(crate) const MAX_LINE: usize = 64 * 1024;
+/// How many scripts are looked at that the output names.
+const MAX_SCRIPTS: usize = 200;
 
 /// What a line says, also behind the name of a package: with several, that
 /// may stand before it.
@@ -931,6 +967,15 @@ pattern!(
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
 pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
+pattern!(
+    GRADLE_CACHED,
+    r"^> Task (:(?:\S+:)?(?:test|\w+Tests?)) +(?:UP-TO-DATE|FROM-CACHE)$"
+);
+pattern!(TURBO_CACHED, r"^([\w@/.:#-]+): cache hit,");
+pattern!(
+    NX_CACHED,
+    r"nx run ([\w@/.-]+:[\w.-]+)\S*(?: .*)? +\[(?:local cache|remote cache|existing outputs match the cache.*)\]"
+);
 pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
 // Of any other, a build may well be the one that runs its tests (`smoke`).
 pattern!(
@@ -1039,6 +1084,7 @@ const WORDS_OF_RULES: &[&str] = &[
     "--- PASS",
     "--- FAIL",
     "cache hit",
+    "nx run ",
     " in 0",
     " in 1",
     " in 2",

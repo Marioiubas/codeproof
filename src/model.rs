@@ -793,6 +793,9 @@ pub struct ResultHints {
     /// The passes that a report has a failure for, before the test ran again
     /// (`<flakyFailure>`): their names and classes.
     pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,
+    /// Nothing but failures and skips of an earlier run: of a test that is
+    /// not among them, it says nothing.
+    pub only_against: bool,
 }
 
 /// One test result with where the runner says the test is.

@@ -472,7 +472,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_evidence.as_ref(),
     );
     limitations.extend(unmeasured);
-    limitations.extend(outcome.note());
+    limitations.extend(outcome.notes());
     limitations.extend(
         crate::contracts::notes(&config, &contract_cfg)
             .iter()
@@ -784,6 +784,16 @@ fn run_baseline_tests(
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
+    // What a build tool did not run again counts against a test only.
+    if summary.passed && !summary.failures.cached.is_empty() {
+        let cached = std::mem::take(&mut summary.failures.cached);
+        let (mut kept, notes) = crate::not_again::results(results_root, cached, started);
+        if let Some(kept) = &mut kept {
+            kept.hints.only_against = summary.observed_tests.is_none();
+        }
+        summary.observed_tests = crate::results_import::merge(summary.observed_tests.take(), kept);
+        summary.failures.not_again = notes;
+    }
     Ok(Some((summary, expected)))
 }
 
@@ -1459,6 +1469,7 @@ fn evaluate_single_requirement(
                     let (said, why) = matches.for_requirement(t, spec);
                     match said {
                         Observation::Passed => {}
+                        Observation::NotObserved if obs.hints.only_against => unlisted.push(t),
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ambiguous => {
                             let at = format!("{} ({}:{})", t.name, t.file, t.line);

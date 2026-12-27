@@ -34,7 +34,8 @@
 //! takes a mapped test that is named, or an exit code. It makes it
 //! INCONCLUSIVE.
 
-use crate::listing::{Shape, name_of, shape, starts, unwrapped};
+use crate::exit_path::{Fate, Run, Started};
+use crate::listing::{Shape, name_of, shape, unwrapped};
 use crate::model::{ObservedTests, TestRunSummary};
 use crate::zero_tests as lines;
 use regex::{Captures, Regex, RegexSet};
@@ -43,7 +44,7 @@ use std::sync::LazyLock;
 
 /// The runners whose sums are read, as far as they have to be told apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+pub(crate) enum By {
     Pytest,
     Unittest,
     /// Node's own, and what else prints TAP.
@@ -65,6 +66,9 @@ enum By {
     Deno,
     Bun,
     Dotnet,
+    /// One whose sum may be that of any runner, or the plan of TAP: `rake
+    /// test`, Bats. Whose the sums are, is not told by it.
+    Named,
     /// Any that no command is known for.
     Other,
 }
@@ -79,7 +83,7 @@ impl By {
     }
 
     /// It can be told to exit 0 although tests failed.
-    fn ignores_failures(self) -> bool {
+    pub(crate) fn ignores_failures(self) -> bool {
         matches!(self, Self::Surefire | Self::Gradle)
     }
 }
@@ -132,6 +136,31 @@ pub(crate) struct Sums {
     /// How many sums there were when Maven began a class.
     class: Option<usize>,
     go: Go,
+    tap: Plan,
+}
+
+/// The plans of TAP (`1..3`) and its points. Bats and others print no sum.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Plan {
+    planned: usize,
+    points: usize,
+}
+
+impl Plan {
+    fn read(&mut self, line: &str) {
+        let digit = |t: &str| t.starts_with(|c: char| c.is_ascii_digit());
+        if let Some(n) = line.strip_prefix("1..") {
+            let n = n.split_whitespace().next().unwrap_or("");
+            self.planned = self.planned.saturating_add(n.parse().unwrap_or(0));
+        } else if let Some(rest) = line.strip_prefix("not ok ").or(line.strip_prefix("ok ")) {
+            self.points += usize::from(digit(rest));
+        }
+    }
+
+    /// Each point that was planned is there.
+    fn is_whole(&self) -> bool {
+        self.planned > 0 && self.points >= self.planned
+    }
 }
 
 /// The tests of Go that have begun and not ended, by their order, with how
@@ -144,12 +173,15 @@ struct Go {
     held: Option<(usize, Sum)>,
 }
 
-/// What a run says of failures: the sums of both streams, and the command of
-/// the one script that a package manager said it runs.
+/// What a run says of failures: the sums of both streams, and what the command
+/// starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Failures {
     pub sums: [Sums; 2],
-    pub script: Option<String>,
+    pub started: Started,
+    /// What was not run again, and what to say of it.
+    pub cached: crate::not_again::Tasks,
+    pub not_again: Vec<String>,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.
@@ -343,6 +375,7 @@ impl Sums {
             return;
         }
         self.last = None;
+        self.tap.read(line);
         // With several packages, their name may stand before it.
         for line in std::iter::once(line).chain(lines::without_name(line)) {
             if !SET.is_match(line) {
@@ -521,6 +554,8 @@ impl Sums {
 
     /// Puts in what the part says that was left out.
     pub(crate) fn fill(&mut self, part: &Self) {
+        self.tap.planned = self.tap.planned.saturating_add(part.tap.planned);
+        self.tap.points = self.tap.points.saturating_add(part.tap.points);
         // Else it is within a run whose sum is there.
         if let Some(at) = self.cut_at.take() {
             self.list.splice(at..at, part.list.iter().cloned());
@@ -561,7 +596,7 @@ impl Sums {
 }
 
 /// The runner that a command starts, if it is one that is known here.
-fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
+pub(crate) fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
     let (first, rest) = unwrapped(words).split_first()?;
     let next = rest.first().map_or("", |w| w.as_ref());
     let mut given = rest.iter().map(AsRef::as_ref);
@@ -571,6 +606,7 @@ fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
         "jest" => By::Jest,
         "vitest" => By::Vitest,
         "mocha" => By::Mocha,
+        "nose2" | "nosetests" | "trial" => By::Unittest,
         "rspec" => By::Rspec,
         "phpunit" => By::Phpunit,
         // `playwright install`
@@ -583,6 +619,12 @@ fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
             _ => return None,
         },
         "go" if next == "test" => By::Go,
+        "dotnet" if matches!(next, "test" | "vstest") => By::Dotnet,
+        "rails" if matches!(next, "test" | "t") || next.starts_with("test:") => By::Ruby,
+        "rake" if given.any(|w| w.contains("test") || w.contains("spec")) => By::Named,
+        "mix" | "swift" if next == "test" => By::Named,
+        "ctest" | "ava" | "prove" | "bats" | "jasmine" | "busted" => By::Named,
+        "cucumber" | "cucumber-js" | "behave" => By::Named,
         "deno" if next == "test" => By::Deno,
         "bun" if next == "test" => By::Bun,
         "manage.py" if next == "test" => By::Unittest,
@@ -601,19 +643,15 @@ fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
 }
 
 /// The one runner that a command starts, if it is known, and whether the
-/// command repeats it when it fails. `npm test` is what it says that it runs.
-fn started_by(command: &str, script: Option<&str>) -> (Option<By>, bool) {
-    match (shape(command), script) {
-        (Shape::Several, _) => (None, false),
-        (Shape::One(words), Some(script)) if runner_of(&words).is_none() => {
-            started_by(script, None)
-        }
-        (Shape::Again(words), Some(script)) if runner_of(&words).is_none() => {
-            (started_by(script, None).0, true)
-        }
-        (Shape::One(words), _) => (runner_of(&words), false),
-        (Shape::Again(words), _) => (runner_of(&words), true),
-    }
+/// command repeats it when it fails. `npm test` is what its script runs.
+fn started_by(command: &str, started: &Started) -> (Option<By>, bool) {
+    let (words, repeats) = match shape(command) {
+        Shape::Several => return (None, false),
+        Shape::One(words) => (words, false),
+        Shape::Again(words) => (words, true),
+    };
+    let by = runner_of(&words).or(started.alone);
+    (by.filter(|by| *by != By::Named), repeats)
 }
 
 /// Whether the results name every test that ran: one runner did, that is
@@ -621,9 +659,7 @@ fn started_by(command: &str, script: Option<&str>) -> (Option<By>, bool) {
 pub(crate) fn names_all(run: &TestRunSummary) -> bool {
     let named = run.observed_tests.as_ref();
     named.is_some_and(|o| o.complete && !o.passed.is_empty())
-        && started_by(&run.command, run.failures.script.as_deref())
-            .0
-            .is_some()
+        && started_by(&run.command, &run.failures.started).0.is_some()
 }
 
 fn is_test_file(path: &str, end: &str) -> bool {
@@ -638,38 +674,11 @@ fn is_test_file(path: &str, end: &str) -> bool {
     name.is_some_and(|n| n.starts_with("test_") || n.ends_with("_test") || n == "tests")
 }
 
-/// The runs that a command starts in any case, with the runner of each and
-/// whether the command hides its exit code.
-fn runs_of(command: &str, script: Option<&str>) -> Vec<(By, bool, String)> {
-    let all = starts(command);
-    let alone = all.len() == 1;
-    let mut runs = Vec::new();
-    for s in all {
-        let by = runner_of(&s.words);
-        if by.is_none()
-            && alone
-            && let Some(script) = script
-        {
-            let inner = runs_of(script, None).into_iter();
-            runs.extend(inner.map(|(by, hidden, text)| (by, hidden || s.hidden, text)));
-        }
-        // `mvn clean`, `gradle --stop`: a goal that runs no test.
-        const GOALS: &[&str] = &["verify", "install", "deploy", "package", "check", "build"];
-        let tests = |w: &String| w.to_lowercase().contains("test") || GOALS.contains(&w.as_str());
-        if let Some(by) = by
-            && (!by.ignores_failures() || s.words.iter().any(tests))
-        {
-            runs.push((by, s.hidden, s.words.join(" ")));
-        }
-    }
-    runs
-}
-
-/// A run whose exit code the command hides, and of which no sum is there. A
+/// A run that the exit code says nothing of, and of which no sum is there. A
 /// file of tests that is started as a program may use any runner, but for what
 /// the command starts itself: of that, only what is one too many.
-fn silent(runs: &[(By, bool, String)], told: &[Vec<Sum>; 2]) -> Option<String> {
-    let is_file = |by: By| matches!(by, By::Unittest | By::Ruby | By::Tap);
+fn silent<'a>(runs: &'a [Run], told: &[Vec<Sum>; 2], plans: usize) -> Option<&'a Run> {
+    let is_file = |by: By| matches!(by, By::Unittest | By::Ruby | By::Tap | By::Named);
     let sums = |of: &dyn Fn(By) -> bool| {
         let ends = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
         told.iter()
@@ -678,22 +687,24 @@ fn silent(runs: &[(By, bool, String)], told: &[Vec<Sum>; 2]) -> Option<String> {
             .filter(|s| of(s.by))
             .count()
     };
-    let started = |by: By| runs.iter().filter(|r| r.0 == by).count();
+    let started = |by: By| runs.iter().filter(|r| r.by == by).count();
     let missing = |by: By| {
         if !is_file(by) {
             return sums(&|b| b == by || by.ignores_failures() && b == By::Build) < started(by);
         }
         let mut there = sums(&|b| is_file(b) || b != By::Build && started(b) == 0);
-        for (i, (b, ..)) in runs.iter().enumerate() {
-            let is_first = runs[..i].iter().all(|r| r.0 != *b);
+        for (i, Run { by: b, .. }) in runs.iter().enumerate() {
+            let is_first = runs[..i].iter().all(|r| r.by != *b);
             if is_first && !is_file(*b) && !b.has_many_sums() {
                 there += sums(&|of| of == *b).saturating_sub(started(*b));
             }
         }
-        there < runs.iter().filter(|r| is_file(r.0)).count()
+        if by == By::Named {
+            there += plans;
+        }
+        there < runs.iter().filter(|r| is_file(r.by)).count()
     };
-    let hidden = runs.iter().find(|r| r.1 && missing(r.0));
-    hidden.map(|r| crate::term::sanitize(&crate::exec::redact_secrets(&r.2)))
+    runs.iter().find(|r| r.fate != Fate::Own && missing(r.by))
 }
 
 /// What is found of a run that exited 0.
@@ -701,8 +712,11 @@ fn silent(runs: &[(By, bool, String)], told: &[Vec<Sum>; 2]) -> Option<String> {
 pub(crate) struct Outcome {
     /// What failed, if anything did, in words for a report.
     pub failed: Option<String>,
+    /// It is not known that anything failed, only that nobody would know.
+    silent: bool,
     /// Tests that failed and then passed.
     pub again: Vec<String>,
+    not_again: Vec<String>,
 }
 
 /// How the text of a gate begins that is about such a run: whoever reads a
@@ -711,9 +725,6 @@ pub(crate) const GATE: &str = "The test command exited 0, but ";
 
 /// Said where it is not known which runner the command starts.
 const IN_OUTPUT: &str = "a runner in its output reports failures";
-
-/// Said of a run that may have crashed, and that nobody would know of.
-const HIDDEN: &str = "it hides the exit code of ";
 
 /// The gate of a saved report that is about such a run.
 pub(crate) fn gate_in(gates: &[String]) -> Option<&String> {
@@ -726,7 +737,7 @@ impl Outcome {
         self.failed.as_ref().map(|failed| {
             if self.is_silent() {
                 return format!(
-                    "{GATE}{failed}. Let the command end with the exit code of its runner (no `|| true`, `;` or pipe behind it), or let the runner print its sum or write a results file (`[project] results`)"
+                    "{GATE}{failed}. Let the command be the runner alone, or end with its exit code (no `|| true`, `;` or pipe behind it), or let the runner print its sum or write a results file (`[project] results`)"
                 );
             }
             let printed = match failed.starts_with(IN_OUTPUT) {
@@ -739,22 +750,22 @@ impl Outcome {
         })
     }
 
-    /// It is not known that anything failed, only that nobody would know.
     pub(crate) fn is_silent(&self) -> bool {
-        self.failed.as_ref().is_some_and(|f| f.starts_with(HIDDEN))
+        self.silent
     }
 
-    pub(crate) fn note(&self) -> Option<String> {
-        (!self.again.is_empty()).then(|| {
+    pub(crate) fn notes(&self) -> impl Iterator<Item = String> {
+        let again = (!self.again.is_empty()).then(|| {
             format!(
                 "Test(s) that failed at first passed when they were run again, and count as passed: {}.",
                 some_of(&self.again)
             )
-        })
+        });
+        again.into_iter().chain(self.not_again.iter().cloned())
     }
 }
 
-fn some_of(names: &[impl AsRef<str>]) -> String {
+pub(crate) fn some_of(names: &[impl AsRef<str>]) -> String {
     let shown = names.iter().take(5).map(AsRef::as_ref);
     let mut text = shown.collect::<Vec<_>>().join(", ");
     if names.len() > 5 {
@@ -770,7 +781,7 @@ pub(crate) fn judge_text(
     stdout: &str,
     stderr: &str,
 ) -> Outcome {
-    let said = lines::said(root, stdout, stderr).into_failures();
+    let said = lines::said(root, stdout, stderr).into_failures(command, root);
     let mut observed = crate::observed::parse_observed_tests_in(root, stdout, stderr, true);
     judge(command, &said, observed.as_mut())
 }
@@ -787,7 +798,7 @@ pub(crate) fn judge(
     said: &Failures,
     mut observed: Option<&mut ObservedTests>,
 ) -> Outcome {
-    let (own, repeats) = started_by(command, said.script.as_deref());
+    let (own, repeats) = started_by(command, &said.started);
     let mut told = said.sums.clone().map(|s| s.told(own));
     let ignores_failures = own.is_some_and(By::ignores_failures);
     let red = |s: &&Sum| s.failed > 0;
@@ -837,7 +848,8 @@ pub(crate) fn judge(
         let builds = told.iter().map(|t| t.iter().rfind(|s| s.by == By::Build));
         failing.extend(builds.flatten().filter(red));
     }
-    let mut silent = silent(&runs_of(command, said.script.as_deref()), &told);
+    let plans = said.sums.iter().filter(|s| s.tap.is_whole()).count();
+    let mut silent = silent(&said.started.runs, &told, plans);
     // Which of several runs wrote a file is not told by it.
     let mut twice = false;
 
@@ -851,7 +863,7 @@ pub(crate) fn judge(
         in_files = &o.hints.failed_in_files;
         let from_files = |f: &String| crate::results_import::is_file_format(f);
         let has_file = o.complete && o.formats.iter().any(from_files);
-        silent = silent.filter(|_| !has_file || starts(command).len() != 1);
+        silent = silent.filter(|_| !has_file || said.started.programs > 1);
         twice = in_files.iter().any(|f| o.passed.contains(f));
         if has_file && in_files.is_empty() {
             // The runner that is known wrote them, and what it says on the
@@ -867,6 +879,7 @@ pub(crate) fn judge(
         named.sort();
         named.dedup();
     }
+    let mut is_silent = false;
     let failed = if !in_files.is_empty() {
         let gradle = |s: &Sum| matches!(s.by, By::Gradle | By::Build);
         let hint = match twice && told.iter().flatten().any(gradle) {
@@ -896,9 +909,8 @@ pub(crate) fn judge(
             None => format!("{IN_OUTPUT}: `{line}`{names}"),
         })
     } else if let Some(run) = silent {
-        Some(format!(
-            "{HIDDEN}`{run}`, of which there is no sum in the output: it may have crashed before it ran a test"
-        ))
+        is_silent = true;
+        Some(said_of(run))
     } else if !named.is_empty() && told.iter().all(Vec::is_empty) {
         Some(format!("it reports tests that failed: {}", some_of(&named)))
     } else {
@@ -907,7 +919,33 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
-    Outcome { failed, again }
+    Outcome {
+        failed,
+        silent: is_silent,
+        again,
+        not_again: said.not_again.clone(),
+    }
+}
+
+/// What the exit code does not say of a run without a sum.
+fn said_of(run: &Run) -> String {
+    let text = crate::term::sanitize(&crate::exec::redact_secrets(&run.text));
+    let no_sum = "of which there is no sum in the output";
+    match &run.fate {
+        Fate::Unread(why) => format!(
+            "it could not be read ({}), so nothing shows that this is the exit code of `{text}`, {no_sum}",
+            crate::term::sanitize(why)
+        ),
+        Fate::Skipped => {
+            format!("it can also end so without having started `{text}`, {no_sum}")
+        }
+        Fate::Converted => format!(
+            "its exit code is that of a program that reads the output of `{text}`, {no_sum}, and no complete results file of this run is there"
+        ),
+        Fate::Hidden | Fate::Own => format!(
+            "it hides the exit code of `{text}`, {no_sum}: it may have crashed before it ran a test"
+        ),
+    }
 }
 
 /// Takes the failures out of the results that a later result of the same name
