@@ -416,13 +416,18 @@ impl<'s> Code<'s> {
 
     /// Notes the function that `n` is or names, which is given back.
     fn note_back(&mut self, n: Node<'_>, source: &'s str) {
+        let mut n = n;
+        // Not one call within the other: there may be any number.
+        while n.kind() == "parenthesized_expression"
+            && let Some(inner) = named(n).into_iter().find(|c| !c.is_extra())
+        {
+            n = inner;
+        }
         let object = matches!(
             n.kind(),
             "object" | "object_literal" | "object_creation_expression" | "composite_literal"
         );
-        if n.kind() == "parenthesized_expression" {
-            named(n).into_iter().for_each(|c| self.note_back(c, source));
-        } else if object || is_closure(n, source) {
+        if object || is_closure(n, source) {
             self.given_back.push((span(n), object));
         } else if n.kind() == "identifier" {
             self.named_back.push((text(n, source), n.start_byte()));

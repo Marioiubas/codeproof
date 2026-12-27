@@ -12,19 +12,23 @@
 //! stand-in with a value of that kind, a call of it, a question about it.
 //! Whatever is not on the list (another call, a member that the test did not
 //! give, an import, a loop, an operator on an object, a fixture) ends it, and
-//! nothing is said of the test here: [`super::unclear`] may.
+//! nothing is said of the test here: [`super::unclear`] may. So does a value
+//! that holds another in itself more than [`NESTED`] times (`a = [a]`, line
+//! after line): what is held is cloned, compared and dropped by recursion,
+//! and a thread whose stack is full takes the whole process with it.
 
 use super::node_text;
 use super::py_stand_ins::TestStandIns;
 use super::shapes::{Shape, Shapes, children, is_literal};
 use super::stand_in::SEP;
-use super::unclear::Names;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use tree_sitter::Node;
 
 /// How deep an expression or a block is followed.
 const DEEP: usize = 16;
+/// How many values may be in each other.
+const NESTED: usize = 64;
 /// How many expressions of a test are read.
 const STEPS: usize = 100_000;
 
@@ -50,6 +54,8 @@ struct List<'t, 's> {
     /// list may be in another many times over.
     is_data: bool,
     is_whole: bool,
+    /// See [`nested`].
+    nested: usize,
 }
 
 struct Object<'t, 's> {
@@ -59,6 +65,8 @@ struct Object<'t, 's> {
     /// The members that the test gave.
     given: BTreeMap<&'s str, Own<'t, 's>>,
     is_whole: bool,
+    /// See [`nested`].
+    nested: usize,
 }
 
 #[derive(Default)]
@@ -103,7 +111,7 @@ pub(super) fn judge<'t, 's>(
     params: Vec<&'s str>,
     source: &'s str,
     shapes: &'s Shapes,
-    around: &TestStandIns<'_, 't, '_>,
+    around: &TestStandIns<'_, 't, 's>,
 ) -> Option<(Node<'t>, bool)> {
     let mut test = Test {
         source,
@@ -147,7 +155,7 @@ pub(super) fn what(only_asks: bool) -> &'static str {
 struct Test<'t, 's, 'a> {
     source: &'s str,
     shapes: &'s Shapes,
-    around: &'a TestStandIns<'a, 't, 'a>,
+    around: &'a TestStandIns<'a, 't, 's>,
     /// What the variables hold, and what of a stand-in that is about.
     env: BTreeMap<&'s str, Value<'t, 's>>,
     stand_ins: Vec<StandIn<'t, 's>>,
@@ -171,6 +179,17 @@ fn bare(mut n: Node<'_>) -> Node<'_> {
         n = of;
     }
     n
+}
+
+/// How many values are in each other in one that holds `all`; `None` for more
+/// than are followed.
+fn nested<'v, 't: 'v, 's: 'v>(all: impl Iterator<Item = &'v Own<'t, 's>>) -> Option<usize> {
+    let most = all.map(|own| match own {
+        Own::List(l) => l.nested,
+        Own::Object(o) => o.nested,
+        _ => 0,
+    });
+    Some(most.max().unwrap_or(0) + 1).filter(|n| *n <= NESTED)
 }
 
 impl Own<'_, '_> {
@@ -451,6 +470,7 @@ impl<'t, 's> Test<'t, 's, '_> {
                 let list = List {
                     is_data: own.iter().all(Own::is_data),
                     is_whole: own.iter().all(Own::is_whole),
+                    nested: nested(own.iter())?,
                     all: own,
                 };
                 (Own::List(Rc::new(list)), about)
@@ -537,6 +557,7 @@ impl<'t, 's> Test<'t, 's, '_> {
             is_whole: shape.by_fields
                 && given.len() == shape.fields.len()
                 && given.values().all(Own::is_whole),
+            nested: nested(given.values())?,
             given,
         })))
     }

@@ -34,7 +34,7 @@
 
 use super::defs::{Defs, Judged};
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileHelpers {
@@ -3395,21 +3395,22 @@ fn java_fluent(candidates: &[(String, Vec<JavaReturn>)]) -> BTreeSet<String> {
             fluent.remove(name);
         }
     }
-    loop {
-        let drop: Vec<String> = candidates
-            .iter()
-            .filter(|(n, r)| {
-                fluent.contains(n)
-                    && r.iter()
-                        .any(|x| matches!(x, JavaReturn::Call(c) if !fluent.contains(c)))
-            })
-            .map(|(n, _)| n.clone())
-            .collect();
-        if drop.is_empty() {
-            break;
+    // Who returns a call of each: a chain of methods is followed once.
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut dropped: Vec<&str> = Vec::new();
+    for (name, r) in candidates {
+        for x in r {
+            if let JavaReturn::Call(c) = x {
+                callers.entry(c).or_default().push(name);
+                dropped.extend((!fluent.contains(c)).then_some(c.as_str()));
+            }
         }
-        for n in drop {
-            fluent.remove(&n);
+    }
+    while let Some(c) = dropped.pop() {
+        for name in callers.remove(c).unwrap_or_default() {
+            if fluent.remove(name) {
+                dropped.push(name);
+            }
         }
     }
     fluent
@@ -4947,6 +4948,29 @@ pub fn python_is_unconditional_skip_marker(decorator: &str) -> bool {
     // The names come from the framework packs (`pytest.mark.skip`,
     // `unittest.skip`, ...).
     crate::packs::is_skip("python", name)
+}
+
+/// The names that a module gives a skip, and nothing else:
+/// `later = pytest.mark.skip(reason="…")`, used as `@later`.
+pub fn python_skips_by_name(source: &str) -> BTreeSet<String> {
+    let mut names = BTreeMap::new();
+    if !source.contains("skip") {
+        return BTreeSet::new();
+    }
+    for line in source.lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let bare = name.trim();
+        if value.starts_with('=') || !bare.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        // One that is set within an `if` may be something else.
+        let skips = !name.starts_with([' ', '\t']) && python_is_unconditional_skip_marker(value);
+        *names.entry(bare).or_insert(true) &= skips;
+    }
+    let skips = names.into_iter().filter(|(_, skips)| *skips);
+    skips.map(|(name, _)| name.to_string()).collect()
 }
 
 /// Why a Python test function always skips, if it does: an unconditional
