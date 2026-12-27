@@ -1438,13 +1438,13 @@ pub struct EvalCompareArgs {
     /// Fewest paired items that can support PASS or FAIL
     #[arg(long, default_value_t = 30)]
     pub min_samples: usize,
-    /// Below this many discordant pairs, use the exact interval instead of
-    /// the paired bootstrap
+    /// Below this many discordant pairs, use the wider interval that does not
+    /// estimate how often the models differ
     #[arg(long, default_value_t = 10)]
     pub min_discordant: usize,
-    /// Bootstrap seed (results are reproducible for a given seed)
-    #[arg(long, default_value_t = 0x000c_0de9_f00f)]
-    pub seed: u64,
+    /// No effect since 1.0.0-rc.11: the interval is computed, not resampled
+    #[arg(long)]
+    pub seed: Option<u64>,
     #[arg(long)]
     pub output: Option<PathBuf>,
 }
@@ -1655,6 +1655,11 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
             a.scorer.check(&ds)?;
+            if a.seed.is_some() {
+                note!(
+                    "--seed has no effect: the interval of the difference is computed, not resampled"
+                );
+            }
             let cand = model::load_predictions(&a.predictions)?;
             let base = model::load_predictions(&a.baseline)?;
             let report = model::compare_models(
@@ -1668,7 +1673,6 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     tolerance: a.tolerance,
                     confidence: a.confidence,
                     max_regression: a.max_regression,
-                    seed: a.seed,
                     min_samples: a.min_samples,
                     min_discordant: a.min_discordant,
                     ..Default::default()
@@ -1799,7 +1803,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
-                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5)",
+                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5). That is for one score: `eval compare` needs more or fewer, as the two models differ on more or fewer items",
                 codeproof::accept::policy::percent(a.confidence),
                 a.margin,
                 a.p
@@ -1824,6 +1828,13 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 }
                 _ => None,
             };
+            // Whatever the names are: a link is the same file.
+            if codeproof::output::same_file(&a.judge, &a.human) {
+                anyhow::bail!(
+                    "{} is given as --judge and as --human: a judge that is compared with itself always agrees. Give the labels of people as --human",
+                    a.judge.display()
+                );
+            }
             let (judge, jd) = judge::load_labels(&a.judge)?;
             let (human, hd) = judge::load_labels(&a.human)?;
             let mut out = judge::calibrate(
@@ -2231,12 +2242,20 @@ pub fn run_golden(cmd: GoldenCommand) -> Result<ExitCode> {
         GoldenCommand::Lock { lock, name, files } => {
             let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let l = golden::lock(&lock, &name, &refs)?;
+            let dropped = golden::dropped(&lock, &l)?;
             write_file(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))?;
             note!(
                 "locked {} file(s) in {}; add it and the files to the policy's [protect].paths",
                 l.files.len(),
                 lock.display()
             );
+            if !dropped.is_empty() {
+                note!(
+                    "warning: {} file(s) that were locked there no longer are, and are not checked any more: {}. Name every file of the set to keep them",
+                    dropped.len(),
+                    dropped.join(", ")
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         GoldenCommand::Check { lock, output } => finish(&golden::check(&lock)?, output.as_deref()),
