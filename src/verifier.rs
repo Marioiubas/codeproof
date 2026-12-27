@@ -28,7 +28,7 @@ use crate::runtime::{
 };
 use anyhow::{Context, Result};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Options controlling a full `codeproof verify` run.
@@ -1112,6 +1112,26 @@ struct Beside<'a> {
     outcome: &'a crate::run_outcome::Outcome,
 }
 
+/// The line of the test that each finding with the name of a test is about:
+/// of the tests of a file with that name, the one that holds the finding, or
+/// else the next below, whose decorator it is on.
+fn tests_of_findings(tests: &[TestCase], findings: &[Finding]) -> Vec<Option<usize>> {
+    let mut named: HashMap<(&str, &str), BTreeMap<usize, usize>> = HashMap::new();
+    for t in tests {
+        let of = named.entry((&t.file, &t.name)).or_default();
+        of.insert(t.line, t.end_line.max(t.line));
+    }
+    let of = |f: &Finding| {
+        let tests = named.get(&(f.file.as_str(), f.symbol.as_str()))?;
+        let above = tests.range(..=f.line).next_back();
+        let holds = above.filter(|(_, end)| f.line <= **end);
+        holds
+            .or_else(|| tests.range(f.line..).next())
+            .map(|(line, _)| *line)
+    };
+    findings.iter().map(of).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_requirements(
     specs: &[RequirementSpec],
@@ -1137,6 +1157,7 @@ fn evaluate_requirements(
         )
     });
     let observed = observed.zip(matches.as_ref());
+    let about = tests_of_findings(tests, findings);
     specs
         .iter()
         .map(|spec| {
@@ -1144,7 +1165,7 @@ fn evaluate_requirements(
                 spec,
                 tests,
                 prod_files,
-                findings,
+                (findings, &about),
                 mutation,
                 runtime_cov,
                 contract_results,
@@ -1162,7 +1183,7 @@ fn evaluate_single_requirement(
     spec: &RequirementSpec,
     tests: &[TestCase],
     prod_files: &[String],
-    findings: &[Finding],
+    (findings, about): (&[Finding], &[Option<usize>]),
     mutation: Option<&MutationSummary>,
     runtime_cov: Option<&RuntimeEvidenceSummary>,
     contract_results: &[ContractResult],
@@ -1182,7 +1203,8 @@ fn evaluate_single_requirement(
 
     let related_findings: Vec<&Finding> = findings
         .iter()
-        .filter(|f| {
+        .zip(about)
+        .filter(|(f, about)| {
             let in_req_file = spec.files.iter().any(|pat| path_matches_spec(&f.file, pat));
             let in_matched_test = matched.iter().any(|t| {
                 let end = if t.end_line >= t.line {
@@ -1190,10 +1212,12 @@ fn evaluate_single_requirement(
                 } else {
                     t.line
                 };
-                t.file == f.file && (f.symbol == t.name || (f.line >= t.line && f.line <= end))
+                let named = f.symbol == t.name && about.is_none_or(|line| line == t.line);
+                t.file == f.file && (named || (f.line >= t.line && f.line <= end))
             });
             in_req_file || in_matched_test
         })
+        .map(|(f, _)| f)
         .collect();
 
     let mapped_mutants: Vec<_> = mutation

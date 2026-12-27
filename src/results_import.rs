@@ -213,6 +213,12 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
+                if let Some((listed, counted)) = parsed.hides_skips {
+                    out.refused.push(format!(
+                        "{rel_s}: a suite counts {counted} skipped test(s) and lists {listed}, so its passes were not read"
+                    ));
+                    complete = false;
+                }
                 let both = with_a_skip(&parsed.results);
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, Option<usize>), u32> =
@@ -589,6 +595,10 @@ struct Parsed {
     flaky: usize,
     /// How many tests it lists and how many it counts, when it counts more.
     short: Option<(u64, u64)>,
+    /// How many skips a suite lists and how many it counts, when it counts
+    /// more: which of its tests did not run is not known, and none that it
+    /// lists as passed is among the results.
+    hides_skips: Option<(u64, u64)>,
     /// Node.js writes a test that has subtests as a suite and lists only the
     /// subtests. When all of those were skipped, only its own sum at the end,
     /// `<!-- pass 1 -->`, says that the test itself ran.
@@ -618,6 +628,7 @@ impl Parsed {
             counts_more: failed > listed_failed,
             flaky: 0,
             short: (total > listed).then_some((listed, total)),
+            hides_skips: None,
             says_some_passed: false,
             by_node: false,
             of_one_run: false,
@@ -651,7 +662,7 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             located: Vec::new(),
             hints: ResultHints::default(),
         });
-        out.complete &= p.contradiction.is_none() && p.short.is_none();
+        out.complete &= p.contradiction.is_none() && p.short.is_none() && p.hides_skips.is_none();
         let both = with_a_skip(&p.results);
         for (r, both) in p.results.into_iter().zip(both) {
             let (list, outcome) = match r.outcome {
@@ -1060,6 +1071,9 @@ fn parse_junit(text: &str) -> Parsed {
         file: Option<String>,
         failed: u64,
         total: u64,
+        skipped: u64,
+        skips_before: u64,
+        results_before: usize,
         cases_before: u64,
         failures_before: u64,
     }
@@ -1075,12 +1089,15 @@ fn parse_junit(text: &str) -> Parsed {
         /// It failed when it was tried again. The last result stands beside.
         failed_again: bool,
         flaky: bool,
+        /// How many times it is marked as skipped.
+        skips: u64,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
     let mut case: Option<Case> = None;
     let mut path: Vec<&str> = Vec::new();
-    let (mut cases, mut failures) = (0u64, 0u64);
+    let (mut cases, mut failures, mut skips) = (0u64, 0u64, 0u64);
+    let mut hides_skips = None;
     let mut flaky = 0;
     let mut block = 0;
     let mut contradiction = None;
@@ -1112,6 +1129,9 @@ fn parse_junit(text: &str) -> Parsed {
                         failed: count_attr(tag, "failures")
                             .saturating_add(count_attr(tag, "errors")),
                         total: count_attr(tag, "tests"),
+                        skipped: count_attr(tag, "skipped").max(count_attr(tag, "disabled")),
+                        skips_before: skips,
+                        results_before: results.len(),
                         cases_before: cases,
                         failures_before: failures,
                     });
@@ -1195,6 +1215,7 @@ fn parse_junit(text: &str) -> Parsed {
                         todo: false,
                         failed_again: false,
                         flaky: false,
+                        skips: 0,
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -1215,6 +1236,7 @@ fn parse_junit(text: &str) -> Parsed {
                 }
                 "skipped" if parent == Some("testcase") => {
                     if let Some(c) = &mut case {
+                        c.skips += 1;
                         // Node counts a test that fails after its `skip()`
                         // as skipped.
                         c.todo |= attr(tag, "type").is_some_and(|t| t.eq_ignore_ascii_case("todo"))
@@ -1242,6 +1264,7 @@ fn parse_junit(text: &str) -> Parsed {
                         failures += c.failures.max(1);
                     }
                     let outcome = if c.todo { Outcome::Ignored } else { c.outcome };
+                    skips += c.skips.max(u64::from(outcome == Outcome::Ignored));
                     if !c.name.is_empty() {
                         results.push(Reported {
                             name: c.name,
@@ -1265,6 +1288,14 @@ fn parse_junit(text: &str) -> Parsed {
                     if s.total > listed {
                         short = Some((listed, s.total));
                     }
+                    // Beside those that it does not list at all.
+                    let (listed, unlisted) = (skips - s.skips_before, s.total.max(listed) - listed);
+                    if s.skipped > listed.saturating_add(unlisted) {
+                        hides_skips = Some((listed, s.skipped));
+                        let of_suite = results.split_off(s.results_before);
+                        let did_not_pass = |r: &Reported| r.outcome != Outcome::Passed;
+                        results.extend(of_suite.into_iter().filter(did_not_pass));
+                    }
                 }
                 _ => {}
             }
@@ -1279,6 +1310,7 @@ fn parse_junit(text: &str) -> Parsed {
         flaky,
         contradiction: read.err().or(contradiction),
         short,
+        hides_skips,
         says_some_passed,
     }
 }
