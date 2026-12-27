@@ -17,6 +17,8 @@
 //! the model may be fine, but this dataset cannot show it. So is an item
 //! whose question is shorter than that: a copy of it could not be seen.
 //! A system prompt, choices or an answer beside it do not make it longer.
+//! Both sides are compared as written and in a normal form without HTML
+//! markup, accents and compatibility characters (see `text_forms`).
 //! An item without a question of its own under a name known here is asked
 //! by its other texts (`sentence`, `premise`, `review`).
 //!
@@ -30,6 +32,7 @@
 //! vector is caught. An item whose cosine similarity to any corpus vector
 //! reaches the threshold counts as semantically contaminated.
 
+use crate::accept::eval::text_forms::{Overlap, length, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -87,29 +90,6 @@ impl Default for DatasetCheckOptions {
             max_semantic_overlap: 0.0,
         }
     }
-}
-
-fn words(s: &str) -> Vec<String> {
-    // Marks that show nothing (a soft hyphen, a zero-width space) stand in
-    // the middle of a word without ending it.
-    const UNSEEN: &[char] = &[
-        '\u{ad}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
-    ];
-    let bare;
-    let s = if s.contains(UNSEEN) {
-        bare = s.replace(UNSEEN, "");
-        &bare
-    } else {
-        s
-    };
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn ngrams(ws: &[String], n: usize) -> impl Iterator<Item = String> + '_ {
-    ws.windows(n).map(|w| w.join(" "))
 }
 
 /// The text in a JSON value, in order, without its keys: what is left when
@@ -239,11 +219,11 @@ fn question_length(
     // An id, a label or a path is one word.
     let unnamed = |p: Part, t: &str| p == Part::Other && t.trim().contains(char::is_whitespace);
     let unnamed = item.iter().filter(|(p, t)| unnamed(*p, t));
-    let unnamed = unnamed.map(|(_, t)| words(&own_lines(t, shared_beside)).len());
+    let unnamed = unnamed.map(|(_, t)| length(&own_lines(t, shared_beside)));
     let longest = |parts: &[Part], shared: &HashSet<Vec<String>>| {
         item.iter()
             .filter(|(p, _)| parts.contains(p))
-            .map(|(_, t)| words(&own_lines(t, shared)).len())
+            .map(|(_, t)| length(&own_lines(t, shared)))
             .max()
             .unwrap_or(0)
     };
@@ -261,10 +241,11 @@ fn question_length(
     .unwrap_or(0)
 }
 
-/// The word n-grams of a corpus file: of its raw text and, where it holds
-/// JSON or JSON lines, of the text those stand for (`caf\u00e9`, `\n`).
+/// Looks for the word n-grams of the dataset in a corpus file: in its raw text
+/// and, where it holds JSON or JSON lines, in the text those stand for
+/// (`caf\u00e9`, `\n`), each in all its forms (see `text_forms`).
 /// `Err` says why the file could not be read as text.
-fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(), String> {
+fn look_in_corpus(bytes: &[u8], overlap: &mut Overlap) -> Result<(), String> {
     const NOT_TEXT: &[(&[u8], &str)] = &[
         (&[0x1f, 0x8b], "is gzip-compressed"),
         (b"PK\x03\x04", "is a zip archive"),
@@ -287,15 +268,14 @@ fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(
         return Err("is not UTF-8 (convert it, for example with iconv)".into());
     };
     let text = text.trim_start_matches('\u{feff}');
-    let raw = words(text);
-    if raw.is_empty() {
+    if !text.contains(char::is_alphanumeric) {
         return Err("holds no words".into());
     }
-    grams.extend(ngrams(&raw, n));
+    overlap.look(text);
     let mut add = |v: &Value| {
         let mut parts = Vec::new();
         leaves(v, &mut parts);
-        grams.extend(ngrams(&words(&parts.join("\n")), n));
+        overlap.look(&parts.join("\n"));
     };
     // One document, one per line, or several one after another.
     let mut whole = true;
@@ -756,27 +736,14 @@ pub fn check_dataset(
     }
     if !opts.corpora.is_empty() {
         let n = opts.ngram.max(1);
-        let mut grams: HashSet<String> = HashSet::new();
-        let mut unread: Vec<String> = Vec::new();
-        for c in &opts.corpora {
-            let cb = std::fs::read(c).with_context(|| format!("Failed to read {}", c.display()))?;
-            sources.push(SourceRef {
-                kind: "corpus".into(),
-                path: c.to_string_lossy().into_owned(),
-                digest: format!("sha256:{}", sha256_hex(&cb)),
-            });
-            if let Err(why) = corpus_grams(&cb, n, &mut grams) {
-                unread.push(format!("corpus {} {why}", c.display()));
-            }
-        }
-        let mut contaminated = 0usize;
-        let mut too_short = 0usize;
+        let mut overlap = Overlap::new(n);
         let mut parts = vec![Vec::new(); items.len()];
         for (v, parts) in items.iter().zip(&mut parts) {
             parts_of(v, Part::Other, parts);
         }
         let shared = shared_lines(&parts, |p| !matches!(p, Part::Beside | Part::Other));
         let shared_beside = shared_lines(&parts, |p| p == Part::Other);
+        let mut wanted = Vec::with_capacity(items.len());
         for parts in &parts {
             // A system prompt that most items share may well be in the
             // corpus too: that is no copy of an item.
@@ -816,10 +783,24 @@ pub fn check_dataset(
             } else {
                 &texts[..]
             };
-            if texts
-                .iter()
-                .any(|t| ngrams(&words(t), n).any(|g| grams.contains(&g)))
-            {
+            wanted.push(texts.iter().flat_map(|t| overlap.want(t)).collect());
+        }
+        let mut unread: Vec<String> = Vec::new();
+        for c in &opts.corpora {
+            let cb = std::fs::read(c).with_context(|| format!("Failed to read {}", c.display()))?;
+            sources.push(SourceRef {
+                kind: "corpus".into(),
+                path: c.to_string_lossy().into_owned(),
+                digest: format!("sha256:{}", sha256_hex(&cb)),
+            });
+            if let Err(why) = look_in_corpus(&cb, &mut overlap) {
+                unread.push(format!("corpus {} {why}", c.display()));
+            }
+        }
+        let mut contaminated = 0usize;
+        let mut too_short = 0usize;
+        for (parts, wanted) in parts.iter().zip(&wanted) {
+            if overlap.found(wanted) {
                 contaminated += 1;
             } else if question_length(parts, &shared, &shared_beside) < n {
                 too_short += 1;
@@ -887,11 +868,16 @@ pub fn check_dataset(
         checks,
     );
     report.sources = sources;
-    report.limitations = vec![if opts.item_embeddings.is_some() {
-        "contamination is checked against the declared corpora only, by word n-gram overlap and by embedding similarity from vectors computed outside CodeProof; overlap with undeclared data is not detected".into()
+    let mut limits = if opts.item_embeddings.is_some() {
+        "contamination is checked against the declared corpora only, by word n-gram overlap and by embedding similarity from vectors computed outside CodeProof; overlap with undeclared data is not detected"
     } else {
-        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected".into()
-    }];
+        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected"
+    }
+    .to_string();
+    if !opts.corpora.is_empty() {
+        limits.push_str("; HTML tags, character references, accents and compatibility characters make no difference to it, but a copy in another encoding is not seen: percent-encoding, JSON within a JSON string, quoted-printable, LaTeX accents, words hyphenated at the end of a line");
+    }
+    report.limitations = vec![limits];
     Ok(report)
 }
 
