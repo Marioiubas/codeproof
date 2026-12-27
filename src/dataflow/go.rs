@@ -1,5 +1,6 @@
 //! Go `_test.go` data-flow (CP009, CP012).
 
+use super::changed::{GoChanged, GoFile, go_root};
 use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
@@ -30,6 +31,7 @@ pub(super) fn visit_go_tests(
     out: &mut FileAnalysis,
 ) {
     let go_names = crate::analyzer::decl::GoFileNames::new(root, source);
+    let go_file = GoFile::new(root, source);
     crate::walk::preorder(root, |node, _| {
         if !matches!(node.kind(), "function_declaration" | "method_declaration") {
             return Visit::Descend;
@@ -53,21 +55,87 @@ pub(super) fn visit_go_tests(
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
             let names = go_names.of(node, source, suite_receiver, helpers);
-            analyze_go_test_body(body, source, file, fn_name, helpers, names, out);
+            analyze_go_test_body(body, source, file, fn_name, helpers, &go_file, names, out);
+            return Visit::Skip;
+        }
+        // A fuzz target that was read as a test: what it is given is not known.
+        let line = node.start_position().row + 1;
+        if in_test_file
+            && fn_name.starts_with("Fuzz")
+            && out
+                .tests
+                .iter()
+                .any(|t| t.line == line && t.name == fn_name)
+            && let Some(target) = go_fuzzed(node, source)
+        {
+            let names = go_names.of(node, source, None, helpers);
+            analyze_go_test_body(target, source, file, fn_name, helpers, &go_file, names, out);
             return Visit::Skip;
         }
         Visit::Descend
     });
 }
 
+/// The body of the function that a fuzz target gives `f.Fuzz`.
+fn go_fuzzed<'t>(func: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let mut body = None;
+    crate::walk::preorder(func, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && node_text(f, source).trim().ends_with(".Fuzz")
+        {
+            body = n
+                .child_by_field_name("arguments")
+                .and_then(|a| a.named_child(0))
+                .and_then(|a| a.child_by_field_name("body"));
+            return Visit::Stop;
+        }
+        Visit::Descend
+    });
+    body
+}
+
+/// Whether an example prints something that the code gives, or leaves the
+/// printing to the code: `fmt.Println("2")` says nothing of it.
+pub(crate) fn prints_what_code_gives<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    helpers: &'a helpers::FileHelpers,
+    go_file: &'a GoFile,
+    names: crate::analyzer::decl::GoTestNames,
+) -> bool {
+    let mut state = GoTestState::new(body, source, helpers, go_file, names);
+    analyze_go_block(body, source, &mut state);
+    let (mut prints, mut of_code) = (false, false);
+    crate::walk::preorder(body, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && let callee = node_text(f, source).trim()
+            && (callee.starts_with("fmt.Print")
+                || callee.starts_with("fmt.Fprint")
+                || callee.starts_with("os.Stdout.Write"))
+            && let Some(args) = n.child_by_field_name("arguments")
+        {
+            prints = true;
+            let mut w = args.walk();
+            of_code |= args
+                .named_children(&mut w)
+                .skip(usize::from(callee.starts_with("fmt.Fprint")))
+                .any(|a| eval_go_expr(a, source, &state) != ValueOrigin::LocalPure);
+        }
+        Visit::Descend
+    });
+    !state.budget.exceeded() && (of_code || !prints && !state.ignored_calls.is_empty())
+}
+
 pub(super) struct GoTestState<'a> {
     helpers: &'a helpers::FileHelpers,
     /// Testing parameters and `assert.New(t)` objects.
     names: crate::analyzer::decl::GoTestNames,
-    /// Locals whose address is taken (`&v`, as `flags.IntVar(&v, ...)`
-    /// does) or that a closure assigns: production code may set them, so
-    /// a literal initialiser says nothing about their final value.
-    escaped: BTreeSet<String>,
+    go_file: &'a GoFile,
+    /// What code other than the test's own statements may have set: a
+    /// literal initialiser says nothing about its final value.
+    changed: std::rc::Rc<GoChanged>,
     env: BTreeMap<String, ValueOrigin>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -81,29 +149,18 @@ pub(super) struct GoTestState<'a> {
     budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_go_test_body<'a>(
     body: Node<'a>,
     source: &'a str,
     file: &str,
     fn_name: &str,
     helpers: &'a helpers::FileHelpers,
+    go_file: &'a GoFile,
     names: crate::analyzer::decl::GoTestNames,
     out: &mut FileAnalysis,
 ) {
-    let mut escaped = BTreeSet::new();
-    collect_go_escaped(body, source, false, &mut escaped);
-    let mut state = GoTestState {
-        helpers,
-        names,
-        escaped,
-        env: BTreeMap::new(),
-        asserted_identifiers: BTreeSet::new(),
-        assertions: Vec::new(),
-        ignored_calls: Vec::new(),
-        decided_by: None,
-        decided_in_loop: None,
-        budget: Budget::default(),
-    };
+    let mut state = GoTestState::new(body, source, helpers, go_file, names);
     analyze_go_block(body, source, &mut state);
     // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
     if state.budget.exceeded() {
@@ -230,7 +287,15 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                 .reduce(ValueOrigin::join)
                 .unwrap_or(ValueOrigin::Unknown);
 
-            for (idx, name) in lhs_names.into_iter().enumerate() {
+            let whole = stmt.kind() == "short_var_declaration"
+                || stmt
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| node_text(o, source) == "=");
+            let mut lw = left.walk();
+            for (idx, place) in left.named_children(&mut lw).enumerate() {
+                let Some(name) = go_root(place).map(|n| node_text(n, source).trim()) else {
+                    continue;
+                };
                 if name == "_" {
                     continue;
                 }
@@ -238,7 +303,16 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     .get(idx)
                     .map(|r| eval_go_expr(*r, source, state))
                     .unwrap_or(joined);
-                state.env.insert(name, origin);
+                if whole && place.kind() == "identifier" {
+                    state.env.insert(name.to_string(), origin);
+                } else {
+                    // `seen[key] = true` and `sum += n` keep what was there.
+                    let origin = match place.child_by_field_name("index") {
+                        Some(key) => origin.join(eval_go_expr(key, source, state)),
+                        None => origin,
+                    };
+                    state.join(name, origin);
+                }
             }
         }
         "var_declaration" => {
@@ -300,6 +374,13 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     for id in ids {
                         state.asserted_identifiers.insert(id);
                     }
+                    // `if n == 256 { if err != io.EOF { t.Fatal(err) } }`: what
+                    // is within decides too.
+                    let within = || !fails_itself(conseq, source, &state.names);
+                    let origin = match origin {
+                        ValueOrigin::LocalPure if within() => ValueOrigin::Unknown,
+                        _ => origin,
+                    };
                     state.assertions.push(AssertionRecord {
                         node: stmt,
                         origin,
@@ -331,24 +412,125 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     *cur = prev.join(*cur);
                 }
             }
+            // `if refund() == 3 { found = true }`
+            if let Some(cond) = stmt.child_by_field_name("condition") {
+                let origin = eval_go_expr(cond, source, state);
+                state.join_writes(stmt, origin);
+            }
         }
         "for_statement" => {
-            let around = state.decided_in_loop;
-            analyze_go_block(stmt, source, state);
+            let around = state.decided_in_loop.take();
+            let mut origin = go_loop_origin(stmt, source, state);
+            // What the round before left is there at the start of this one.
+            state.join_writes(stmt, origin);
+            if let Some(body) = stmt.child_by_field_name("body") {
+                analyze_go_block(body, source, state);
+            }
+            // `if x.done { continue }` decides about what follows it.
+            origin = state.decided_in_loop.map_or(origin, |o| o.join(origin));
+            state.join_writes(stmt, origin);
             state.decided_in_loop = around;
         }
-        "statement_list" | "block" => {
+        "statement_list" | "block" | "labeled_statement" => {
             analyze_go_block(stmt, source, state);
         }
-        _ => {}
+        "inc_statement" | "dec_statement" => {}
+        // `switch it.Next() { case true: n++ }`: not followed.
+        _ => state.join_writes(stmt, ValueOrigin::Unknown),
     }
 }
 
-impl GoTestState<'_> {
+impl<'a> GoTestState<'a> {
+    fn new(
+        body: Node<'a>,
+        source: &'a str,
+        helpers: &'a helpers::FileHelpers,
+        go_file: &'a GoFile,
+        names: crate::analyzer::decl::GoTestNames,
+    ) -> Self {
+        let changed = GoChanged::new(body, source, go_file, &names).into();
+        GoTestState {
+            helpers,
+            names,
+            go_file,
+            changed,
+            env: BTreeMap::new(),
+            asserted_identifiers: BTreeSet::new(),
+            assertions: Vec::new(),
+            ignored_calls: Vec::new(),
+            decided_by: None,
+            decided_in_loop: None,
+            budget: Budget::default(),
+        }
+    }
+
     /// Notes that what follows runs only as `origin` decides.
     fn decide(&mut self, origin: ValueOrigin) {
         self.decided_by = Some(self.decided_by.map_or(origin, |o| o.join(origin)));
     }
+
+    /// The local `name` now also holds something of `origin`.
+    fn join(&mut self, name: &str, origin: ValueOrigin) {
+        let before = self.env.get(name).copied();
+        let origin = before.unwrap_or(ValueOrigin::Unknown).join(origin);
+        self.env.insert(name.to_string(), origin);
+    }
+
+    /// `origin` decides whether, or how often, `node` runs, and so what is
+    /// in the locals it writes.
+    fn join_writes(&mut self, node: Node<'_>, origin: ValueOrigin) {
+        if origin == ValueOrigin::LocalPure {
+            return;
+        }
+        let changed = self.changed.clone();
+        for (_, name) in changed.written(node.byte_range()) {
+            if self.env.contains_key(name) {
+                self.join(name, origin);
+            }
+        }
+    }
+}
+
+/// What decides how often a loop runs: its condition, or what it ranges
+/// over. The names it declares are different in each round.
+fn go_loop_origin<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) -> ValueOrigin {
+    let mut w = stmt.walk();
+    let head = stmt.named_children(&mut w).find(|c| c.kind() != "comment");
+    let head = head.filter(|c| c.kind() != "block");
+    let condition = match head {
+        Some(range) if range.kind() == "range_clause" => {
+            let origin = range
+                .child_by_field_name("right")
+                .map_or(ValueOrigin::Unknown, |r| eval_go_expr(r, source, state));
+            let mut names = Vec::new();
+            if let Some(left) = range.child_by_field_name("left") {
+                collect_go_lhs_names(left, source, &mut names);
+            }
+            for name in names {
+                state.env.insert(name, origin.join(ValueOrigin::Unknown));
+            }
+            Some(origin)
+        }
+        Some(clause) if clause.kind() == "for_clause" => {
+            if let Some(init) = clause.child_by_field_name("initializer") {
+                analyze_go_stmt(init, source, state);
+            }
+            if let Some(update) = clause.child_by_field_name("update") {
+                analyze_go_stmt(update, source, state);
+            }
+            let origin = clause
+                .child_by_field_name("condition")
+                .map(|c| eval_go_expr(c, source, state));
+            state.join_writes(clause, ValueOrigin::Unknown);
+            origin
+        }
+        Some(condition) => Some(eval_go_expr(condition, source, state)),
+        None => None,
+    };
+    // One without end, or that is left before it, runs as its body says.
+    condition
+        .filter(|_| !state.changed.is_left_early(stmt.byte_range()))
+        .unwrap_or(ValueOrigin::Unknown)
 }
 
 /// How a block leaves what is around it, itself.
@@ -383,6 +565,19 @@ pub(super) fn block_contains_go_t_failure(
         Visit::Descend
     });
     found
+}
+
+/// Whether a statement of the block itself fails the test.
+fn fails_itself(block: Node<'_>, source: &str, names: &crate::analyzer::decl::GoTestNames) -> bool {
+    let mut w = block.walk();
+    let list = block
+        .named_children(&mut w)
+        .find(|c| c.kind() == "statement_list");
+    let within = list.unwrap_or(block);
+    let mut w = within.walk();
+    within.named_children(&mut w).any(|s| {
+        s.kind() == "expression_statement" && block_contains_go_t_failure(s, source, names)
+    })
 }
 
 pub(super) fn is_go_assert_call(
@@ -532,7 +727,7 @@ fn eval_go_step<'t>(
         "identifier" => {
             let name = node_text(node, source).trim();
             match state.env.get(name).copied() {
-                Some(ValueOrigin::LocalPure) if state.escaped.contains(name) => {
+                Some(ValueOrigin::LocalPure) if state.changed.escaped.contains(name) => {
                     ValueOrigin::Unknown
                 }
                 Some(o) => o,
@@ -588,24 +783,11 @@ fn eval_go_step<'t>(
             ) {
                 return join_args(work);
             }
-            if let Some((pkg, _)) = fn_txt.split_once('.') {
-                if pkg == "t" || pkg == "assert" || pkg == "require" {
-                    return ValueOrigin::Unknown;
-                }
-                if matches!(
-                    pkg,
-                    "fmt"
-                        | "strings"
-                        | "strconv"
-                        | "math"
-                        | "bytes"
-                        | "errors"
-                        | "sort"
-                        | "slices"
-                        | "maps"
-                ) {
-                    return join_args(work);
-                }
+            if let Some(("t" | "assert" | "require", _)) = fn_txt.split_once('.') {
+                return ValueOrigin::Unknown;
+            }
+            if state.go_file.is_pure(fn_txt) {
+                return join_args(work);
             }
             ValueOrigin::ProductionDerived
         }
@@ -672,64 +854,6 @@ pub(super) fn go_ignored_prod_symbol(
         return None;
     }
     Some(fn_txt.to_string())
-}
-
-/// Collects locals that may be set outside the test's straight-line code:
-/// operands of `&`, and anything assigned or incremented inside a function
-/// literal (`in_closure`).
-pub(super) fn collect_go_escaped(
-    node: Node<'_>,
-    source: &str,
-    in_closure: bool,
-    out: &mut BTreeSet<String>,
-) {
-    let root_ident = |n: Node<'_>| {
-        let mut cur = n;
-        while matches!(
-            cur.kind(),
-            "selector_expression" | "index_expression" | "parenthesized_expression"
-        ) {
-            match cur
-                .child_by_field_name("operand")
-                .or_else(|| cur.named_child(0))
-            {
-                Some(c) => cur = c,
-                None => break,
-            }
-        }
-        (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
-    };
-    // Iterative, never bounded: a write missed here would leave a local
-    // looking constant (a CP009 false positive).
-    crate::walk::preorder_with(node, in_closure, |node, &in_closure| {
-        match node.kind() {
-            "unary_expression"
-                if node
-                    .child_by_field_name("operator")
-                    .is_some_and(|o| node_text(o, source) == "&") =>
-            {
-                if let Some(id) = node.child_by_field_name("operand").and_then(root_ident) {
-                    out.insert(id);
-                }
-            }
-            "assignment_statement" | "inc_statement" | "dec_statement" if in_closure => {
-                let target = node
-                    .child_by_field_name("left")
-                    .or_else(|| node.named_child(0));
-                if let Some(t) = target {
-                    let mut w = t.walk();
-                    let targets: Vec<Node<'_>> = if t.kind() == "expression_list" {
-                        t.named_children(&mut w).collect()
-                    } else {
-                        vec![t]
-                    };
-                    out.extend(targets.into_iter().filter_map(root_ident));
-                }
-            }
-            _ => {}
-        }
-        Some(in_closure || node.kind() == "func_literal")
-    });
 }
 
 /// The identifiers of an assignment's left side, in document order.

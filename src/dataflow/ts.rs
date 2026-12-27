@@ -1,6 +1,7 @@
 //! TypeScript / JavaScript test data-flow (CP009, CP012, CP013) and
 //! cross-file test-helper summaries.
 
+use super::changed::JsChanged;
 use super::js_stand_ins::{FileStandIns, TestStandIns};
 use super::*;
 
@@ -347,6 +348,8 @@ pub(super) struct DataflowState<'a> {
     /// What the test, its hooks and its file replace; none in a helper file.
     stand_ins: Option<&'a TestStandIns<'a, 'a, 'a>>,
     tainted_by_callback_or_receiver: BTreeSet<String>,
+    /// What else may have changed a local, and what each loop writes.
+    changed: std::rc::Rc<JsChanged>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
@@ -378,6 +381,7 @@ pub(super) fn analyze_test_body<'a>(
         params: BTreeSet::new(),
         stand_ins: Some(stand_ins),
         tainted_by_callback_or_receiver: BTreeSet::new(),
+        changed: Default::default(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
@@ -394,6 +398,9 @@ pub(super) fn analyze_test_body<'a>(
         false,
         &mut state.tainted_by_callback_or_receiver,
     );
+
+    let checks = |n: Node<'_>| is_assertion_call(n, source, symbols);
+    state.changed = JsChanged::new(body, source, &checks).into();
 
     // Function parameters in a test callback (e.g. Playwright fixtures `{ page }`) start Unknown.
     if let Some(params) = callback.child_by_field_name("parameters") {
@@ -642,7 +649,13 @@ fn statement<'a>(
             }
         }
         "if_statement" | "for_statement" | "for_in_statement" | "while_statement"
-        | "try_statement" | "catch_clause" | "statement_block" => {
+        | "do_statement" | "labeled_statement" | "try_statement" | "catch_clause"
+        | "statement_block" => {
+            let runs = runs_as(stmt, source, symbols, state);
+            // What the round before left is there at the start of this one.
+            if !matches!(stmt.kind(), "if_statement" | "try_statement") {
+                state.join_writes(stmt, runs);
+            }
             // Conservatively collect assertions and mark reassigned variables inside branches as Unknown.
             let before_env = state.env.clone();
             // `thrown`, set where the calls of the `try` threw, is theirs.
@@ -676,12 +689,86 @@ fn statement<'a>(
                     *cur = cur.join(decided);
                 }
             }
+            state.join_writes(stmt, runs);
         }
         "return_statement" => {
             collect_assertions_in_node(stmt, source, symbols, state);
         }
+        // `switch (queue.next()) { case 1: n++; }`: not followed.
         _ => {
+            state.join_writes(stmt, ValueOrigin::Unknown);
             collect_assertions_in_node(stmt, source, symbols, state);
+        }
+    }
+}
+
+/// What decides whether, and how often, what is in a statement runs.
+fn runs_as<'a>(
+    stmt: Node<'a>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'a>,
+) -> ValueOrigin {
+    if state.changed.written(stmt.byte_range()).is_empty() {
+        return ValueOrigin::LocalPure;
+    }
+    let decides = match stmt.kind() {
+        "if_statement" => stmt.child_by_field_name("condition"),
+        // `for (let i = 0; …`: that `i` begins as a constant.
+        "for_statement" | "while_statement" | "do_statement" | "for_in_statement"
+            if state.changed.is_left_early(stmt.byte_range()) =>
+        {
+            return ValueOrigin::Unknown;
+        }
+        "for_statement" => {
+            let names = stmt.child_by_field_name("initializer");
+            let names = names.map_or("", |n| node_text(n, source));
+            let Some(condition) = stmt.child_by_field_name("condition") else {
+                return ValueOrigin::Unknown;
+            };
+            let condition = match condition.kind() {
+                "expression_statement" => condition.named_child(0),
+                _ => Some(condition),
+            };
+            let Some(condition) = condition else {
+                return ValueOrigin::Unknown;
+            };
+            // Its own names are declared after this is asked.
+            let mut ids = Vec::new();
+            collect_identifiers_in_subtree(condition, source, &mut ids);
+            let own = |id: &String| contains_identifier_token(names, id);
+            let is_plain = condition.kind() == "binary_expression"
+                && !contains_any_call(condition)
+                && ids.iter().all(|id| {
+                    own(id) || resolve_identifier(id, symbols, state) == ValueOrigin::LocalPure
+                });
+            return match is_plain {
+                true => ValueOrigin::LocalPure,
+                false => ValueOrigin::Unknown,
+            };
+        }
+        "while_statement" | "do_statement" => stmt.child_by_field_name("condition"),
+        "for_in_statement" => stmt.child_by_field_name("right"),
+        // What a `try` tells is worked out where it is read.
+        _ => return ValueOrigin::LocalPure,
+    };
+    decides.map_or(ValueOrigin::Unknown, |d| {
+        eval_expr(d, source, symbols, state)
+    })
+}
+
+impl DataflowState<'_> {
+    /// `origin` decides whether, or how often, `node` runs, and so what is
+    /// in the locals it writes.
+    fn join_writes(&mut self, node: Node<'_>, origin: ValueOrigin) {
+        if origin == ValueOrigin::LocalPure {
+            return;
+        }
+        let changed = self.changed.clone();
+        for (_, name) in changed.written(node.byte_range()) {
+            if let Some(cur) = self.env.get_mut(name) {
+                *cur = cur.join(origin);
+            }
         }
     }
 }
@@ -756,6 +843,43 @@ pub(super) fn handle_expression_statement<'a>(
         return;
     }
 
+    // `sum += x`, `seen.push(x)`: the local keeps what it had, and gets that.
+    let put = match inner.kind() {
+        "augmented_assignment_expression" => inner
+            .child_by_field_name("left")
+            .zip(inner.child_by_field_name("right")),
+        "call_expression" => inner
+            .child_by_field_name("function")
+            .filter(|f| {
+                f.child_by_field_name("property")
+                    .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
+            })
+            .and_then(|f| f.child_by_field_name("object"))
+            .zip(inner.child_by_field_name("arguments")),
+        "update_expression" => None,
+        // `queue.next() && n++`
+        _ => {
+            state.join_writes(inner, ValueOrigin::Unknown);
+            None
+        }
+    };
+    if let Some((place, what)) = put
+        && let Some(name) = root_identifier(place, source)
+        && state.env.contains_key(&name)
+    {
+        let mut w = what.walk();
+        let all: Vec<Node<'_>> = match what.kind() {
+            "arguments" => what.named_children(&mut w).collect(),
+            _ => vec![what],
+        };
+        for what in all {
+            let origin = eval_expr(what, source, symbols, state);
+            if let Some(cur) = state.env.get_mut(&name) {
+                *cur = cur.join(origin);
+            }
+        }
+    }
+
     // Check bare call whose return value is ignored.
     if inner.kind() == "call_expression" {
         if let Some(prod_sym) = bare_call_production_symbol(inner, source, symbols, state) {
@@ -781,7 +905,7 @@ pub(super) fn handle_expression_statement<'a>(
 }
 
 /// Methods that change the receiver in place (arrays, maps, sets, dates).
-const MUTATORS: &[&str] = &[
+pub(super) const MUTATORS: &[&str] = &[
     "push",
     "pop",
     "shift",
@@ -1462,7 +1586,10 @@ pub(super) fn resolve_identifier(
         return ValueOrigin::Unknown;
     }
     if let Some(origin) = state.env.get(name) {
-        return *origin;
+        return match origin {
+            ValueOrigin::LocalPure if state.changed.handed.contains(name) => ValueOrigin::Unknown,
+            _ => *origin,
+        };
     }
     if let Some(mod_spec) = symbols
         .imported_symbols
@@ -1877,6 +2004,7 @@ pub(super) fn classify_ts_exported_helper_fn<'a>(
         params: BTreeSet::new(),
         stand_ins: None,
         tainted_by_callback_or_receiver: BTreeSet::new(),
+        changed: Default::default(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),

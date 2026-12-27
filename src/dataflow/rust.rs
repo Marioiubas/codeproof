@@ -131,6 +131,8 @@ pub(super) struct RustTestState<'a> {
     /// Closures the test keeps in a local and that assert
     /// (`let check = |x| assert_eq!(f(x), 1);`): calling one is a check.
     checks: BTreeSet<String>,
+    /// Where a loop, or a round of it, is left before its end.
+    leaves: Vec<usize>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -148,11 +150,22 @@ pub(super) fn analyze_rust_test_body<'a>(
 ) {
     let mut escaped = BTreeSet::new();
     collect_rust_escaped(body, source, false, &mut escaped);
+    let mut leaves = Vec::new();
+    crate::walk::preorder(body, |n, _| {
+        if matches!(
+            n.kind(),
+            "break_expression" | "continue_expression" | "return_expression"
+        ) {
+            leaves.push(n.start_byte());
+        }
+        Visit::Descend
+    });
     let mut state = RustTestState {
         helpers,
         env: BTreeMap::new(),
         escaped,
         checks: BTreeSet::new(),
+        leaves,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -331,10 +344,15 @@ pub(super) fn handle_rust_expr_stmt<'a>(
         )
     {
         let origin = eval_rust_expr(right, source, state);
-        let mut ids = Vec::new();
-        collect_rust_identifiers(left, source, &mut ids);
-        for id in ids {
-            state.env.insert(id, origin);
+        // `actual[at] = x` keeps what else is in there.
+        if matches!(left.kind(), "identifier" | "tuple_expression") {
+            let mut ids = Vec::new();
+            collect_rust_identifiers(left, source, &mut ids);
+            for id in ids {
+                state.env.insert(id, origin);
+            }
+        } else {
+            state.write(left, origin, source);
         }
         return;
     }
@@ -347,16 +365,7 @@ pub(super) fn handle_rust_expr_stmt<'a>(
         )
     {
         let origin = eval_rust_expr(right, source, state);
-        let mut ids = Vec::new();
-        collect_rust_identifiers(left, source, &mut ids);
-        for id in ids {
-            let before = state
-                .env
-                .get(id.as_str())
-                .copied()
-                .unwrap_or(ValueOrigin::Unknown);
-            state.env.insert(id, before.join(origin));
-        }
+        state.write(left, origin, source);
         return;
     }
     taint_rust_mutated_vars(expr, source, state);
@@ -554,6 +563,7 @@ fn eval_rust_step<'t>(
         | "binary_expression"
         | "tuple_expression"
         | "array_expression"
+        | "range_expression"
         | "type_cast_expression" => {
             let mut w = node.walk();
             work.extend(node.named_children(&mut w));
@@ -606,7 +616,14 @@ fn eval_rust_step<'t>(
                     && let Some(field) = func.child_by_field_name("field")
                     && matches!(
                         node_text(field, source).trim(),
-                        "to_string" | "to_owned" | "len" | "is_empty"
+                        "to_string"
+                            | "to_owned"
+                            | "len"
+                            | "is_empty"
+                            | "iter"
+                            | "into_iter"
+                            | "enumerate"
+                            | "rev"
                     )
                     && let Some(recv) = func.child_by_field_name("value")
                     && eval_rust_expr(recv, source, state) == ValueOrigin::LocalPure
@@ -674,49 +691,133 @@ pub(super) fn rust_ignored_call_symbol(
     Some(fn_txt.to_string())
 }
 
+/// Notes what a statement does to the locals of the test, however deep in
+/// it. What a loop or a branch writes also depends on what decides whether
+/// and how often it runs: `while let Some(x) = queue.pop() { n += 1; }`.
+/// Assertions within it are not read, so one pass in order is enough.
 pub(super) fn taint_rust_mutated_vars(node: Node<'_>, source: &str, state: &mut RustTestState<'_>) {
-    crate::walk::preorder(node, |node, _| {
-        // An assignment nested in a loop, branch or block (`for .. { n += out.len() }`):
-        // the local may now hold the right side's value as well as its own.
-        // Locals bound inside the nested block are not tracked, so a right
-        // side built from them is unknown, never constant.
-        if matches!(
-            node.kind(),
-            "compound_assignment_expr" | "assignment_expression"
-        ) && let (Some(left), Some(right)) = (
-            node.child_by_field_name("left"),
-            node.child_by_field_name("right"),
-        ) && left.kind() == "identifier"
-        {
-            let origin = eval_rust_expr(right, source, state);
-            let id = node_text(left, source).trim().to_string();
-            let before = state
-                .env
-                .get(id.as_str())
-                .copied()
-                .unwrap_or(ValueOrigin::Unknown);
-            state.env.insert(id, before.join(origin));
-        }
-        if node.kind() == "reference_expression"
-            && node_text(node, source).trim_start().starts_with("&mut")
-        {
-            let mut ids = Vec::new();
-            collect_rust_identifiers(node, source, &mut ids);
-            for id in ids {
-                state.env.insert(id, ValueOrigin::Unknown);
+    crate::walk::preorder_with(node, ValueOrigin::LocalPure, |node, &around| {
+        let field = |name: &str| node.child_by_field_name(name);
+        let mut decided = around;
+        match node.kind() {
+            "for_expression" | "while_expression" | "loop_expression" => {
+                let runs = field("value").or_else(|| field("condition"));
+                // One without end, or that is left before it, runs as its
+                // body says.
+                let origin = runs
+                    .filter(|_| !state.is_left_early(node))
+                    .map_or(ValueOrigin::Unknown, |r| eval_rust_expr(r, source, state));
+                if let Some(names) = field("pattern") {
+                    state.bind(names, origin, source);
+                }
+                decided = decided.join(origin);
             }
+            "if_expression" | "match_expression" => {
+                let origin = field("condition")
+                    .or_else(|| field("value"))
+                    .map_or(ValueOrigin::Unknown, |c| eval_rust_expr(c, source, state));
+                decided = decided.join(origin);
+            }
+            // Someone else says when it runs.
+            "closure_expression" | "async_block" => decided = ValueOrigin::Unknown,
+            // A name of its own, or one that hides one of the test's.
+            "let_declaration" => {
+                if let Some(names) = field("pattern") {
+                    let origin = field("value")
+                        .map_or(ValueOrigin::Unknown, |v| eval_rust_expr(v, source, state));
+                    let mut ids = Vec::new();
+                    collect_rust_identifiers(names, source, &mut ids);
+                    for id in ids {
+                        if state.env.contains_key(&id) {
+                            state.join(&id, origin);
+                        }
+                    }
+                }
+            }
+            "compound_assignment_expr" | "assignment_expression" => {
+                if let (Some(left), Some(right)) = (field("left"), field("right")) {
+                    let origin = eval_rust_expr(right, source, state).join(decided);
+                    state.write(left, origin, source);
+                }
+            }
+            "reference_expression" if node_text(node, source).trim_start().starts_with("&mut") => {
+                let mut ids = Vec::new();
+                collect_rust_identifiers(node, source, &mut ids);
+                for id in ids {
+                    state.env.insert(id, ValueOrigin::Unknown);
+                }
+            }
+            "call_expression" => {
+                let func = field("function").map(|f| match f.kind() {
+                    // `data.view_bits_mut::<Lsb0>()`
+                    "generic_function" => f.child_by_field_name("function").unwrap_or(f),
+                    _ => f,
+                });
+                if let Some(name) = func
+                    .filter(|f| f.kind() == "field_expression")
+                    .and_then(|f| f.child_by_field_name("value"))
+                    .and_then(rust_root)
+                {
+                    let name = node_text(name, source).trim().to_string();
+                    state.env.insert(name, ValueOrigin::Unknown);
+                }
+            }
+            _ => {}
         }
-        if node.kind() == "call_expression"
-            && let Some(func) = node.child_by_field_name("function")
-            && func.kind() == "field_expression"
-            && let Some(recv) = func.child_by_field_name("value")
-            && recv.kind() == "identifier"
-        {
-            let recv_name = node_text(recv, source).trim().to_string();
-            state.env.insert(recv_name, ValueOrigin::Unknown);
-        }
-        Visit::Descend
+        Some(decided)
     });
+}
+
+impl RustTestState<'_> {
+    /// The local `name` now also holds something of `origin`.
+    fn join(&mut self, name: &str, origin: ValueOrigin) {
+        let before = self.env.get(name).copied();
+        let origin = before.unwrap_or(ValueOrigin::Unknown).join(origin);
+        self.env.insert(name.to_string(), origin);
+    }
+
+    /// Something of `origin` is put into `place`: `n`, `seen[key]`, `*n`.
+    fn write(&mut self, place: Node<'_>, origin: ValueOrigin, source: &str) {
+        let key = match place.kind() {
+            "index_expression" => place.named_child(1),
+            _ => None,
+        };
+        let origin = key.map_or(origin, |k| origin.join(eval_rust_expr(k, source, self)));
+        if let Some(name) = rust_root(place) {
+            self.join(node_text(name, source).trim(), origin);
+        } else if place.kind() == "tuple_expression" {
+            let mut ids = Vec::new();
+            collect_rust_identifiers(place, source, &mut ids);
+            ids.iter().for_each(|id| self.join(id, origin));
+        }
+    }
+
+    fn bind(&mut self, names: Node<'_>, origin: ValueOrigin, source: &str) {
+        let mut ids = Vec::new();
+        collect_rust_identifiers(names, source, &mut ids);
+        self.env.extend(ids.into_iter().map(|id| (id, origin)));
+    }
+
+    /// Whether something in a loop ends it, or a round of it.
+    fn is_left_early(&self, node: Node<'_>) -> bool {
+        let from = self.leaves.partition_point(|p| *p < node.start_byte());
+        self.leaves.get(from).is_some_and(|p| *p < node.end_byte())
+    }
+}
+
+/// The name a place starts with: `n` of `n.sent[0]`, `*n` and `(n)`.
+fn rust_root(n: Node<'_>) -> Option<Node<'_>> {
+    let mut cur = n;
+    loop {
+        cur = match cur.kind() {
+            "field_expression" => cur.child_by_field_name("value")?,
+            "index_expression" | "parenthesized_expression" | "unary_expression" => {
+                cur.named_child(0)?
+            }
+            _ => break,
+        };
+    }
+    (cur.kind() == "identifier").then_some(cur)
 }
 
 /// The distinct identifiers under `node`, in document order.
@@ -844,21 +945,7 @@ pub(super) fn collect_rust_escaped(
     in_closure: bool,
     out: &mut BTreeSet<String>,
 ) {
-    let root_ident = |n: Node<'_>| {
-        let mut cur = n;
-        loop {
-            let next = match cur.kind() {
-                "field_expression" => cur.child_by_field_name("value"),
-                "index_expression" | "parenthesized_expression" => cur.named_child(0),
-                _ => None,
-            };
-            match next {
-                Some(c) => cur = c,
-                None => break,
-            }
-        }
-        (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
-    };
+    let root_ident = |n| rust_root(n).map(|n| node_text(n, source).trim().to_string());
     // Iterative, never bounded: a write missed here would leave a local
     // looking constant (a CP009 false positive).
     crate::walk::preorder_with(node, in_closure, |node, &in_closure| {
@@ -873,8 +960,38 @@ pub(super) fn collect_rust_escaped(
                     out.insert(id);
                 }
             }
+            // `assert_eq!(fill(&mut buf), Ok(()))`, and what a macro runs:
+            // `select! { x = rx => ran = true }`.
+            "token_tree" => written_by_tokens(node, source, out),
             _ => {}
         }
         Some(in_closure || node.kind() == "closure_expression")
     });
+}
+
+/// The names that the tokens directly in a macro's brackets borrow `&mut` or
+/// assign to.
+fn written_by_tokens(tree: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    let mut w = tree.walk();
+    // The name that `a.b.c` starts with.
+    let mut place = None;
+    let mut before = ["", ""];
+    for token in tree.children(&mut w) {
+        let text = node_text(token, source);
+        let is_name = token.kind() == "identifier";
+        if is_name && before[1] != "." {
+            place = Some(text);
+        }
+        let is_borrowed = is_name && before == ["&", "mut"];
+        let is_assigned = matches!(
+            text,
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "^=" | "<<=" | ">>="
+        );
+        if is_borrowed || is_assigned {
+            out.extend(place.map(str::to_string));
+        } else if !is_name && !matches!(text, "." | "mut") && token.kind() != "token_tree" {
+            place = None;
+        }
+        before = [before[1], if token.child_count() == 0 { text } else { "" }];
+    }
 }

@@ -2957,12 +2957,6 @@
    "findings": {
     "tests/lazy_recv.test.js": [
      "excessive_mocking:x"
-    ],
-    "tests/thru_arg_mut2.test.js": [
-     "disconnected_assertion:x"
-    ],
-    "tests/thru_arg_mut3.test.js": [
-     "disconnected_assertion:x"
     ]
    },
    "noted": [
