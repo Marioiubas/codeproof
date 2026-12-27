@@ -491,9 +491,7 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
     }
     if rest.first() != Some(&BY_SYSTEM) {
         // Written by a release up to 1.0.0-rc.7: only its process tells.
-        let comparable =
-            *namespace == me.namespace && (me.namespace != "-" || !cfg!(target_os = "linux"));
-        if !comparable || !process_gone(pid) {
+        if *namespace != me.namespace || !me.sees_gone(pid) {
             return Ok(Found::Held(text));
         }
         eprintln!(
@@ -512,17 +510,23 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
 /// audit). Every release ends the name with the line, so a name without that
 /// end is a part. The host must be there in full, and nothing but the time
 /// follow it: a file of another host or with words by hand does say something.
+/// So does one whose process is not known to be gone, or that shows another
+/// PID namespace: a script may write a name without the end of the line.
 fn unsaid(text: &str, me: &Me) -> bool {
     let text = text.trim_end_matches('\0');
-    let after_host = text.split_once(' ').and_then(|(pid, rest)| {
-        pid.parse::<u32>().ok()?;
-        rest.strip_prefix(me.host.as_str())?.strip_prefix(' ')
-    });
+    let part_of_a_name = || {
+        let (pid, rest) = text.split_once(' ')?;
+        let rest = rest.strip_prefix(me.host.as_str())?.strip_prefix(' ')?;
+        let time = rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit());
+        let namespace = rest.split(' ').nth(1).unwrap_or_default();
+        let gone = me.namespace.starts_with(namespace) && me.sees_gone(pid.parse().ok()?);
+        Some(time && gone)
+    };
     text.is_empty()
         || !text.ends_with('\n')
             // One of a release from 1.0.0-rc.8 on is free at once.
             && !text.contains(BY_SYSTEM)
-            && after_host.is_some_and(|t| t.is_empty() || t.starts_with(|c: char| c.is_ascii_digit()))
+            && part_of_a_name() == Some(true)
 }
 
 /// [`unsaid`] of the file at `path`.
@@ -578,6 +582,12 @@ impl Me {
             host,
             namespace,
         }
+    }
+
+    /// Whether process `pid` of this PID namespace is gone. Where Linux does
+    /// not say which that is, nobody knows.
+    fn sees_gone(&self, pid: u32) -> bool {
+        (self.namespace != "-" || !cfg!(target_os = "linux")) && process_gone(pid)
     }
 
     /// Writes the name into an empty lock file, all of it or nothing: with a
