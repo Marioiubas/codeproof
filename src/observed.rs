@@ -12,6 +12,7 @@
 //! reports that limitation instead of guessing.
 
 use crate::model::{LocatedResult, ObservedTests, ResultHints};
+use crate::plain::plain;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,16 @@ pub fn parse_observed_tests(stdout: &str, stderr: &str, complete: bool) -> Optio
 /// [`parse_observed_tests`] of a command that ran in `root`, whose go.mod
 /// files and paths tell which package or file a result is from.
 pub fn parse_observed_tests_in(
+    root: Option<&Path>,
+    stdout: &str,
+    stderr: &str,
+    complete: bool,
+) -> Option<ObservedTests> {
+    parse_plain(root, &plain(stdout), &plain(stderr), complete)
+}
+
+/// [`parse_observed_tests_in`] of an output that has been cleaned.
+pub(crate) fn parse_plain(
     root: Option<&Path>,
     stdout: &str,
     stderr: &str,
@@ -880,10 +891,7 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     }
     let mut line = line.trim();
     line = without_worker(line).0;
-    let line = match line.rsplit_once('[') {
-        Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
-        _ => line,
-    };
+    let line = without_progress(line);
     for (word, outcome) in WORDS {
         if let Some(rest) = line.strip_prefix(word)
             && rest.starts_with(' ')
@@ -915,6 +923,25 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     let id = line[..at].trim_end();
     let file = id.split("::").next().unwrap_or(id);
     (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome))
+}
+
+/// A line of `pytest -v` without what `console_output_style` puts at its end:
+/// `[ 50%]`, and after the result or its reason `[1/3]` or `1.234ms`.
+fn without_progress(line: &str) -> &str {
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+        let time = r"\d+\.\d+(?:us|ms|s)|\d+m \d+s|\d+h \d+m";
+        Regex::new(&format!(
+            r"^(.* (?:PASSED|XPASS|FAILED|ERROR|SKIPPED|XFAIL)(?: \(.*\))?) +(?:\[ *\d+/\d+\]|{time})$"
+        ))
+        .expect("a pattern")
+    });
+    match line.rsplit_once('[') {
+        Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
+        _ => OTHER
+            .captures(line)
+            .and_then(|c| c.get(1))
+            .map_or(line, |m| m.as_str()),
+    }
 }
 
 /// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED

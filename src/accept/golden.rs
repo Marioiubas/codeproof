@@ -3,8 +3,10 @@
 //! `codeproof golden lock` records the digest of each reference file in a
 //! lock file. `codeproof golden check` reports one `observed` check per
 //! file: it passes when the digest matches and fails when the file changed
-//! or is missing. A file next to the locked ones that is not in the lock is
-//! not checked; lock it to cover it.
+//! or is missing. Locking again under the same name replaces the set, and the
+//! files that drop out are named; another name needs a lock file of its own.
+//! A file next to the locked ones that is not in the lock is not checked; lock
+//! it to cover it.
 //!
 //! The lock alone does not stop anyone from re-locking a changed set. Put
 //! the lock file and the datasets under the release policy's
@@ -50,6 +52,20 @@ pub fn lock(lock_path: &Path, name: &str, files: &[&Path]) -> Result<GoldenLock>
     if files.is_empty() {
         bail!("nothing to lock");
     }
+    // One file is one set: another one in its place, and nothing would check
+    // the first any more (1.0.0-rc.10 audit).
+    if let Some(old) = existing(lock_path)?
+        && old.name != name
+    {
+        bail!(
+            "{} holds the golden set `{}` ({} file(s)); locking `{name}` there would drop it. Give `{name}` a lock file of its own with --lock, lock all files under the name `{}`, or remove {} if that set is no longer needed",
+            lock_path.display(),
+            old.name,
+            old.files.len(),
+            old.name,
+            lock_path.display()
+        );
+    }
     let dir = lock_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -65,6 +81,30 @@ pub fn lock(lock_path: &Path, name: &str, files: &[&Path]) -> Result<GoldenLock>
         name: name.into(),
         files: map,
     })
+}
+
+/// The lock that is at `lock_path`, if there is anything.
+fn existing(lock_path: &Path) -> Result<Option<GoldenLock>> {
+    let raw = match std::fs::read(lock_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("Failed to read {}", lock_path.display())),
+    };
+    let lock = serde_json::from_slice(&raw).with_context(|| {
+        format!(
+            "{} is there and is not a golden lock, so it is not known what it would replace: name another file with --lock, or remove it",
+            lock_path.display()
+        )
+    })?;
+    Ok(Some(lock))
+}
+
+/// The files that the lock at `lock_path` has and `new` has not: once that is
+/// written, nothing checks them any more.
+pub fn dropped(lock_path: &Path, new: &GoldenLock) -> Result<Vec<String>> {
+    let old = existing(lock_path)?.map(|l| l.files).unwrap_or_default();
+    let gone = old.into_keys().filter(|f| !new.files.contains_key(f));
+    Ok(gone.collect())
 }
 
 pub fn check(lock_path: &Path) -> Result<AcceptanceReport> {

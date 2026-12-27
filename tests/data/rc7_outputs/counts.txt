@@ -147,7 +147,7 @@ test_a.py s.                                                             [100%]
 
 ========================= 2 passed, 1 skipped in 0.00s =========================
 === python: a class that has the tests from another is skipped
-traced @OK-1
+ran @OK-1
 no @P-1
 no @P-2
 @@@ file contract_test.py
@@ -192,7 +192,7 @@ Ran 1 test in 0.00s
 
 OK (skipped=1)
 === python: the same by a decorator
-traced @OK-1
+ran @OK-1
 no @P-1
 no @P-2
 @@@ file contract_test.py
@@ -236,7 +236,7 @@ Ran 3 tests in 0.00s
 
 OK (skipped=2)
 === python: the same in one file
-traced @OK-1
+ran @OK-1
 no @P-1
 no @P-2
 @@@ file store.py
@@ -279,9 +279,9 @@ Ran 1 test in 0.00s
 
 OK (skipped=1)
 === python: control: another class ran the same tests
-traced @OK-1
-traced @P-1
-traced @P-2
+ran @OK-1
+ran @P-1
+ran @P-2
 @@@ file contract_test.py
 from store import twice
 
@@ -333,7 +333,7 @@ Ran 3 tests in 0.00s
 
 OK (skipped=1)
 === python: the skipped class has one of the tests itself
-traced @OK-1
+ran @OK-1
 no @P-1
 traced @P-2
 @@@ file contract_test.py

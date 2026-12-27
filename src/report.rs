@@ -601,6 +601,11 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn is_tested(r: &crate::model::RequirementResult) -> bool {
+    use crate::model::EvidenceLevel::{Confirmed, Tested};
+    matches!(r.evidence_level, Confirmed | Tested)
+}
+
 /// One line naming the evidence classes this report actually collected, so a
 /// PASS can never be read as stronger than what backs it.
 pub fn evidence_summary(report: &VerificationReport) -> String {
@@ -612,6 +617,10 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
                 crate::term::md_text(&obs.formats.join("+")),
                 obs.passed_count()
             )),
+            // `unittest -v` and `minitest -v` are read for single tests.
+            None if report.requirements.iter().any(is_tested) => {
+                parts.push("per-test lines of the runner".to_string());
+            }
             None => parts.push("test suite exit code only".to_string()),
         },
         None => parts.push("tests: not run".to_string()),

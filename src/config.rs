@@ -323,11 +323,32 @@ impl CodeProofConfig {
         let cfg = if let Some(ref path) = candidate {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
-            Self::from_toml_str(&raw, path)?
+            let cfg = Self::from_toml_str(&raw, path)?;
+            // Not where the base of a change is read: it may be what the
+            // change puts right.
+            cfg.check_ids(path)?;
+            cfg
         } else {
             CodeProofConfig::default()
         };
         Ok((cfg.for_project(root), candidate))
+    }
+
+    /// Refuses two requirements with one id. A test or a contract names its
+    /// requirement in any case of the letters, so `R1` and `r1` are one: the
+    /// tests of either would count for both.
+    fn check_ids(&self, path: &Path) -> Result<()> {
+        let mut seen = std::collections::HashMap::new();
+        for r in &self.requirements {
+            if let Some(other) = seen.insert(r.id.to_ascii_lowercase(), &r.id) {
+                anyhow::bail!(
+                    "{}: requirements `{other}` and `{}` have the same id (upper and lower case count as equal), so the tests of one would count for the other; give each its own",
+                    path.display(),
+                    r.id
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The configuration that [`CodeProofConfig::load`] gave at the base of a

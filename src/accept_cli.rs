@@ -549,6 +549,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 keyring: keyring.as_ref(),
                 min_serial,
                 logged_serial,
+                strict: a.strict,
             },
             &policy.policy,
         )?;
@@ -1438,13 +1439,13 @@ pub struct EvalCompareArgs {
     /// Fewest paired items that can support PASS or FAIL
     #[arg(long, default_value_t = 30)]
     pub min_samples: usize,
-    /// Below this many discordant pairs, use the exact interval instead of
-    /// the paired bootstrap
-    #[arg(long, default_value_t = 10)]
+    /// Below this many discordant pairs, use the wider interval that does not
+    /// estimate how often the models differ (0: never)
+    #[arg(long, default_value_t = 0)]
     pub min_discordant: usize,
-    /// Bootstrap seed (results are reproducible for a given seed)
-    #[arg(long, default_value_t = 0x000c_0de9_f00f)]
-    pub seed: u64,
+    /// No effect since 1.0.0-rc.11: the interval is computed, not resampled
+    #[arg(long)]
+    pub seed: Option<u64>,
     #[arg(long)]
     pub output: Option<PathBuf>,
 }
@@ -1546,6 +1547,15 @@ fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> 
         CheckVerdict::Fail => 1,
         CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
     }))
+}
+
+/// Says what only the limitations of the report say: that two files which are
+/// compared are the same.
+fn warn_of_copies(report: &AcceptanceReport) {
+    let same = |l: &&String| l.contains("the same, byte for byte");
+    for l in report.limitations.iter().filter(same) {
+        note!("warning: {l}");
+    }
 }
 
 /// Writes the report, and what each of its checks says.
@@ -1655,6 +1665,11 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
             a.scorer.check(&ds)?;
+            if a.seed.is_some() {
+                note!(
+                    "--seed has no effect: the interval of the difference is computed, not resampled"
+                );
+            }
             let cand = model::load_predictions(&a.predictions)?;
             let base = model::load_predictions(&a.baseline)?;
             let report = model::compare_models(
@@ -1668,12 +1683,12 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     tolerance: a.tolerance,
                     confidence: a.confidence,
                     max_regression: a.max_regression,
-                    seed: a.seed,
                     min_samples: a.min_samples,
                     min_discordant: a.min_discordant,
                     ..Default::default()
                 },
             );
+            warn_of_copies(&report);
             finish(&report, a.output.as_deref())
         }
         EvalCommand::Agent(a) => {
@@ -1799,7 +1814,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
             say!("{n}");
             note!(
-                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5)",
+                "{n} independent items give a {}% Wilson interval with a half-width of at most {} at p = {} (centred on p only when p is 0.5). That is for one score: `eval compare` needs more or fewer, as the two models differ on more or fewer items",
                 codeproof::accept::policy::percent(a.confidence),
                 a.margin,
                 a.p
@@ -1824,6 +1839,13 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 }
                 _ => None,
             };
+            // Whatever the names are: a link is the same file.
+            if codeproof::output::same_file(&a.judge, &a.human) {
+                anyhow::bail!(
+                    "{} is given as --judge and as --human: a judge that is compared with itself always agrees. Give the labels of people as --human",
+                    a.judge.display()
+                );
+            }
             let (judge, jd) = judge::load_labels(&a.judge)?;
             let (human, hd) = judge::load_labels(&a.human)?;
             let mut out = judge::calibrate(
@@ -1865,6 +1887,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     q.display()
                 );
             }
+            warn_of_copies(&out.report);
             finish(&out.report, a.output.as_deref())
         }
     }
@@ -2231,12 +2254,20 @@ pub fn run_golden(cmd: GoldenCommand) -> Result<ExitCode> {
         GoldenCommand::Lock { lock, name, files } => {
             let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let l = golden::lock(&lock, &name, &refs)?;
+            let dropped = golden::dropped(&lock, &l)?;
             write_file(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))?;
             note!(
                 "locked {} file(s) in {}; add it and the files to the policy's [protect].paths",
                 l.files.len(),
                 lock.display()
             );
+            if !dropped.is_empty() {
+                note!(
+                    "warning: {} file(s) that were locked there no longer are, and are not checked any more: {}. Name every file of the set to keep them",
+                    dropped.len(),
+                    dropped.join(", ")
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         GoldenCommand::Check { lock, output } => finish(&golden::check(&lock)?, output.as_deref()),
@@ -3066,22 +3097,28 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
         } => {
             let (repo, bases) = layers.split_last().context("no layers")?;
             let repo = Policy::load(repo)?;
-            let merged = match &layer_key {
-                Some(k) => policy_layers::resolve(bases, k, &repo.policy)?.0,
-                None => {
-                    if !bases.is_empty() {
-                        note!(
-                            "warning: base layers are not checked for a signature (no --layer-key)"
-                        );
-                    }
-                    let mut all = Vec::new();
-                    for b in bases {
-                        all.push(Policy::load(b)?.policy);
-                    }
-                    all.push(repo.policy);
-                    policy_layers::merge_all(&all)?
-                }
-            };
+            if let Some(k) = &layer_key {
+                policy_layers::resolve(bases, k, &repo.policy)?;
+            } else if !bases.is_empty() {
+                note!("warning: base layers are not checked for a signature (no --layer-key)");
+            }
+            let mut all = Vec::new();
+            for b in bases {
+                all.push(Policy::load(b)?.policy);
+            }
+            all.push(repo.policy);
+            let merged = policy_layers::merge_all(&all)?;
+            let mut text = toml::to_string_pretty(&merged)?;
+            if let Err(e) = policy_layers::merge_all_for(&all, true) {
+                // In one file nothing tells which layer states the level.
+                let why = format!(
+                    "gate with --base-policy, not with this output, if the gate has --strict, which refuses these layers: {e}"
+                );
+                note!("warning: {why}");
+                // Whoever has only the file is told, too.
+                let lines = why.lines().map(crate::term::sanitize);
+                text.insert_str(0, &lines.map(|l| format!("# {l}\n")).collect::<String>());
+            }
             if merged.policy.correcting_rules.is_some() || !merged.policy.correcting_for.is_empty()
             {
                 // The policy format has no field for it.
@@ -3089,7 +3126,6 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
                     "warning: gate with --base-policy, not with this output: a base layer sets `multiplicity`, and with it `require_all_checks_pass` or a rule without a `metric`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
                 );
             }
-            let text = toml::to_string_pretty(&merged)?;
             // The merged policy must load as a policy in its own right.
             Policy::parse(&text).context("the merged policy does not validate")?;
             write_or_print(&text, output.as_deref())?;

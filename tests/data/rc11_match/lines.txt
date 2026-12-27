@@ -1,0 +1,1907 @@
+=== unittest -v: a pass behind a docstring (recorded)
+command python3 -m unittest -v
+ran @R-1
+no @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        """Gives the money back."""
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("no database")
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+a wordtest_known (test_pay.PayTest.test_known) ... expected failure
+test_refund (test_pay.PayTest.test_refund)
+Gives the money back. ... ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... skipped 'no database'
+test_slow (test_pay.PayTest.test_slow) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.001s
+
+OK (skipped=1, expected failures=1)
+=== unittest: control without -v, which names nothing
+command python3 -m unittest
+noted @R-1
+no @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        """Gives the money back."""
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("no database")
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+a word.x.s
+----------------------------------------------------------------------
+Ran 4 tests in 0.001s
+
+OK (skipped=1, expected failures=1)
+=== unittest -v: one line for each
+command python3 -m unittest -v
+ran @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: the form before Python 3.11
+command python3 -m unittest -v
+ran @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest) ... ok
+test_refund_in_db (test_pay.PayTest) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: in colour, as from Python 3.14 on
+command python3 -m unittest -v
+ran @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ␛[32mok␛[0m
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ␛[32mok␛[0m
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: a result that is no pass is not credited as one
+command python3 -m unittest -v
+no @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... expected failure
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK (expected failures=1)
+=== unittest -v: a test that prints `ok`, and then fails as expected
+command python3 -m unittest -v
+traced @R-1
+traced @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ok
+expected failure
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK (expected failures=1)
+=== unittest -v: a test that prints behind its name is not read
+command python3 -m unittest -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... copied ... ok
+ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: the same behind a docstring
+command python3 -m unittest -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund)
+Gives the money back. ... copied ... ok
+ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: a test that prints `ok` and what looks like another one, and then skips
+command python3 -m unittest -v
+traced @R-1
+traced @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ok
+refund (pay.db.Refund) ... 
+skipped 'no database'
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK (skipped=1)
+=== unittest -v: another class with the same test
+command python3 -m unittest -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ file test_other.py
+import unittest
+from pay import refund
+
+
+class OtherTest(unittest.TestCase):
+    def test_refund(self):
+        self.assertEqual(refund(1), -1)
+@@@ console
+test_refund (test_other.OtherTest.test_refund) ... ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: two modules of one name
+command python3 ci.py
+traced @R-1
+traced @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file a/test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ file b/test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: control for two modules that the output tells apart
+command python3 -m unittest -v
+ran @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file a/test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ file b/test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (a.test_pay.PayTest.test_refund) ... ok
+test_refund_in_db (a.test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: a tag on a subtest, which no line names
+command python3 -m unittest -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+        # @req(R-1)
+        with self.subTest("whole"):
+            self.assertEqual(refund(5), -5)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund (test_pay.PayTest.test_refund) ... ok
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+=== unittest -v: a mapped test that no line names
+command python3 -m unittest -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_refund_in_db(self):
+        self.assertEqual(refund(3), -3)
+
+    def test_slow(self):
+        print("a word", end="")
+        self.assertEqual(refund(4), -4)
+
+    @unittest.expectedFailure
+    def test_known(self):
+        self.assertEqual(refund(4), 4)
+@@@ console
+test_refund_in_db (test_pay.PayTest.test_refund_in_db) ... ok
+
+----------------------------------------------------------------------
+Ran 1 tests in 0.001s
+
+OK
+=== minitest -v: a pass (recorded)
+command ruby pay_test.rb -v
+ran @R-1
+no @S-1
+
+@@@ file pay.rb
+def refund(n) = -n
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  # @req(S-1)
+  def test_refund_in_db
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ console
+Run options: -v --seed 12280
+
+# Running:
+
+PayTest#test_refund = 0.00 s = .
+PayTest#test_slow = a word0.00 s = .
+PayTest#test_refund_in_db = 0.00 s = S
+
+Finished in 0.004788s, 626.6141 runs/s, 417.7427 assertions/s.
+
+  1) Skipped:
+PayTest#test_refund_in_db [pay_test.rb:12]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest: control without -v (recorded)
+command ruby pay_test.rb
+noted @R-1
+no @S-1
+
+@@@ file pay.rb
+def refund(n) = -n
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  # @req(S-1)
+  def test_refund_in_db
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ console
+Run options: --seed 54247
+
+# Running:
+
+S.a word.
+
+Finished in 0.004702s, 638.0490 runs/s, 425.3660 assertions/s.
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.
+=== minitest -v: a test that prints behind its name is not read
+command ruby pay_test.rb -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.rb
+def refund(n) = -n
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  # @req(S-1)
+  def test_refund_in_db
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = a word0.00 s = .
+PayTest#test_refund_in_db = 0.00 s = .
+
+Finished in 0.004788s, 626.6141 runs/s, 417.7427 assertions/s.
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+=== minitest -v: another class with the same test
+command ruby pay_test.rb -v
+traced @R-1
+ran @S-1
+
+@@@ file pay.rb
+def refund(n) = -n
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  # @req(S-1)
+  def test_refund_in_db
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ file other_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class OtherTest < Minitest::Test
+  def test_refund
+    assert_equal(-1, refund(1))
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+OtherTest#test_refund = 0.00 s = .
+PayTest#test_refund_in_db = 0.00 s = .
+
+Finished in 0.004788s, 626.6141 runs/s, 417.7427 assertions/s.
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+=== minitest -v: two files with one class
+command rake test
+traced @R-1
+traced @S-1
+
+@@@ file pay.rb
+def refund(n) = -n
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  # @req(S-1)
+  def test_refund_in_db
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ file old/pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+
+  def test_refund_in_db
+    assert_equal(-3, refund(3))
+  end
+
+  def test_slow
+    print "a word"
+    assert_equal(-4, refund(4))
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = 0.00 s = .
+PayTest#test_refund_in_db = 0.00 s = .
+
+Finished in 0.004788s, 626.6141 runs/s, 417.7427 assertions/s.
+
+2 runs, 2 assertions, 0 failures, 0 errors, 0 skips
+=== minitest -v: tests at once, and a clean line with the result of another one (recorded)
+command ruby pay_test.rb -v --seed 2
+no @R-1
+traced @R-2
+traced @R-3
+why the runner says that it was skipped
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-2)
+  def test_zero
+    sleep 0.03
+    assert_equal 0, refund(0)
+  end
+
+  # @req(R-3)
+  def test_one
+    sleep 0.06
+    assert_equal(-1, refund(1))
+  end
+end
+
+class PayTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-1)
+  def test_refund
+    sleep 0.1
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 2
+
+# Running:
+
+FastTest#test_zero = FastTest#test_one = 0.03 s = .
+PayTest#test_refund = 0.06 s = .
+0.10 s = S
+
+Finished in 0.131334s, 22.8426 runs/s, 15.2284 assertions/s.
+
+  1) Skipped:
+PayTest#test_refund [pay_test.rb:26]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest -v: tests at once, and the skipped one begins first (recorded)
+command ruby pay_test.rb -v --seed 1
+no @R-1
+traced @R-2
+traced @R-3
+why the runner says that it was skipped
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-2)
+  def test_zero
+    sleep 0.03
+    assert_equal 0, refund(0)
+  end
+
+  # @req(R-3)
+  def test_one
+    sleep 0.06
+    assert_equal(-1, refund(1))
+  end
+end
+
+class PayTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-1)
+  def test_refund
+    sleep 0.1
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = FastTest#test_one = 0.06 s = .
+FastTest#test_zero = 0.03 s = .
+0.10 s = S
+
+Finished in 0.101237s, 29.6335 runs/s, 19.7556 assertions/s.
+
+  1) Skipped:
+PayTest#test_refund [pay_test.rb:26]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest -v: three at once, and the skipped one begins last (recorded)
+command ruby pay_test.rb -v --seed 2
+no @R-1
+traced @R-2
+traced @R-3
+why the runner says that it was skipped
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-2)
+  def test_zero
+    sleep 0.03
+    assert_equal 0, refund(0)
+  end
+
+  # @req(R-3)
+  def test_one
+    sleep 0.06
+    assert_equal(-1, refund(1))
+  end
+end
+
+class PayTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-1)
+  def test_refund
+    sleep 0.1
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 2
+
+# Running:
+
+FastTest#test_zero = FastTest#test_one = PayTest#test_refund = 0.03 s = .
+0.06 s = .
+0.10 s = S
+
+Finished in 0.106128s, 28.2677 runs/s, 18.8451 assertions/s.
+
+  1) Skipped:
+PayTest#test_refund [pay_test.rb:26]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest -v: tests at once, and a pass that has the letter of a skip (recorded)
+command ruby pay_test.rb -v --seed 2
+traced @R-1
+no @R-2
+traced @R-3
+why the runner says that it was skipped
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-2)
+  def test_zero
+    sleep 0.03
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal 0, refund(0)
+  end
+
+  # @req(R-3)
+  def test_one
+    sleep 0.06
+    assert_equal(-1, refund(1))
+  end
+end
+
+class PayTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-1)
+  def test_refund
+    sleep 0.1
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 2
+
+# Running:
+
+FastTest#test_zero = FastTest#test_one = 0.03 s = S
+PayTest#test_refund = 0.06 s = .
+0.10 s = .
+
+Finished in 0.138775s, 21.6178 runs/s, 14.4119 assertions/s.
+
+  1) Skipped:
+FastTest#test_zero [pay_test.rb:10]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest -v: control for `parallelize_me!` with one worker (recorded)
+command ruby pay_test.rb -v --seed 1
+no @R-1
+ran @R-2
+ran @R-3
+why the runner says that it was skipped
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-2)
+  def test_zero
+    sleep 0.03
+    assert_equal 0, refund(0)
+  end
+
+  # @req(R-3)
+  def test_one
+    sleep 0.06
+    assert_equal(-1, refund(1))
+  end
+end
+
+class PayTest < Minitest::Test
+  parallelize_me!
+
+  # @req(R-1)
+  def test_refund
+    sleep 0.1
+    skip "no database" unless ENV["PAY_DB"]
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = 0.10 s = S
+FastTest#test_one = 0.06 s = .
+FastTest#test_zero = 0.03 s = .
+
+Finished in 0.192879s, 15.5538 runs/s, 10.3692 assertions/s.
+
+  1) Skipped:
+PayTest#test_refund [pay_test.rb:26]:
+no database
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+=== minitest -v: a run in a test of another one (recorded)
+command ruby tool_test.rb -v --seed 1
+traced @R-1
+traced @R-2
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ file tool_test.rb
+require "minitest/autorun"
+
+class ToolTest < Minitest::Test
+  # @req(R-2)
+  def test_tool
+    assert system("ruby", "sample/pay_test.rb", "-v", "--seed", "1")
+  end
+end
+@@@ file sample/pay_test.rb
+require "minitest/autorun"
+
+class PayTest < Minitest::Test
+  def test_refund
+    assert true
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+ToolTest#test_tool = Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = 0.00 s = .
+
+Finished in 0.007444s, 134.3385 runs/s, 134.3385 assertions/s.
+
+1 runs, 1 assertions, 0 failures, 0 errors, 0 skips
+0.22 s = .
+
+Finished in 0.226161s, 4.4216 runs/s, 4.4216 assertions/s.
+
+1 runs, 1 assertions, 0 failures, 0 errors, 0 skips
+=== minitest -v: control for two runs one after the other (recorded)
+command ruby pay_test.rb -v --seed 1 && ruby fast_test.rb -v --seed 1
+ran @R-1
+ran @R-2
+
+@@@ file pay.rb
+def refund(n)
+  -n
+end
+@@@ file pay_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class PayTest < Minitest::Test
+  # @req(R-1)
+  def test_refund
+    assert_equal(-2, refund(2))
+  end
+end
+@@@ file fast_test.rb
+require "minitest/autorun"
+require_relative "pay"
+
+class FastTest < Minitest::Test
+  # @req(R-2)
+  def test_zero
+    assert_equal 0, refund(0)
+  end
+end
+@@@ console
+Run options: -v --seed 1
+
+# Running:
+
+PayTest#test_refund = 0.00 s = .
+
+Finished in 0.000765s, 1306.3408 runs/s, 1306.3408 assertions/s.
+
+1 runs, 1 assertions, 0 failures, 0 errors, 0 skips
+Run options: -v --seed 1
+
+# Running:
+
+FastTest#test_zero = 0.00 s = .
+
+Finished in 0.000623s, 1604.1117 runs/s, 1604.1117 assertions/s.
+
+1 runs, 1 assertions, 0 failures, 0 errors, 0 skips
+=== unittest-parallel -v: control for lines of several processes, which are not credited (recorded)
+command python3 -m unittest_parallel -v -j 3 --level test
+traced @R-1
+traced @R-2
+no @S-1
+why the runner says that it was skipped
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import time
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        """Gives the money back."""
+        time.sleep(0.1)
+        self.assertEqual(refund(2), -2)
+
+
+class DbTest(unittest.TestCase):
+    # @req(S-1)
+    def test_refund_in_db(self):
+        time.sleep(0.2)
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("no database")
+        self.assertEqual(refund(3), -3)
+
+
+class SlowTest(unittest.TestCase):
+    # @req(R-2)
+    def test_slow(self):
+        time.sleep(0.02)
+        self.assertEqual(refund(4), -4)
+@@@ console
+Running 3 test suites (3 total tests) across 3 workers
+
+test_refund_in_db (test_pay.DbTest.test_refund_in_db) ...
+test_refund (test_pay.PayTest.test_refund)
+Gives the money back. ...
+test_slow (test_pay.SlowTest.test_slow) ...
+test_slow (test_pay.SlowTest.test_slow) ... ok
+test_refund (test_pay.PayTest.test_refund)
+Gives the money back. ... ok
+test_refund_in_db (test_pay.DbTest.test_refund_in_db) ... skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.982s
+
+OK (skipped=1)
+=== django: control for `--parallel`, whose lines come in order (recorded)
+command python3 -m django test -v 2 --parallel 3 --settings settings
+ran @R-1
+ran @R-2
+no @S-1
+why the runner says that it was skipped
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file settings.py
+SECRET_KEY = "x"
+DATABASES = {}
+@@@ file test_pay.py
+import os
+import time
+
+from django.test import SimpleTestCase
+
+from pay import refund
+
+
+class PayTest(SimpleTestCase):
+    # @req(R-1)
+    def test_refund(self):
+        """Gives the money back."""
+        time.sleep(0.1)
+        self.assertEqual(refund(2), -2)
+
+
+class DbTest(SimpleTestCase):
+    # @req(S-1)
+    def test_refund_in_db(self):
+        time.sleep(0.2)
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("no database")
+        self.assertEqual(refund(3), -3)
+
+
+class SlowTest(SimpleTestCase):
+    # @req(R-2)
+    def test_slow(self):
+        time.sleep(0.02)
+        self.assertEqual(refund(4), -4)
+@@@ console
+Found 3 test(s).
+Skipping setup of unused database(s): default.
+System check identified no issues (0 silenced).
+test_slow (test_pay.SlowTest.test_slow) ... ok
+test_refund (test_pay.PayTest.test_refund)
+Gives the money back. ... ok
+test_refund_in_db (test_pay.DbTest.test_refund_in_db) ... skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.247s
+
+OK (skipped=1)
+=== unittest -v: tests in threads, and a clean line with the result of another one (recorded)
+command python3 at_once.py
+traced @R-1
+traced @R-2
+no @S-1
+why the runner says that it was skipped
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import time
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        time.sleep(0.1)
+        self.assertEqual(refund(2), -2)
+
+
+class DbTest(unittest.TestCase):
+    # @req(S-1)
+    def test_refund_in_db(self):
+        time.sleep(0.2)
+        if not os.environ.get("PAY_DB"):
+            self.skipTest("no database")
+        self.assertEqual(refund(3), -3)
+
+
+class SlowTest(unittest.TestCase):
+    # @req(R-2)
+    def test_slow(self):
+        time.sleep(0.02)
+        self.assertEqual(refund(4), -4)
+@@@ file at_once.py
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from test_pay import DbTest, PayTest, SlowTest
+
+
+class AtOnce(unittest.TestSuite):
+    def run(self, result, debug=False):
+        with ThreadPoolExecutor(2) as pool:
+            for test in self:
+                pool.submit(test.run, result)
+        return result
+
+
+tests = [SlowTest("test_slow"), PayTest("test_refund"), DbTest("test_refund_in_db")]
+unittest.TextTestRunner(verbosity=2).run(AtOnce(tests))
+@@@ console
+test_slow (test_pay.SlowTest.test_slow) ... test_refund (test_pay.PayTest.test_refund) ... ok
+test_refund_in_db (test_pay.DbTest.test_refund_in_db) ... ok
+test_refund_in_db (test_pay.DbTest.test_refund_in_db) ... skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.224s
+
+OK (skipped=1)
+=== unittest -v: a run in a test of another one (recorded)
+command python3 -m unittest -v test_tool
+traced @R-1
+traced @R-2
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+@@@ file test_tool.py
+import subprocess
+import sys
+import unittest
+
+
+class ToolTest(unittest.TestCase):
+    # @req(R-2)
+    def test_tool(self):
+        done = subprocess.run([sys.executable, "-m", "unittest", "-v"], cwd="sample")
+        self.assertEqual(done.returncode, 0)
+@@@ file sample/test_pay.py
+import unittest
+
+
+class PayTest(unittest.TestCase):
+    def test_a(self):
+        self.assertEqual(1, 1)
+
+    def test_refund(self):
+        self.assertEqual(1, 1)
+@@@ console
+test_tool (test_tool.ToolTest.test_tool) ... test_a (test_pay.PayTest.test_a) ... ok
+test_refund (test_pay.PayTest.test_refund) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK
+ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.241s
+
+OK
+=== unittest -v: control for subtests, doctests and skips of a class beside them (recorded)
+command python3 -m unittest -v
+ran @R-1
+ran @R-2
+
+@@@ file pay.py
+def refund(n):
+    """
+    >>> refund(2)
+    -2
+    """
+    return -n
+@@@ file test_pay.py
+import os
+import unittest
+
+from pay import refund
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_all(self):
+        for n in range(3):
+            with self.subTest(n=n):
+                self.assertEqual(refund(n), -n)
+
+    def test_db(self):
+        for n in range(3):
+            with self.subTest(n=n):
+                if n and not os.environ.get("PAY_DB"):
+                    self.skipTest("no database")
+                self.assertEqual(refund(n), -n)
+
+    # @req(R-2)
+    def test_refund(self):
+        self.assertEqual(refund(2), -2)
+
+
+@unittest.skip("later")
+class LaterTest(unittest.TestCase):
+    def test_a(self):
+        self.assertEqual(refund(1), -1)
+
+
+class SetUpTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise unittest.SkipTest("no database")
+
+    def test_b(self):
+        self.assertEqual(refund(1), -1)
+
+
+def load_tests(loader, tests, pattern):
+    import doctest
+
+    tests.addTests(doctest.DocTestSuite("pay"))
+    return tests
+@@@ console
+test_a (test_pay.LaterTest.test_a) ... skipped 'later'
+test_all (test_pay.PayTest.test_all) ... ok
+test_db (test_pay.PayTest.test_db) ... 
+  test_db (test_pay.PayTest.test_db) (n=1) ... skipped 'no database'
+  test_db (test_pay.PayTest.test_db) (n=2) ... skipped 'no database'
+test_refund (test_pay.PayTest.test_refund) ... ok
+setUpClass (test_pay.SetUpTest) ... skipped 'no database'
+refund (pay)
+Doctest: pay.refund ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.001s
+
+OK (skipped=4)
+=== unittest -v: a test that prints `ok` and a part of a line, and then skips (recorded)
+command python3 -m unittest -v
+noted @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        print("ok", file=sys.stderr)
+        print("connecting: ", end="", file=sys.stderr, flush=True)
+        need_db(self)
+        self.assertEqual(refund(2), -2)
+
+    def test_b(self):
+        self.assertEqual(refund(3), -3)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... ok
+connecting: skipped 'no database'
+test_b (test_pay.PayTest.test_b) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK (skipped=1)
+=== unittest -v: the same alone in its file (recorded)
+command python3 -m unittest -v
+no @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        print("ok", file=sys.stderr)
+        print("connecting: ", end="", file=sys.stderr, flush=True)
+        need_db(self)
+        self.assertEqual(refund(2), -2)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... ok
+connecting: skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.005s
+
+OK (skipped=1)
+=== unittest -v: tests in threads, one prints `ok` and the subtest of another one is skipped (recorded)
+command python3 -m unittest -v
+traced @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+import threading
+import time
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        print("ok\nstarting", file=sys.stderr)
+        time.sleep(0.6)
+        need_db(self)
+        self.assertEqual(refund(2), -2)
+
+    def test_b(self):
+        for i in (1, 2):
+            with self.subTest(i=i):
+                time.sleep(0.5)
+                if i == 2:
+                    need_db(self)
+                self.assertEqual(refund(0), 0)
+
+
+class Threads(unittest.TestSuite):
+    def run(self, result, debug=False):
+        threads = []
+        for test in self:
+            threads.append(threading.Thread(target=test.run, args=(result,)))
+            threads[-1].start()
+            time.sleep(0.2)
+        for thread in threads:
+            thread.join()
+        return result
+
+
+def load_tests(loader, tests, pattern):
+    return Threads([PayTest("test_a"), PayTest("test_b")])
+@@@ console
+test_a (test_pay.PayTest.test_a) ... ok
+starting
+test_b (test_pay.PayTest.test_b) ... skipped 'no database'
+  test_b (test_pay.PayTest.test_b) (i=2) ... skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.206s
+
+OK (skipped=2)
+=== unittest -v: control for a docstring with ` ... ` (recorded)
+command python3 -m unittest -v
+ran @R-1
+ran @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        """Gives it back ... or more."""
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_b(self):
+        self.assertEqual(refund(3), -3)
+@@@ console
+test_a (test_pay.PayTest.test_a)
+Gives it back ... or more. ... ok
+test_b (test_pay.PayTest.test_b) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK
+=== unittest -v: control for a printed `ok` before anything was skipped, which costs only its own test (recorded)
+command python3 -m unittest -v
+ran @R-1
+traced @S-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        self.assertEqual(refund(2), -2)
+
+    # @req(S-1)
+    def test_b(self):
+        print("ok", file=sys.stderr)
+        self.assertEqual(refund(3), -3)
+
+    def test_c(self):
+        need_db(self)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... ok
+test_b (test_pay.PayTest.test_b) ... ok
+ok
+test_c (test_pay.PayTest.test_c) ... skipped 'no database'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=1)
+=== unittest -v: a printed `ok` after a skip, which no line tells from the result of a test in a thread (recorded)
+command python3 -m unittest -v
+why python -m unittest -v -b
+traced @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_b(self):
+        self.assertEqual(refund(2), -2)
+
+    def test_a(self):
+        need_db(self)
+
+    def test_c(self):
+        print("ok", file=sys.stderr)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... skipped 'no database'
+test_b (test_pay.PayTest.test_b) ... ok
+test_c (test_pay.PayTest.test_c) ... ok
+ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=1)
+=== unittest -v -b: control for the same, whose prints are kept away (recorded)
+command python3 -m unittest -v -b
+ran @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_b(self):
+        self.assertEqual(refund(2), -2)
+
+    def test_a(self):
+        need_db(self)
+
+    def test_c(self):
+        print("ok", file=sys.stderr)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... skipped 'no database'
+test_b (test_pay.PayTest.test_b) ... ok
+test_c (test_pay.PayTest.test_c) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=1)
+=== unittest -v: control for `--durations`, which names the tests again (recorded)
+command python3 -m unittest -v --durations 0
+ran @R-1
+
+@@@ file pay.py
+def refund(n):
+    return -n
+@@@ file test_pay.py
+import os
+import sys
+import unittest
+
+from pay import refund
+
+
+def need_db(test):
+    if not os.environ.get("PAY_DB"):
+        test.skipTest("no database")
+
+
+class PayTest(unittest.TestCase):
+    # @req(R-1)
+    def test_a(self):
+        self.assertEqual(refund(2), -2)
+
+    def test_b(self):
+        self.assertEqual(refund(3), -3)
+@@@ console
+test_a (test_pay.PayTest.test_a) ... ok
+test_b (test_pay.PayTest.test_b) ... ok
+
+Slowest test durations
+----------------------------------------------------------------------
+0.000s     test_a (test_pay.PayTest.test_a)
+0.000s     test_b (test_pay.PayTest.test_b)
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK

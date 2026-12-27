@@ -166,6 +166,7 @@ pub struct Matches {
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
     about: subtests::Said,
+    notes: subtests::Notes,
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
@@ -237,6 +238,64 @@ impl Matches {
             .min_by_key(|(said, _)| *said == Observation::Ambiguous)
             .map_or(whole, |(said, why)| (*said, Some(why.clone())))
     }
+}
+
+impl Matches {
+    /// What the results leave open of the row that a tag gives to `spec`.
+    pub(crate) fn note(&self, test: &TestCase, spec: &RequirementSpec) -> Option<&String> {
+        let key = (test.file.clone(), test.line, test.name.clone());
+        let i = self.index.get(&key).filter(|_| !self.notes.is_empty())?;
+        let ids = crate::matcher::only_tags(test, spec)?;
+        let mut ids = ids.into_iter();
+        ids.find_map(|id| self.notes.get(&(*i, id.to_ascii_lowercase())))
+    }
+}
+
+/// What names each of these tests in a run, for people. `run` is what was
+/// read of the last one.
+pub(crate) fn names_each(tests: &[&TestCase], run: Option<&crate::model::RunSkips>) -> String {
+    let verbose = run.is_some_and(|r| r.verbose);
+    let by_bun = run.is_some_and(|r| r.by_bun);
+    let of = |t: &&TestCase| match language(t)? {
+        Language::Rust => Some("cargo test without -q"),
+        Language::Python if verbose => Some(
+            "pytest -v, or python -m unittest -v -b, where --buffer keeps what a test prints apart from its result",
+        ),
+        Language::Python => Some("pytest -v, python -m unittest -v"),
+        Language::Ruby if verbose => None,
+        Language::Ruby => Some("ruby test_x.rb -v for Minitest"),
+        Language::Go => Some("go test -v"),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            (!by_bun).then_some("node --test --test-reporter=tap")
+        }
+        // Their consoles are read for skips and failures alone.
+        Language::Java | Language::Kotlin | Language::CSharp => None,
+    };
+    let ways: BTreeSet<&str> = tests.iter().filter_map(of).collect();
+    let ways: Vec<&str> = ways.into_iter().collect();
+    let results = "a results file of the runner in `[project] results` (JUnit XML, TRX)";
+    let results = match by_bun {
+        true => {
+            format!("{results}, as of bun test --reporter=junit --reporter-outfile=junit.xml")
+        }
+        false => results.to_string(),
+    };
+    match ways.is_empty() {
+        true => results,
+        false => format!("a verbose reporter ({}) or {results}", ways.join(", ")),
+    }
+}
+
+/// Whether a line of `unittest -v` or `minitest -v` shows that `test` passed
+/// for `spec`. It says nothing of the subtest that a tag is about.
+pub(crate) fn is_shown(
+    can: &CanSkip,
+    focuses: &[Focus],
+    tests: &[TestCase],
+    test: &TestCase,
+    spec: &RequirementSpec,
+) -> bool {
+    can.shown(test) && of_requirement(focuses, tests, test, spec).next().is_none()
 }
 
 /// The requirements that a tag gives to subtests that check nothing, for an
@@ -769,8 +828,8 @@ fn match_listed(
         .filter(|_| !obs.hints.flaky.is_empty());
     let flaky = flaky.filter(|(_, o)| o.sure.iter().chain(&o.heirs).any(|r| is_flaky(&r)));
     let flaky = flaky.map(|(i, _)| i).collect();
-    let about = if focuses.is_empty() {
-        subtests::Said::new()
+    let (about, notes) = if focuses.is_empty() {
+        Default::default()
     } else {
         // What several tests share is of each of them here.
         for (members, rs) in &shared {
@@ -792,8 +851,9 @@ fn match_listed(
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
             whole: read_for != ReadFor::Skips { whole: false },
+            complete: obs.complete,
         };
-        subtests::judge(focuses, &results, &own, &langs)
+        subtests::judge(focuses, &results, &own, tests, &langs)
     };
     let index = tests
         .iter()
@@ -807,6 +867,7 @@ fn match_listed(
         flaky,
         index,
         about,
+        notes,
         unread: {
             let names = unknown.borrow();
             let titles = tree.titles().filter(|_| !names.is_empty());
@@ -1631,9 +1692,11 @@ fn keys(name: &str, lengths: &HashSet<usize>) -> Keys {
     }
 }
 
-/// White space as one space, as XML attributes and reporters write it.
+/// White space as one space, as XML attributes and reporters write it. A title
+/// can have a code for a terminal in it, which an output has lost.
 fn squeeze(s: &str) -> String {
-    flat(s).split_whitespace().collect::<Vec<_>>().join(" ")
+    let s = crate::plain::plain(s);
+    flat(&s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A line break or a tab in a title as a space. TAP writes it as `\n`, and

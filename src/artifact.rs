@@ -257,7 +257,7 @@ const MAX_UNCOMMITTED: usize = 20;
 /// the work tree. Reports, policies and other output that lies untracked in
 /// the tree are not part of what was judged, nor is source that the project
 /// excludes: packages, generated code.
-fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Option<Vec<String>> {
+pub(crate) fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Option<Vec<String>> {
     let top = crate::accept::gate::repo_toplevel(root).ok()?;
     let mut out = crate::git::tracked_edits(&top).ok()?;
     let globs = |patterns: &[String]| crate::analyzer::build_exclude_globset(patterns).ok();
@@ -342,6 +342,12 @@ pub(crate) fn still_uncommitted(
 /// Names are kept as they are. A lossy copy of a name that is not UTF-8
 /// names no file, so the file's content would go unread (1.0.0-rc.3 audit).
 pub fn project_files(src: &Path) -> Result<Vec<PathBuf>> {
+    files_below(src, true)
+}
+
+/// [`project_files`], or, without `git`, those that are found where git
+/// cannot be run or refuses the repository.
+fn files_below(src: &Path, git: bool) -> Result<Vec<PathBuf>> {
     use std::collections::{BTreeMap, BTreeSet};
     let excludes = crate::analyzer::build_exclude_globset(&crate::config::default_excludes())?;
     // Keyed by the bytes of the `/`-separated name: the digest's order.
@@ -363,13 +369,15 @@ pub fn project_files(src: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     let on_disk: BTreeSet<String> = utf8_names(&paths);
-    for rel in crate::git::unignored_files(src) {
-        paths.insert(slash_bytes(&rel), rel);
-    }
     let mut tracked = std::collections::HashSet::new();
-    for rel in crate::git::tracked_files(src).files() {
-        tracked.insert(slash_bytes(rel));
-        paths.insert(slash_bytes(rel), rel.clone());
+    if git {
+        for rel in crate::git::unignored_files(src) {
+            paths.insert(slash_bytes(&rel), rel);
+        }
+        for rel in crate::git::tracked_files(src).files() {
+            tracked.insert(slash_bytes(rel));
+            paths.insert(slash_bytes(rel), rel.clone());
+        }
     }
     // On a case-insensitive filesystem git can list `A.rs` and `a.rs` while
     // only one is on disk, and both names would read that one file: keep
@@ -413,20 +421,171 @@ fn utf8_names(
 /// fixtures, build configuration and every other file the tests could read;
 /// it is the same set the mutation sandbox copies.
 pub fn input_tree_digest(src: &Path) -> Result<String> {
-    let mut h = Sha256::new();
-    for rel in project_files(src)? {
-        let Some((kind, value)) = file_state(&src.join(&rel)) else {
-            // Submodule work trees and other directories are not files.
-            continue;
+    Ok(states_digest(&input_states(src)?, |_| true))
+}
+
+/// The files that the tests may read, as they are before a run.
+pub(crate) struct InputsBefore(Vec<InputState>);
+
+impl InputsBefore {
+    pub(crate) fn read(root: &Path) -> Result<Self> {
+        Ok(Self(input_states(root)?))
+    }
+
+    /// The [`input_tree_digest`] of then, without the files of `[project]
+    /// results` that have been written since: what a run writes is no input
+    /// of it, and the next one writes something else.
+    pub(crate) fn digest(&self, root: &Path, results: &[String]) -> String {
+        let Some(results) = crate::results_import::pattern_set(results, &mut Vec::new()) else {
+            return states_digest(&self.0, |_| true);
         };
+        let is = |name: &[u8]| file_state(&root.join(crate::git::exact_os_string(name)?));
+        let written = self.0.iter().filter(|(name, was)| {
+            // Only of these is a file read again.
+            results.is_match(String::from_utf8_lossy(name).as_ref())
+                && is(name).as_ref() != Some(was)
+        });
+        let written: std::collections::HashSet<&[u8]> =
+            written.map(|(name, _)| name.as_slice()).collect();
+        states_digest(&self.0, |name| !written.contains(name))
+    }
+}
+
+/// A file by the bytes of its name, and [`file_state`] of it.
+type InputState = (Vec<u8>, (&'static [u8; 2], Vec<u8>));
+
+fn input_states(src: &Path) -> Result<Vec<InputState>> {
+    let states = project_files(src)?.into_iter().filter_map(|rel| {
+        // Submodule work trees and other directories are not files.
+        Some((slash_bytes(&rel), file_state(&src.join(&rel))?))
+    });
+    Ok(states.collect())
+}
+
+fn states_digest(states: &[InputState], counts: impl Fn(&[u8]) -> bool) -> String {
+    let mut h = Sha256::new();
+    for (name, (kind, value)) in states.iter().filter(|(name, _)| counts(name)) {
         h.update(kind);
-        h.update(slash_bytes(&rel));
+        h.update(name);
         h.update([0u8]);
-        h.update(&value);
+        h.update(value);
         h.update([0u8]);
     }
-    Ok(hex::encode(h.finalize()))
+    hex::encode(h.finalize())
 }
+
+/// How the files that the tests may read compare with those that a report
+/// recorded ([`compare_inputs`]).
+pub(crate) enum Inputs {
+    NotRecorded,
+    /// They are not seen to be the same. Those that git does not track, the
+    /// one written last first.
+    Differ(Vec<String>),
+    Same {
+        /// Source files that git does not track may be here beside them.
+        more: bool,
+        /// Files that git tracks and that were not recorded.
+        unrecorded: Vec<String>,
+    },
+}
+
+/// Compares the files under `root` with `recorded`, the
+/// [`input_tree_digest`] in the report at `report`.
+///
+/// A digest of all files says only that something differs, and in an honest
+/// run something does: the report itself was written into the tree, or other
+/// results that git does not track. And a run that had no git did not know of
+/// the tracked files that an ignore pattern names. So these are left out, and
+/// what is left has to be the whole of what was recorded. Files that git does
+/// not track can have been there before the run, and are written later than
+/// those if they came after it: the ones written last are left out first.
+pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path) -> Result<Inputs> {
+    use std::collections::{HashMap, HashSet};
+    let Some(recorded) = recorded else {
+        return Ok(Inputs::NotRecorded);
+    };
+    let states = input_states(root)?;
+    if states_digest(&states, |_| true) == recorded {
+        return Ok(Inputs::Same {
+            more: false,
+            unrecorded: vec![],
+        });
+    }
+    let own = report.canonical().ok();
+    let own = own.and_then(|r| Some(slash_bytes(r.strip_prefix(root).ok()?)));
+    let is_own = |name: &[u8]| own.as_deref() == Some(name);
+    let untracked: HashSet<Vec<u8>> = crate::git::top_and_prefix(root)
+        .and_then(|(top, prefix)| {
+            let files = crate::git::untracked_files(&top).ok()?;
+            let here = files.iter().filter_map(|f| f.strip_prefix(&prefix));
+            Some(here.map(|f| f.as_bytes().to_vec()).collect())
+        })
+        .unwrap_or_default();
+    let written = |name: &[u8]| {
+        let path = root.join(crate::git::exact_os_string(name)?);
+        fs::symlink_metadata(path).ok()?.modified().ok()
+    };
+    let mut loose: Vec<_> = (states.iter().map(|(name, _)| name.as_slice()))
+        .filter(|name| untracked.contains(*name) && !is_own(name))
+        .map(|name| (std::cmp::Reverse(written(name)), name))
+        .collect();
+    loose.sort();
+    // The place of each among them; those of one time have the same.
+    let mut places: HashMap<&[u8], usize> = HashMap::new();
+    let mut last = 0;
+    for (i, (time, name)) in loose.iter().enumerate() {
+        if i > 0 && *time != loose[i - 1].0 {
+            last += 1;
+        }
+        places.insert(name, last);
+    }
+    let source = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name);
+        crate::language::Language::from_path(Path::new(name.as_ref())).is_some()
+    };
+    // How many of the times are left out, and whether source files are too.
+    // Each try reads the digests of all files once more.
+    let few = (MAX_COMPARED / states.len().max(1)).min(last);
+    let mut tries = vec![(0, true), (usize::MAX, false), (usize::MAX, true)];
+    tries.extend((1..=few).map(|n| (n, true)));
+    let left_out = |(n, sources): (usize, bool), name: &[u8]| {
+        is_own(name) || places.get(name).is_some_and(|p| *p < n) && (sources || !source(name))
+    };
+    let more = |tried| {
+        let mut out = places.keys().filter(|name| left_out(tried, name));
+        out.any(|name| source(name))
+    };
+    for tried in &tries {
+        if states_digest(&states, |name| !left_out(*tried, name)) == recorded {
+            return Ok(Inputs::Same {
+                more: more(*tried),
+                unrecorded: vec![],
+            });
+        }
+    }
+    let walked = files_below(root, false)?;
+    let walked: HashSet<Vec<u8>> = walked.iter().map(|rel| slash_bytes(rel)).collect();
+    if states.iter().any(|(name, _)| !walked.contains(name)) {
+        for tried in &tries {
+            let counts = |name: &[u8]| !left_out(*tried, name);
+            if states_digest(&states, |name| walked.contains(name) && counts(name)) == recorded {
+                let unknown = states.iter().map(|(name, _)| name);
+                let unknown = unknown.filter(|n| !walked.contains(*n) && counts(n));
+                let name = |n: &Vec<u8>| String::from_utf8_lossy(n).into_owned();
+                return Ok(Inputs::Same {
+                    more: more(*tried),
+                    unrecorded: unknown.map(name).collect(),
+                });
+            }
+        }
+    }
+    let name = |(_, name): &(_, &[u8])| String::from_utf8_lossy(name).into_owned();
+    Ok(Inputs::Differ(loose.iter().map(name).collect()))
+}
+
+/// How many digests of files [`compare_inputs`] reads to find those that came
+/// after the run, beside others that git does not track either.
+const MAX_COMPARED: usize = 4_000_000;
 
 /// What is at `path`, for a digest: a mark for its kind, and the digest of
 /// a file's content or a link's target. None for a directory.
