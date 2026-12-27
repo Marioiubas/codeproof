@@ -241,6 +241,7 @@ const MAKES: &[&str] = &[
 ];
 
 const SCHEDULES: &[&str] = &[
+    "execute",
     "schedule",
     "scheduleAtFixedRate",
     "scheduleWithFixedDelay",
@@ -327,6 +328,8 @@ struct Declared<'s> {
     at: usize,
     /// Its type as written, or how its value starts.
     ty: &'s str,
+    /// How the value starts that it is declared with.
+    value: &'s str,
 }
 
 struct Chains<'t, 's> {
@@ -474,14 +477,14 @@ impl<'t, 's> Chains<'t, 's> {
             match n.kind() {
                 "identifier" => self.names.entry(node_text(n, source)).or_default().push(n),
                 // Java. `var m = Mono.just(1)` tells its type by its value.
-                "variable_declarator" | "formal_parameter" => {
+                "variable_declarator" | "formal_parameter" | "resource" => {
                     if let Some(name) = n.child_by_field_name("name") {
                         let ty = n
                             .child_by_field_name("type")
                             .or_else(|| self.links.parent(n)?.child_by_field_name("type"))
                             .filter(|t| node_text(*t, source) != "var")
                             .or_else(|| n.child_by_field_name("value"));
-                        self.declare(name, ty);
+                        self.declare(name, ty, n.child_by_field_name("value"));
                     }
                 }
                 // Kotlin.
@@ -494,8 +497,8 @@ impl<'t, 's> Chains<'t, 's> {
                             let last = named(p).last().copied()?;
                             (p.kind() == "property_declaration" && last != n).then_some(last)
                         };
-                        let ty = ty.or_else(value);
-                        self.declare(*name, ty);
+                        let value = value();
+                        self.declare(*name, ty.or(value), value);
                     }
                 }
                 "method_declaration" | "function_declaration" => {
@@ -542,17 +545,21 @@ impl<'t, 's> Chains<'t, 's> {
         calls
     }
 
-    fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>) {
-        let ty = ty.map_or("", |t| {
-            let t = self.text(t);
-            t.lines().next().unwrap_or(t)
-        });
+    fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>, value: Option<Node<'t>>) {
+        let starts = |n: Option<Node<'t>>| {
+            n.map_or("", |t| {
+                let t = self.text(t);
+                t.lines().next().unwrap_or(t)
+            })
+        };
+        let (ty, value) = (starts(ty), starts(value));
         self.declared
             .entry(self.text(name))
             .or_default()
             .push(Declared {
                 at: name.start_byte(),
                 ty,
+                value,
             });
     }
 
@@ -792,12 +799,67 @@ impl<'t, 's> Chains<'t, 's> {
         if MAKES.contains(&call.name) {
             return TYPES.contains(&base_type(object));
         }
-        SCHEDULES.contains(&call.name) && {
-            let r = object.to_ascii_lowercase();
-            ["exec", "pool", "service", "scheduler", "timer"]
-                .iter()
-                .any(|w| r.contains(w))
+        SCHEDULES.contains(&call.name)
+            // A handler of what no thread caught sees what `execute` runs.
+            && !(call.name == "execute" && self.hooked)
+            && call.object.is_some_and(|o| self.is_executor(o))
+    }
+
+    /// Whether an object runs what it is given on another thread: by the type
+    /// it is declared with, or by what it is made with where that is `var` or
+    /// `val`; by its name only where the file does not say. Not one that runs
+    /// it at once, for its caller.
+    fn is_executor(&self, o: Node<'t>) -> bool {
+        let at_once = |t: &str| {
+            const WORDS: &[&str] = &[
+                "Direct",
+                "direct",
+                "SyncTask",
+                "SameThread",
+                "Runnable::run",
+            ];
+            // `r -> r.run()`; not the one that makes a pool's threads.
+            let lambda = t
+                .find("->")
+                .is_some_and(|i| !t[..i].trim_start_matches('(').contains('('));
+            lambda || WORDS.iter().any(|w| t.contains(w))
+        };
+        let is = |t: &str| {
+            [
+                "Executor",
+                "ExecutorService",
+                "Pool",
+                "Scheduler",
+                "Timer",
+                "CompletionService",
+            ]
+            .iter()
+            .any(|w| t.ends_with(w))
+        };
+        let declared = (self.call(o).is_none())
+            .then(|| self.declaration(self.root(o)?, o.start_byte()))
+            .flatten();
+        let (ty, value) = match declared {
+            Some(d) => (evident(d.ty), d.value),
+            None => (self.declared_type(o), self.text(o)),
+        };
+        if at_once(value) || ty.is_some_and(at_once) {
+            return false;
         }
+        // `Executors.newCachedThreadPool()`, `ForkJoinPool.commonPool()`.
+        let made = value.trim_start_matches("java.util.concurrent.");
+        if made.starts_with("Executors.") || made.starts_with("ForkJoinPool.") {
+            return true;
+        }
+        ty.map_or_else(
+            || {
+                let r = self.text(o).to_ascii_lowercase();
+                ["exec", "pool", "service", "scheduler", "timer"]
+                    .iter()
+                    .any(|w| r.contains(w))
+            },
+            is,
+        )
     }
 
     /// What the chain of calls that ends with `o` is known to be of.
@@ -1239,6 +1301,16 @@ impl<'t, 's> Chains<'t, 's> {
             })
     }
 
+    /// Whether a call works out what an assertion is given, and so comes
+    /// before it: `assertEquals(3, Calc.add(1, 2))`. A function that is given
+    /// to one (`assertDoesNotThrow(() -> …)`) tells what it tells.
+    fn is_asserted(&self, node: Node<'t>) -> bool {
+        let around = self.links.ancestors(node);
+        around
+            .take_while(|p| !is_lambda(*p) && !p.kind().ends_with("statement"))
+            .any(|p| p != node && self.call(p).is_some_and(|c| c.name.starts_with("assert")))
+    }
+
     /// Where in `lambda` it last tells the test something.
     fn last_tell(&self, lambda: Node<'t>) -> Option<usize> {
         let (start, end) = (lambda.start_byte(), lambda.end_byte());
@@ -1260,6 +1332,7 @@ impl<'t, 's> Chains<'t, 's> {
                         .ancestors(t.node)
                         .take_while(|p| *p != lambda)
                         .any(|p| matches!(p.kind(), "finally_clause" | "finally_block"))
+                    || self.is_asserted(t.node)
                 {
                     return false;
                 }

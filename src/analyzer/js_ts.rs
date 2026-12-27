@@ -678,6 +678,22 @@ fn js_assertions_at<'t>(
             return (1, true);
         }
 
+        if never_throws(node, func, fn_text, source) {
+            out.findings.push(make_finding(
+                FindingKind::TautologicalAssertion,
+                Severity::High,
+                file,
+                node,
+                test_name,
+                format!(
+                    "`{}` in `{test_name}` can never fail: an async function throws nothing, it gives a promise that is rejected. Await the call itself, or write `await expect(…).resolves` with the promise",
+                    super::clip_chars(node_text(node, source).trim(), 120)
+                ),
+                source,
+            ));
+            return (count, false);
+        }
+
         if is_expect_chain {
             let full: &str = &full_owned;
             let dropped = !awaited
@@ -935,6 +951,52 @@ fn is_awaited_or_returned<'t>(
     false
 }
 
+/// `expect(async () => …).not.toThrow()`, Chai's `.to.not.throw()` and Node's
+/// `assert.doesNotThrow(async () => …)`: nothing waits for the promise. Not
+/// `.resolves.not.toThrow()`, which does.
+fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str, source: &str) -> bool {
+    fn given(call: Node<'_>) -> Option<Node<'_>> {
+        let mut n = call.child_by_field_name("arguments")?.named_child(0)?;
+        while n.kind() == "parenthesized_expression" {
+            n = n.named_child(0)?;
+        }
+        Some(n)
+    }
+    let is_async = |n: Option<Node<'_>>| {
+        n.is_some_and(|n| {
+            matches!(n.kind(), "arrow_function" | "function_expression")
+                && n.child(0).is_some_and(|c| c.kind() == "async")
+        })
+    };
+    if matches!(fn_text, "assert.doesNotThrow" | "t.doesNotThrow") {
+        return is_async(given(call));
+    }
+    if !fn_text.starts_with("expect(") {
+        return false;
+    }
+    let mut on = callee;
+    let mut path: Vec<&str> = Vec::new();
+    while on.kind() == "member_expression" {
+        path.extend(
+            on.child_by_field_name("property")
+                .map(|p| node_text(p, source)),
+        );
+        match on.child_by_field_name("object") {
+            Some(object) => on = object,
+            None => return false,
+        }
+    }
+    matches!(
+        path.first(),
+        Some(&("toThrow" | "toThrowError" | "throw" | "throws" | "Throw"))
+    ) && path[1..].iter().filter(|p| **p == "not").count() == 1
+        && path[1..]
+            .iter()
+            .all(|p| matches!(*p, "not" | "to" | "be" | "does" | "an" | "a"))
+        && on.kind() == "call_expression"
+        && is_async(given(on))
+}
+
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
 /// literal `true` as the checked value, read on the syntax tree so
 /// `assert(true === isValid(x))` is a real check.
@@ -1029,6 +1091,10 @@ fn is_empty_statement_block(block: Node<'_>) -> bool {
     true
 }
 
+/// The mocks that a test sets up. Not `jest.fn()` that is told nothing, or
+/// only to give back what it is called on: such a one takes the place of no
+/// answer, and takes down how the code calls what it is given (`res` and
+/// `next` of a middleware).
 fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
     // Up to where the text of a callee is known to name none of these: a
@@ -1052,13 +1118,42 @@ fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
                 || txt.ends_with(".mockImplementation")
             {
                 // Count a chained setup like `jest.fn().mockReturnValue(5)` once.
-                count += 1;
+                count += usize::from(!only_records(node, source));
                 return Visit::Skip;
             }
         }
         Visit::Descend
     });
     count
+}
+
+/// Whether `call` makes a mock with no answer of its own: `jest.fn()`,
+/// `vi.fn().mockReturnThis()`.
+fn only_records(call: Node<'_>, source: &str) -> bool {
+    let mut n = call;
+    while let Some(f) = n.child_by_field_name("function") {
+        let given = n
+            .child_by_field_name("arguments")
+            .map_or(1, |a| a.named_child_count());
+        let text = super::inert::short(f, source).unwrap_or("");
+        if matches!(text, "jest.fn" | "vi.fn" | "sinon.stub") {
+            return given == 0;
+        }
+        let (Some(of), Some(does)) = (
+            f.child_by_field_name("object"),
+            f.child_by_field_name("property"),
+        ) else {
+            break;
+        };
+        if !matches!(
+            node_text(does, source),
+            "mockReturnThis" | "returnsThis" | "mockName"
+        ) {
+            break;
+        }
+        n = of;
+    }
+    false
 }
 
 /// `private constructor() {}`: written to keep others from making one, and

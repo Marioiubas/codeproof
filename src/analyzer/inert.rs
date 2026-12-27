@@ -1995,7 +1995,7 @@ impl<'s> Inert<'s> {
                         | "object_literal"
                         | "class"
                 ) || (at.in_class && kind == "block"),
-                decorated: kind == "decorated_definition",
+                decorated: kind == "decorated_definition" && !only_gives_inputs(n, source, helpers),
                 statement: is_block(kind) || (at.statement && kind == "expression_statement"),
                 logged: at.logged || r.is_log_call(n),
                 nested: at.nested || own_function,
@@ -2753,6 +2753,23 @@ pub(super) fn is_closure(n: Node<'_>, source: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether each decorator of a function is one of Hypothesis', which make
+/// another function of it and call none: `@given(…) def check(n): …` within a
+/// test runs where the test calls `check()`.
+fn only_gives_inputs(n: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
+    let all = named(n);
+    let mut all = all.iter().filter(|c| c.kind() == "decorator").peekable();
+    all.peek().is_some()
+        && all.all(|d| {
+            let f = d.named_child(0).map(|e| callee(e).unwrap_or(e));
+            f.is_some_and(|f| {
+                let name = node_text(f, source);
+                crate::dataflow::py_names::canonical(&helpers.py_names, name, f.start_byte())
+                    .starts_with("hypothesis.")
+            })
+        })
 }
 
 /// The name of the function `n` declares, or of the variable it binds to a

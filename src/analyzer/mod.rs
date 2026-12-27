@@ -1313,7 +1313,55 @@ pub fn collect_source_files_reporting(
     Ok((files, unreadable))
 }
 
-/// The Rust files that are test code by declaration rather than by name:
+/// What the paths of a scan begin with in the project around it: `tests/unit/`
+/// where that directory of a project is scanned by itself. The project is the
+/// nearest directory above that has a manifest or a repository; where there is
+/// none, it is what the scanned one is in. Nothing for a project of its own,
+/// and for one that tests are given as data.
+fn within_project(files: &[ScannedFile]) -> Option<String> {
+    const PROJECT: &[&str] = &[
+        ".git",
+        "codeproof.toml",
+        "package.json",
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "Cargo.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "Gemfile",
+    ];
+    let first = files.first()?;
+    let depth = Path::new(&first.rel_path).components().count();
+    let root = first.abs_path.ancestors().nth(depth)?.canonicalize().ok()?;
+    let is_project = |d: &Path| PROJECT.iter().any(|m| d.join(m).exists());
+    if is_project(&root) || !root.join(&first.rel_path).exists() {
+        return None;
+    }
+    let project = root.ancestors().skip(1).find(|d| is_project(d));
+    let inside = root.strip_prefix(project.or_else(|| root.parent())?).ok()?;
+    let inside = inside.to_str()?.replace('\\', "/");
+    let data = |d: &str| matches!(d, "fixtures" | "fixture" | "testdata" | "data" | "examples");
+    (!inside.split('/').any(data)).then(|| format!("{inside}/"))
+}
+
+/// The files that only their place in the project around the scanned directory
+/// shows to be test code.
+fn tests_by_place(files: &[ScannedFile]) -> std::collections::BTreeSet<&str> {
+    let Some(above) = within_project(files) else {
+        return Default::default();
+    };
+    let is_test = |p: &str| Language::is_test_file(Path::new(p));
+    let paths = files.iter().map(|f| f.rel_path.as_str());
+    paths
+        .filter(|p| !is_test(p) && is_test(&format!("{above}{p}")))
+        .collect()
+}
+
+/// The files that are test code by where they are in the project around the
+/// scanned directory, and the Rust files that are by declaration rather than by name:
 /// the file of an out-of-line `#[cfg(test)] mod tests;` (`src/tests.rs`,
 /// `src/x/tests.rs`, `src/x/tests/mod.rs`) and every file of that module's
 /// directory. Their path alone does not say they are tests.
@@ -1325,6 +1373,7 @@ pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSe
         .map(|f| f.rel_path.as_str())
         .collect();
     let mut out = BTreeSet::new();
+    out.extend(tests_by_place(files).into_iter().map(str::to_string));
     // Declarations found in test modules make more test modules: read
     // until nothing new turns up (each file at most once).
     let mut queue: Vec<&ScannedFile> = files
@@ -2178,6 +2227,7 @@ impl PackageIndex {
         let mut py_uses: Vec<(&str, BTreeSet<String>)> = Vec::new();
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
+        let placed = tests_by_place(files);
         let extracted = par_map(files, jobs, |f| {
             // Past the deadline the index is thrown away: stop parsing.
             if crate::deadline::expired() {
@@ -2186,6 +2236,7 @@ impl PackageIndex {
             let typed = typed_key(f.language);
             let indexed = true;
             let (scope, share) = match package_scope(f.language, &f.rel_path) {
+                Some((scope, _)) if placed.contains(&*f.rel_path) => (scope, Share::All),
                 Some(s) => s,
                 // Go production files: only their return types and
                 // symbols are indexed.
@@ -2279,6 +2330,7 @@ impl PackageIndex {
                             abs_path: &f.abs_path,
                             language: f.language,
                             product: setup.is_product(f),
+                            placed: placed.contains(&*f.rel_path),
                             contribution: c,
                         }),
                         _ => keyed = false,
@@ -2288,6 +2340,7 @@ impl PackageIndex {
                         abs_path: &f.abs_path,
                         language: f.language,
                         product: setup.is_product(f),
+                        placed: placed.contains(&*f.rel_path),
                         helpers: h,
                         symbols: sym,
                     })
@@ -2632,7 +2685,7 @@ impl PackageIndex {
         // Only a test is judged by them.
         if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
             for i in idents() {
-                for key in [format!("{of}:{i}"), format!("{of}:.{i}")] {
+                for key in ["", ".", "@", "#"].map(|kind| format!("{of}:{kind}{i}")) {
                     let found = self.shapes.get_key_value(&key);
                     out.shapes
                         .extend(found.map(|(k, s)| (k.clone(), s.clone())));
@@ -2882,10 +2935,14 @@ fn analyze_source_with_helpers(
     // declares it (see [`declared_test_modules`]).
     let is_test_file = declared_test || Language::is_test_source(Path::new(rel_path), source);
     // The project's own skip and focus names, for this file's analysis.
+    let mut skips = package.map(|p| p.pack_skips.clone()).unwrap_or_default();
+    if language == Language::Python {
+        skips.extend(crate::dataflow::helpers::python_skips_by_name(source));
+    }
     let _markers = crate::packs::ProjectMarkers::enter(
         crate::packs::language_family(language),
         crate::packs::Markers {
-            skips: package.map(|p| p.pack_skips.clone()).unwrap_or_default(),
+            skips,
             focus: package.map(|p| p.pack_focus.clone()).unwrap_or_default(),
         },
     );
@@ -3978,12 +4035,15 @@ fn classify_assertion_line(line: &str) -> Option<OracleStrength> {
     }) {
         // Type checks (`toBeInstanceOf`, `isinstance`) are deliberately not
         // weak: a real-repository corpus showed they usually assert a contract.
-        const WEAK: [&str; 5] = [
+        const WEAK: [&str; 7] = [
             ".toBeDefined()",
             ".toBeTruthy()",
             ".not.toBeNull()",
             ".not.toBeUndefined()",
             ".not.toBeFalsy()",
+            // Whatever is there.
+            ").toEqual(expect.anything())",
+            ").toStrictEqual(expect.anything())",
         ];
         return Some(if WEAK.iter().any(|w| compact.contains(w)) {
             OracleStrength::Weak
