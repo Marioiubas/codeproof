@@ -806,7 +806,7 @@ pub(crate) fn unseen_requirements(
     reports: &[AcceptanceReport],
 ) -> UnseenRequirements {
     const NOT_SEEN: &str = "no result names the tests mapped to them";
-    const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `go test -v`, `cargo test`, `node --test`) or a JUnit file in `[project] results`";
+    const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v`) or a JUnit file in `[project] results`";
     const ACCEPT: &str = "accept it: leave the rules as they are, and add one about `requirement.*` that states `min_level = \"traced\"`";
     // What such a rule asks of other checks must not go with the level.
     const SPLIT: &str = "accept it with two rules in place of this one: this one without the requirements in its `checks`, and one that asks for the same of `requirement.*` and states `min_level = \"traced\"`";

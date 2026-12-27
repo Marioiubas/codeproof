@@ -195,7 +195,23 @@ pub fn import_new(
             }
         };
         read += 1;
-        match parse(&text) {
+        let mut parsed = parse(&text);
+        if let Some(p) = &mut parsed
+            && let Some((n, last)) = without_old(&mut p.results, since)
+        {
+            let at = last.strftime("%Y-%m-%d %H:%M");
+            if p.results.is_empty() {
+                out.refused.push(format!(
+                    "{rel_s}: it says that its tests ran at {at}, more than a day before this test run (stale)"
+                ));
+                continue;
+            }
+            out.refused.push(format!(
+                "{rel_s}: {n} of its results were not read: their suites say that they ran at {at} or before, more than a day before this test run (stale)"
+            ));
+            complete = false;
+        }
+        match parsed {
             Some(parsed) => {
                 formats.insert(parsed.format);
                 hints.flaky_in_files += parsed.flaky;
@@ -485,6 +501,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             let mut hints = a.hints;
             hints.without_suites |= b.hints.without_suites;
             hints.moved_ids |= b.hints.moved_ids;
+            hints.unplaced_ids |= b.hints.unplaced_ids;
             hints.sessions.extend(b.hints.sessions);
             hints.flaky.extend(b.hints.flaky);
             hints.other_paths.extend(b.hints.other_paths);
@@ -536,6 +553,8 @@ struct Reported {
     shown: Option<String>,
     /// It failed first, and passed when it ran again.
     flaky: bool,
+    /// When its suite ran, by the report's own word.
+    ran_at: Option<jiff::Timestamp>,
 }
 
 impl Reported {
@@ -693,13 +712,19 @@ fn parse(text: &str) -> Option<Parsed> {
         let v: serde_json::Value = serde_json::from_str(t).ok()?;
         if let Some(tests) = v.pointer("/results/tests").and_then(|x| x.as_array()) {
             let count = |k: &str| v.pointer("/results/summary").map_or(0, |s| number(s, k));
-            return Some(json_results(
+            let mut p = json_results(
                 "ctrf",
                 tests,
                 ("name", "filePath"),
                 count("failed"),
                 count("tests"),
-            ));
+            );
+            // In milliseconds. A number of seconds is of 1970, and no time.
+            let start = i64::try_from(count("start")).ok();
+            let start = start.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+            let start = start.filter(is_a_time);
+            p.results.iter_mut().for_each(|r| r.ran_at = start);
+            return Some(p);
         }
         if let Some(ex) = v.get("examples").and_then(|x| x.as_array()) {
             let count = |k: &str| v.get("summary").map_or(0, |s| number(s, k));
@@ -784,11 +809,45 @@ fn json_results(
                 suite: Some(0),
                 shown: None,
                 flaky: false,
+                ran_at: None,
             });
         }
     }
     let listed = list.len() as u64;
     Parsed::new(format, results, listed, listed_failed, failed, total)
+}
+
+/// When a report says that something ran. Without a zone it is the time of a
+/// place that is not known, less than a day from here. What is no time says
+/// nothing.
+fn time_of(text: &str) -> Option<jiff::Timestamp> {
+    let text = text.trim();
+    let local = || {
+        let time = text.parse::<jiff::civil::DateTime>().ok()?;
+        Some(time.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp())
+    };
+    text.parse().ok().or_else(local).filter(is_a_time)
+}
+
+/// `1970-01-01T00:00:00` stands where a time was left out.
+fn is_a_time(at: &jiff::Timestamp) -> bool {
+    at.as_second() > 946_684_800
+}
+
+/// How long before the run a suite can say that it ran: a day for the zone
+/// that it leaves out.
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Takes out the results of suites that ran more than a day before `since`:
+/// such a report was copied, touched or checked out, and is of another run.
+/// How many these were, and when the last of them ran.
+fn without_old(results: &mut Results, since: SystemTime) -> Option<(usize, jiff::Timestamp)> {
+    let limit = jiff::Timestamp::try_from(since.checked_sub(DAY)?).ok()?;
+    let of_old = |r: &Reported| r.ran_at.filter(|at| *at < limit);
+    let last = results.iter().filter_map(of_old).max()?;
+    let before = results.len();
+    results.retain(|r| of_old(r).is_none());
+    Some((before - results.len(), last))
 }
 
 fn count_attr(tag: &str, name: &str) -> u64 {
@@ -801,7 +860,7 @@ fn count_attr(tag: &str, name: &str) -> u64 {
 fn parse_trx(text: &str) -> Parsed {
     let mut results = Vec::new();
     let (mut listed, mut listed_failed, mut failed, mut total) = (0, 0, 0, 0);
-    let mut summary = None;
+    let (mut summary, mut ran_at) = (None, None);
     // A test's own class and method, when its name is one for display.
     let mut unit: Option<(String, String)> = None;
     let mut methods: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -851,6 +910,7 @@ fn parse_trx(text: &str) -> Parsed {
                 .map(|k| count_attr(tag, k))
                 .fold(0, u64::saturating_add);
         }
+        Event::Open("Times", tag) => ran_at = attr(tag, "start").and_then(|t| time_of(&t)),
         Event::Open("ResultSummary", tag) => summary = attr(tag, "outcome"),
         _ => {}
     });
@@ -903,6 +963,7 @@ fn parse_trx(text: &str) -> Parsed {
             suite: Some(0),
             shown: Some(full.clone()),
             flaky: false,
+            ran_at,
         });
     }
     let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
@@ -1076,6 +1137,7 @@ fn parse_junit(text: &str) -> Parsed {
         results_before: usize,
         cases_before: u64,
         failures_before: u64,
+        ran_at: Option<jiff::Timestamp>,
     }
     struct Case {
         name: String,
@@ -1134,6 +1196,7 @@ fn parse_junit(text: &str) -> Parsed {
                         results_before: results.len(),
                         cases_before: cases,
                         failures_before: failures,
+                        ran_at: attr(tag, "timestamp").and_then(|t| time_of(&t)),
                     });
                 }
                 "testcase" if case.is_none() => {
@@ -1273,6 +1336,7 @@ fn parse_junit(text: &str) -> Parsed {
                             suite: suites.iter().rev().find_map(|s| s.nth),
                             shown: None,
                             flaky: c.flaky,
+                            ran_at: suites.iter().rev().find_map(|s| s.ran_at),
                         });
                     }
                 }
@@ -1434,6 +1498,72 @@ mod tests {
         let obs = got.observed.expect("fresh file read");
         assert_eq!(obs.observe("adds"), Observation::Passed);
         assert_eq!(obs.formats, vec!["junit-xml"]);
+    }
+
+    #[test]
+    fn a_report_of_an_earlier_day_is_stale_however_new_its_file_is() {
+        let now = SystemTime::now();
+        let ago = |hours: i64| {
+            let at = jiff::Timestamp::try_from(now).unwrap();
+            at.checked_sub(jiff::SignedDuration::from_hours(hours))
+                .unwrap()
+                .to_string()
+        };
+        let old = "2024-03-01T10:00:00";
+        let junit = |at: &str| {
+            format!(r#"<testsuite timestamp="{at}"><testcase name="adds"/></testsuite>"#)
+        };
+        let trx = |at: &str| {
+            format!(
+                r#"<TestRun><Times creation="{at}" start="{at}" /><Results><UnitTestResult testName="A.B.adds" outcome="Passed" /></Results></TestRun>"#
+            )
+        };
+        let ctrf = |ms: i64| {
+            format!(
+                r#"{{"results":{{"summary":{{"tests":1,"failed":0,"start":{ms}}},"tests":[{{"name":"adds","status":"passed"}}]}}}}"#
+            )
+        };
+        let ms = jiff::Timestamp::try_from(now).unwrap().as_millisecond();
+        let zoned = "2024-03-01T10:00:00.123456+02:00";
+        let cases = [
+            (junit(old), false),
+            (junit(zoned), false),
+            (junit(&ago(30)), false),
+            (junit(&ago(20)), true),
+            (junit(&ago(0)), true),
+            // Another zone can be ahead.
+            (junit(&ago(-14)), true),
+            (junit("Fri Mar  1 10:00:00 2024"), true),
+            (junit("1970-01-01T00:00:00"), true),
+            (junit(""), true),
+            (trx(old), false),
+            (trx("2024-03-01T10:00:00.1234567+01:00"), false),
+            (trx(&ago(1)), true),
+            (ctrf(1_709_287_200_000), false),
+            (ctrf(ms), true),
+            // Seconds, and nothing.
+            (ctrf(ms / 1000), true),
+            (ctrf(0), true),
+        ];
+        for (text, is_read) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("r.out"), &text).unwrap();
+            let got = import(dir.path(), &["r.out".into()], now);
+            assert_eq!(got.observed.is_some(), is_read, "{text}");
+            let stale = got.refused.iter().any(|r| r.contains("(stale)"));
+            assert_eq!(stale, !is_read, "{text}: {:?}", got.refused);
+        }
+        // Of a merged report, the suite that is old.
+        let dir = tempfile::tempdir().unwrap();
+        let both = format!(
+            r#"<testsuites>{}<testsuite timestamp="{old}"><testcase name="divides"/></testsuite></testsuites>"#,
+            junit(&ago(0))
+        );
+        std::fs::write(dir.path().join("r.xml"), both).unwrap();
+        let got = import(dir.path(), &["r.xml".into()], now);
+        let obs = got.observed.expect("read");
+        assert!(!obs.complete);
+        assert_eq!(obs.passed, ["adds"]);
     }
 
     #[test]

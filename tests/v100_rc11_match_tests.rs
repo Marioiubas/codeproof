@@ -8,7 +8,9 @@
 //! the case. All others are written by hand after the formats: Vitest, Jest,
 //! Mocha, AVA, Jasmine, Karma, Deno, nextest, .NET and RSpec were not there to
 //! be run. `␛`, `␏`, `␍` and `␇` stand for the control characters. Those whose
-//! name has `control` are valid work, which must stay as it was.
+//! name has `control` are valid work, which must stay as it was. The cases of
+//! `outside.txt` are of a repository with several members, `in` one of them;
+//! `{top}` is where it is.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -17,6 +19,8 @@ use std::process::Command;
 #[derive(Default)]
 struct Case<'a> {
     name: &'a str,
+    /// The member of the repository that is verified.
+    member: &'a str,
     /// The word expected of each test, and the test.
     tests: Vec<(&'a str, &'a str)>,
     command: &'a str,
@@ -72,6 +76,7 @@ fn cases(text: &str) -> Vec<Case<'_>> {
                 match line.split_once(' ') {
                     Some(("command", c)) => case.command = c,
                     Some(("why", text)) => case.why = text,
+                    Some(("in", member)) => case.member = member,
                     Some((
                         word @ ("ran" | "ran-on-unix" | "no" | "failed" | "traced" | "noted"
                         | "open"),
@@ -109,6 +114,17 @@ fn git(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
+/// The text as a runner writes it now: a report of an earlier day is stale.
+fn of_today(text: &str) -> String {
+    let now = jiff::Timestamp::now();
+    let stamp = regex::Regex::new(r#"timestamp="20[^"]*""#).unwrap();
+    let text = stamp.replace_all(text, format!("timestamp=\"{now}\""));
+    let ctrf = regex::Regex::new(r#""(start|stop)": ?\d{13}\b"#).unwrap();
+    let ms = now.as_millisecond();
+    ctrf.replace_all(&text, format!("\"$1\": {ms}"))
+        .into_owned()
 }
 
 fn write(dir: &Path, rel: &str, text: &str) {
@@ -157,7 +173,7 @@ fn judged(case: &Case) -> (Value, f64) {
     // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
-        write(dir, &format!("recorded/{i}"), text);
+        write(dir, &format!("recorded/{i}"), &of_today(text));
         if let Some((above, _)) = path.rsplit_once('/') {
             run.push(format!("mkdir -p {above}"));
         }
@@ -358,6 +374,7 @@ fn each_recorded_output_is_judged_the_same_in_colour() {
                     let plain = judged(case);
                     let in_colour = judged(&Case {
                         name: case.name,
+                        member: case.member,
                         tests: case.tests.clone(),
                         command: case.command,
                         why: case.why,
@@ -564,4 +581,372 @@ fn rows_and_findings_are_read_in_linear_time() {
 #[test]
 fn a_pass_that_unittest_or_minitest_names_is_seen() {
     check(include_str!("data/rc11_match/lines.txt"), 40);
+}
+
+// H1 of the joint review: a test that was skipped, or that never ran, had the
+// credit of its namesake in another member of the repository, when the command
+// started the runner there or above both. Each has twins that keep theirs.
+// @req(CP-78)
+#[test]
+fn a_run_that_starts_elsewhere_credits_no_namesake() {
+    use codeproof::observed::{Observation, parse_observed_tests_in};
+    let cases = cases(include_str!("data/rc11_match/outside.txt"));
+    assert!(cases.len() >= 48, "{} cases", cases.len());
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        git(top, &["init", "-q", "-b", "main"]);
+        for (path, text) in &case.files {
+            write(top, path, text);
+        }
+        let real = codeproof::paths::canonicalize(top).unwrap();
+        let real = real.to_string_lossy().replace('\\', "/");
+        let root = top.join(case.member);
+        let (_, analyses) = codeproof::analyzer::analyze_repo(&root, &Default::default()).unwrap();
+        let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+        let observed = match case.reports.first() {
+            Some((path, text)) => {
+                write(&root, path, &text.replace("{top}", &real));
+                let since = std::time::SystemTime::UNIX_EPOCH;
+                codeproof::results_import::import(&root, &[path.to_string()], since).observed
+            }
+            None => {
+                let console = case.console.replace("{top}", &real);
+                parse_observed_tests_in(Some(&root), &console, "", true)
+            }
+        };
+        let observed = observed.unwrap_or_else(|| panic!("{}", case.name));
+        let command = Some(case.command);
+        let matches =
+            codeproof::observed_match::match_results_of(Some(&root), command, &observed, &tests);
+        for (expected, tag) in &case.tests {
+            let tag = tag.trim_start_matches('@');
+            let test = tests.iter().find(|t| t.requirement_ids[..] == [tag]);
+            let test = test.unwrap_or_else(|| panic!("{}: {tag}", case.name));
+            let said = matches.of(test);
+            let why = matches.why(test).unwrap_or_default();
+            if (said == Observation::Passed) != (*expected == "ran") || !why.contains(case.why) {
+                wrong.push(format!("{}: {said:?} {why}", case.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The requirements after `verify` of `member` in a repository of `files`,
+/// where the programs in `tools` are scripts that print what a runner does.
+#[cfg(unix)]
+fn with_tools(
+    member: &str,
+    files: &[(&str, &str)],
+    command: &str,
+    more: &str,
+    tools: &[(&str, String)],
+) -> Vec<Value> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (top, bin) = (dir.path().join("repo"), dir.path().join("bin"));
+    for (path, text) in files {
+        write(&top, path, text);
+    }
+    for (name, script) in tools {
+        write(&bin, name, &format!("#!/bin/sh\n{script}\n"));
+        let all = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join(name), all).unwrap();
+    }
+    let root = top.join(member);
+    let toml = format!(
+        "[project]\nname = \"p\"\ntest_command = {}\n{more}\n",
+        json!(command)
+    );
+    let ids: Vec<&str> = ["A-1", "A-2"]
+        .into_iter()
+        .filter(|id| {
+            files
+                .iter()
+                .any(|(_, t)| t.contains(&format!("@req({id})")))
+        })
+        .collect();
+    let of = |id: &&str| {
+        format!("[[requirements]]\nid = \"{id}\"\ntitle = \"t\"\nfiles = []\ntests = []\n")
+    };
+    let requirements: String = ids.iter().map(of).collect();
+    write(&root, "codeproof.toml", &(toml + &requirements));
+    git(&top, &["init", "-q", "-b", "main"]);
+    git(&top, &["add", "-A", "-f"]);
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "verify", ".", "--format", "json"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let report: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    report["requirements"].as_array().unwrap().clone()
+}
+
+/// A script that prints `text`.
+#[cfg(unix)]
+fn prints(text: &str) -> String {
+    format!("cat <<'END'\n{text}END")
+}
+
+#[cfg(unix)]
+const UNIT: &str = "import unittest\nimport calc\n\n\nclass TestCalc(unittest.TestCase):\n    # @req(A-1)\n    def test_adds(self):\n        self.assertEqual(calc.add(1, 2), 3)\n";
+#[cfg(unix)]
+const UNIT_RAN: &str = "test_adds (test_calc.TestCalc.test_adds) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+
+// H1: a result without a path credits nobody by its name.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_result_without_a_path_of_a_run_that_starts_elsewhere_is_no_evidence() {
+    let ruby = "require 'minitest/autorun'\n\nclass CalcTest < Minitest::Test\n  # @req(A-1)\n  def test_adds\n    assert_equal 3, add(1, 2)\n  end\nend\n";
+    let ruby_ran = "Run options: -v --seed 1\n\n# Running:\n\nCalcTest#test_adds = 0.00 s = .\n\nFinished in 0.000400s, 2500.0000 runs/s, 2500.0000 assertions/s.\n\n1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n";
+    let other = |text: &str| text.replace("A-1", "B-1");
+    let (unit_b, ruby_b) = (other(UNIT), other(ruby));
+    let files = [
+        ("a/test_calc.py", UNIT),
+        ("b/test_calc.py", &unit_b),
+        ("a/test/calc_test.rb", ruby),
+        ("b/test/calc_test.rb", &ruby_b),
+        ("a/calc.py", "def add(a, b):\n    return a + b\n"),
+    ];
+    let tools = [("python3", prints(UNIT_RAN)), ("ruby", prints(ruby_ran))];
+    for (own, command, level) in [
+        ("py", "cd ../b && python3 -m unittest -v", "traced"),
+        ("py", "python3 -m unittest -v", "tested"),
+        ("py", "cd .. && cd a && python3 -m unittest -v", "tested"),
+        ("rb", "cd ../b && ruby test/calc_test.rb -v", "traced"),
+        ("rb", "ruby ../b/test/calc_test.rb -v", "traced"),
+        ("rb", "ruby test/calc_test.rb -v", "tested"),
+        ("rb", "cd .. && ruby a/test/calc_test.rb -v", "tested"),
+    ] {
+        let files = files.iter().filter(|(p, _)| p.ends_with(own));
+        let files: Vec<_> = files.copied().collect();
+        let r = with_tools("a", &files, command, "", &tools);
+        assert_eq!(r[0]["status"], "verified", "{command}: {}", r[0]);
+        assert_eq!(r[0]["evidence_level"], level, "{command}: {}", r[0]);
+        let said = r[0]["limitations"].to_string();
+        let advice = "Start the runner in the directory of this project";
+        assert_eq!(
+            said.contains(advice),
+            level == "traced",
+            "{command}: {said}"
+        );
+    }
+}
+
+// M2 of the joint review: a test that one run named as failed was `tested` by
+// a later run of it, in a suite whose exit code hid the failure.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_failure_that_the_exit_code_hides_stays_one() {
+    let js = "const test = require('node:test');\n// @req(A-1)\ntest('adds', () => { assert.strictEqual(add(1, 2), 3); });\n";
+    let spec = "✖ adds (1.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 40\n\n✖ failing tests:\n\n✖ adds (1.2ms)\n  AssertionError\n";
+    let tap = "TAP version 13\n# Subtest: adds\nok 1 - adds\n  ---\n  duration_ms: 0.5\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 50\n";
+    let node = format!(
+        "case \"$*\" in *tap*) {}\n;; *) {}\nexit 1;; esac",
+        prints(tap),
+        prints(spec)
+    );
+    let files = [("test/a.test.js", js)];
+    let tools = [("node", node)];
+    let r = with_tools(
+        "",
+        &files,
+        "node --test; node --test --test-reporter=tap",
+        "",
+        &tools,
+    );
+    assert_eq!(r[0]["status"], "failed", "{}", r[0]);
+    let r = with_tools("", &files, "node --test --test-reporter=tap", "", &tools);
+    assert_eq!(r[0]["evidence_level"], "tested", "{}", r[0]);
+
+    // unittest names it in its list of failures.
+    let bad = "F\n======================================================================\nFAIL: test_adds (test_calc.TestCalc.test_adds)\n----------------------------------------------------------------------\nTraceback (most recent call last):\nAssertionError: 4 != 3\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n";
+    let pytest = "============================= test session starts ==============================\ncollected 1 item\n\ntest_calc.py::TestCalc::test_adds PASSED [100%]\n\n============================== 1 passed in 0.01s ===============================\n";
+    let files = [("test_calc.py", UNIT)];
+    let tools = [
+        ("python3", format!("{}\nexit 1", prints(bad))),
+        ("pytest", prints(pytest)),
+    ];
+    let command = "python3 -m unittest; pytest -v";
+    let r = with_tools("", &files, command, "", &tools);
+    assert_eq!(r[0]["status"], "failed", "{}", r[0]);
+
+    // Of another test, the requirement says what its evidence is of.
+    let other = bad.replace("test_adds", "test_subtracts");
+    let tools = [
+        ("python3", format!("{}\nexit 1", prints(&other))),
+        ("pytest", prints(pytest)),
+    ];
+    let r = with_tools("", &files, command, "", &tools);
+    assert_eq!(r[0]["evidence_level"], "tested", "{}", r[0]);
+    let said = r[0]["limitations"].to_string();
+    assert!(said.contains("The test command exited 0, but"), "{said}");
+}
+
+// M3 of the joint review: a report that was copied, touched or checked out is
+// new to the file system.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_report_of_an_earlier_day_that_is_copied_is_stale() {
+    let xml = |stamp: &str| {
+        format!(
+            "<testsuite name=\"pytest\" tests=\"1\" failures=\"0\"{stamp}><testcase classname=\"test_calc.TestCalc\" name=\"test_adds\"/></testsuite>\n"
+        )
+    };
+    let today = of_today(" timestamp=\"2026\"");
+    for (stamp, level) in [
+        (" timestamp=\"2026-01-02T03:04:05.123456+00:00\"", "traced"),
+        (today.as_str(), "tested"),
+        ("", "tested"),
+    ] {
+        let old = xml(stamp);
+        let files = [("test_calc.py", UNIT), ("kept/r.xml", old.as_str())];
+        let more = "results = [\"r.xml\"]";
+        let r = with_tools("", &files, "cp kept/r.xml r.xml", more, &[]);
+        assert_eq!(r[0]["evidence_level"], level, "{stamp}: {}", r[0]);
+    }
+}
+
+// M6 of the joint review: who followed the advice to name each test in both
+// runs of a command was refused, since only one of the outputs was looked at.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_run_beside_one_that_names_its_tests_is_heard_too() {
+    let plain =
+        "import calc\n\n\n# @req(A-2)\ndef test_doubles():\n    assert calc.add(2, 2) == 4\n";
+    let files = [("test_calc.py", UNIT), ("checks/test_more.py", plain)];
+    let pytest = "============================= test session starts ==============================\ncollected 1 item\n\nchecks/test_more.py::test_doubles PASSED [100%]\n\n============================== 1 passed in 0.01s ===============================\n";
+    let quiet = ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+    let go = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/p\t0.002s\n";
+    let go_test = "package p\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal()\n\t}\n}\n";
+    let python = format!(
+        "case \"$*\" in *-v*) {}\n;; *) {}\n;; esac",
+        prints(UNIT_RAN),
+        prints(quiet)
+    );
+    let tools = [
+        ("pytest", prints(pytest)),
+        ("python3", python),
+        ("go", prints(go)),
+    ];
+    let files = [
+        &files[..],
+        &[("p_test.go", go_test), ("go.mod", "module example.com/p\n")],
+    ]
+    .concat();
+    for (command, levels) in [
+        (
+            "pytest -v checks && python3 -m unittest -v",
+            ["tested", "tested"],
+        ),
+        (
+            "pytest -v checks && python3 -m unittest",
+            ["traced", "tested"],
+        ),
+        (
+            "go test -v ./... && python3 -m unittest -v",
+            ["tested", "traced"],
+        ),
+        (
+            "go test -v ./... && python3 -m unittest",
+            ["traced", "traced"],
+        ),
+        // Nothing else can have run it.
+        ("pytest -v checks", ["none", "tested"]),
+        ("go test -v ./...", ["none", "none"]),
+    ] {
+        let r = with_tools("", &files, command, "", &tools);
+        // Beside Go, all that is known of Python is that a runner for it ran.
+        for (r, level) in r.iter().zip(levels) {
+            assert_eq!(r["evidence_level"], level, "{command}: {r}");
+        }
+    }
+}
+
+// L7 of the joint review: the advice named the runner of another language or
+// project.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn the_advice_names_the_runner_that_the_test_is_for() {
+    let js = |from: &str| {
+        format!("{from}\n// @req(A-1)\ntest('adds', () => {{ expect(add(1, 2)).toBe(3); }});\n")
+    };
+    let unit = "test_other (test_calc.TestCalc.test_other) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+    let rspec = "RSpec.describe 'add' do\n  # @req(A-1)\n  it 'adds' do\n    expect(add(1, 2)).to eq(3)\n  end\nend\n";
+    let (vitest, plain) = (js("import { test, expect } from 'vitest';"), js(""));
+    let package = "{\"scripts\": {\"test\": \"jest\"}}\n";
+    for (file, text, command, says, not) in [
+        (
+            "a.test.js",
+            vitest.as_str(),
+            "make",
+            "--reporter=junit",
+            "node --test",
+        ),
+        ("a.test.js", &plain, "npm test", "jest-junit", "node --test"),
+        (
+            "a.test.js",
+            &plain,
+            "mocha",
+            "mocha-junit-reporter",
+            "node --test",
+        ),
+        (
+            "a.test.js",
+            &plain,
+            "node --test",
+            "--test-reporter=tap",
+            "jest",
+        ),
+        (
+            "spec/a_spec.rb",
+            rspec,
+            "rspec",
+            "rspec --format json",
+            "Minitest",
+        ),
+        (
+            "test_calc.py",
+            UNIT,
+            "python3 -m unittest -v -k other",
+            "does not name these mapped test(s): test_adds",
+            "-b",
+        ),
+        (
+            "test_calc.py",
+            UNIT,
+            "python3 -m unittest",
+            "python -m unittest -v -b",
+            "cargo",
+        ),
+    ] {
+        let quiet = "true".to_string();
+        let mut tools: Vec<(&str, String)> = ["make", "npm", "mocha", "node", "rspec"]
+            .map(|t| (t, quiet.clone()))
+            .to_vec();
+        let said = if command.contains("-v") {
+            prints(unit)
+        } else {
+            quiet
+        };
+        tools.push(("python3", said));
+        let files = [(file, text), ("package.json", package)];
+        let r = with_tools("", &files, command, "", &tools);
+        assert_eq!(r[0]["evidence_level"], "traced", "{command}: {}", r[0]);
+        let said = r[0]["limitations"].to_string();
+        assert!(
+            said.contains(says) && !said.contains(not),
+            "{command}: {said}"
+        );
+    }
 }

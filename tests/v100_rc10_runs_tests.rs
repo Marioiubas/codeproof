@@ -1197,7 +1197,11 @@ fn every_path_judges_such_a_run_the_same() {
         // What is true of every report is not repeated in each. That this
         // project is in no repository is true of this one.
         let limits = shown.split("Limitations").nth(1).unwrap_or_default();
-        let limits: Vec<&str> = limits.lines().filter(|l| l.contains("- ")).collect();
+        let limits = limits.lines().filter(|l| l.contains("- "));
+        // A requirement whose own tests passed says what they passed in.
+        let (of_run, limits): (Vec<&str>, Vec<&str>) =
+            limits.partition(|l| l.contains("The test command exited 0, but"));
+        assert_eq!(of_run.len(), usize::from(!passed), "{shown}");
         assert_eq!(limits.len(), 1, "{shown}");
         assert!(limits[0].contains("No commit was recorded"), "{shown}");
         let e = d.run(&["evidence", "--from", "r.json"]);

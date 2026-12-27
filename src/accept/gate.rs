@@ -2072,7 +2072,7 @@ pub fn note_directories(
             false => ("no", ""),
         };
         format!(
-            "{what} report is about the whole repository ({}): {then}what a change does elsewhere was not verified. Run `verify` at the top as well, or have the policy name what must be there (`checks = \"requirement.ID\"`)",
+            "{what} report is about the whole repository ({}): {then}what a change does elsewhere was not verified. Have the policy name what must be there (`checks = \"requirement.ID\"`)",
             few(&only)
         )
     })
