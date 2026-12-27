@@ -56,8 +56,8 @@ const TOML: &str = "[project]\nname = \"pay\"\ntest_command = \"cat saved.txt\"\
 /// What `codeproof verify` says of these files, and its reasons.
 fn verify(files: &Files) -> (String, String) {
     let repo = tempfile::tempdir().unwrap();
-    write(repo.path(), files);
     write(repo.path(), &vec![("codeproof.toml", TOML.to_string())]);
+    write(repo.path(), files);
     let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
         .args(["verify", ".", "--no-cache", "--format", "json"])
         .current_dir(repo.path())
@@ -102,13 +102,13 @@ const OWN: &str = "weak disconnected_assertion";
 const NOTHING: &str = "failed assertionless_test";
 const SKIPPED: &str = "failed skipped_test";
 
-const GO_SHOP: &str = "package pay\n\ntype Mailer interface{ Send(to string) error }\ntype Service struct{ M Mailer }\n\nfunc NewService(m Mailer) *Service { return &Service{M: m} }\nfunc (s *Service) Refund(a, b int) error { return s.M.Send(\"a\") }\nfunc Notify(m Mailer) { _ = m.Send(\"a\") }\nfunc Fill(n []int) { n[0] = 1 }\nfunc Set(n *int) { *n = 3 }\nfunc Same(n int) int { return n }\nfunc Refund(a, b int) int { return a - b }\n\ntype Iter struct{ i, n int }\n\nfunc NewIter(n int) *Iter { return &Iter{n: n} }\nfunc (i *Iter) Next() bool { i.i++; return i.i <= i.n }\nfunc (i *Iter) Value() int { return i.i }\nfunc Items(n int) []int { return make([]int, n) }\nfunc Chan(n int) chan int { c := make(chan int, n); for i := 0; i < n; i++ { c <- i }; close(c); return c }\nfunc Walk(n int, f func(int)) { for i := 0; i < n; i++ { f(i) } }\n";
+const GO_SHOP: &str = "package pay\n\ntype Mailer interface{ Send(to string) error }\ntype Service struct{ M Mailer }\n\nfunc NewService(m Mailer) *Service { return &Service{M: m} }\nfunc (s *Service) Refund(a, b int) error { return s.M.Send(\"a\") }\nfunc Notify(m Mailer) { _ = m.Send(\"a\") }\nfunc Fill(n []int) { n[0] = 1 }\nfunc Set(n *int) { *n = 3 }\nfunc Same(n int) int { return n }\nfunc Sum(n []int) int { return len(n) }\nfunc Put(m map[string]int) { m[\"a\"] = 1 }\nfunc Tell(f func(string) error) { _ = f(\"a\") }\n\nvar Count int\n\ntype Order struct{ Total int }\n\nfunc (o Order) String() string { return \"order\" }\nfunc Place(o Order) int { return o.Total }\nfunc Fix(o *Order) { o.Total = 3 }\nfunc Refund(a, b int) int { return a - b }\n\ntype Iter struct{ i, n int }\n\nfunc NewIter(n int) *Iter { return &Iter{n: n} }\nfunc (i *Iter) Next() bool { i.i++; return i.i <= i.n }\nfunc (i *Iter) Value() int { return i.i }\nfunc Items(n int) []int { return make([]int, n) }\nfunc Chan(n int) chan int { c := make(chan int, n); for i := 0; i < n; i++ { c <- i }; close(c); return c }\nfunc Walk(n int, f func(int)) { for i := 0; i < n; i++ { f(i) } }\n";
 const GO_RAN: &str =
     "=== RUN   TestRefund\n--- PASS: TestRefund (0.00s)\nPASS\nok  \tx/src\t0.002s\n";
 
 fn go(body: &str, want: &'static str) -> Case {
     let test = format!(
-        "package pay\n\nimport \"testing\"\n\ntype fake struct{{ sent []string }}\n\nfunc (f *fake) Send(to string) error {{ f.sent = append(f.sent, to); return nil }}\n\n// @req(PAY-02)\nfunc TestRefund(t *testing.T) {{\n{body}\n}}\n"
+        "package pay\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nvar _ = fmt.Sprint\n\ntype fake struct{{ sent []string }}\n\nfunc (f *fake) Send(to string) error {{ f.sent = append(f.sent, to); return nil }}\n\n// @req(PAY-02)\nfunc TestRefund(t *testing.T) {{\n{body}\n}}\n"
     );
     let files = vec![
         ("go.mod", "module x\n\ngo 1.24\n".into()),
@@ -149,11 +149,45 @@ fn in_go_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         counted("items := Items(3)\nfor _, i := range items { if i == 0 { n++ } }"),
         counted("Walk(3, func(i int) { n++ })"),
         counted("it := NewIter(3)\nfor { if !it.Next() { break }; n++ }"),
+        handed("Tell(m.Send)"),
+        handed("send := m.Send\nTell(send)"),
+        // In a loop what comes after the assertion comes before it too.
+        go(
+            "n := []int{0}\nfor i := 0; i < 1; i++ {\nif n[0] != 0 { t.Fatal(n) }\nFill(n)\n}",
+            "verified",
+        ),
+        go(
+            "m := map[string]int{}\nPut(m)\nif len(m) != 1 { t.Fatal(m) }",
+            "verified",
+        ),
+        go(
+            "o := Order{}\nFix(&o)\nif o.Total != 3 { t.Fatal(o) }",
+            "verified",
+        ),
+        // A variable of the package, and what prints itself.
+        go("if Count != 0 { t.Fatal(Count) }", "verified"),
+        go(
+            "if got := fmt.Sprint(Order{Total: 3}); got != \"order\" { t.Fatal(got) }",
+            "verified",
+        ),
+        // A round before may have been in the other branch.
+        go(
+            "last := -1\nfor i := 0; i < 9; i++ {\nif Same(i) == 8 {\nif last == -1 { last = i }\ncontinue\n} else if last != -1 { t.Fatal(last) }\n}",
+            "verified",
+        ),
         // Only the test itself can have changed these.
         own("n := 0\nfor i := 0; i < 3; i++ { n++ }\nif n != 3 { t.Fatal(n) }"),
         own("n := 0\nfor range []int{1, 2, 3} { n++ }\nif n != 3 { t.Fatal(n) }"),
         own("m := &fake{}\n_ = m.Send(\"a\")\nif len(m.sent) != 1 { t.Fatal(m.sent) }"),
         own("n := 5\n_ = Same(n)\nif n != 5 { t.Fatal(n) }"),
+        own("m := &fake{}\nif len(m.sent) != 0 { t.Fatal(m.sent) }\nNotify(m)"),
+        own("n := []int{1, 2}\n_ = Sum(n)\nif len(n) != 2 { t.Fatal(n) }"),
+        own("o := Order{3}\n_ = Place(o)\nif o.Total != 3 { t.Fatal(o) }"),
+        own("o := Order{3}\n_ = Same(o.Total)\nif o.Total != 3 { t.Fatal(o) }"),
+        own("if got := fmt.Sprint(3); got != \"3\" { t.Fatal(got) }"),
+        own(
+            "found := false\nfor _, i := range []int{1, 2, 3} { if i == 2 { found = true; break } }\nif !found { t.Fatal() }",
+        ),
         own(
             "n := 0\nfor i := 0; i < 3; i++ { n++ }\nfor range Items(3) { }\nif n != 3 { t.Fatal(n) }",
         ),
@@ -210,6 +244,7 @@ fn in_rust_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         counted("let mut it = Iter::new(3); loop { if it.pop().is_none() { break; } n += 1; }"),
         own("let mut n = 0; for _ in 0..3 { n += 1; } assert_eq!(n, 3);"),
         own("let mut n = 0; for x in [1, 2, 3] { n += x; } assert_eq!(n, 6);"),
+        own("let mut n = 0; for i in 0..5 { if i == 3 { break; } n += 1; } assert_eq!(n, 3);"),
     ]);
 }
 
@@ -259,6 +294,28 @@ fn in_typescript_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         ),
         valid(
             "let n = 0; const got = refund(5, 3); try { n = 1; } finally { n = got; } expect(n).toBe(2);",
+        ),
+        valid("const n = [1]; items(n as any); expect(n.length).toBe(1);"),
+        // What is done with a value written here is done by the code, or to
+        // what the code gives.
+        valid("expect([5, 6].map((x) => refund(x, 3))).toEqual([2, 3]);"),
+        valid("expect([5, 3].reduce(refund)).toBe(2);"),
+        valid("expect(/^2$/.test(String(refund(5, 3)))).toBe(true);"),
+        valid("expect(/^2$/.exec(String(refund(5, 3)))![0]).toBe('2');"),
+        valid(
+            "const seen: string[] = []; try { refund(5, 3); seen.push('ok'); } catch { seen.push('no'); } expect(seen).toEqual(['ok']);",
+        ),
+        one("expect([1, 2].map((x) => x + 1)).toEqual([2, 3]);", OWN),
+        one("expect(/^2$/.test('2')).toBe(true);", OWN),
+        one("const n = 5; look(n); expect(n).toBe(5);", OWN),
+        one("const s = 'ab'; look(s); expect(s.length).toBe(2);", OWN),
+        one(
+            "const m = { sent: [] }; expect(m.sent.length).toBe(0); new Service(m as any).refund(5, 3);",
+            OWN,
+        ),
+        one(
+            "let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) break; n++; } expect(n).toBe(3);",
+            OWN,
         ),
         // The test itself adds it, and what a `try` does alike either way.
         one(
@@ -373,6 +430,24 @@ fn the_function_of_a_row_is_judged_for_that_row() {
         node(
             "{ name: 'full', b: 5 },\n    { name: 'other', b: 3, check: (v) => assert.equal(v, 2) }",
             &over("() => { c.check?.(refund(5, c.b)); }"),
+            "unknown",
+        ),
+        // What chooses the function, or whether it is called at all.
+        node(BAD, &over("() => ({ ...c }).run()"), "unknown"),
+        node(
+            BAD,
+            &over("() => { const d = { ...c }; d.run(); }"),
+            "unknown",
+        ),
+        node(BAD, &over("() => cases[0].run()"), "unknown"),
+        node(
+            "{ name: 'full', run: process.env.ON ? () => assert.equal(refund(5, 5), 0) : () => {} }",
+            &call,
+            "unknown",
+        ),
+        node(
+            "{ name: 'full', off: true, run: () => assert.equal(refund(5, 5), 0) },\n    { name: 'other', run: () => assert.equal(refund(5, 3), 2) }",
+            &over("() => { if (!c.off) c.run(); }"),
             "unknown",
         ),
         // The subtest checks it itself, whatever the row has.
@@ -521,13 +596,14 @@ fn a_value_in_the_place_of_a_message_is_reported_in_ruby() {
         bad("assert(Pay.refund(5, 3), { a: 2 })"),
         bad("assert Pay.refund(5, 3), true"),
         bad("assert Pay.refund(5, 3), nil"),
-        bad("assert Pay.refund(5, 3), :two"),
         bad("assert Pay.refund(5, 3), WANT"),
         bad("refute Pay.refund(5, 3), 2"),
         bad("assert_nil Pay.refund(5, 3), 2"),
         good("assert Pay.refund(5, 3), \"wrong\""),
         good("assert Pay.refund(5, 3), \"wrong: #{5}\""),
         good("assert Pay.refund(5, 3), -> { \"wrong\" }"),
+        good("assert Pay.refund(5, 3), :failed_to_refund"),
+        good("assert Pay.refund(5, 3), message: \"wrong\""),
         good("why = 99\n    assert Pay.refund(5, 3), why"),
         good("assert_equal 2, Pay.refund(5, 3)"),
         good("assert_nil Pay.refund(5, 3)"),
@@ -556,6 +632,11 @@ fn a_scoped_thread_that_is_joined_unread_checks_nothing() {
         good(format!("{check};")),
         good(format!("{check}.join().unwrap();")),
         good(format!("let h = {check}; h.join().unwrap();")),
+        // The scope waits for what a thread of it starts.
+        good(format!("let _ = s.spawn(|| {{ {check}; }}).join();")),
+        bad(format!(
+            "let _ = s.spawn(|| {{ {check}.join().ok(); }}).join();"
+        )),
     ]);
 }
 
@@ -564,46 +645,116 @@ fn a_scoped_thread_that_is_joined_unread_checks_nothing() {
 // @req(CP-78)
 #[test]
 fn go_fuzz_targets_and_examples_are_tests() {
-    let file = |name: &str, imports: &str, body: &str, want| {
+    let file = |name: &str, ran: &str, body: &str, want| {
         let (_, mut files, want) = go("", want);
         files[2].1 = format!(
-            "package pay\n\nimport \"{imports}\"\n\n// @req(PAY-02)\nfunc {name} {{\n{body}\n}}\n"
+            "package pay\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n// @req(PAY-02)\nfunc {name} {{\n{body}\n}}\n"
         );
         let of = name.split('(').next().unwrap();
-        files[3].1 = format!("=== RUN   {of}\n--- PASS: {of} (0.00s)\nPASS\nok  \tx/src\t0.002s\n");
-        case(&format!("{name} {body}"), files, want)
+        files[3].1 = match ran {
+            "quiet" => "ok  \tx/src\t0.002s\n".to_string(),
+            "no input" => {
+                format!("=== RUN   {of}\n--- PASS: {of} (0.00s)\nPASS\nok  \tx/src\t0.002s\n")
+            }
+            _ => format!(
+                "=== RUN   {of}\n=== RUN   {of}/{ran}\n--- PASS: {of} (0.00s)\n    --- PASS: {of}/{ran} (0.00s)\nPASS\nok  \tx/src\t0.002s\n"
+            ),
+        };
+        case(&format!("{name} {ran} {body}"), files, want)
     };
-    let fuzz = |body: &str, want| file("FuzzRefund(f *testing.F)", "testing", body, want);
-    let example = |body: &str, want| file("ExampleRefund()", "fmt", body, want);
+    let fuzz = |ran: &str, body: &str, want| file("FuzzRefund(f *testing.F)", ran, body, want);
+    let example = |body: &str, want| file("ExampleRefund()", "no input", body, want);
     const NONE: &str = "not_tested";
+    const CHECK: &str =
+        "f.Fuzz(func(t *testing.T, a, b int) { if Refund(a, b)+b != a { t.Fatal(a, b) } })";
+    let seeded = format!("f.Add(5, 3)\n{CHECK}");
+    let perhaps = format!("for _, n := range Items(0) {{ f.Add(n, 3) }}\n{CHECK}");
     each(&[
+        fuzz("seed#0", &seeded, "verified"),
+        fuzz("seed#0", &perhaps, "verified"),
+        // Of a file in `testdata/fuzz`.
+        fuzz("a1b2", CHECK, "verified"),
         fuzz(
-            "f.Add(5, 3)\nf.Fuzz(func(t *testing.T, a, b int) { if Refund(a, b)+b != a { t.Fatal(a, b) } })",
-            "verified",
-        ),
-        fuzz(
+            "seed#0",
             "f.Add(5, 3)\nf.Fuzz(func(t *testing.T, a, b int) { Refund(a, b) })",
             NONE,
         ),
-        fuzz(
-            "f.Fuzz(func(t *testing.T, a, b int) { if Refund(a, b)+b != a { t.Fatal(a, b) } })",
-            NONE,
-        ),
+        // `go test` passes one that had no input.
+        fuzz("no input", CHECK, NONE),
+        fuzz("no input", &perhaps, NONE),
+        fuzz("no input", &format!("{CHECK}\nf.Add(5, 3)"), NONE),
+        // Results that name no test name no input either.
+        fuzz("quiet", &seeded, "verified"),
+        fuzz("quiet", &perhaps, "inconclusive"),
+        fuzz("quiet", CHECK, "inconclusive"),
         example("fmt.Println(Refund(5, 3))\n// Output: 2", "verified"),
         example(
             "fmt.Println(Refund(5, 3))\n// Unordered output: 2",
             "verified",
         ),
+        example(
+            "fmt.Fprintln(os.Stdout, Refund(5, 3))\n// Output: 2",
+            "verified",
+        ),
         example("fmt.Println(Refund(5, 3))", NONE),
         example("fmt.Println(Refund(5, 3))\n// Output:", NONE),
         example("Refund(5, 3)\nfmt.Println(2)\n// Output: 2", NONE),
-        file(
-            "Fuzzy(f *testing.F)",
-            "testing",
-            "f.Add(5, 3)\nf.Fuzz(func(t *testing.T, a, b int) { if Refund(a, b)+b != a { t.Fatal(a, b) } })",
+        example("_ = Refund(5, 3)\nfmt.Println(2)\n// Output: 2", NONE),
+        example(
+            "fmt.Fprintln(os.Stderr, Refund(5, 3))\nfmt.Println(2)\n// Output: 2",
             NONE,
         ),
+        file("Fuzzy(f *testing.F)", "seed#0", &seeded, NONE),
     ]);
+}
+
+// How much is read for one tagged subtest depended on those before it, and
+// the reason did not say what had run out.
+// @req(CP-78)
+#[test]
+fn what_is_read_for_a_tagged_subtest_does_not_depend_on_the_others() {
+    let long = format!(
+        "  // @req(PAY-02)\n  await t.test('full', () => {{ {} }});\n",
+        "look(1); ".repeat(1500)
+    );
+    let of = |others: usize, first: bool| {
+        let others: String = (0..others)
+            .map(|i| {
+                format!(
+                    "  // @req(PAY-03)\n  await t.test('o{i}', () => {{ look(1); look(2); }});\n"
+                )
+            })
+            .collect();
+        let (one, two) = if first {
+            (&long, &others)
+        } else {
+            (&others, &long)
+        };
+        let (_, mut files, _) = node("", "", "");
+        files.retain(|(path, _)| !path.starts_with("test/"));
+        files.push((
+            "test/refund.test.js",
+            format!(
+                "import test from 'node:test';\nimport {{ refund }} from '../src/refund.js';\nimport assert from 'node:assert/strict';\nfunction look(v) {{ return v; }}\ntest('refunds', async (t) => {{\n{one}{two}  await t.test('last', () => {{ assert.equal(refund(5, 3), 2); }});\n}});\n"
+            ),
+        ));
+        files.push((
+            "codeproof.toml",
+            format!("{TOML}\n[[requirements]]\nid = \"PAY-03\"\ntitle = \"Others\"\nfiles = [\"src/**\"]\n"),
+        ));
+        verify(&files).1
+    };
+    let ran_out = "its share of the 500000 that are followed for all tagged subtests of a file";
+    for first in [true, false] {
+        let few = of(3, first);
+        assert!(few.contains("no check was found"), "{first}: {few}");
+        let many = of(499, first);
+        assert!(
+            many.contains("runs more than 1000 calls"),
+            "{first}: {many}"
+        );
+        assert!(many.contains(ran_out), "{first}: {many}");
+    }
 }
 
 fn csharp(using: &str, class: &str, method: &str, body: &str, want: &'static str) -> Case {
@@ -637,6 +788,12 @@ fn what_skips_a_csharp_test() {
         let check = "Assert.Equal(2, P.Refund(5, 3));";
         csharp("Xunit", "", method, check, want)
     };
+    let constant = |value: &str, want| {
+        let body = format!(
+            "Assert.Equal(2, P.Refund(5, 3)); }}\n  private const string Why = {value};\n  private void Rest() {{"
+        );
+        csharp("Xunit", "", "  [Fact(Skip = Why)]\n", &body, want)
+    };
     each(&[
         nunit("[TestFixture]\n", "verified"),
         nunit("[TestFixture(Ignore = \"later\")]\n", SKIPPED),
@@ -651,6 +808,10 @@ fn what_skips_a_csharp_test() {
         xunit("  [SkippableFact]\n", "verified"),
         xunit("  [Fact(Skip = \"later\")]\n", SKIPPED),
         xunit("  [Fact(Skip = \"\")]\n", "verified"),
+        xunit("  [Fact(Skip = @\"\")]\n", "verified"),
+        constant("\"\"", "verified"),
+        constant("null", "verified"),
+        constant("\"later\"", SKIPPED),
     ]);
 }
 
@@ -776,6 +937,21 @@ fn tags_on_nested_subtests_cost_what_is_in_them() {
     grows("tags at one depth", 25, 6, true, |n| {
         nested(100, check, &|i| i < n)
     });
+    // Each tag asks which branches are around the call.
+    grows("branches around a row's function", 25, 6, true, |n| {
+        let rows = all(n, |i| {
+            format!(
+                "// @req(PAY-02)\n{{ name: 'r{i}', run: () => assert.equal(refund(5, 3), 2) }},\n"
+            )
+        });
+        let ifs = all(n, |i| format!("if (c.x{i}) look({i}); "));
+        node(
+            &rows,
+            &format!("for (const c of cases) await t.test(c.name, () => {{ {ifs} c.run(); }});"),
+            "",
+        )
+        .1
+    });
     grows("tags without a check", 25, 6, true, |n| {
         nested(100, "refund(5, 3)", &|i| i < n)
     });
@@ -790,6 +966,12 @@ fn who_changes_a_value_is_read_once() {
     grows("Go counters", 100, 6, false, |n| {
         let body = all(n, |i| {
             format!("n{i} := 0\nfor range Items(3) {{ n{i}++ }}\nif n{i} != 3 {{ t.Fatal() }}\n")
+        });
+        one(go(&body, ""))
+    });
+    grows("Go lists that are handed over", 100, 6, false, |n| {
+        let body = all(n, |i| {
+            format!("a{i} := []int{{0}}\nFill(a{i})\nif a{i}[0] != 1 {{ t.Fatal() }}\n")
         });
         one(go(&body, ""))
     });
