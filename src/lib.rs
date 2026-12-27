@@ -91,6 +91,7 @@ pub mod doctor;
 pub mod earlier;
 #[doc(hidden)]
 pub mod exec;
+mod exit_path;
 #[doc(hidden)]
 pub mod fuzzing;
 #[doc(hidden)]
@@ -110,6 +111,7 @@ pub mod matcher;
 pub mod metrics;
 #[doc(hidden)]
 pub mod mutation;
+mod not_again;
 #[doc(hidden)]
 pub mod observed;
 pub mod observed_match;
@@ -136,6 +138,7 @@ pub mod runner;
 pub mod runtime;
 #[doc(hidden)]
 pub mod sched;
+mod shell;
 #[doc(hidden)]
 pub mod telemetry;
 #[doc(hidden)]

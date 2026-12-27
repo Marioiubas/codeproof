@@ -28,6 +28,8 @@ pub(crate) struct Place {
     /// How much may still be read, in all: scripts can call each other.
     left: Rc<Cell<usize>>,
     depth: usize,
+    /// It was left for one that is not known.
+    is_lost: bool,
 }
 
 const MAX_FILE: u64 = 1024 * 1024;
@@ -43,6 +45,7 @@ impl Place {
             vars: BTreeMap::new(),
             left: Rc::new(Cell::new(BUDGET)),
             depth: 0,
+            is_lost: false,
         }
     }
 
@@ -53,8 +56,16 @@ impl Place {
         let next = to.and_then(|t| crate::paths::canonicalize(self.dir.join(t)).ok());
         match next.filter(|d| d.starts_with(root)) {
             Some(dir) => self.dir = dir,
-            None => self.root = None,
+            None => (self.root, self.is_lost) = (None, true),
         }
+    }
+
+    pub(crate) fn is_at(&self, other: &Self) -> bool {
+        (&self.root, &self.dir) == (&other.root, &other.dir)
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.is_lost
     }
 
     /// The text of a file of the project.
@@ -264,4 +275,27 @@ pub(crate) fn script(name: &str, options: &[&str], more: &str, place: &Place) ->
         all.add(plan_at(part, &mut place.deeper(&dir)?));
     }
     Some(all.of_a_script())
+}
+
+/// Whether another program than `sh` may read the scripts.
+pub(crate) fn has_script_shell(place: &Place) -> bool {
+    let mut files = place
+        .above(&place.dir)
+        .filter_map(|d| place.read(&d.join(".npmrc")));
+    let set = |n: &str| std::env::var_os(n).is_some();
+    files.any(|text| text.contains("script-shell"))
+        || set("npm_config_script_shell")
+        || set("NPM_CONFIG_SCRIPT_SHELL")
+}
+
+/// The scripts of the package that the place is in.
+pub(crate) fn scripts_at(place: &Place) -> Option<BTreeMap<String, String>> {
+    let dir = place
+        .above(&place.dir)
+        .find(|d| d.join("package.json").is_file())?;
+    let package = place.read(&dir.join("package.json"))?;
+    let package: serde_json::Value = serde_json::from_str(&package).ok()?;
+    let scripts = package.get("scripts")?.as_object()?.iter();
+    let scripts = scripts.filter_map(|(name, s)| Some((name.clone(), s.as_str()?.to_string())));
+    Some(scripts.collect())
 }

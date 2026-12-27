@@ -418,7 +418,7 @@ pub(crate) fn run_command_leaving_out(
         }
         zero_tests_detected = none_ran(command, Some(working_dir), &said)
             || cut.iter().all(Option::is_none) && go_named_no_test(command, out, err);
-        failures = said.into_failures();
+        failures = said.into_failures(command, Some(working_dir));
     }
 
     Ok((
