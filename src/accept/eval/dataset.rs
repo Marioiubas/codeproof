@@ -17,6 +17,8 @@
 //! the model may be fine, but this dataset cannot show it. So is an item
 //! whose question is shorter than that: a copy of it could not be seen.
 //! A system prompt, choices or an answer beside it do not make it longer.
+//! Both sides are compared as written and in a normal form without HTML
+//! markup, accents and compatibility characters (see `text_forms`).
 //! An item without a question of its own under a name known here is asked
 //! by its other texts (`sentence`, `premise`, `review`).
 //!
@@ -30,6 +32,7 @@
 //! vector is caught. An item whose cosine similarity to any corpus vector
 //! reaches the threshold counts as semantically contaminated.
 
+use crate::accept::eval::text_forms::{Overlap, Runs, Seen, length, length_as_written, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -87,29 +90,6 @@ impl Default for DatasetCheckOptions {
             max_semantic_overlap: 0.0,
         }
     }
-}
-
-fn words(s: &str) -> Vec<String> {
-    // Marks that show nothing (a soft hyphen, a zero-width space) stand in
-    // the middle of a word without ending it.
-    const UNSEEN: &[char] = &[
-        '\u{ad}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
-    ];
-    let bare;
-    let s = if s.contains(UNSEEN) {
-        bare = s.replace(UNSEEN, "");
-        &bare
-    } else {
-        s
-    };
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn ngrams(ws: &[String], n: usize) -> impl Iterator<Item = String> + '_ {
-    ws.windows(n).map(|w| w.join(" "))
 }
 
 /// The text in a JSON value, in order, without its keys: what is left when
@@ -226,45 +206,51 @@ fn own_lines(text: &str, shared: &HashSet<Vec<String>>) -> String {
     own.collect::<Vec<_>>().join("\n")
 }
 
-/// How many words in a row an item asks in: the longest of its questions
-/// and passages, without what most items share. Fewer than an n-gram has,
-/// and a copy of it in a corpus cannot be seen. An item that has no question
-/// of its own under a known name asks it under another one (`sentence`,
-/// `premise`); there, `shared_beside` is what most items share.
-fn question_length(
+/// The texts in which an item asks: its questions and passages, without what
+/// most items share. If the longest has fewer words than an n-gram, a copy of
+/// it in a corpus cannot be seen. An item that has no question of its own
+/// under a known name asks it under another one (`sentence`, `premise`);
+/// there, `shared_beside` is what most items share.
+fn questions(
     item: &[(Part, String)],
     shared: &HashSet<Vec<String>>,
     shared_beside: &HashSet<Vec<String>>,
-) -> usize {
+) -> Vec<String> {
+    let of = |keep: &dyn Fn(Part, &str) -> bool, shared: &HashSet<Vec<String>>| {
+        let texts = item.iter().filter(|(p, t)| keep(*p, t));
+        let texts = texts.map(|(_, t)| own_lines(t, shared));
+        let texts = texts.filter(|t| length_as_written(t) > 0);
+        Some(texts.collect::<Vec<_>>()).filter(|t| !t.is_empty())
+    };
+    let asks = |p: Part, _: &str| matches!(p, Part::Question | Part::Instruction);
     // An id, a label or a path is one word.
     let unnamed = |p: Part, t: &str| p == Part::Other && t.trim().contains(char::is_whitespace);
-    let unnamed = item.iter().filter(|(p, t)| unnamed(*p, t));
-    let unnamed = unnamed.map(|(_, t)| words(&own_lines(t, shared_beside)).len());
-    let longest = |parts: &[Part], shared: &HashSet<Vec<String>>| {
-        item.iter()
-            .filter(|(p, _)| parts.contains(p))
-            .map(|(_, t)| words(&own_lines(t, shared)).len())
-            .max()
-            .unwrap_or(0)
-    };
-    let asks = [Part::Question, Part::Instruction];
-    let none = HashSet::new();
-    [
-        longest(&asks, shared),
-        unnamed.max().unwrap_or(0),
+    of(&asks, shared)
+        .or_else(|| of(&unnamed, shared_beside))
         // The same question in most items is a question all the same.
-        longest(&asks, &none),
-        longest(&[Part::System, Part::Beside, Part::Other], shared),
-    ]
-    .into_iter()
-    .find(|n| *n > 0)
-    .unwrap_or(0)
+        .or_else(|| of(&asks, &HashSet::new()))
+        .or_else(|| of(&|p, _| !asks(p, ""), shared))
+        .unwrap_or_default()
 }
 
-/// The word n-grams of a corpus file: of its raw text and, where it holds
-/// JSON or JSON lines, of the text those stand for (`caf\u00e9`, `\n`).
+/// How an item can be compared with a corpus.
+enum Asks {
+    /// By its n-grams.
+    Long,
+    /// Not at all.
+    Short,
+    /// By its n-grams as written, but it has none apart from its markup. All
+    /// words of a question are looked for as one run: with that in a corpus
+    /// nobody can say whether it is a copy, and without it there is none.
+    /// There is no such run if one has a single word or none.
+    ShortApartFromMarkup(Option<Vec<u64>>),
+}
+
+/// Looks for the word n-grams of the dataset in a corpus file: in its raw text
+/// and, where it holds JSON or JSON lines, in the text those stand for
+/// (`caf\u00e9`, `\n`), each in all its forms (see `text_forms`).
 /// `Err` says why the file could not be read as text.
-fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(), String> {
+fn look_in_corpus(bytes: &[u8], overlap: &mut Overlap) -> Result<(), String> {
     const NOT_TEXT: &[(&[u8], &str)] = &[
         (&[0x1f, 0x8b], "is gzip-compressed"),
         (b"PK\x03\x04", "is a zip archive"),
@@ -287,15 +273,14 @@ fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(
         return Err("is not UTF-8 (convert it, for example with iconv)".into());
     };
     let text = text.trim_start_matches('\u{feff}');
-    let raw = words(text);
-    if raw.is_empty() {
+    if !text.contains(char::is_alphanumeric) {
         return Err("holds no words".into());
     }
-    grams.extend(ngrams(&raw, n));
+    overlap.look(text);
     let mut add = |v: &Value| {
         let mut parts = Vec::new();
         leaves(v, &mut parts);
-        grams.extend(ngrams(&words(&parts.join("\n")), n));
+        overlap.look(&parts.join("\n"));
     };
     // One document, one per line, or several one after another.
     let mut whole = true;
@@ -754,29 +739,17 @@ pub fn check_dataset(
             digest: format!("sha256:{digest}"),
         });
     }
+    let mut only_markup = 0usize;
     if !opts.corpora.is_empty() {
         let n = opts.ngram.max(1);
-        let mut grams: HashSet<String> = HashSet::new();
-        let mut unread: Vec<String> = Vec::new();
-        for c in &opts.corpora {
-            let cb = std::fs::read(c).with_context(|| format!("Failed to read {}", c.display()))?;
-            sources.push(SourceRef {
-                kind: "corpus".into(),
-                path: c.to_string_lossy().into_owned(),
-                digest: format!("sha256:{}", sha256_hex(&cb)),
-            });
-            if let Err(why) = corpus_grams(&cb, n, &mut grams) {
-                unread.push(format!("corpus {} {why}", c.display()));
-            }
-        }
-        let mut contaminated = 0usize;
-        let mut too_short = 0usize;
+        let mut overlap = Overlap::new(n);
         let mut parts = vec![Vec::new(); items.len()];
         for (v, parts) in items.iter().zip(&mut parts) {
             parts_of(v, Part::Other, parts);
         }
         let shared = shared_lines(&parts, |p| !matches!(p, Part::Beside | Part::Other));
         let shared_beside = shared_lines(&parts, |p| p == Part::Other);
+        let mut wanted = Vec::with_capacity(items.len());
         for parts in &parts {
             // A system prompt that most items share may well be in the
             // corpus too: that is no copy of an item.
@@ -816,15 +789,57 @@ pub fn check_dataset(
             } else {
                 &texts[..]
             };
-            if texts
-                .iter()
-                .any(|t| ngrams(&words(t), n).any(|g| grams.contains(&g)))
-            {
-                contaminated += 1;
-            } else if question_length(parts, &shared, &shared_beside) < n {
-                too_short += 1;
+            let mut own = Runs::new();
+            for t in texts {
+                overlap.want(t, &mut own);
+            }
+            let mut asks = questions(parts, &shared, &shared_beside);
+            asks.retain(|t| length_as_written(t) >= n);
+            let asks = if asks.is_empty() {
+                Asks::Short
+            } else if asks.iter().any(|t| length(t) >= n) {
+                Asks::Long
+            } else {
+                let runs = asks.iter().map(|t| overlap.want_whole(t));
+                Asks::ShortApartFromMarkup(runs.collect())
+            };
+            wanted.push((own, asks));
+        }
+        let mut unread: Vec<String> = Vec::new();
+        for c in &opts.corpora {
+            let cb = std::fs::read(c).with_context(|| format!("Failed to read {}", c.display()))?;
+            sources.push(SourceRef {
+                kind: "corpus".into(),
+                path: c.to_string_lossy().into_owned(),
+                digest: format!("sha256:{}", sha256_hex(&cb)),
+            });
+            if let Err(why) = look_in_corpus(&cb, &mut overlap) {
+                unread.push(format!("corpus {} {why}", c.display()));
             }
         }
+        let mut contaminated = 0usize;
+        let mut in_normal_form = 0usize;
+        let mut too_short = 0usize;
+        let mut too_short_apart_from_markup = 0usize;
+        for (wanted, asks) in &wanted {
+            match overlap.found(wanted) {
+                Seen::AsWritten => contaminated += 1,
+                Seen::Normal => {
+                    contaminated += 1;
+                    in_normal_form += 1;
+                }
+                Seen::Not => match asks {
+                    Asks::Long => {}
+                    Asks::Short => too_short += 1,
+                    Asks::ShortApartFromMarkup(None) => only_markup += 1,
+                    Asks::ShortApartFromMarkup(Some(runs)) => {
+                        let there = runs.iter().any(|run| overlap.has(*run));
+                        too_short_apart_from_markup += usize::from(there);
+                    }
+                },
+            }
+        }
+        let unsure = too_short + too_short_apart_from_markup;
         let share = if items.is_empty() {
             0.0
         } else {
@@ -839,11 +854,16 @@ pub fn check_dataset(
         .measure("contaminated_items", contaminated as f64)
         .measure("contaminated_share", share)
         .measure("max_overlap", opts.max_overlap)
-        .measure("items_shorter_than_ngram", too_short as f64)
+        .measure("items_shorter_than_ngram", unsure as f64)
         .measure("ngram", n as f64);
         if too_short > 0 {
             c = c.reason(format!(
                 "{too_short} item(s) ask in fewer than {n} words and could not be checked"
+            ));
+        }
+        if too_short_apart_from_markup > 0 {
+            c = c.reason(format!(
+                "{too_short_apart_from_markup} item(s) have fewer than {n} words apart from markup, and a corpus has them all in a row: too short to tell whether that is a copy"
             ));
         }
         c = if share > opts.max_overlap {
@@ -854,7 +874,7 @@ pub fn check_dataset(
                 opts.max_overlap * 100.0
             ))
             .verdict(CheckVerdict::Inconclusive)
-        } else if (contaminated + too_short) as f64 > opts.max_overlap * items.len() as f64 {
+        } else if (contaminated + unsure) as f64 > opts.max_overlap * items.len() as f64 {
             // The unchecked items alone could carry the share over it.
             c.reason(format!(
                 "with those the share could be above the {:.1}% limit: check them with a shorter --ngram, or allow for them with --max-overlap",
@@ -869,6 +889,11 @@ pub fn check_dataset(
         } else {
             c.verdict(CheckVerdict::Pass)
         };
+        if in_normal_form > 0 {
+            c = c.reason(format!(
+                "{in_normal_form} of the {contaminated} overlapping item(s) match only once HTML tags, character references, accents or compatibility characters are undone, and not as written"
+            ));
+        }
         checks.push(c);
     }
     if let Some(p) = &opts.item_embeddings {
@@ -887,11 +912,21 @@ pub fn check_dataset(
         checks,
     );
     report.sources = sources;
-    report.limitations = vec![if opts.item_embeddings.is_some() {
-        "contamination is checked against the declared corpora only, by word n-gram overlap and by embedding similarity from vectors computed outside CodeProof; overlap with undeclared data is not detected".into()
+    let mut limits = if opts.item_embeddings.is_some() {
+        "contamination is checked against the declared corpora only, by word n-gram overlap and by embedding similarity from vectors computed outside CodeProof; overlap with undeclared data is not detected"
     } else {
-        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected".into()
-    }];
+        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected"
+    }
+    .to_string();
+    if !opts.corpora.is_empty() {
+        limits.push_str("; HTML tags, character references by number or by a name of HTML 4, accents and compatibility characters of Latin, Greek, Cyrillic, kana and Hangul make no difference to it. Other scripts are compared as they are written, and a copy in another encoding is not seen: other named references, percent-encoding, JSON within a JSON string, quoted-printable, LaTeX accents, words hyphenated at the end of a line");
+    }
+    report.limitations = vec![limits];
+    if only_markup > 0 {
+        report.limitations.push(format!(
+            "{only_markup} item(s) ask in fewer than two words apart from markup: only a copy with the same markup is seen"
+        ));
+    }
     Ok(report)
 }
 

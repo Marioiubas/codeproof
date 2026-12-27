@@ -1,5 +1,7 @@
 //! What other reporters say of skips, on the console: Jest, Vitest, Mocha,
-//! gotestsum, `dotnet test`, Gradle and Maven, and `cargo test -q`.
+//! Bun, Deno, gotestsum, `dotnet test`, Gradle and Maven, `cargo test -q` and
+//! nextest. A runner that is not known here is read in `run_outcome`, for the
+//! numbers in its sum alone.
 //!
 //! None of it is evidence that a test ran: a program prints what it likes,
 //! and most of these list only some tests. It is held against one. A test
@@ -33,6 +35,11 @@ regexes! {
     VITEST_SUITE = r"^(\s*)[✓✔❯↓×] (.+) \(\d+(?: tests?)?(?: \| [^)]*)?\)(?: \d+m?s)?$";
     // `  ○ skipped adds`, `  ✓ subs (2 ms)`, ` ↓ |node| test/a.test.ts > pay > adds`.
     MARKED = r"^(\s*)(✓|√|✔|✕|×|↓|○ skipped|✎ todo|-) +(?:\|([^|]+)\| +)?(.+?)(?: +(?:\(\d[\d.]* ?m?s\)|\d[\d.]*m?s|\[\d[^\]]*\]|\[skipped\]))*$";
+    // `(pass) pay > adds [0.08ms]` of Bun, or in colour `✓ pay > adds`, below
+    // the name of the file, and what a filter left out.
+    BUN = r"^(\((?:pass|fail|skip|todo)\)|[✓✗»✎]) (.+?)(?: \[\d[\d.]*m?s\])?$";
+    BUN_FILE = r"^(\S(?:.*\S)?\.[cm]?[jt]sx?):$";
+    BUN_FILTERED = r"^ \d+ filtered out$";
     // Jest and Vitest.
     SUM = r"^(?:Tests:\s+(.*\d+) total|\s*Tests\s\s+(.*) \(\d+\))$";
     PART = r"(\d+) (passed|passing|failed|failing|skipped|skip|pending|todo|pass|fail|flaky)\b";
@@ -40,7 +47,22 @@ regexes! {
     PART_LINE = r"^\s+\d+ (?:passing|pending|failing|pass|skip|todo|fail|passed|skipped|flaky)(?: \([^)]*\))?$";
     GOTESTSUM = r"^(?:=== )?(PASS|SKIP|FAIL):? (\S*?)[ .]?((?:Test|Fuzz|Example)\S*).* \(\d[\d.]*s\)$";
     GOTESTSUM_SUM = r"^DONE (?:\d+ runs, )?(\d+) tests?(?:, (\d+) skipped)?.* in \d";
-    DOTNET = r"^\s*(Passed|Skipped|Failed) (\S.*?) \[[<\d][^\]]*\]$";
+    // Mocha's TAP 12, which has no line for the version: `ok 1 pay adds`,
+    // `ok 2 pay subs # SKIP -`, and at the end `# pass 1`.
+    TAP_12 = r"^ok \d+ (.*?)(?: # (SKIP|TODO)\b.*)?$";
+    TAP_PLAN = r"^1\.\.\d+$";
+    TAP_PASSES = r"^# pass \d+$";
+    // `Skipped Shop.PayTests.Db [1 ms]`; Microsoft.Testing.Platform has
+    // `skipped Shop.PayTests.Db (0ms)`.
+    DOTNET = r"^\s*([Pp]assed|[Ss]kipped|[Ff]ailed) (\S.*?) (?:\[[<\d][^\]]*\]|\([<\d][^()]*s\))$";
+    // `[xUnit.net 00:00:00.50]     Shop.PayTests.Db [SKIP]`.
+    XUNIT = r"^\s*(?:\[xUnit\.net [\d:.]+\]\s+)?([\w.+]+\.\w+(?:\(.*\))?) \[SKIP\]$";
+    XUNIT_SUM = r"^\s+\S+\s+Total: (\d+), Errors: \d+, Failed: \d+, Skipped: (\d+), Not Run: \d+, Time: ";
+    // The terminal logger, and Microsoft.Testing.Platform on several lines
+    // below `Test run summary: Passed!`.
+    TERMINAL_SUM = r"^\s*Test summary: total: (\d+), failed: \d+, succeeded: \d+, skipped: (\d+)\b";
+    PLATFORM_SUM = r"^\s*Test run summary: ";
+    PLATFORM_PART = r"^\s+(total|failed|succeeded|skipped): (\d+)$";
     DOTNET_RUN = r"^\s*Test run for (?:.*[/\\])?(\S+\.dll)\b";
     DOTNET_SUM = r"- Failed: +\d+, Passed: +\d+, Skipped: +(\d+), Total: +(\d+)(?:.* - (\S+\.dll)\b)?";
     GRADLE = r"^(\S.*?) > (\S.*) (PASSED|SKIPPED|FAILED)(?: \(.*\))?$";
@@ -50,6 +72,10 @@ regexes! {
     MAVEN = r"^(?:\[\w+\] +)?Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)(?:, Flakes: \d+)?$";
     MAVEN_RUNNING = r"^(?:\[\w+\] +)?Running (\S+)$";
     MAVEN_CLASS = r"^(?:\[\w+\] +)?Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+), (?:Flakes: \d+, )?Time elapsed: [^-]*(?:<<< \w+! )?(?:--? in (\S+))?";
+    // `Summary [ 0.005s] 1 test run: 1 passed, 1 skipped`.
+    NEXTEST_SUM = r"^\s*Summary \[.*\] +(\d+)(?:/\d+)? tests? run: .*?\b(\d+) skipped$";
+    // `ok | 1 passed | 0 failed | 1 ignored (5ms)`.
+    DENO_SUM = r"^(?:ok|FAILED) \| (\d+) passed.* \| (\d+) ignored\b";
     LIBTEST_SUM = r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;";
 }
 
@@ -65,6 +91,8 @@ struct Reader {
     seen: BTreeSet<(String, String, usize)>,
     /// The sums of classes, by their names.
     classes: BTreeMap<String, Vec<(usize, usize)>>,
+    /// A filter left some out, so those that are listed matter without a skip.
+    filtered: bool,
 }
 
 impl Reader {
@@ -159,7 +187,7 @@ impl Reader {
         let in_classes: usize = self.classes.values().flatten().map(|c| c.1).sum();
         let sum = self.sums.iter().map(|s| s.1).sum::<usize>();
         let counted = sum.saturating_sub(lines + in_classes);
-        if counted + lines + in_classes == 0 {
+        if counted + lines + in_classes == 0 && !(self.filtered && lists) {
             return None;
         }
         let results = |ignored: BTreeSet<LocatedResult>, others: BTreeSet<LocatedResult>| {
@@ -208,12 +236,12 @@ fn number(c: &regex::Captures<'_>, i: usize) -> usize {
 
 /// Reads what the reporters of a run printed.
 pub(super) fn read(text: &str) -> Vec<ReportedSkips> {
-    let text = crate::term::strip_ansi(text);
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     [
         scripts(&lines),
         go(&lines),
         dotnet(&lines),
+        tap_12(&lines),
         jvm(&lines),
         rust(&lines),
     ]
@@ -230,6 +258,7 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
         .iter()
         .any(|l| l.ends_with(" pending") && PART_LINE.is_match(l));
     let mut file = String::new();
+    let mut by_bun = false;
     let mut open: Vec<(usize, String)> = Vec::new();
     // The numbers of Mocha are on lines of their own, one after the other.
     let mut sum = (0, 0);
@@ -237,6 +266,11 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
         if PART_LINE.is_match(line) {
             let (all, skipped) = parts(line);
             sum = (sum.0 + all, sum.1 + skipped);
+            continue;
+        }
+        // It stands between the numbers.
+        if BUN_FILTERED.is_match(line) {
+            out.filtered = true;
             continue;
         }
         let (all, skipped) = std::mem::take(&mut sum);
@@ -253,9 +287,26 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
             // say of which project.
             let nth = out.seen.len().to_string();
             out.see(&file, &nth);
+        } else if let Some(c) = BUN_FILE.captures(line) {
+            file = c[1].to_string();
+            by_bun = true;
+            open.clear();
+            let nth = out.seen.len().to_string();
+            out.see(&file, &nth);
+        } else if let Some(c) = BUN.captures(line).filter(|_| by_bun) {
+            let mark = match &c[1] {
+                "(skip)" | "»" | "(todo)" | "✎" => "skipped",
+                "(fail)" | "✗" => "failed",
+                _ => "passed",
+            };
+            let mut titles: Vec<String> = c[2].split(" > ").map(str::to_string).collect();
+            let Some(name) = titles.pop() else { continue };
+            out.result(mark, &name, (&file, "", &file), titles);
         } else if let Some(c) = SUM.captures(line) {
             let (all, skipped) = parts(c.get(1).or(c.get(2)).map_or("", |m| m.as_str()));
             out.sum(all, skipped);
+        } else if let Some(c) = DENO_SUM.captures(line) {
+            out.sum(number(&c, 1) + number(&c, 2), number(&c, 2));
         } else if let Some(c) = VITEST_SUITE.captures(line).filter(|_| !file.is_empty()) {
             open.retain(|(i, _)| *i < c[1].len());
             open.push((c[1].len(), c[2].to_string()));
@@ -290,6 +341,27 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
     is_known.then(|| out.end(SCRIPTS, "console")).flatten()
 }
 
+/// What Mocha's `tap` reporter prints. Any other TAP says its version.
+fn tap_12(lines: &[&str]) -> Option<ReportedSkips> {
+    let has = |r: &Regex| lines.iter().any(|l| r.is_match(l));
+    let has_version = lines.iter().any(|l| l.starts_with("TAP version "));
+    if has_version || !has(&TAP_PLAN) || !has(&TAP_PASSES) {
+        return None;
+    }
+    let mut out = Reader::default();
+    let (mut all, mut skipped) = (0, 0);
+    for c in lines.iter().filter_map(|l| TAP_12.captures(l)) {
+        let is_skip = c.get(2).is_some();
+        all += 1;
+        skipped += usize::from(is_skip);
+        let mark = if is_skip { "-" } else { "✓" };
+        out.see("", "");
+        out.result(mark, &c[1], ("", "", ""), Vec::new());
+    }
+    out.sum(all, skipped);
+    out.end(SCRIPTS, "console")
+}
+
 fn go(lines: &[&str]) -> Option<ReportedSkips> {
     let mut out = Reader::default();
     for line in lines {
@@ -305,19 +377,48 @@ fn go(lines: &[&str]) -> Option<ReportedSkips> {
     out.end(&[Language::Go], "go-test")
 }
 
+fn class_and_method(name: &str) -> (&str, &str) {
+    let end = name.find('(').unwrap_or(name.len());
+    match name[..end].rfind('.') {
+        Some(at) => (&name[..at], &name[at + 1..]),
+        None => ("", name),
+    }
+}
+
 fn dotnet(lines: &[&str]) -> Option<ReportedSkips> {
     let mut out = Reader::default();
     let mut dll = String::new();
-    for line in lines {
-        if let Some(c) = DOTNET.captures(line) {
+    // All and the skipped of a sum that has a line for each number.
+    let mut sum: Option<(usize, usize)> = None;
+    for line in lines.iter().chain([&""]) {
+        if let Some((all, skipped)) = &mut sum {
+            if let Some(c) = PLATFORM_PART.captures(line) {
+                match &c[1] {
+                    "total" => *all = number(&c, 2),
+                    "skipped" => *skipped = number(&c, 2),
+                    _ => {}
+                }
+                continue;
+            }
+            out.sum(*all, *skipped);
+            sum = None;
+        }
+        if PLATFORM_SUM.is_match(line) {
+            out.see("", "");
+            sum = Some((0, 0));
+        } else if let Some(c) = [&TERMINAL_SUM, &XUNIT_SUM]
+            .iter()
+            .find_map(|r| r.captures(line))
+        {
+            out.see("", "");
+            out.sum(number(&c, 1), number(&c, 2));
+        } else if let Some(c) = DOTNET.captures(line) {
             // `Pay.Tests.PayTests.Doubles(n: 1.5)`.
-            let name = &c[2];
-            let end = name.find('(').unwrap_or(name.len());
-            let (class, method) = match name[..end].rfind('.') {
-                Some(at) => (&name[..at], &name[at + 1..]),
-                None => ("", name),
-            };
+            let (class, method) = class_and_method(&c[2]);
             out.result(&c[1], method, ("", class, &dll), Vec::new());
+        } else if let Some(c) = XUNIT.captures(line) {
+            let (class, method) = class_and_method(c.get(1).map_or("", |m| m.as_str()));
+            out.result("skipped", method, ("", class, &dll), Vec::new());
         } else if let Some(c) = DOTNET_RUN.captures(line) {
             // One for each target framework, and so are the sums.
             let nth = out.seen.len().to_string();
@@ -373,6 +474,9 @@ fn rust(lines: &[&str]) -> Option<ReportedSkips> {
     let mut out = Reader::default();
     for c in lines.iter().filter_map(|l| LIBTEST_SUM.captures(l)) {
         out.sum(number(&c, 1) + number(&c, 2) + number(&c, 3), number(&c, 3));
+    }
+    for c in lines.iter().filter_map(|l| NEXTEST_SUM.captures(l)) {
+        out.sum(number(&c, 1) + number(&c, 2), number(&c, 2));
     }
     out.end(&[Language::Rust], "libtest")
 }

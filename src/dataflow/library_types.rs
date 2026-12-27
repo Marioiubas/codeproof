@@ -113,9 +113,12 @@ impl Types<'_> {
             .next()
             .unwrap_or(written)
             .trim();
-        if let Some((package, _)) = name.rsplit_once('.') {
-            return is_platform(package) || self.is_library(package);
+        // `java.util.List`, `Map.Entry`: by where it begins.
+        let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+        if !rest.is_empty() && is_platform(name) {
+            return true;
         }
+        let name = first.trim();
         match self.own.get(name) {
             Some(platform) => *platform,
             None => TYPES.contains(&name),

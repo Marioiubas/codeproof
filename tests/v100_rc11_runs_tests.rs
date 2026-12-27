@@ -1718,6 +1718,31 @@ fn a_good_sum_does_not_hide_what_failed_beside_it() {
             "inconclusive",
             "",
         ),
+        // .NET's terminal logger, and gotestsum.
+        (
+            "dotnet test || true",
+            "Test summary: total: 2, failed: 0, succeeded: 2, skipped: 0, duration: 0.6s\n".into(),
+            "pass",
+            "",
+        ),
+        (
+            "dotnet test || true",
+            "Test summary: total: 2, failed: 1, succeeded: 1, skipped: 0, duration: 0.6s\n".into(),
+            "inconclusive",
+            "",
+        ),
+        (
+            "go test ./... || true",
+            "DONE 3 tests, 1 skipped in 0.210s\n".into(),
+            "pass",
+            "",
+        ),
+        (
+            "go test ./... || true",
+            "DONE 3 tests, 1 failure in 0.210s\n".into(),
+            "inconclusive",
+            "",
+        ),
         ("ava || true", "1 test passed\n".into(), "pass", ""),
         (
             "ava || true",

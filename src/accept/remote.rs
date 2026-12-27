@@ -681,7 +681,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
     }
     let log = |name: &str| {
         std::fs::read(out_dir.join(name))
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map(|b| crate::plain::plain(&String::from_utf8_lossy(&b)).into_owned())
             .unwrap_or_default()
     };
     // As for a run here: by the command too, and what it reads in the bundle.

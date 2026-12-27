@@ -249,6 +249,43 @@ pub(crate) fn of_modules<'s>(declarator: Node<'_>, source: &'s str) -> Option<Ve
     Some(out)
 }
 
+/// The names that a statement takes from modules, by `import` or `require`.
+pub(crate) fn from_modules<'s>(item: Node<'_>, source: &'s str) -> Vec<OfModule<'s>> {
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut w = item.walk();
+    let Some(spec) = item.child_by_field_name("source") else {
+        let all = item.named_children(&mut w);
+        return all
+            .filter_map(|d| of_modules(d, source))
+            .flatten()
+            .collect();
+    };
+    let (mut out, mut open) = (Vec::new(), vec![item]);
+    while let Some(n) = open.pop() {
+        let field = |f: &str| n.child_by_field_name(f).map(text);
+        let (local, path) = match n.kind() {
+            "identifier" => (Some(text(n)), "default"),
+            "namespace_import" => (n.named_child(0).map(text), ""),
+            "import_specifier" => (
+                field("alias").or(field("name")),
+                field("name").unwrap_or(""),
+            ),
+            "import_statement" | "import_clause" | "named_imports" => {
+                let mut w = n.walk();
+                open.extend(n.named_children(&mut w));
+                continue;
+            }
+            _ => continue,
+        };
+        out.extend(local.map(|local| OfModule {
+            local,
+            spec: unquote(text(spec)),
+            path: Some(path.to_string()),
+        }));
+    }
+    out
+}
+
 /// The function behind `price.bind(null, 2)`, which is run with nothing that
 /// it could be said to belong to.
 pub(crate) fn bound<'t>(call: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -270,12 +307,29 @@ fn unquote(text: &str) -> &str {
     text.trim().trim_matches(['"', '\'', '`'])
 }
 
+/// Deno's own assertions: `jsr:@std/assert@1`, `$std/assert/mod.ts`,
+/// `https://deno.land/std@0.224.0/testing/asserts.ts`, and the file that a
+/// project hands its dependencies on from.
+fn of_deno(spec: &str) -> bool {
+    is_std(spec, &["assert", "asserts.ts"])
+        || spec == "asserts"
+        || spec.ends_with("deps.ts") && spec.starts_with('.')
+}
+
+/// Whether `spec` is one of these modules of Deno's standard library.
+fn is_std(spec: &str, names: &[&str]) -> bool {
+    let has = |names: &[&str]| spec.split(['/', '@', ':', '$']).any(|s| names.contains(&s));
+    has(&["std"]) && has(names)
+}
+
 /// What a module itself stands for, if its members assert.
 fn module(spec: &str) -> Option<&'static str> {
     match spec {
         "assert" | "node:assert" | "assert/strict" | "node:assert/strict" | "power-assert" => {
             Some("assert")
         }
+        spec if of_deno(spec) => Some("assert"),
+        spec if is_std(spec, &["expect", "expect.ts"]) => Some(""),
         "chai" | "vitest" | "@jest/globals" | "@playwright/test" | "bun:test" => Some(""),
         _ => None,
     }
@@ -283,9 +337,28 @@ fn module(spec: &str) -> Option<&'static str> {
 
 /// What a member of the module stands for, if it asserts.
 fn member(spec: &str, name: &str) -> Option<String> {
+    // `assertSpyCalls`, `assertSnapshot`
+    if name.starts_with("assert") && is_std(spec, &["mock", "mock.ts", "snapshot", "snapshot.ts"]) {
+        return Some("assert.deepEqual".to_string());
+    }
     match module(spec)? {
         "" => matches!(name, "expect" | "assert").then(|| name.to_string()),
         whole if matches!(name, "strict" | "default") => Some(whole.to_string()),
+        // `assertEquals` is `assert.Equals`: one of them that checks.
+        whole if of_deno(spec) => match name.strip_prefix("assert") {
+            Some("") => Some(whole.to_string()),
+            Some("Rejects") => Some("assert.rejects".to_string()),
+            Some("Throws") => Some("assert.throws".to_string()),
+            Some("StrictEquals") => Some("assert.strictEqual".to_string()),
+            Some("NotEquals") => Some("assert.notDeepEqual".to_string()),
+            Some("Exists") => Some("assert.ok".to_string()),
+            Some("False") => Some("assert.isFalse".to_string()),
+            Some(of) => Some(match of.starts_with("Not") {
+                true => format!("assert.not{}", &of[3..]),
+                false => "assert.deepEqual".to_string(),
+            }),
+            None => None,
+        },
         whole => Some(format!("{whole}.{name}")),
     }
 }
@@ -338,37 +411,14 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
     for item in root.named_children(&mut w) {
         match item.kind() {
             "import_statement" => {
-                let Some(spec) = item.child_by_field_name("source") else {
-                    continue;
-                };
-                let spec = unquote(node_text(spec, source));
-                let mut stack = vec![item];
-                while let Some(n) = stack.pop() {
-                    match n.kind() {
-                        "import_specifier" => {
-                            if let Some(name) = n.child_by_field_name("name") {
-                                let local = n.child_by_field_name("alias").unwrap_or(name);
-                                bind(text(local), member(spec, text(name)));
-                            }
-                            continue;
-                        }
-                        "namespace_import" => {
-                            if let Some(local) = n.named_child(0) {
-                                bind(text(local), module(spec).map(str::to_string));
-                            }
-                            continue;
-                        }
-                        "import_clause" => {
-                            if let Some(local) =
-                                n.named_child(0).filter(|c| c.kind() == "identifier")
-                            {
-                                bind(text(local), default(spec).map(str::to_string));
-                            }
-                        }
-                        _ => {}
-                    }
-                    let mut w2 = n.walk();
-                    stack.extend(n.named_children(&mut w2));
+                for of in from_modules(item, source) {
+                    let path = of.path.as_deref().unwrap_or("");
+                    let stands_for = match path {
+                        "" => module(of.spec).map(str::to_string),
+                        "default" => default(of.spec).map(str::to_string),
+                        name => member(of.spec, name),
+                    };
+                    bind(of.local, stands_for);
                 }
             }
             "lexical_declaration" | "variable_declaration" => {
@@ -440,18 +490,35 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
 
 /// The assertions that a test of AVA, tap or tape takes out of what it is
 /// handed, each as one of `t`: `test("…", ({ equal, end }) => …)`,
-/// `const { equal } = t`. Not a name the file has from elsewhere too.
+/// `const { equal } = t`. What a test calls the object itself is `t` too,
+/// whatever its name: the first parameter of what a declaration runs, and of
+/// what `.test(…)` on such an object does. Not a name the file has from
+/// elsewhere as well.
 fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
-    const LIBRARIES: &[&str] = &["ava", "tap", "@tapjs/tap", "tape", "tape-promise/tape"];
+    const LIBRARIES: &[&str] = &[
+        "ava",
+        "tap",
+        "@tapjs/tap",
+        "libtap",
+        "tape",
+        "blue-tape",
+        "tape-catch",
+        "tape-promise/tape",
+        "node:test",
+        "qunit",
+    ];
+    let qunit = source.contains("QUnit");
+    let of = if qunit { "assert" } else { "t" };
     let quoted = |l: &str| {
         ['"', '\'']
             .iter()
             .any(|q| source.contains(&format!("{q}{l}{q}")))
     };
-    if !LIBRARIES.iter().any(|l| quoted(l)) {
+    if !qunit && !LIBRARIES.iter().any(|l| quoted(l)) {
         return Vec::new();
     }
     let text = |n: Node<'_>| node_text(n, source).trim();
+    let file = crate::analyzer::decl::JsFile::new(root, source);
     let mut out: Vec<(String, String)> = Vec::new();
     let mut taken: BTreeSet<&str> = BTreeSet::new();
     // What the tests call the object itself.
@@ -465,7 +532,7 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
                 _ => continue,
             };
             if let (Some(name), Some(local)) = (name, local) {
-                let name = format!("t.{}", text(name));
+                let name = format!("{of}.{}", text(name));
                 if local.kind() != "object_pattern" && super::helpers::js_callee_asserts(&name) {
                     out.push((text(local).to_string(), name));
                 }
@@ -492,10 +559,17 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
                         .or_else(|| f.child_by_field_name("parameter"))
                     });
                 let callee = n.child_by_field_name("function");
-                let callee = callee.map(|c| c.child_by_field_name("object").unwrap_or(c));
-                if let (Some(g), Some(c)) = (given, callee)
-                    && matches!(text(c), "ava" | "t" | "tap" | "tape" | "test")
-                {
+                let of = callee.and_then(|c| c.child_by_field_name("object"));
+                let declares =
+                    given.is_some()
+                        && (of.or(callee).is_some_and(|c| {
+                            matches!(text(c), "ava" | "t" | "tap" | "tape" | "test")
+                        }) || callee.zip(of).is_some_and(|(c, of)| {
+                            let does = c.child_by_field_name("property").map(text);
+                            objects.contains(text(of)) && does == Some("test")
+                        }) || crate::analyzer::decl::js_declaration(n, source, &file)
+                            .is_some_and(|d| !d.suite));
+                if let Some(g) = given.filter(|_| declares) {
                     let g = g.child_by_field_name("pattern").unwrap_or(g);
                     match g.kind() {
                         "object_pattern" => take(g),
@@ -504,10 +578,10 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
                 }
             }
             "variable_declarator" => {
-                if let (Some(pattern), Some(value)) = (
-                    n.child_by_field_name("name"),
-                    n.child_by_field_name("value"),
-                ) && pattern.kind() == "object_pattern"
+                let name = n.child_by_field_name("name");
+                taken.extend(name.filter(|p| p.kind() == "identifier").map(text));
+                if let (Some(pattern), Some(value)) = (name, n.child_by_field_name("value"))
+                    && pattern.kind() == "object_pattern"
                     && objects.contains(text(value))
                 {
                     take(pattern);
@@ -517,6 +591,9 @@ fn handed(root: Node<'_>, source: &str) -> Vec<(String, String)> {
         }
         crate::walk::Visit::Descend
     });
+    // Those of `assert` are read by that name.
+    let named = objects.iter().filter(|o| !matches!(**o, "t" | "assert"));
+    out.extend(named.map(|o| (o.to_string(), of.to_string())));
     out.retain(|(local, _)| !taken.contains(local.as_str()));
     out
 }

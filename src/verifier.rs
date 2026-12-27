@@ -28,7 +28,7 @@ use crate::runtime::{
 };
 use anyhow::{Context, Result};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Options controlling a full `codeproof verify` run.
@@ -200,7 +200,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.
-    let input_tree_digest = crate::artifact::input_tree_digest(&root).ok();
+    let inputs = crate::artifact::InputsBefore::read(&root).ok();
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
@@ -237,7 +237,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_rt_label.as_deref(),
         container_img_label.as_deref(),
     );
-    manifest.input_tree_digest = input_tree_digest;
+    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &config.project.results));
 
     let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
@@ -389,6 +389,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         &Beside {
             cut: test_run.as_ref().is_some_and(|t| t.output_truncated),
+            filtered: test_run
+                .as_ref()
+                .filter(|t| t.observed_tests.is_none())
+                .map(crate::run_outcome::left_out)
+                .unwrap_or_default(),
             can_skip: skips
                 .map(|s| {
                     crate::observed_match::CanSkip::read(
@@ -488,6 +493,18 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         ));
     }
     let git_commit = manifest.git_commit.clone();
+    if git_commit.is_none() {
+        limitations.push(no_commit_note(&root));
+    } else if let Some((top, _)) = crate::git::top_and_prefix(&root)
+        && let Ok(absent) = crate::git::not_checked_out(&top)
+        && let Some(first) = absent.first()
+    {
+        limitations.push(format!(
+            "A sparse checkout leaves out {} file(s) that the commit has (first: {}): the tests ran without them, and nothing here is about them.",
+            absent.len(),
+            crate::term::sanitize(first)
+        ));
+    }
 
     let mut report = VerificationReport {
         schema_version: crate::model::REPORT_SCHEMA_VERSION.to_string(),
@@ -597,6 +614,15 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
         .collect()
 }
 
+/// The same of a report, whose gates name them.
+pub fn unanalyzed_of(report: &VerificationReport) -> Vec<(String, String)> {
+    let gates = report.inconclusive_gates.iter();
+    gates
+        .filter_map(|g| g.split_once(": not analysed: "))
+        .map(|(file, why)| (file.to_string(), why.to_string()))
+        .collect()
+}
+
 /// The files and lines that the analyses note as `which` tells.
 fn lines_of(
     analyses: &[crate::model::FileAnalysis],
@@ -673,6 +699,18 @@ pub fn suggest_remediations(report: &VerificationReport) -> Vec<RemediationItem>
                     .to_string(),
             });
         }
+    }
+
+    for (file, why) in unanalyzed_of(report) {
+        items.push(RemediationItem {
+            priority: 1,
+            category: "unanalyzed".to_string(),
+            title: format!("{file} is not analysed"),
+            action: format!("Nothing is known of its tests and code: {why}"),
+            file: Some(file),
+            line: None,
+            requirement_id: None,
+        });
     }
 
     for f in &report.findings {
@@ -755,9 +793,10 @@ fn run_baseline_tests(
     // Isolated and brokered modes run on a copy of the tree: results files are read
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
+    let [stdout, stderr] = exec.output();
     // Whether the console says that a test ran, whatever the results files do.
-    let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).some_ran();
-    let expected = expected::Run::read(&exec.stdout, &exec.stderr);
+    let on_console = crate::zero_tests::said(Some(root), stdout, stderr).some_ran();
+    let expected = expected::Run::read(stdout, stderr);
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
@@ -1098,6 +1137,8 @@ struct Beside<'a> {
     focuses: Vec<crate::analyzer::subtests::Focus>,
     /// The skips of an output that names no tests.
     skips: Option<&'a crate::model::RunSkips>,
+    /// How many tests such a run left out by a filter, by their languages.
+    filtered: Vec<crate::run_outcome::LeftOut>,
     can_skip: crate::observed_match::CanSkip,
     /// The tests that are expected to fail.
     expected: expected::Expected,
@@ -1112,6 +1153,26 @@ struct Beside<'a> {
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
+}
+
+/// The line of the test that each finding with the name of a test is about:
+/// of the tests of a file with that name, the one that holds the finding, or
+/// else the next below, whose decorator it is on.
+fn tests_of_findings(tests: &[TestCase], findings: &[Finding]) -> Vec<Option<usize>> {
+    let mut named: HashMap<(&str, &str), BTreeMap<usize, usize>> = HashMap::new();
+    for t in tests {
+        let of = named.entry((&t.file, &t.name)).or_default();
+        of.insert(t.line, t.end_line.max(t.line));
+    }
+    let of = |f: &Finding| {
+        let tests = named.get(&(f.file.as_str(), f.symbol.as_str()))?;
+        let above = tests.range(..=f.line).next_back();
+        let holds = above.filter(|(_, end)| f.line <= **end);
+        holds
+            .or_else(|| tests.range(f.line..).next())
+            .map(|(line, _)| *line)
+    };
+    findings.iter().map(of).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1139,6 +1200,7 @@ fn evaluate_requirements(
         )
     });
     let observed = observed.zip(matches.as_ref());
+    let about = tests_of_findings(tests, findings);
     specs
         .iter()
         .map(|spec| {
@@ -1146,7 +1208,7 @@ fn evaluate_requirements(
                 spec,
                 tests,
                 prod_files,
-                findings,
+                (findings, &about),
                 mutation,
                 runtime_cov,
                 contract_results,
@@ -1164,7 +1226,7 @@ fn evaluate_single_requirement(
     spec: &RequirementSpec,
     tests: &[TestCase],
     prod_files: &[String],
-    findings: &[Finding],
+    (findings, about): (&[Finding], &[Option<usize>]),
     mutation: Option<&MutationSummary>,
     runtime_cov: Option<&RuntimeEvidenceSummary>,
     contract_results: &[ContractResult],
@@ -1184,7 +1246,8 @@ fn evaluate_single_requirement(
 
     let related_findings: Vec<&Finding> = findings
         .iter()
-        .filter(|f| {
+        .zip(about)
+        .filter(|(f, about)| {
             let in_req_file = spec.files.iter().any(|pat| path_matches_spec(&f.file, pat));
             let in_matched_test = matched.iter().any(|t| {
                 let end = if t.end_line >= t.line {
@@ -1192,10 +1255,12 @@ fn evaluate_single_requirement(
                 } else {
                     t.line
                 };
-                t.file == f.file && (f.symbol == t.name || (f.line >= t.line && f.line <= end))
+                let named = f.symbol == t.name && about.is_none_or(|line| line == t.line);
+                t.file == f.file && (named || (f.line >= t.line && f.line <= end))
             });
             in_req_file || in_matched_test
         })
+        .map(|(f, _)| f)
         .collect();
 
     let mapped_mutants: Vec<_> = mutation
@@ -1548,7 +1613,15 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 }
             }
-            None => unlisted.extend(active_tests.iter().copied()),
+            None => {
+                let shown = |t: &TestCase| {
+                    let can = &beside.can_skip;
+                    beside.outcome.failed.is_none()
+                        && crate::observed_match::is_shown(can, &beside.focuses, tests, t, spec)
+                };
+                unlisted.extend(active_tests.iter().copied().filter(|t| !shown(t)));
+                per_test_confirmed = unlisted.is_empty();
+            }
         }
         // Any of those that failed can be the one that is mapped.
         if !unlisted.is_empty() && beside.outcome.failed.is_some() {
@@ -1559,19 +1632,21 @@ fn evaluate_single_requirement(
                     "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
-                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) or results files"
+                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
+                    crate::observed_match::names_each(&unlisted, beside.skips)
                 ),
             });
             force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
-            limitations.push(
-                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
-                        .to_string(),
-                );
+            let way_out = crate::observed_match::names_each(&unlisted, beside.skips);
+            limitations.push(format!(
+                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use {way_out} for per-test evidence."
+                ));
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
+            let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -1588,6 +1663,11 @@ fn evaluate_single_requirement(
                         spec,
                     )
                 });
+                let left_out = beside.can_skip.left_out(&beside.filtered, t);
+                if left_out > 0 {
+                    filtered.push(t.name.clone());
+                    out_by_filter = out_by_filter.max(left_out);
+                }
                 match said {
                     Some(Skipped::Named(why)) => missing.push(format!("{} ({why})", t.name)),
                     Some(Skipped::Shared) => {
@@ -1622,7 +1702,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !counted.is_empty() {
                 reasons.push(format!(
-                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use an output that names each test (pytest -v, python -m unittest -v, Minitest --verbose, go test -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX)",
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use {way_out}",
                         counted.join(", ")
                     ));
                 force_inconclusive = true;
@@ -1634,14 +1714,24 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !perhaps.is_empty() {
                 limitations.push(format!(
-                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test, or a results file of the runner in `[project] results` (JUnit XML, TRX).",
+                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
                         perhaps.join(", ")
+                    ));
+            }
+            if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
+                limitations.push(format!(
+                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
+                        filtered.join(", ")
                     ));
             }
         }
     }
 
     for t in &active_tests {
+        let note = observed.and_then(|(_, m)| m.note(t, spec));
+        if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {
+            limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
+        }
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
         }
@@ -2150,6 +2240,20 @@ fn compute_trust_score(
     }
 
     score.clamp(0.0, 100.0).round() as u8
+}
+
+/// Why the report names no commit, and what follows from that.
+fn no_commit_note(root: &Path) -> String {
+    let why = match crate::git::tracked_files(root) {
+        crate::git::Tracked::NoRepository => "the project is in no git repository",
+        crate::git::Tracked::Files(_) => "the repository has none",
+        crate::git::Tracked::Unknown(_) => {
+            "git could not be used here: install it, or name the checkout in git's `safe.directory`"
+        }
+    };
+    format!(
+        "No commit was recorded ({why}). A gate takes this report only for a tree with the same files, and a strict gate refuses it when it cannot tell. Not recorded, and so not compared, are whether a file is executable, and tracked files in `.codeproof/`."
+    )
 }
 
 fn build_report_limitations(

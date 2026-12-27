@@ -153,11 +153,13 @@ fn compare(cand_wrong: usize, base_wrong: usize, max_regression: f64) -> CheckVe
 #[test]
 fn regression_check_uses_the_paired_difference_interval() {
     // Identical predictions: Δ = 0 with no discordant pair. The exact
-    // interval on 400 items is about ±0.011, so a 2-point tolerance passes
-    // and a 1-point one cannot be decided: agreement on 400 items does not
-    // rule out a 1-point regression.
+    // interval on 400 items is about ±0.0092, so a 2-point tolerance passes
+    // and one of 0.9 points cannot be decided: agreement on 400 items does
+    // not rule out such a regression. (With one point it is 0.99^400 = 0.018,
+    // below the 0.025 of 95%. Until 1.0.0-rc.10 the interval was ±0.011.)
     assert_eq!(compare(20, 20, 0.02), CheckVerdict::Pass);
-    assert_eq!(compare(20, 20, 0.01), CheckVerdict::Inconclusive);
+    assert_eq!(compare(20, 20, 0.01), CheckVerdict::Pass);
+    assert_eq!(compare(20, 20, 0.009), CheckVerdict::Inconclusive);
     // Candidate 40 items worse of 400 (Δ = −0.10): clearly beyond 0.02.
     assert_eq!(compare(60, 20, 0.02), CheckVerdict::Fail);
     // Δ = −0.02 sits on the tolerance: the interval straddles it.

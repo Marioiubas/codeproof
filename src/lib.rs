@@ -125,6 +125,7 @@ pub mod packs;
 pub mod paths;
 #[doc(hidden)]
 pub mod perf;
+mod plain;
 #[doc(hidden)]
 pub mod results_import;
 mod results_xml;

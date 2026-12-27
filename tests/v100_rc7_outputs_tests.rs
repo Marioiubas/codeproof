@@ -808,7 +808,7 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
         }
         Case {
             name: "skips",
-            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
+            tests: vec![("ran", "@X-0"), ("no", "@X-1")],
             files: vec![
                 ("a.py", "def two():\n    return 2\n".to_string()),
                 ("test_a.py", source),

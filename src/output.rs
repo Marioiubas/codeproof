@@ -495,7 +495,8 @@ pub fn refuse_input(option: &str, out: &Path, what: &str, input: &Path) -> Resul
 }
 
 /// Whether two paths lead to one file, or directory, that is there.
-pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+#[doc(hidden)]
+pub fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

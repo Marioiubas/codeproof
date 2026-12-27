@@ -661,12 +661,19 @@ pub struct RunSkips {
     /// The tests that it says passed, where it does: the class as it names
     /// it, `pkg.mod.TestA`, and the test's name.
     pub passed: std::collections::BTreeSet<(String, String)>,
+    /// Those of them whose own line says so in full, which is evidence. The
+    /// others can have passed: something stands between the name and `ok`.
+    pub shown: std::collections::BTreeSet<(String, String)>,
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,
     /// A summary is of unittest, which counts a class or module whose set-up
     /// skipped once.
     pub by_unittest: bool,
+    /// Its lines name each test, as those of `unittest -v` and `minitest -v`.
+    pub verbose: bool,
+    /// Bun ran the tests.
+    pub by_bun: bool,
     /// Results that only tell what was skipped: those of node's `spec`
     /// reporter, or a JUnit report of node among what the run printed.
     pub listed: Option<ObservedTests>,

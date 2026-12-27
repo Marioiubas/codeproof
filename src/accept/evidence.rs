@@ -867,6 +867,14 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
     Ok(load_report_checked(path, None)?.0)
 }
 
+/// Has a decision say something that `r` does not show, whatever the rules
+/// make of it.
+pub(crate) fn limit(r: &mut AcceptanceReport, what: String) {
+    if let Some(check) = r.checks.first_mut() {
+        check.reasons.push(format!("{}{what}", limitations::MARK));
+    }
+}
+
 /// Demotes every passing or informational check: evidence that cannot be
 /// shown to be the report its producer wrote proves nothing.
 pub(crate) fn demote(r: &mut AcceptanceReport, reason: &str) {

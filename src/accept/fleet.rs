@@ -21,9 +21,10 @@
 //! that cites them. Without a log but with `--evidence-key`, reports whose
 //! seal is signed by that key are anchored and ordered by their (signed)
 //! `generated_at`. Unanchored reports stay in the history, before the
-//! anchored ones, but never become latest; a repository with no anchored
-//! report has no latest. With neither option the order is the self-reported
-//! `generated_at`, as before, and `latest_basis` says so.
+//! anchored ones, but never become latest, and trend and change leave them
+//! out; a repository with no anchored report has no latest. With neither
+//! option the order is the self-reported `generated_at`, as before, and
+//! `latest_basis` says so.
 //!
 //! A log also tells what is missing: a report about a subject of the
 //! directory, first cited after the latest one there or together with it, that
@@ -360,18 +361,19 @@ pub fn summarize_repo_with(
     let other_subjects = several_subjects(&history);
     let unanchored = history.iter().filter(|p| !anchored(p)).count();
     let latest = history.last().filter(|p| anchored(p)).cloned();
-    let pass_rate_change = match history.len() {
-        n if n >= 2 => match (history[n - 1].pass_rate, history[n - 2].pass_rate) {
-            (Some(a), Some(b)) => Some(a - b),
-            _ => None,
-        },
+    // Those that nothing places in time are no part of what became of the
+    // others: a newer and worse one that was not gated made the latest look
+    // like an improvement (1.0.0-rc.10 audit).
+    let placed: Vec<&Point> = history.iter().filter(|p| anchored(p)).collect();
+    let pass_rate_change = match placed[..] {
+        [.., before, last] => last.pass_rate.zip(before.pass_rate).map(|(a, b)| a - b),
         _ => None,
     };
     Ok(RepoSummary {
         name: name.into(),
         directory: dir.display().to_string(),
         latest,
-        trend: history.iter().map(|p| p.verdict).collect(),
+        trend: placed.iter().map(|p| p.verdict).collect(),
         pass_rate_change,
         history,
         skipped,
@@ -584,7 +586,7 @@ fn name_missing(repositories: &mut [RepoSummary], cited: &[Cited]) {
                         "{}. {whose}, and it is not older than the latest one here: put it back, or run the gate again and keep its report",
                         place(c, holder)
                     ));
-                } else if c.accepted && c.seq > latest {
+                } else if c.accepted && c.seq >= latest {
                     notes.push(format!(
                         "{}. The decision accepted; the verdict of the report itself is not in the log",
                         place(c, holder)
@@ -653,6 +655,21 @@ pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport
     })
 }
 
+/// The reports that nothing anchors and that state a later time than the
+/// latest one does. Nobody can say whether they are, so they change nothing.
+fn claims_newer(r: &RepoSummary) -> Option<String> {
+    let time = |p: &Point| p.generated_at.parse::<jiff::Timestamp>().ok();
+    let latest = r.latest.as_ref().filter(|p| p.anchor != self_reported())?;
+    let later = |p: &&Point| p.anchor == self_reported() && time(p) > time(latest);
+    let later: Vec<&Point> = r.history.iter().filter(later).collect();
+    let last = later.last()?;
+    let last = format!("{} ({})", last.file, last.generated_at);
+    Some(match later.len() {
+        1 => format!("{}: {last}", r.name),
+        n => format!("{}: {n} reports, the last of them {last}", r.name),
+    })
+}
+
 /// A Markdown table, one row per repository.
 pub fn render_markdown(f: &FleetReport) -> String {
     let mark = |v: CheckVerdict| match v {
@@ -683,8 +700,14 @@ pub fn render_markdown(f: &FleetReport) -> String {
             .pass_rate_change
             .map_or("-".into(), |d| format!("{:+.1} pp", d * 100.0));
         let trend: String = r.trend.iter().map(|v| mark(*v)).collect();
+        let trend = match (trend.is_empty(), r.unanchored) {
+            (true, 0) => "-".into(),
+            (true, n) => format!("- ({n} not anchored)"),
+            (false, 0) => format!("`{trend}`"),
+            (false, n) => format!("`{trend}` ({n} not anchored)"),
+        };
         s.push_str(&format!(
-            "| {} | {latest} | {rate} | {change} | {integrity} | `{trend}` | {} |\n",
+            "| {} | {latest} | {rate} | {change} | {integrity} | {trend} | {} |\n",
             crate::term::md_text(&r.name),
             r.latest
                 .as_ref()
@@ -702,6 +725,16 @@ pub fn render_markdown(f: &FleetReport) -> String {
             }
         ));
     }
+    if f.repositories.iter().any(|r| r.unanchored > 0) {
+        s.push_str("\nNot anchored: no logged decision cites these reports, or they have no seal of the key. They are never the latest, and change and trend leave them out: gate them with --log, or seal them.\n");
+    }
+    let newer: Vec<String> = f.repositories.iter().filter_map(claims_newer).collect();
+    if !newer.is_empty() {
+        s.push_str("\nNewer than the latest here by the time that they state themselves:\n\n");
+        for line in newer {
+            s.push_str(&format!("- {}\n", crate::term::md_text(&line)));
+        }
+    }
     if f.repositories.iter().any(|r| !r.skipped.is_empty()) {
         s.push_str("\nNot read, so a newer result may be missing (counted as inconclusive, never as a pass):\n\n");
         for r in &f.repositories {
@@ -715,7 +748,7 @@ pub fn render_markdown(f: &FleetReport) -> String {
         }
     }
     if f.repositories.iter().any(|r| !r.notes.is_empty()) {
-        s.push_str("\nNewer than the latest here, and not here (accepted by the gate, whatever their own verdict; not counted):\n\n");
+        s.push_str("\nNot older than the latest here, and not here (accepted by the gate, whatever their own verdict; not counted):\n\n");
         for r in &f.repositories {
             for note in &r.notes {
                 s.push_str(&format!(

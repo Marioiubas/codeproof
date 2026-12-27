@@ -369,6 +369,10 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
 /// Reads whole lines of an output that are not kept. Only those are looked
 /// at that hold a word some rule needs. Returns how many that were.
 pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
+    // They have not been cleaned with the rest: see `crate::plain`.
+    let text = String::from_utf8_lossy(lines);
+    let text = crate::plain::plain(&text);
+    let lines = text.as_bytes();
     let mut looked_at = 0;
     let mut from = 0;
     while let Some(m) = WORDS_BYTES.find_at(lines, from) {
@@ -379,7 +383,6 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
         // No runner writes a sum that long.
         let line = &lines[start..end.min(start + MAX_LINE)];
         let line = String::from_utf8_lossy(line);
-        let line = crate::term::strip_ansi(&line);
         said.read(&line, None);
         // Which of the points is a suite's is not told here: in doubt, none.
         said.may_have_run |= TAP_POINT.is_match(&line) && !TAP_NO_RUN.is_match(&line);
@@ -414,7 +417,6 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     let mut node = NodeFiles::new(root);
     for (stream, text) in [stdout, stderr].into_iter().enumerate() {
         said.stream = stream;
-        let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
         let mut echo = Echo::default();
         said.around = Around::default();
@@ -783,7 +785,6 @@ pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> boo
     }
     let mut passed = false;
     for text in [stdout, stderr] {
-        let text = crate::term::strip_ansi(text);
         for line in text.lines() {
             let line = line.trim();
             let from_go = go_json(line);
@@ -929,7 +930,7 @@ pattern!(
 pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
 // The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
 // subtests.
-pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+(?:%|/\d+)\]$");
 // `test_a.py::test_a PASSED [100%]`, below the same name without a result
 // if the test has subtests.
 pattern!(
@@ -1048,7 +1049,6 @@ const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"
 
 /// A word of each rule there is, so that most lines need no other look.
 const WORDS_OF_RULES: &[&str] = &[
-    "\u{1b}[",
     // Of the lines around one, too: see `Around`.
     "Running ",
     "PHPUnit ",

@@ -166,7 +166,8 @@ pub fn clopper_pearson_interval(successes: usize, n: usize, confidence: f64) -> 
 /// one-sided Clopper–Pearson bounds on `p_c` and `p_b` at `alpha / 4`, so by
 /// the union bound the two-sided interval covers with probability at least
 /// `confidence`. It never has zero width while `n` is finite, which is what
-/// a paired bootstrap gives when there are no discordant pairs at all.
+/// a paired bootstrap gives when there are no discordant pairs at all. It is
+/// wider than [`paired_difference_interval`].
 pub fn paired_difference_exact_interval(
     b: usize,
     c: usize,
@@ -181,6 +182,130 @@ pub fn paired_difference_exact_interval(
     let (b_lo, b_hi) = clopper_pearson_bounds(b, n, alpha);
     let delta = (c as f64 - b as f64) / n as f64;
     (delta, (c_lo - b_hi).max(-1.0), (c_hi - b_lo).min(1.0))
+}
+
+/// How probable a difference of `(c − b) / n` or a larger one is if the true
+/// one is `delta`: the one-sided p-value of "the difference is not above
+/// `delta`" for paired proportions, with `b` and `c` as in
+/// [`paired_difference_exact_interval`].
+///
+/// The probability is exact, of a sum of `n` items that count −1, 0 or +1. How
+/// often the two answers differ is not known, and is taken where the data
+/// are most likely given `delta` (the restricted estimate of Tango 1998). The
+/// normal approximation of that score test says up to five times too much at
+/// high levels, on the side where the difference is skewed.
+///
+/// It is not proved to keep the stated rate, but was checked by adding up
+/// every outcome, at levels from 80% to 99.99%. From 30 items on, with
+/// margins up to 0.2, a drop as large as the margin passes no more often than
+/// stated. On the other side of the interval the rate is up to 8% of itself
+/// higher (0.027 for 0.025; up to 10% below 30 items), where few items differ:
+/// that of a wrong fail, and also that of a wrong pass where an improvement is
+/// demanded (`min` above 0). Below 15 items, any wrong pass can be up to 9%
+/// more frequent than stated. `v100_rc11_log_tests` repeats the worst cases.
+pub fn paired_difference_p(b: usize, c: usize, n: usize, delta: f64) -> f64 {
+    if n == 0 || b + c > n || !(-1.0..=1.0).contains(&delta) {
+        return f64::NAN;
+    }
+    let size = n as f64;
+    // The rarer outcome has the probability `q`, the other one `q + gap`.
+    let gap = delta.abs();
+    let (rarer, other) = if delta < 0.0 { (c, b) } else { (b, c) };
+    let (rarer, other) = (rarer as f64, other as f64);
+    let half = (2.0 * size + rarer - other) * gap - rarer - other;
+    let q = (half * half + 8.0 * size * rarer * gap * (1.0 - gap)).sqrt() - half;
+    let q = (q / (4.0 * size)).clamp(0.0, (1.0 - gap) / 2.0);
+    let differ = 2.0 * q + gap;
+    let wins = if delta < 0.0 { q } else { q + gap };
+    let ahead = c as i64 - b as i64;
+    if differ <= 0.0 {
+        return if ahead <= 0 { 1.0 } else { 0.0 };
+    }
+    // Over every number of items that differ, from the likeliest one outwards.
+    let given = |d: usize| {
+        let least = (d as i64 + ahead + 1).div_euclid(2).max(0) as usize;
+        binomial_pmf(d, n, differ) * upper_tail_sum(least, d, wins / differ)
+    };
+    let likeliest = ((size + 1.0) * differ).floor().min(size) as usize;
+    let negligible = |d: &usize| binomial_pmf(*d, n, differ) > 1e-22;
+    let above: f64 = (likeliest..=n).take_while(negligible).map(given).sum();
+    let below = (0..likeliest).rev().take_while(negligible);
+    (above + below.map(given).sum::<f64>()).min(1.0)
+}
+
+fn binomial_pmf(k: usize, n: usize, p: f64) -> f64 {
+    // `0 · ln 0` is 0 here.
+    let times_ln = |k: usize, p: f64| if k == 0 { 0.0 } else { k as f64 * p.ln() };
+    let ways = |n: usize| ln_gamma(n as f64 + 1.0);
+    (ways(n) - ways(k) - ways(n - k) + times_ln(k, p) + times_ln(n - k, 1.0 - p)).exp()
+}
+
+/// `P(X ≥ x)` for `X ~ Binomial(n, p)`, term by term: away from the middle,
+/// each is smaller than the one before, so a small tail is as exact as a
+/// large one.
+fn upper_tail_sum(x: usize, n: usize, p: f64) -> f64 {
+    if x == 0 {
+        return 1.0;
+    }
+    if x > n || p <= 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let odds = p / (1.0 - p);
+    let mut sum = 0.0;
+    if x as f64 > n as f64 * p {
+        let mut term = binomial_pmf(x, n, p);
+        for k in x..=n {
+            sum += term;
+            if term <= sum * 1e-17 {
+                break;
+            }
+            term *= (n - k) as f64 / (k + 1) as f64 * odds;
+        }
+        return sum.min(1.0);
+    }
+    let mut term = binomial_pmf(x - 1, n, p);
+    for k in (0..x).rev() {
+        sum += term;
+        if term <= sum * 1e-17 {
+            break;
+        }
+        term *= k as f64 / (n - k + 1) as f64 / odds;
+    }
+    (1.0 - sum).max(0.0)
+}
+
+/// Interval for the difference of two paired proportions, `(c − b) / n`: all
+/// differences that the test of [`paired_difference_p`] does not reject, at
+/// half of the error on each side. Returns the difference and its bounds.
+/// `lower ≥ −margin` is the test of non-inferiority, `upper < −margin` that
+/// of a drop beyond the margin.
+pub fn paired_difference_interval(
+    b: usize,
+    c: usize,
+    n: usize,
+    confidence: f64,
+) -> (f64, f64, f64) {
+    if n == 0 || b + c > n || !(confidence > 0.0 && confidence < 1.0) {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let alpha = (1.0 - confidence) / 2.0;
+    let lower = |b: usize, c: usize| {
+        let (mut out, mut within) = (-1.0, (c as f64 - b as f64) / n as f64);
+        while within - out > 1e-9 {
+            let mid = 0.5 * (out + within);
+            if paired_difference_p(b, c, n, mid) <= alpha {
+                out = mid;
+            } else {
+                within = mid;
+            }
+        }
+        out
+    };
+    let delta = (c as f64 - b as f64) / n as f64;
+    (delta, lower(b, c), -lower(c, b))
 }
 
 /// The two-sided confidence level for the `look`-th (1-based) of an
@@ -350,7 +475,17 @@ pub fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-/// Percentile bootstrap interval for the mean. Returns `(lower, upper)`.
+/// Whether so many resamples say where the bounds at `confidence` are: at
+/// least ten of them must lie beyond each. Above that level the interval of a
+/// percentile bootstrap stops growing (1.0.0-rc.10 audit).
+pub fn bootstrap_resolves(confidence: f64, iterations: usize) -> bool {
+    // A hair less, because 1 − 0.995 is not 0.005.
+    (1.0 - confidence) / 2.0 * iterations as f64 >= 10.0 - 1e-9
+}
+
+/// Percentile bootstrap interval for the mean. Returns `(lower, upper)`. It is
+/// no wider than the resamples are, so ask [`bootstrap_resolves`] first; with
+/// less than one of them beyond a bound there is none (NaN).
 pub fn bootstrap_mean_interval(
     values: &[f64],
     confidence: f64,
@@ -360,7 +495,8 @@ pub fn bootstrap_mean_interval(
     if values.is_empty() {
         return (f64::NEG_INFINITY, f64::INFINITY);
     }
-    if !(confidence > 0.0 && confidence < 1.0) {
+    let beyond = (1.0 - confidence) / 2.0 * iterations as f64;
+    if !(confidence > 0.0 && confidence < 1.0 && beyond >= 1.0 - 1e-9) {
         return (f64::NAN, f64::NAN);
     }
     let mut rng = Rng::new(seed);
@@ -377,7 +513,10 @@ pub fn bootstrap_mean_interval(
 }
 
 /// Interval for the mean paired difference `candidate - baseline`, by
-/// resampling pairs. Both slices must have the same length.
+/// resampling pairs. Both slices must have the same length. For answers that
+/// are right or wrong use [`paired_difference_interval`]: this one passed a
+/// drop as large as the margin about twice as often as stated. Nothing here
+/// calls it any more; it stays because it is part of the published API.
 pub fn paired_bootstrap_difference(
     candidate: &[f64],
     baseline: &[f64],

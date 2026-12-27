@@ -775,9 +775,10 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
     if !source.contains("Err(") && !source.contains("mod ") && !source.contains("bail") {
         return;
     }
+    let fam = crate::walk::Links::new(root);
     let has_tests = |n: Node<'_>| {
         n.kind() == "mod_item" && n.child_by_field_name("body").is_some() && {
-            let mut before = n.prev_sibling();
+            let mut before = fam.prev_sibling(n);
             let mut found = false;
             for _ in 0..8 {
                 let Some(b) = before.filter(|b| b.kind().contains("attribute")) else {
@@ -785,7 +786,7 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
                 };
                 let text = node_text(b, source);
                 found |= text.contains("cfg(") && text.contains("test");
-                before = b.prev_sibling();
+                before = fam.prev_sibling(b);
             }
             found
         }

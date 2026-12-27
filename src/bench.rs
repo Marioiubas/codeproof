@@ -369,7 +369,10 @@ fn registry_language(l: Language) -> &'static str {
     }
 }
 
-fn observed_kinds(analysis: &crate::model::FileAnalysis) -> Vec<FindingKind> {
+fn observed_kinds(id: &str, analysis: &crate::model::FileAnalysis) -> Vec<FindingKind> {
+    if let Some(why) = &analysis.unanalyzed {
+        eprintln!("note: bench case {id} is not wholly analysed: {why}");
+    }
     let mut kinds: Vec<FindingKind> = Vec::new();
     for f in &analysis.findings {
         if !kinds.contains(&f.kind) {
@@ -437,7 +440,7 @@ fn score_embedded(cases: &[BenchCase]) -> Vec<Scored> {
                     .map(|(_, ks)| ks.to_vec())
                     .unwrap_or_default(),
                 origin: None,
-                observed: observed_kinds(&analysis),
+                observed: observed_kinds(&case.id, &analysis),
             }
         })
         .collect()
@@ -450,7 +453,7 @@ fn score_disk(cases: &[cases::DiskCase]) -> Result<Vec<Scored>> {
             cases::Subject::File { path, source } => {
                 let analysis = analyze_source(path, c.language, source)
                     .with_context(|| format!("bench case {}", c.id))?;
-                observed_kinds(&analysis)
+                observed_kinds(&c.id, &analysis)
             }
             cases::Subject::Project {
                 head,

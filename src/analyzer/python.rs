@@ -403,7 +403,10 @@ fn python_assertions_at(
     match node.kind() {
         "assert_statement" => {
             let text = node_text(node, source).trim();
-            if assertion::is_tautological(Family::Python, text) {
+            // `assert lambda: …`: a function is true.
+            let function =
+                crate::dataflow::asserted(node, source).is_some_and(|e| e.kind() == "lambda");
+            if function || assertion::is_tautological(Family::Python, text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,

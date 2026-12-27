@@ -5,9 +5,38 @@
 //! stack, so the depth of a file's syntax tree costs heap, never call stack.
 //! A 50,000-level nested file is analysed on an ordinary 8 MB thread stack.
 
+use std::cell::Cell;
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use tree_sitter::Node;
+
+/// The most that the analysis of a file of `len` bytes may read: nodes of its
+/// tree, each as often as it is read. In 10,000 real files that was three
+/// million at most. What takes more is written to take long,
+/// whatever its form.
+fn most_work(len: usize) -> u64 {
+    10_000_000 + 50 * len as u64
+}
+
+thread_local! {
+    /// What [`bounded`] has left on this thread. Everywhere else, no bound.
+    static LEFT: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
+/// Runs `f`, the reading of `source`, and gives `None` when that took more
+/// than [`most_work`], or ran past the deadline. From then on every walk ends
+/// at once, so what `f` made of the file is partial and is not given back.
+pub(crate) fn bounded<T>(source: &str, f: impl FnOnce() -> T) -> Option<T> {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LEFT.set(self.0);
+        }
+    }
+    let _restore = Restore(LEFT.replace(most_work(source.len())));
+    let made = f();
+    (LEFT.get() > 0).then_some(made)
+}
 
 /// How much this process has read: nodes of syntax trees, and what else a
 /// file can have many of that are looked through again and again. For tests:
@@ -16,13 +45,20 @@ use tree_sitter::Node;
 #[cfg(debug_assertions)]
 static WORK: AtomicU64 = AtomicU64::new(0);
 
-/// Adds to [`work`].
+/// Adds to [`work`], and takes from what is [`bounded`]; whether anything of
+/// that is left.
 #[inline]
-pub(crate) fn count(steps: usize) {
-    #[cfg(not(debug_assertions))]
-    let _ = steps;
+pub(crate) fn count(steps: usize) -> bool {
+    let left = LEFT.get();
+    if left != u64::MAX {
+        let now = left.saturating_sub(steps as u64);
+        // The clock is read once for many nodes.
+        let late = left >> 18 != now >> 18 && crate::deadline::expired();
+        LEFT.set(if late { 0 } else { now });
+    }
     #[cfg(debug_assertions)]
     WORK.fetch_add(steps as u64, Ordering::Relaxed);
+    LEFT.get() > 0
 }
 
 /// The steps that were counted since the process began.
@@ -59,7 +95,11 @@ pub fn preorder<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>, usize) -> Visit)
     let mut cursor = root.walk();
     let mut depth = 0usize;
     let mut seen = Counted(0);
+    let left = LEFT.get();
     loop {
+        if seen.0 as u64 >= left {
+            return;
+        }
         seen.0 += 1;
         let descend = match f(cursor.node(), depth) {
             Visit::Stop => return,
@@ -106,7 +146,11 @@ pub fn preorder_with<'t, C: Clone>(
     let mut stack: Vec<(Node<'t>, C)> = vec![(root, ctx)];
     let mut kids: Vec<Node<'t>> = Vec::new();
     let mut seen = Counted(0);
+    let left = LEFT.get();
     while let Some((node, ctx)) = stack.pop() {
+        if seen.0 as u64 >= left {
+            return;
+        }
         seen.0 += 1;
         let Some(child_ctx) = f(node, &ctx) else {
             continue;
@@ -307,6 +351,10 @@ impl<'t> Links<'t> {
     }
 
     fn link(&self, n: Node<'t>, which: usize) -> Option<Option<Node<'t>>> {
+        // A climb from each node of a file is what takes long in a nested one.
+        if !count(1) {
+            return Some(None);
+        }
         let &i = self.slot.get(&n.id())?;
         // Same id, same node: guards against a node of another tree.
         if self.nodes[i as usize] != n {
