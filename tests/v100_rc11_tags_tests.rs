@@ -254,6 +254,21 @@ fn in_typescript_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         valid("const it = new It(3); let n = 0; while (it.next()) n++; expect(n).toBe(3);"),
         valid("let n = 0; for (const _ of items(3)) n++; expect(n).toBe(3);"),
         valid("let n = 0; items(3).forEach(() => { n++; }); expect(n).toBe(3);"),
+        valid(
+            "const m: string[] = []; const s = new Service({ send: m.push.bind(m) }); s.refund(5, 3); expect(m.length).toBe(1);",
+        ),
+        valid(
+            "let n = 0; const got = refund(5, 3); try { n = 1; } finally { n = got; } expect(n).toBe(2);",
+        ),
+        // The test itself adds it, and what a `try` does alike either way.
+        one(
+            "const m: string[] = []; ['a'].forEach(m.push.bind(m)); expect(m).toEqual(['a']);",
+            OWN,
+        ),
+        one(
+            "let done = false; try { refund(5, 3); } catch (e) { done = false; } finally { done = true; } expect(done).toBe(true);",
+            "weak disconnected_assertion ignored_production_return",
+        ),
         one(
             "let n = 0; for (let i = 0; i < 3; i++) n++; expect(n).toBe(3);",
             OWN,

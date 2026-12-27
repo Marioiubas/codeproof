@@ -694,6 +694,18 @@ fn statement<'a>(
         "return_statement" => {
             collect_assertions_in_node(stmt, source, symbols, state);
         }
+        // `finally { done = true; }`: a clause without a call that reads only
+        // what the test wrote says nothing new. (The `if` has its `else`.)
+        "else_clause" | "finally_clause" => {
+            let mut ids = Vec::new();
+            collect_identifiers_in_subtree(stmt, source, &mut ids);
+            let own =
+                |id: &String| resolve_identifier(id, symbols, state) == ValueOrigin::LocalPure;
+            if contains_any_call(stmt) || !ids.iter().all(own) {
+                state.join_writes(stmt, ValueOrigin::Unknown);
+            }
+            collect_assertions_in_node(stmt, source, symbols, state);
+        }
         // `switch (queue.next()) { case 1: n++; }`: not followed.
         _ => {
             state.join_writes(stmt, ValueOrigin::Unknown);
