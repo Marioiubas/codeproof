@@ -1030,6 +1030,383 @@ fn a_run_under_a_condition_is_named_and_not_refused() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// A test that ends the process with 0 (`os._exit(0)`, `exit!(0)`) made a pass:
+// the lines of single tests were not taken for a run that began, and one that
+// names a failure not for a failure. Any program may print `✓ done`, and a
+// runner that is quiet has no sum: that stays as it was.
+// @req(CP-78)
+#[test]
+fn a_run_that_began_and_has_no_sum_did_not_end() {
+    let unittest = "test_a (test_a.TestA.test_a) ... ok\n";
+    let ran = "\n----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n";
+    let minitest = "Run options: -v --seed 7\n\n# Running:\n\nTestA#test_a = 0.00 s = .\n";
+    let runs = "\nFinished in 0.001s, 900.0 runs/s.\n\n2 runs, 2 assertions, 0 failures, 0 errors, 0 skips\n";
+    let mvn = "[INFO]  T E S T S\n[INFO] Running shop.PayTest\n";
+    let built = "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n";
+    let jest = "PASS src/pay.test.js\n  ✓ adds (2 ms)\n";
+    let total = "\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\n";
+    let vitest = "\n RUN  v3.0.1 /x\n\n ✓ pay.test.ts (2 tests) 4ms\n";
+    let files = "\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n";
+    let mocha = "\n\n  pay\n    ✔ adds\n";
+    let passing = "\n\n  2 passing (5ms)\n\n";
+    let rspec = "\nPay\n  adds\n";
+    let examples = "\nFinished in 0.002 seconds\n2 examples, 0 failures\n";
+    let mut wrong = Vec::new();
+    let mut expect = |command: &str, out: &str, verdict: &str, says: &str| {
+        let words = command.split_whitespace();
+        let names: Vec<&str> = words.filter(|w| PROGRAMS.contains(w)).collect();
+        let d = with_programs(&names, command);
+        for name in &names {
+            d.write(&format!("bin/{name}.out"), out);
+        }
+        let r = d.report(&[]);
+        if r["verdict"] != verdict || !gates(&r).contains(says) {
+            wrong.push(format!("{command} {out:?}: {} {}", r["verdict"], gates(&r)));
+        }
+    };
+    const PROGRAMS: &[&str] = &[
+        "python3", "ruby", "mvn", "jest", "vitest", "mocha", "rspec", "phpunit", "bun", "go",
+        "node", "nextest", "dotnet", "tool", "eslint", "pytest", "make",
+    ];
+    // What it prints before it is ended, what a whole run prints behind that,
+    // and a line that names a failure.
+    let red_unittest = "test_b (test_a.TestA.test_b) ... FAIL\n";
+    for (command, began, rest, red) in [
+        ("python3 -m unittest -v", unittest, ran, red_unittest),
+        (
+            "python3 -m unittest -v",
+            "test_a (test_a.TestA) ... hello\nok\n",
+            ran,
+            "test_b (test_a.TestA) ... ERROR\n",
+        ),
+        (
+            "python3 -m unittest -v",
+            "test_a (test_a.TestA.test_a)\nIt adds. ... ok\n",
+            ran,
+            "",
+        ),
+        ("python3 -m unittest", "..", ran, ""),
+        ("python3 test_a.py -v", unittest, ran, red_unittest),
+        ("./run.sh", unittest, ran, red_unittest),
+        (
+            "ruby test_a.rb -v",
+            minitest,
+            runs,
+            "TestA#test_b = 0.00 s = F\n",
+        ),
+        (
+            "ruby test_a.rb",
+            "Run options: --seed 7\n\n# Running:\n\n.",
+            runs,
+            "",
+        ),
+        ("mvn test", mvn, built, ""),
+        ("jest", jest, total, "FAIL src/refund.test.js\n"),
+        (
+            "vitest run",
+            vitest,
+            files,
+            " × pay.test.ts > refunds 3ms\n",
+        ),
+        (
+            "vitest run",
+            "\n RUN  v3.0.1 /x\n\n",
+            files,
+            " ❯ b.test.ts (2 tests | 1 failed) 4ms\n",
+        ),
+        ("mocha", mocha, passing, "    1) refunds\n"),
+        ("mocha --reporter spec", mocha, passing, ""),
+        (
+            "rspec --format documentation",
+            rspec,
+            examples,
+            "  refunds (FAILED - 1)\n",
+        ),
+        ("rspec -fd", rspec, examples, ""),
+        ("rspec", "..", examples, "  refunds (FAILED - 1)\n"),
+        (
+            "phpunit",
+            "PHPUnit 11.5.2 by Sebastian Bergmann and contributors.\n\n..",
+            "\n\nOK (2 tests, 2 assertions)\n",
+            "",
+        ),
+        (
+            "bun test",
+            "bun test v1.2.0 (b0ba)\n\npay.test.ts:\n(pass) adds [0.1ms]\n",
+            "\n 1 pass\n 0 fail\nRan 1 test across 1 file. [9.00ms]\n",
+            "(fail) refunds [0.1ms]\n",
+        ),
+        (
+            "node --test",
+            "✔ adds (0.5ms)\n",
+            "ℹ tests 1\nℹ pass 1\nℹ fail 0\n",
+            "",
+        ),
+        (
+            "dotnet test",
+            "  Passed Shop.Tests.Adds [5 ms]\n",
+            "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 5 ms - Shop.dll (net8.0)\n",
+            "  Failed Shop.Tests.Refunds [5 ms]\n",
+        ),
+    ] {
+        let command = match command {
+            "./run.sh" => "tool",
+            c => c,
+        };
+        expect(command, &format!("{began}{rest}"), "pass", "");
+        expect(command, began, "inconclusive", "began and did not end");
+        if !red.is_empty() {
+            expect(
+                command,
+                &format!("{began}{red}"),
+                "inconclusive",
+                red.trim(),
+            );
+        }
+    }
+    // Nothing of a runner that has a sum, or it is told to have none.
+    for (command, out) in [
+        (
+            "tool",
+            "✓ done\nPASS src/pay.test.js\n  ✔ adds\nlint (a.b) ... ok\n..\n1) read this\n",
+        ),
+        (
+            "eslint .",
+            "PASS src/pay.test.js\n    ✔ adds\n    1) fix this later\n",
+        ),
+        (
+            "make lint",
+            "    ✔ adds\n=== RUN   x\nx ... ok\n(FAILED - 1)\n",
+        ),
+        ("pytest -qq", ".. [100%]\n    ✔ adds\nPASS a.test.js\n"),
+        (
+            "pytest -qq -s",
+            "x ... ok\ntest_a (test_a.TestA.test_a) ... FAIL\n.. [100%]\n",
+        ),
+        ("ruby lint.rb", "..F\n    ✔ adds\n"),
+        ("python3 test_a.py", "..F\nx ... ok\n✓ done\n"),
+        ("mvn -q test", ""),
+        ("mvn -q test", "[INFO] Running shop.PayTest\n    ✔ adds\n"),
+        ("mvn test", "[INFO] Running migrations\n"),
+        ("mocha -R xunit", "    ✔ adds\n    1) first\n"),
+        (
+            "mocha --reporter=json",
+            "    ✔ adds\n{\n  \"stats\": {\n    \"passes\": 1,\n    \"failures\": 0\n  }\n}\n",
+        ),
+        ("mocha --reporter dot", "\n\n  ․․\n\n  2 passing (5ms)\n"),
+        ("mocha --reporter min", "\n\n  2 passing (5ms)\n"),
+        // It is the test that prints here.
+        ("mocha", "✔ done\n1) first\n"),
+        (
+            "jest --silent",
+            "\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\n",
+        ),
+        ("jest", "✓ done\nPASS\n"),
+        ("jest --reporters=jest-junit", "PASS src/pay.test.js\n"),
+        (
+            "jest --json",
+            "PASS src/pay.test.js\n{\"numFailedTests\":0,\"numPassedTests\":1}\n",
+        ),
+        (
+            "vitest run --reporter=json",
+            " ✓ pay.test.ts (2 tests) 4ms\n",
+        ),
+        (
+            "vitest run --reporter=dot",
+            "\n RUN  v3.0.1 /x\n\n··\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n",
+        ),
+        ("rspec -f json", "adds (FAILED - 1)\n"),
+        ("rspec --format documentation --out r.txt", "hello\n"),
+        (
+            "phpunit --no-results",
+            "PHPUnit 11.5.2 by Sebastian Bergmann and contributors.\n\n",
+        ),
+        (
+            "python3 -m unittest -v 2>&1 | tail -n 4",
+            &format!("{unittest}{ran}"),
+        ),
+        (
+            "python3 -m unittest -v 2>&1 | tail -n 9",
+            &format!("{unittest}{ran}"),
+        ),
+        // Of `2>&1`, its first line comes last.
+        (
+            "bun test",
+            "(pass) adds [0.1ms]\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [9.00ms]\nbun test v1.2.0 (b0ba)\n",
+        ),
+        // Others behind the sum.
+        ("mocha", &format!("{mocha}{passing}✔ done\n")),
+        (
+            "jest",
+            &format!("{jest}{total}{jest}{total}Ran all test suites.\n"),
+        ),
+    ] {
+        expect(command, out, "pass", "");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Of two runs, the sum of one stood for both; and what a long output leaves out
+// has to be read for the sum, too.
+// @req(CP-78)
+#[test]
+fn each_run_that_began_has_its_own_end() {
+    let line = "test_a (test_a.TestA.test_a) ... ok\n";
+    let unit = format!("{line}Ran 1 test in 0.001s\n\nOK\n");
+    let jest = "PASS a.test.js\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\n";
+    let begun = "PASS a.test.js\n";
+    // The outputs of unittest and of Jest, that by its last word.
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a str, bool);
+    let cases: [Case<'_>; 11] = [
+        ("python3 -m unittest -v && jest a", &unit, jest, "", true),
+        ("python3 -m unittest -v && jest a", line, jest, "", false),
+        ("python3 -m unittest -v && jest a", &unit, begun, "", false),
+        ("jest a && python3 -m unittest -v", line, jest, "", false),
+        ("jest a && jest b", "", jest, jest, true),
+        ("jest a && jest b", "", jest, begun, false),
+        ("jest a && jest b", "", begun, jest, false),
+        // It says that it had no test.
+        (
+            "jest a && jest --passWithNoTests b",
+            "",
+            jest,
+            "No tests found, exiting with code 0\n",
+            true,
+        ),
+        // It prints no sum, and has none.
+        ("jest --clearCache && jest a", "", jest, "Cleared\n", true),
+        ("jest a && jest --reporters=x b", "", jest, "", true),
+        // What a test of Jest started and did not wait for.
+        ("jest a", "", &format!("{line}{jest}"), "", true),
+    ];
+    for (command, python, a, other, passes) in cases {
+        let d = with_programs(&["python3"], command);
+        d.write("bin/python3.out", python);
+        d.write("bin/a.out", a);
+        d.write("bin/other.out", other);
+        d.write(
+            "bin/jest",
+            "#!/bin/sh\nfor w; do :; done\nf=other; [ \"$w\" = a ] && f=a\ncat \"${0%/*}/$f.out\"\n",
+        );
+        let r = d.report(&[]);
+        let expected = if passes { "pass" } else { "inconclusive" };
+        assert_eq!(
+            r["verdict"],
+            expected,
+            "{command} {a:?} {other:?}: {}",
+            gates(&r)
+        );
+    }
+    // Go names the test, which is none of the project here.
+    let begun = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n";
+    for (out, ended) in [
+        (begun.to_string(), false),
+        (
+            format!("{begun}PASS\nok  \texample.com/pay\t0.002s\n"),
+            true,
+        ),
+    ] {
+        let d = with_programs(&["go"], "go test -v ./...");
+        d.write("bin/go.out", &out);
+        let r = d.report(&[]);
+        let is_told = gates(&r).contains("began and did not end");
+        assert_ne!(is_told, ended, "{out}: {}", gates(&r));
+    }
+    // 1 MiB of an output is kept: its start and its end.
+    let much = "a line of the log of a test\n".repeat(40_000);
+    for (out, passes) in [
+        (format!("{line}{much}{much}{unit}"), true),
+        (format!("{line}{much}{unit}{much}"), true),
+        (format!("{much}{unit}{much}"), true),
+        (format!("{line}{much}{much}"), false),
+        (format!("{much}{line}{much}"), false),
+        (format!("{unit}{much}{line}{much}"), false),
+        (format!("{much}{unit}{line}{much}"), false),
+        (format!("{much}{unit}{much}{line}"), false),
+        (format!("{much}{line}{much}{unit}"), true),
+    ] {
+        let d = with_programs(&["python3"], "python3 -m unittest -v");
+        d.write("bin/python3.out", &out);
+        let r = d.report(&[]);
+        let expected = if passes { "pass" } else { "inconclusive" };
+        let of: String = out.replace(&much, "[much]");
+        assert_eq!(r["verdict"], expected, "{of:?}: {}", gates(&r));
+    }
+}
+
+// L4 to L6: the report said that Gradle wrote no results where it had read
+// them, named an empty format, and told what limits a pass where there was none.
+// @req(CP-78)
+#[test]
+fn a_report_says_of_a_pass_only_what_is_so() {
+    let green = gradle_xml("").replace("addWorks()", "test_add");
+    let green = green.replace("shop.ShopTest", "test_a");
+    for (command, results, noted) in [
+        ("gradle -q test", "results = [\"out/t/*.xml\"]", false),
+        ("gradle -q test", "", true),
+        // Which of the two wrote it is not known.
+        (
+            "gradle -q test && tool",
+            "results = [\"out/t/*.xml\"]",
+            true,
+        ),
+    ] {
+        let d = with_programs(&["tool"], command);
+        let toml = std::fs::read_to_string(d.path("codeproof.toml")).unwrap();
+        let toml = toml.replace("[[req", &format!("{results}\n[[req"));
+        d.write("codeproof.toml", &toml);
+        d.write("green.xml", &green);
+        d.write(
+            "bin/gradle",
+            "#!/bin/sh\nmkdir -p out/t && cat green.xml > out/t/TEST-a.xml\n",
+        );
+        let r = d.report(&[]);
+        let limits = r["limitations"].to_string();
+        assert_eq!(r["verdict"], "pass", "{command} {results}: {}", gates(&r));
+        assert_eq!(
+            limits.contains("Gradle wrote no results"),
+            noted,
+            "{limits}"
+        );
+        assert_eq!(
+            limits.contains("a pass can be that of an earlier"),
+            noted,
+            "{limits}"
+        );
+    }
+    let d = with_programs(&["gradle"], "gradle test");
+    d.write(
+        "bin/gradle.out",
+        "> Task :test UP-TO-DATE\n\nBUILD SUCCESSFUL in 1s\n",
+    );
+    d.write("build/test-results/test/TEST-a.xml", &gradle_xml(FAILED));
+    let shown = d.text(&["verify", ".", "--format", "markdown", "--no-cache"]);
+    assert!(!shown.contains("(, "), "{shown}");
+    assert!(
+        shown.contains("in the results of an earlier run"),
+        "{shown}"
+    );
+    for (command, out, verdict) in [
+        ("if pytest; then echo ok; fi", "1 passed in 0.01s\n", "pass"),
+        (
+            "if pytest; then echo ok; fi",
+            "1 failed in 0.01s\n",
+            "inconclusive",
+        ),
+        ("! pytest", "1 failed in 0.01s\n", "fail"),
+        ("pytest & wait", "1 failed in 0.01s\n", "inconclusive"),
+        ("pytest & wait", "1 passed in 0.01s\n", "pass"),
+    ] {
+        let d = with_programs(&["pytest"], command);
+        d.write("bin/pytest.out", out);
+        let r = d.report(&[]);
+        let limits = r["limitations"].to_string();
+        assert_eq!(r["verdict"], verdict, "{command} {out}: {}", gates(&r));
+        let is_told = limits.contains("The pass is by the sum");
+        assert_eq!(is_told, verdict == "pass", "{command} {out}: {limits}");
+    }
+}
+
 // Of `pnpm -r`, the red sum of one package was printed, and the green one of
 // the last package counted.
 // @req(CP-78)
@@ -1566,7 +1943,13 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
         let r = d.report(&[]);
         let notes = r["limitations"].to_string();
         let all = format!("{notes} {} {}", gates(&r), r["threshold_failures"]);
-        let is_noted = notes.contains("a pass is that of an earlier run");
+        // With `-q`, it does not say whether it ran.
+        let is = if command.contains("-q") {
+            "can be"
+        } else {
+            "is"
+        };
+        let is_noted = notes.contains(&format!("a pass {is} that of an earlier run"));
         if r["verdict"] != verdict || is_noted != noted || !all.contains(text) {
             wrong.push(format!("{command} {file} {out:?}: {} {all}", r["verdict"]));
         }

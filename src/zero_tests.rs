@@ -130,8 +130,8 @@ impl Said {
 
     /// Puts the sums of the part that is not kept in their place. `stream` is
     /// 0 for the standard output.
-    pub(crate) fn fill(&mut self, stream: usize, part: &Said) {
-        self.sums[stream].fill(&part.sums[0]);
+    pub(crate) fn fill(&mut self, stream: usize, part: &Said, all_read: bool) {
+        self.sums[stream].fill(&part.sums[0], all_read);
     }
 
     /// What this says of failures, for `run_outcome::judge`.
@@ -159,7 +159,8 @@ impl Said {
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
-            self.sums[self.stream].read(line);
+            let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);
+            self.sums[self.stream].read(line, is_indented);
         }
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");

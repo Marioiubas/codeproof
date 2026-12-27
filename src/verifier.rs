@@ -832,13 +832,15 @@ fn run_baseline_tests(
             summary.zero_tests_detected = true;
         }
     }
+    let has_results = imported.observed.is_some() && summary.failures.started.programs <= 1;
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
     // What a build tool did not run again counts against a test only.
     if summary.passed && !summary.failures.cached.is_empty() {
         let cached = std::mem::take(&mut summary.failures.cached);
-        let (mut kept, notes) = crate::not_again::results(results_root, cached, started);
+        let (mut kept, notes) =
+            crate::not_again::results(results_root, cached, started, has_results);
         if let Some(kept) = &mut kept {
             kept.hints.only_against = summary.observed_tests.is_none();
         }
