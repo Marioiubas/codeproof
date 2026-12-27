@@ -141,7 +141,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    are shown.
 5. **Execution** (`exec` policy, then `runner`): runs the test command on the
    host or in a locked-down container. `observed` parses per-test results
-   from libtest, pytest, `go test -v` and TAP output.
+   from libtest, pytest, `go test -v` and TAP output; `plain` takes the colours
+   out first.
 6. **Runtime evidence** (`runtime`): parses coverage for CP010/CP011 and
    per-requirement line/branch coverage.
 7. **Contracts** (`contracts`): behavioural checks attached to requirements.

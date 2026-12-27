@@ -233,7 +233,7 @@ OK (skipped=1)
 === python: a module that raises SkipTest, by name
 no @P-1
 no @P-2
-traced @OK-1
+ran @OK-1
 @@@ file store.py
 def twice(a):
     return 2 * a
@@ -273,7 +273,7 @@ OK (skipped=1)
 === python: a module of a package that raises SkipTest, by name
 no @P-1
 no @P-2
-traced @OK-1
+ran @OK-1
 @@@ file store.py
 def twice(a):
     return 2 * a

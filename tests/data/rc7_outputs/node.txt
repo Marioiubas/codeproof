@@ -1211,7 +1211,7 @@ export const refund = (n) => 999;
 ℹ duration_ms 0
 === js: beside another runner (node24, default)
 traced @R-1
-traced @R-2
+ran @R-2
 no @R-3
 @@@ file a.test.mjs
 import { test, describe, it, beforeEach, before } from 'node:test';
