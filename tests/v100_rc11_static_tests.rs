@@ -4,7 +4,7 @@
 //! it. The valid ones are in the same table, for each rule those that it comes
 //! closest to.
 
-use Want::{Is, Noted, Quiet};
+use Want::{Is, Noted, Quiet, Unsure};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -17,6 +17,8 @@ enum Want {
     Quiet,
     /// No finding; its requirement says that only stand-ins were asserted.
     Noted,
+    /// No finding; its requirement says that no known assertion is there.
+    Unsure,
     /// This finding, and none of another kind but [`BESIDES`].
     Is(&'static str),
 }
@@ -97,15 +99,14 @@ fn judge(files: &[(&str, &str)], path: &str, head: &str, cases: &[(&str, Want, &
         let of = all.clone().find(|r| r["id"] == *name).unwrap();
         assert_ne!(of["matched_tests"].as_array().unwrap().len(), 0, "{name}");
         let said = of["limitations"].as_array().unwrap().iter();
-        let noted = said.clone().any(|l| {
-            l.as_str()
-                .unwrap()
-                .contains("only what its own stand-in gives back")
-        });
+        let says = |what: &str| said.clone().any(|l| l.as_str().unwrap().contains(what));
+        let noted = says("only what its own stand-in gives back");
+        let unsure = says("no assertion that is known here");
         let got = found(&report, &at(name));
         let is = match want {
-            Quiet => got.is_empty() && !noted,
+            Quiet => got.is_empty() && !noted && !unsure,
             Noted => got.is_empty() && noted,
+            Unsure => got.is_empty() && unsure,
             Is(kind) => got.contains(kind) && got.iter().all(|k| k == kind || BESIDES.contains(k)),
         };
         if !is {
@@ -222,7 +223,7 @@ fn what_a_set_up_made_is_no_code_in_python() {
         ),
         (
             "set_up_above",
-            Noted,
+            Quiet,
             with(&[
                 CASE,
                 "\n\nclass TestSub(T):\n    def setUp(self):\n        super().setUp()\n        self.id = 1\n\n    def test_x(self):\n        repo = Mock()\n        repo.get.return_value = self.order\n        self.assertEqual(repo.get(self.id), self.order)\n",
@@ -465,6 +466,68 @@ fn no_nesting_ends_the_run() {
     );
 }
 
+// Two functions that ask each other followed `vi.fn(vi.fn(…))` down to the end
+// of the stack, and what is asked again at each level took minutes. A file
+// that takes too much is not analysed, and says so: it is never clean.
+// @req(CP-78)
+#[test]
+fn a_file_that_takes_too_much_work_is_never_clean() {
+    let nest =
+        |n: usize, open: &str, close: &str| format!("{}x{}", open.repeat(n), close.repeat(n));
+    let js = |of: &str| {
+        format!(
+            "import {{ vi }} from 'vitest';\ntest('x', () => {{ const m = {of}; expect(m()).toBe(1); }});\n"
+        )
+    };
+    let py = |of: &str| {
+        format!(
+            "from unittest.mock import Mock\n\n\ndef test_x(x):\n    m = {of}\n    assert m.get() == 1\n"
+        )
+    };
+    let n = 12_000;
+    let files = [
+        ("tests/a.test.js", js(&nest(n, "vi.fn(", ")"))),
+        (
+            "tests/b.test.js",
+            js(&nest(n / 4, "vi.fn().mockReturnValue(", ")")),
+        ),
+        ("tests/c.test.js", js(&nest(3 * n, "f(", ")"))),
+        ("tests/test_d.py", py(&nest(n, "Mock(get=", ")"))),
+        ("tests/test_e.py", py(&nest(n, "(lambda: ", ")()"))),
+        ("tests/test_f.py", py(&nest(n / 4, "(m := ", ")"))),
+    ];
+    for (path, text) in &files {
+        let config = format!(
+            "[project]\nname = \"t\"\n[[requirements]]\nid = \"R-1\"\ntitle = \"t\"\ntests = [\"{path}\"]\n"
+        );
+        let repo = Repo::new(&[(path, text), ("codeproof.toml", &config)]);
+        let start = Instant::now();
+        let report = repo.run(&["verify", ".", "--skip-tests", "--no-artifact", "--no-cache"]);
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "{path}: {:?}",
+            start.elapsed()
+        );
+        // It is read to its end, or it is named and what it shows is open.
+        let scan = repo.scan(".");
+        let unread = scan["unanalyzed"].as_array().unwrap().len();
+        let read = scan["test_cases_found"].as_u64().unwrap();
+        assert_eq!(read + unread as u64, 1, "{path}: {scan}");
+        let open =
+            report["verdict"] == "inconclusive" && report.to_string().contains("too much work");
+        assert_eq!(open, unread == 1, "{path}: {report}");
+    }
+
+    // A deadline ends the analysis within a file, too: this one takes seconds.
+    let nested = js(&nest(n / 4, "vi.fn().mockReturnValue(", ")"));
+    let repo = Repo::new(&[("tests/b.test.js", &nested)]);
+    let soon = Instant::now() + Duration::from_millis(200);
+    let result = codeproof::deadline::scope(Some(soon), || {
+        codeproof::analyzer::analyze_repo(repo.0.path(), &Default::default())
+    });
+    assert!(codeproof::deadline::is_exceeded(&result.unwrap_err()));
+}
+
 const JS: &[(&str, &str)] = &[(
     "src/pay.js",
     "exports.pay = async (n) => { throw new Error('broken'); };\nexports.half = (n) => n / 2;\n",
@@ -530,6 +593,32 @@ fn an_async_function_throws_nothing() {
     ];
     let cases: Vec<_> = cases.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
     judge(JS, "tests/{}.test.js", head, &cases);
+
+    // Bun's `expect` waits for the promise, and so may one of the project.
+    const TEST: &str =
+        "test('x', () => {\n  expect(async () => { await pay(1); }).not.toThrow();\n});\n";
+    let cases = [
+        ("bun", "import { expect, test } from 'bun:test';\n"),
+        ("own", "import { expect } from './expect';\n"),
+        ("fixture", "import { test, expect } from '../fixtures';\n"),
+        (
+            "declared",
+            "const expect = (f) => ({ not: { toThrow: () => f() } });\n",
+        ),
+    ];
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(n, from)| (*n, Quiet, format!("{from}{TEST}")))
+        .collect();
+    let mut cases: Vec<_> = cases.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    let vitest = format!("import {{ expect, test }} from 'vitest';\n{TEST}");
+    cases.push(("vitest", ALWAYS, &vitest));
+    judge(
+        JS,
+        "tests/{}.test.js",
+        "import { pay } from '../src/pay';\n",
+        &cases,
+    );
 }
 
 // A property that the test never calls was credited for its decorator; a
@@ -540,7 +629,7 @@ fn an_async_function_throws_nothing() {
 fn what_never_runs_and_what_is_always_true_in_python() {
     let files = [(
         "shop/pay.py",
-        "class Base:\n    pass\n\n\nclass Account(Base):\n    def paid(self):\n        return False\n\n    @property\n    def open(self):\n        return True\n\n    def due(self):\n        return 0\n\n    def close(self):\n        self.due = None\n\n\ndef half(n):\n    return n / 2\n",
+        "class Base:\n    def __init_subclass__(cls):\n        cls.marked = True\n\n\nclass Kid(Base):\n    def of_a_base(self):\n        return False\n\n\nclass Account:\n    def paid(self):\n        return False\n\n    def sent(self):\n        return False\n\n    def patched(self):\n        return False\n\n    def of_a_class(self):\n        return False\n\n    @property\n    def open(self):\n        return True\n\n    def due(self):\n        return 0\n\n    def close(self):\n        self.due = None\n\n\nAccount.of_a_class = True\n\n\ndef half(n):\n    return n / 2\n",
     )];
     let head = "import pytest\nfrom unittest.mock import patch\nfrom hypothesis import given, settings, strategies as st\nfrom shop.pay import Account, half\n\nlater = pytest.mark.skip(reason=\"later\")\nold = None\nif half:\n    old = pytest.mark.skip\nslow = pytest.mark.slow\n\n\n";
     judge(
@@ -601,7 +690,22 @@ fn what_never_runs_and_what_is_always_true_in_python() {
             (
                 "set_by_the_test",
                 Quiet,
-                "def test_x():\n    account = Account()\n    account.paid = half(4)\n    assert account.paid\n",
+                "def test_x():\n    account = Account()\n    account.sent = half(4)\n    assert account.sent\n",
+            ),
+            (
+                "set_by_a_patch",
+                Quiet,
+                "@pytest.fixture(autouse=True)\ndef replaced(monkeypatch):\n    monkeypatch.setattr(Account, \"patched\", True)\n\n\ndef test_x():\n    assert Account().patched\n",
+            ),
+            (
+                "set_on_the_class",
+                Quiet,
+                "def test_x():\n    assert Account().of_a_class\n",
+            ),
+            (
+                "of_a_base",
+                Quiet,
+                "def test_x():\n    assert Kid().of_a_base\n",
             ),
             (
                 "unknown_object",
@@ -632,6 +736,16 @@ fn what_never_runs_and_what_is_always_true_in_python() {
                 "perhaps_skipped",
                 Quiet,
                 "@old\ndef test_x():\n    assert half(4) == 2\n",
+            ),
+            (
+                "named_twice",
+                Quiet,
+                "twice = pytest.mark.skip(reason=\"x\")\n\n\ndef twice(f):\n    return f\n\n\n@twice\ndef test_x():\n    assert half(4) == 2\n",
+            ),
+            (
+                "part_of_a_value",
+                Quiet,
+                "part = [pytest.mark.skip(reason=\"x\")][1:] or slow\n\n\n@part\ndef test_x():\n    assert half(4) == 2\n",
             ),
             (
                 "only_slow",
@@ -698,6 +812,29 @@ fn the_object_of_a_test_has_any_name() {
             "tape_always",
             ALWAYS,
             of(TAPE, "st", "st.equal(1, 1); st.end();"),
+        ),
+        // QUnit's is called what the test calls it.
+        (
+            "qunit",
+            Quiet,
+            "QUnit.test('x', (a) => {\n  a.expect(1);\n  a.equal(half(4), 2);\n});\n".into(),
+        ),
+        (
+            "qunit_steps",
+            Quiet,
+            "QUnit.test('x', (a) => {\n  a.step('one');\n  half(4);\n  a.verifySteps(['one']);\n});\n"
+                .into(),
+        ),
+        (
+            "tap_snapshot",
+            Quiet,
+            of(TAP, "tt", "tt.matchSnapshot(half(4), 'n');"),
+        ),
+        ("tap_type", Quiet, of(TAP, "tt", "tt.type(half(4), 'number');")),
+        (
+            "tap_props",
+            Quiet,
+            of(TAP, "tt", "tt.hasProp({ a: half(4) }, 'a');"),
         ),
         // Another object, of a library that gives none.
         ("no_library", EMPTY, of("", "st", "st.equal(half(4), 2);")),
@@ -799,11 +936,52 @@ fn a_module_that_runs_tests_declares_them() {
     let head = "const { half } = require('../src/pay');\nconst assert = require('node:assert');\n";
     judge(JS, "test/{}.js", head, &cases);
 
+    // Found by the module alone, a test may check in ways that are not known.
+    const TAPE: &str = "const tape = require('tape');\n";
+    let of = |name: &str, body: &str| format!("{TAPE}tape('{name}', (st) => {{\n  {body}\n}});\n");
+    let cases = [
+        ("method", Unsure, of("x", "st.holds(half(4)); st.end();")),
+        ("handed_on", Quiet, of("x", "checkAll(st, half);")),
+        ("ends_with", Unsure, of("x", "half(4, (e) => st.end(e));")),
+        (
+            "prepares",
+            Quiet,
+            of("setup fixtures", "fixtures.write(); st.end();"),
+        ),
+        (
+            "none_failed",
+            Quiet,
+            of(
+                "x",
+                "let ok = true; if (half(4) !== 2) { st.fail('no'); ok = false; } if (ok) { st.ok(true); } st.end();",
+            ),
+        ),
+        (
+            "always_ok",
+            ALWAYS,
+            of("x", "if (half(4)) { st.ok(true); } st.end();"),
+        ),
+        ("only_ends", EMPTY, of("x", "half(4); st.end();")),
+        (
+            "spied",
+            Quiet,
+            "import { assertSpyCalls, spy } from 'jsr:@std/testing/mock';\nDeno.test('x', () => { const s = spy(); half(s); assertSpyCalls(s, 1); });\n"
+                .to_string(),
+        ),
+    ];
+    let cases: Vec<_> = cases.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    judge(
+        JS,
+        "test/{}.js",
+        "const { half } = require('../src/pay');\n",
+        &cases,
+    );
+
     // Those that declare none: the object of another module, one of its other
-    // functions, and what is declared within a test.
+    // functions, a step that only clears up, and what is declared within a test.
     let repo = Repo::new(&[(
         "test/x.js",
-        "const t = require('./tools');\nconst tap = require('tap');\nt.test('a', () => { half(4); });\ntap.beforeEach(() => { half(4); });\ntap.test('b', (tap) => { tap.test('c', (t) => { t.equal(half(4), 2); }); });\n",
+        "const t = require('./tools');\nconst tap = require('tap');\ntap.test('teardown', (t) => { half(4); t.end(); });\nt.test('a', () => { half(4); });\ntap.beforeEach(() => { half(4); });\ntap.test('b', (tap) => { tap.test('c', (t) => { t.equal(half(4), 2); }); });\n",
     )]);
     assert_eq!(repo.scan(".")["test_cases_found"], 1);
 }
@@ -812,7 +990,7 @@ fn a_module_that_runs_tests_declares_them() {
 // assertEquals(…))` what fails is kept by a `Future` that nobody asks.
 // @req(CP-78)
 #[test]
-fn an_executor_is_one_by_its_type() {
+fn an_executor_is_one_by_what_makes_it() {
     let head = "package s;\nimport java.util.concurrent.*;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n";
     let of = |field: &str, body: &str| {
         format!(
@@ -892,6 +1070,41 @@ fn an_executor_is_one_by_its_type() {
             of(
                 "",
                 "ExecutorService es = Executors.newFixedThreadPool(2); es.submit(() -> assertEquals(2, new Pay().half(4))).get();",
+            ),
+        ),
+        (
+            "SetUp",
+            EMPTY,
+            of(
+                "ExecutorService es;\n  @BeforeEach void up() { es = Executors.newFixedThreadPool(2); }",
+                RUN,
+            ),
+        ),
+        // Of the type, and it may run what it is given itself.
+        (
+            "Given",
+            Quiet,
+            of("private final ExecutorService es = Pools.direct();", RUN),
+        ),
+        (
+            "OneOfTwo",
+            Quiet,
+            with("ExecutorService es = Executors.newFixedThreadPool(2); es = Pools.direct();"),
+        ),
+        (
+            "SyncExecutor",
+            Quiet,
+            of(
+                "",
+                "Executor executor = new SyncExecutor(); executor.execute(() -> assertEquals(2, new Pay().half(4)));",
+            ),
+        ),
+        (
+            "Anonymous",
+            Quiet,
+            of(
+                "",
+                "Executor es = new ForkJoinPool(2) { public void execute(Runnable r) { r.run(); } }; es.execute(() -> assertEquals(2, new Pay().half(4)));",
             ),
         ),
         // It has the name of one, and runs what it is given itself.
@@ -1009,6 +1222,19 @@ fn a_directory_of_tests_is_one_by_itself() {
         let report = repo.scan(path);
         assert_eq!(report["findings"].as_array().unwrap().len(), 0, "{path}");
     }
+    // Without a project above, only the path below the directory counts.
+    let app = Repo::new(&[
+        ("tests/app/helpers.py", helpers),
+        ("tests/app/pay.py", "def pay(n):\n    return n\n"),
+    ]);
+    let report = app.scan("tests/app");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
+    let app = Repo::new(&[
+        ("tests/app/requirements.txt", "flask\n"),
+        ("tests/app/helpers.py", helpers),
+    ]);
+    let report = app.scan("tests/app");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
     // Code of the product is that where it is scanned from, too, and so is a
     // project that a test only reads.
     for path in ["shop/unit", "shop", "tests/fixtures/app"] {
@@ -1049,6 +1275,28 @@ fn a_chain_of_names_and_many_set_ups_are_linear() {
         repo.write(
             "tests/test_x.py",
             &format!("from unittest.mock import Mock\n\n\ndef test_x():\n    m = Mock()\n    {names}m\n    assert a0.get() == 1\n"),
+        );
+    });
+    // Each `assert` looked through the whole test for who sets the name.
+    scales("methods that are not called", 1_000, |repo, n| {
+        repo.write(
+            "shop/pay.py",
+            "class Account:\n    def paid(self):\n        return False\n",
+        );
+        let all = "    assert account.paid\n".repeat(n);
+        repo.write(
+            "tests/test_x.py",
+            &format!(
+                "from shop.pay import Account\n\n\ndef test_x():\n    account = Account()\n{all}"
+            ),
+        );
+    });
+    // Each looked above itself up to the class.
+    scales("tasks of an executor", 500, |repo, n| {
+        let all = "    es.submit { assertEquals(3, add(1, 2)) }\n".repeat(n);
+        repo.write(
+            "src/test/kotlin/XTest.kt",
+            &format!("import java.util.concurrent.Executors\n\nclass XTest {{\n  @Test fun x() {{\n    val es = Executors.newFixedThreadPool(2)\n{all}  }}\n}}\n"),
         );
     });
     scales("fixtures of fixtures", 300, |repo, n| {
