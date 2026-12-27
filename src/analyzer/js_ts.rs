@@ -346,6 +346,11 @@ fn extract_js_test<'t>(
         assertions = count_js_assertions(
             *callback, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
         );
+        if assertions == 0 && decl.table {
+            assertions = count_in_rows(
+                node, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
+            );
+        }
         // The project's own `test(name, f)` may check what `f` returns.
         if assertions == 0
             && decl
@@ -523,6 +528,67 @@ fn collect_request_builders(root: Node<'_>, source: &str, out: &mut BTreeSet<Str
 /// Why an assertion cannot fail its test, as the findings say it.
 const DROPPED: &str = "a promise that is neither awaited, returned nor passed on";
 const SETTLED: &str = "`Promise.allSettled`, which never rejects, and nothing reads what it gives back (use `Promise.all`)";
+
+/// The assertions in the functions of a table's rows that the test calls by
+/// the name of a parameter: `test.each([["full", () => { expect(…) }]])("%s",
+/// (_name, run) => run())`. The most that one row has.
+#[allow(clippy::too_many_arguments)]
+fn count_in_rows<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
+    source: &str,
+    file: &str,
+    test_name: &str,
+    ctx: &Ctx<'t>,
+    builders: &BTreeSet<String>,
+    lost: &mut Vec<(Finding, &'static str)>,
+    out: &mut FileAnalysis,
+) -> usize {
+    use super::inert::{is_closure, named};
+    let table = super::subtest_bodies::each_table(node, source);
+    let Some((table, _)) = table.filter(|(_, to)| to.id() == callback.id()) else {
+        return 0;
+    };
+    let all = callback.child_by_field_name("parameters").map(named);
+    let names = all.unwrap_or_default().into_iter().map(|p| {
+        let name = p.child_by_field_name("pattern").unwrap_or(p);
+        (name.kind() == "identifier").then(|| node_text(name, source))
+    });
+    let names: Vec<Option<&str>> = names.collect();
+    let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
+    let mut called = BTreeSet::new();
+    preorder(callback, |n, _| {
+        let f = (n.kind() == "call_expression")
+            .then(|| n.child_by_field_name("function"))
+            .flatten()
+            .filter(|f| f.kind() == "identifier" && inert.credit(n, 1) > 0);
+        if let Some(f) = f {
+            let name = node_text(f, source);
+            called.extend(names.iter().position(|n| *n == Some(name)));
+        }
+        Visit::Descend
+    });
+    if called.is_empty() {
+        return 0;
+    }
+    let mut most = 0;
+    for row in named(table).into_iter().filter(|r| r.kind() == "array") {
+        let parts = named(row);
+        let mut count = 0;
+        for part in called.iter().filter_map(|i| parts.get(*i)) {
+            if is_closure(*part, source) {
+                count += count_js_assertions(
+                    *part, *part, source, file, test_name, ctx, builders, lost, out,
+                );
+            } else if part.kind() == "identifier" {
+                let name = node_text(*part, source);
+                count += usize::from(ctx.helpers.is_asserting_call(name));
+            }
+        }
+        most = most.max(count);
+    }
+    most
+}
 
 #[allow(clippy::too_many_arguments)]
 fn count_js_assertions<'t>(

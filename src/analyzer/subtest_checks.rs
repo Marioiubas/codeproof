@@ -89,6 +89,8 @@ pub(super) struct Code<'s> {
     receivers: HashSet<usize>,
     /// Those of every parameter.
     pub parameters: HashSet<&'s str>,
+    /// The call around each of `calls`, by its place among them.
+    pub(super) around: Vec<Option<usize>>,
     /// The names that a loop or a function takes a row apart into.
     patterns: Vec<(usize, Vec<&'s str>)>,
     /// Those that are taken from the key of the same name.
@@ -114,6 +116,9 @@ pub(super) struct Call<'s> {
     /// What is called, where that has no name: `row["check"](x)`,
     /// `make(t)(x)`.
     pub unnamed: Option<Expr<'s>>,
+    /// All of what is called, where more stands between its first name and its
+    /// last: `cases[i].run()`, `c.run.call(null)`.
+    pub whole: Option<Expr<'s>>,
     /// It makes an object: `new Checker(t)`.
     pub made: bool,
     /// An assertion about nothing but constants: `assert.True(t, true)`.
@@ -330,6 +335,17 @@ impl<'s> Code<'s> {
                     let mut w = n.walk();
                     let all = n.children_by_field_name("name", &mut w);
                     self.holders.extend(all.filter_map(name));
+                }
+            }
+            // `{ run() { … } }`, `{ name, run }`
+            "object" => {
+                for c in named(n) {
+                    let key = match c.kind() {
+                        "method_definition" => c.child_by_field_name("name"),
+                        "shorthand_property_identifier" => Some(c),
+                        _ => None,
+                    };
+                    self.holders.extend(key.and_then(|k| short(k, source)));
                 }
             }
             "pair" | "keyed_element" => {
@@ -774,15 +790,20 @@ impl<'s> Code<'s> {
         let first = if is_name { text(root, source) } else { "" };
         let of = object.map_or(root.end_byte(), |o| o.end_byte());
         let handle = |w: &str| self.handles.contains(w);
+        let direct = of == root.end_byte()
+            && source
+                .get(of..last.start_byte())
+                .is_some_and(|b| matches!(b.trim(), "." | "?."));
+        let way = source.get(root.start_byte()..last.start_byte());
+        let has_whole = is_name && !unnamed && !direct && root.id() != last.id();
+        let whole = has_whole && way.is_some_and(|w| w.len() < 200 && !w.contains('('));
         self.calls.push(Call {
             at: n.start_byte(),
             end: n.end_byte(),
             root: first,
             name,
-            direct: of == root.end_byte()
-                && source
-                    .get(of..last.start_byte())
-                    .is_some_and(|b| matches!(b.trim(), "." | "?.")),
+            direct,
+            whole: whole.then(|| read_expr(language, f, source, 0)),
             given,
             args: args_of(language, args, source),
             unnamed: unnamed.then(|| read_expr(language, f, source, 0)),
@@ -810,6 +831,7 @@ impl<'s> Code<'s> {
             given: names.filter(plain).map(|a| text(a, source)).collect(),
             args: args_of(language, args, source),
             unnamed: None,
+            whole: None,
             made: true,
             names_assertion: false,
             alias: false,
@@ -835,6 +857,7 @@ impl<'s> Code<'s> {
             given: Vec::new(),
             args: vec![right],
             unnamed: None,
+            whole: None,
             made: false,
             names_assertion: false,
             alias: false,
@@ -881,6 +904,14 @@ impl<'s> Code<'s> {
             of.sort_by_key(|(at, _)| *at);
         }
         self.calls.sort_by_key(|c| c.at);
+        let mut open: Vec<usize> = Vec::new();
+        for (i, c) in self.calls.iter().enumerate() {
+            while open.last().is_some_and(|o| self.calls[*o].end <= c.at) {
+                open.pop();
+            }
+            self.around.push(open.last().copied());
+            open.push(i);
+        }
         self.patterns.sort_by_key(|(at, _)| *at);
         let given = self.names.iter().flat_map(|(name, of)| {
             let of = of.iter().filter(|(_, v)| matches!(v, Value::Given));

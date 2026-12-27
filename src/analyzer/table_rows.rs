@@ -6,13 +6,16 @@
 
 use super::ScannedFile;
 use super::csharp::Mark;
-use super::subtests::{Focus, Row};
+use super::inert::Span;
+use super::subtests::{Checks, Focus, Row, Unread};
 use super::tags::Tags;
 use crate::language::Language;
 use crate::model::{TestCase, TestKind};
+use crate::walk::{Visit, preorder};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
+use tree_sitter::Node;
 
 /// The row that a tag stands on.
 #[derive(Debug, Clone)]
@@ -24,6 +27,11 @@ pub(crate) struct Case {
     /// `Skip = "later"`, `=> ignore`: it never runs.
     pub skipped: bool,
     pub table: Arc<Table>,
+    /// JavaScript: the function that each row is given to, and the bytes of
+    /// this one, where what the row has can be a function: `['full', () => …]`.
+    pub runs: Option<(Span, Span)>,
+    /// What is known of the checks of `runs` for this row.
+    pub checks: Checks,
 }
 
 /// The rows of a table.
@@ -47,6 +55,8 @@ struct Read {
     /// `[MemberData(nameof(Rows))]`: one attribute for rows that are written
     /// elsewhere, and no other on its line.
     elsewhere: bool,
+    /// It has a function without an assertion: `"full" to { refund(5) }`.
+    has_function: bool,
 }
 
 /// A character of code, or a text with its quotes.
@@ -167,6 +177,11 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     };
     let tags = Tags::new(file.language, tree.root_node(), &file.source);
     let lines: Vec<&str> = file.source.lines().collect();
+    let given_to = rows_given_to(file, tree.root_node());
+    let of_functions = file.source.contains("dynamicTest");
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(file.source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
     for &i in of.iter().filter(tables) {
         let (rows, tagged) = tags.on_rows(&tests[i]);
         if tagged.is_empty() {
@@ -206,8 +221,19 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
             if alone && read.elsewhere && !read.case.skipped {
                 continue;
             }
+            let runs = given_to.get(&(tests[i].line - 1)).map(|to| {
+                let at = starts[row] + lines[row].len() - lines[row].trim_start().len();
+                (*to, (at, starts[row] + lines[row].len()))
+            });
+            // Kotlin: `= listOf(…).map { (n, run) -> dynamicTest(n) { run() } }`.
+            let checks = match read.has_function && of_functions {
+                true => Checks::Unknown(Unread::Body),
+                false => Checks::Found,
+            };
             let case = Case {
                 table: table.clone(),
+                runs,
+                checks,
                 ..read.case
             };
             let case = Arc::new(case);
@@ -220,6 +246,23 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
             }));
         }
     }
+    out
+}
+
+/// JavaScript: the function that `test.each([…])("…", (row) => …)` gives its
+/// rows to, by the row on which the call begins.
+fn rows_given_to(file: &ScannedFile, root: Node<'_>) -> HashMap<usize, Span> {
+    let mut out = HashMap::new();
+    if !super::subtest_bodies::is_script(file.language) {
+        return out;
+    }
+    preorder(root, |n, _| {
+        if let Some((_, to)) = super::subtest_bodies::each_table(n, &file.source) {
+            let row = n.start_position().row;
+            out.entry(row).or_insert((to.start_byte(), to.end_byte()));
+        }
+        Visit::Descend
+    });
     out
 }
 
@@ -247,6 +290,8 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         words,
         skipped,
         table: Arc::default(),
+        runs: None,
+        checks: Checks::Found,
     };
     let attribute = match language {
         Language::CSharp => &CSHARP,
@@ -261,6 +306,8 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
                 marks: 0,
                 unsure: false,
                 elsewhere: false,
+                has_function: ["{", "->", "::"].iter().any(|f| text.contains(f))
+                    && !["assert", "should"].iter().any(|a| text.contains(a)),
             });
         }
     };
@@ -310,5 +357,6 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         marks,
         unsure,
         elsewhere: matches!(starts[..], [(_, _, true)]),
+        has_function: false,
     })
 }

@@ -546,10 +546,10 @@ fn says_of_row(
     others: &OnceCell<bool>,
 ) -> Option<(Observation, String)> {
     let is = |state| all.iter().any(|r| r.of(&case.words) == Some(state));
-    if is(RowState::Ran) {
+    if is(RowState::Ran) && case.checks != Checks::Nothing {
         return None;
     }
-    if let Some(why) = marked(case) {
+    if let Some(why) = marked(case).or_else(|| nothing_in(case)) {
         return Some((Observation::Ambiguous, why));
     }
     if is(RowState::Skipped) {
@@ -584,12 +584,25 @@ fn marked(case: &Case) -> Option<String> {
     })
 }
 
+/// Why a row whose function checks nothing is no evidence.
+fn nothing_in(case: &Case) -> Option<String> {
+    (case.checks == Checks::Nothing).then(|| {
+        format!(
+            "no check was found in what runs for the row on line {} that the tag is about. Assert in its function or in a helper that it calls, or put the tag above the test when any row is enough",
+            case.line
+        )
+    })
+}
+
 /// What the tag is about, for people.
 fn called(f: &Focus) -> String {
     let name = |s: &Subtest| {
         let names: Option<Vec<&str>> = s.path.iter().map(Option::as_deref).collect();
         names.map(|n| format!("`{}`", crate::exec::redact_secrets(&n.join("/"))))
     };
+    if let Row::Case(case) = &f.row {
+        return format!("the row on line {} that the tag is about", case.line);
+    }
     match &f.of[..] {
         [one] => match name(one) {
             Some(name) => format!("the subtest {name} that the tag is about"),
@@ -606,7 +619,7 @@ fn called(f: &Focus) -> String {
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
     if let Row::Case(case) = &f.row {
-        return marked(case);
+        return marked(case).or_else(|| nothing_in(case));
     }
     (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Checks::Nothing))
         .then(|| {
@@ -626,7 +639,14 @@ pub(super) fn unread(f: &Focus) -> Option<String> {
         (Checks::Found, Some(Checks::Unknown(what))) if s.may_skip => Some(what.clone()),
         _ => None,
     };
-    let what = f.of.iter().find_map(of)?;
+    let of_row = match &f.row {
+        Row::Case(case) => match &case.checks {
+            Checks::Unknown(what) => Some(what.clone()),
+            _ => None,
+        },
+        _ => f.of.iter().find_map(of),
+    };
+    let what = of_row?;
     let called = called(f);
     Some(match what {
         Unread::Body => format!(

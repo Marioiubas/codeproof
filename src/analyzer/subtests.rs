@@ -204,17 +204,28 @@ pub(crate) fn read(
     .into_iter()
     .flatten()
     .collect();
+    // The rows of `test.each` that may have functions, by their files.
+    let mut rows: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, f) in out.iter().enumerate() {
+        if matches!(&f.row, Row::Case(case) if case.runs.is_some()) {
+            rows.entry(tests[f.test].file.as_str()).or_default().push(i);
+        }
+    }
     let open: Vec<(usize, &ScannedFile, &Vec<usize>)> = files
         .iter()
         .enumerate()
-        .filter(|(_, f)| has_subtests(f.language, &f.source))
+        .filter(|(_, f)| {
+            has_subtests(f.language, &f.source) || rows.contains_key(f.rel_path.as_str())
+        })
         .filter_map(|(i, f)| Some((i, f, by_file.get(f.rel_path.as_str())?)))
         .collect();
     let found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
     let with: Vec<(usize, &ScannedFile)> = open
         .iter()
         .zip(&found)
-        .filter(|(_, found)| !found.marks.is_empty())
+        .filter(|((_, f, _), found)| {
+            !found.marks.is_empty() || rows.contains_key(f.rel_path.as_str())
+        })
         .map(|((i, f, _), _)| (*i, *f))
         .collect();
     if with.is_empty() {
@@ -234,7 +245,9 @@ pub(crate) fn read(
         .collect();
     let mut marked = Vec::new();
     for ((i, f, _), found) in open.iter().zip(found) {
-        let _ = codes[*i].set(found.file);
+        if !found.marks.is_empty() {
+            let _ = codes[*i].set(found.file);
+        }
         marked.push((*i, *f, found.marks, found.bodies));
     }
     // What the files define is read when a function is first looked up.
@@ -261,15 +274,18 @@ pub(crate) fn read(
         asserts: RefCell::default(),
         handed: RefCell::default(),
         depth: Cell::new(0),
+        by_row: Cell::new(false),
         lookup: &lookup,
         found: OnceCell::new(),
-        left: Cell::new(super::subtest_judge::MOST_OF_ALL),
+        left: Cell::new(super::subtest_judge::MOST_OF_FILE),
         packages: OnceCell::new(),
         changed: RefCell::default(),
+        lost: RefCell::default(),
         links: Default::default(),
     };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
     for (i, f, marks, bodies) in &mut marked {
+        judge.left.set(super::subtest_judge::MOST_OF_FILE);
         if !helpers.iter().any(|(l, _)| *l == f.language) {
             helpers.push((
                 f.language,
@@ -279,7 +295,23 @@ pub(crate) fn read(
         let helpers = helpers.iter().find(|(l, _)| *l == f.language);
         // Where nothing is known, nothing is held against them.
         if let Some((_, helpers)) = helpers.filter(|_| judge.reading(*i).is_some()) {
-            let spans = &codes[*i].get().expect("set above").spans;
+            for &r in rows.get(f.rel_path.as_str()).into_iter().flatten() {
+                let Row::Case(case) = &mut out[r].row else {
+                    continue;
+                };
+                if let Some((span, row)) = case.runs {
+                    let of = Of {
+                        file: *i,
+                        span,
+                        inner: &[],
+                        body: &Body::Here,
+                        test: span,
+                        row: Some(row),
+                    };
+                    Arc::make_mut(case).checks = judge.known(helpers, of).checks;
+                }
+            }
+            let spans = &judge.code(*i).spans;
             // Several tags can be about one subtest.
             let mut known: HashMap<(usize, Option<Span>), Known> = HashMap::new();
             for m in marks.iter_mut() {
@@ -481,7 +513,7 @@ impl Asked<'_, '_> {
                 return Some((held, Row::Unknown, None));
             }
             // A row of the table that they are made from.
-            if let Some(table) = table_around(n) {
+            if let Some(table) = table_around(n, self.source) {
                 let Table { made, strings } = tables
                     .entry((table.id(), around))
                     .or_insert_with(|| self.made_from(table, n, &within));
@@ -516,7 +548,14 @@ impl Asked<'_, '_> {
             s.name.is_none()
                 && statement_around(row, s.span, self.source).is_some_and(|before| {
                     before.0 <= table.start_byte() && table.end_byte() <= s.span.0
-                        || named_by.is_some_and(|v| has_word(&self.source[before.0..before.1], v))
+                        || named_by.is_some_and(|v| {
+                            // `t.test(cases[i].name, …)` names it itself.
+                            let call = &self.source[s.span.0..s.span.1];
+                            let body = ["=>", "func", "lambda"].iter().filter_map(|b| call.find(b));
+                            let title = body.min().unwrap_or(call.len());
+                            has_word(&self.source[before.0..before.1], v)
+                                || has_word(&call[..title], v)
+                        })
                 })
         };
         let all = self.all.clone();
@@ -956,13 +995,16 @@ pub(super) fn has_word(text: &str, word: &str) -> bool {
 }
 
 /// The table that a row is one of: the outermost list or map around it.
-fn table_around(n: Node<'_>) -> Option<Node<'_>> {
+fn table_around<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
     let mut table = None;
     let mut at = n.parent();
     while let Some(p) = at {
         match p.kind() {
             "composite_literal" | "array" | "object" | "list" | "tuple" | "dictionary" | "set"
             | "array_initializer" | "collection_literal" => table = Some(p),
+            "argument_list" | "value_arguments" if lists_what_it_is_given(p, source) => {
+                table = Some(p);
+            }
             k if k.contains("statement") || k.contains("block") => {
                 break;
             }
@@ -973,13 +1015,56 @@ fn table_around(n: Node<'_>) -> Option<Node<'_>> {
     table
 }
 
+/// Java and Kotlin: whether these are the arguments of `List.of(…)`,
+/// `listOf(…)` and the like.
+fn lists_what_it_is_given(args: Node<'_>, source: &str) -> bool {
+    let mut call = args.parent();
+    if call.is_some_and(|c| c.kind() == "call_suffix") {
+        call = call.and_then(|c| c.parent());
+    }
+    let name = call.and_then(|c| {
+        c.child_by_field_name("name")
+            .or_else(|| c.named_child(0).filter(|_| c.kind() == "call_expression"))
+    });
+    let known = [
+        "of",
+        "asList",
+        "listOf",
+        "arrayOf",
+        "setOf",
+        "sequenceOf",
+        "ofEntries",
+        "mapOf",
+    ];
+    name.is_some_and(|n| {
+        known.contains(
+            &super::inert::tail(n, source)
+                .rsplit('.')
+                .next()
+                .unwrap_or(""),
+        )
+    })
+}
+
 /// The variable that holds a table.
 fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
     let mut at = table.parent();
     while let Some(p) = at {
+        // `List.of(…)` has a name of its own.
+        let is_call = p.kind() == "method_invocation";
         let left = ["left", "name", "pattern"]
             .iter()
+            .filter(|_| !is_call)
             .find_map(|f| p.child_by_field_name(f))
+            .or_else(|| {
+                // Kotlin: `val cases = listOf(…)`.
+                let of = p
+                    .named_child(0)
+                    .filter(|_| p.kind() == "property_declaration");
+                let mut all = of.into_iter().flat_map(|_| super::inert::named(p));
+                all.find(|c| c.kind() == "variable_declaration")?
+                    .named_child(0)
+            })
             .filter(|l| l.end_byte() <= table.start_byte());
         if let Some(left) = left {
             let name = node_text(left, source).trim();
