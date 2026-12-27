@@ -251,15 +251,22 @@ impl Matches {
     }
 }
 
-/// What names each of these tests in a run, for people.
-pub(crate) fn names_each(tests: &[&TestCase]) -> String {
+/// What names each of these tests in a run, for people. `run` is what was
+/// read of the last one.
+pub(crate) fn names_each(tests: &[&TestCase], run: Option<&crate::model::RunSkips>) -> String {
+    let verbose = run.is_some_and(|r| r.verbose);
+    let by_bun = run.is_some_and(|r| r.by_bun);
     let of = |t: &&TestCase| match language(t)? {
         Language::Rust => Some("cargo test without -q"),
+        Language::Python if verbose => Some(
+            "pytest -v, or python -m unittest -v -b, where --buffer keeps what a test prints apart from its result",
+        ),
         Language::Python => Some("pytest -v, python -m unittest -v"),
+        Language::Ruby if verbose => None,
         Language::Ruby => Some("ruby test_x.rb -v for Minitest"),
         Language::Go => Some("go test -v"),
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
-            Some("node --test --test-reporter=tap")
+            (!by_bun).then_some("node --test --test-reporter=tap")
         }
         // Their consoles are read for skips and failures alone.
         Language::Java | Language::Kotlin | Language::CSharp => None,
@@ -267,8 +274,14 @@ pub(crate) fn names_each(tests: &[&TestCase]) -> String {
     let ways: BTreeSet<&str> = tests.iter().filter_map(of).collect();
     let ways: Vec<&str> = ways.into_iter().collect();
     let results = "a results file of the runner in `[project] results` (JUnit XML, TRX)";
+    let results = match by_bun {
+        true => {
+            format!("{results}, as of bun test --reporter=junit --reporter-outfile=junit.xml")
+        }
+        false => results.to_string(),
+    };
     match ways.is_empty() {
-        true => results.to_string(),
+        true => results,
         false => format!("a verbose reporter ({}) or {results}", ways.join(", ")),
     }
 }
@@ -840,7 +853,7 @@ fn match_listed(
             whole: read_for != ReadFor::Skips { whole: false },
             complete: obs.complete,
         };
-        subtests::judge(focuses, &results, &own, &langs)
+        subtests::judge(focuses, &results, &own, tests, &langs)
     };
     let index = tests
         .iter()

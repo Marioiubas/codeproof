@@ -430,6 +430,13 @@ impl<'s> Tags<'s> {
         if first == start + 1 || opener < start + SIGNATURE && first == opener + 1 {
             return true;
         }
+        // The rows of a table stand before the body.
+        let next = match tag.row < opener {
+            true => (next..end)
+                .find(|r| !matches!(self.row(*r), Row::Blank | Row::Comment))
+                .unwrap_or(next),
+            false => next,
+        };
         next <= end
             && matches!(self.row(next), Row::Code | Row::Attribute(_))
             && !is_closer(self.lines[next].trim())

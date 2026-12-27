@@ -4,6 +4,7 @@ use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
 use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
 use crate::analyzer::table_rows::{Case, Table, last_parts, words};
 use crate::language::Language;
+use crate::model::TestCase;
 use crate::observed::Observation;
 use regex::Regex;
 use std::cell::{OnceCell, RefCell};
@@ -402,6 +403,7 @@ pub(super) fn judge(
     focuses: &[Focus],
     results: &Results<'_>,
     own: &[Own],
+    tests: &[TestCase],
     languages: &[Option<Language>],
 ) -> (Said, Notes) {
     let mut notes = Notes::new();
@@ -416,12 +418,13 @@ pub(super) fn judge(
         if let Row::Case(case) = &f.row {
             let of = [&own.sure, &own.heirs, &own.weak];
             let of = || of.into_iter().flatten().map(|&r| &results.seen[r]);
-            let new = || (Rows::new(of(), false), OnceCell::new(), OnceCell::new());
+            let test = Some(&tests[f.test]);
+            let new = || (Rows::new(of(), test), OnceCell::new(), OnceCell::new());
             let (own, others, missing) = &*rows.entry(f.test).or_insert_with(new);
             let places = results.cases.of.get(&f.test).into_iter().flatten();
             for p in places.clone() {
                 let of = || results.cases.at[p].iter().map(|&r| &results.seen[r]);
-                unnamed.entry(*p).or_insert_with(|| Rows::new(of(), true));
+                unnamed.entry(*p).or_insert_with(|| Rows::new(of(), None));
             }
             let all: Vec<&Rows> = [own]
                 .into_iter()
@@ -510,13 +513,26 @@ struct Name {
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\b|\btest_)case_\d+|^\[\d+\]|#\d+").expect("a pattern"));
 
-/// `case_2` and `case_2_large` of rstest, `test_case_2_large` of test_case.
+/// `case_2` and `case_2_large` of rstest, `test_case_2_large` of test_case,
+/// behind the name of the test.
 static CASE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|::)(?:test_)?case_(\d+)(?:_|::|$)").expect("a pattern"));
+    LazyLock::new(|| Regex::new(r"^(?:test_)?case_(\d+)(?:_|::|$)").expect("a pattern"));
+
+/// `case_2` in `tests::refunds::case_2`: what stands behind the name of a test
+/// in Rust. A module or the test can be called `case_1` as well.
+fn behind<'a>(name: &'a str, test: &TestCase) -> Option<&'a str> {
+    let own = [test.scope.as_slice(), std::slice::from_ref(&test.name)].concat();
+    let own = own.join("::") + "::";
+    let mut at = name.rmatch_indices(own.as_str());
+    let (at, _) = at.find(|(at, _)| *at == 0 || name[..*at].ends_with("::"))?;
+    Some(&name[at + own.len()..])
+}
 
 impl Rows {
-    /// Of results that are `unnamed`, two of one name can be of two tests.
-    fn new<'a>(all: impl Iterator<Item = &'a Seen<'a>>, unnamed: bool) -> Self {
+    /// The results of `test`. Of those without one, two of one name can be of
+    /// two tests.
+    fn new<'a>(all: impl Iterator<Item = &'a Seen<'a>>, test: Option<&TestCase>) -> Self {
+        let unnamed = test.is_none();
         let mut by_name: BTreeMap<&str, (bool, bool, bool)> = BTreeMap::new();
         let mut times: BTreeMap<&str, usize> = BTreeMap::new();
         for r in all {
@@ -563,8 +579,7 @@ impl Rows {
             for words in &all {
                 add(out.by_words.entry(words.clone()).or_insert(state));
             }
-            // The last one: a test can be called `case_1`.
-            let number = CASE.captures_iter(name).last();
+            let number = test.and_then(|t| CASE.captures(behind(name, t)?));
             let number = number.and_then(|c| c[1].parse().ok());
             if let Some(n) = number {
                 add(out.by_number.entry(n).or_insert(state));

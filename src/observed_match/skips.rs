@@ -41,8 +41,10 @@ fn regex(pattern: &str) -> Regex {
 /// Reads what a runner printed.
 pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
     let mut out = RunSkips::default();
+    let (stdout, stderr) = (&*without_groups(stdout), &*without_groups(stderr));
     for text in [stdout, stderr] {
         read_into(text, &mut out);
+        out.by_bun |= text.lines().any(|l| l.starts_with("bun test v"));
         let [by_node, printed] = crate::results_import::on_console(text);
         let listed = super::node_spec::read(text).or(by_node);
         out.listed = out.listed.or(listed);
@@ -51,6 +53,14 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
     // Jest writes to stderr what others write to stdout.
     out.reported = super::reporters::read(&format!("{stdout}\n{stderr}"));
     out
+}
+
+/// The lines without the mark that makes one the head of a group in the log of
+/// GitHub Actions or Azure Pipelines: `::group::test/a.test.ts:` of Bun,
+/// `::group::PASS a.test.js` of Jest.
+fn without_groups(text: &str) -> Cow<'_, str> {
+    static GROUP: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^(?:::group::|##\[group\])"));
+    GROUP.replace_all(text, "")
 }
 
 /// `pkg.mod.TestA.test_a`, or before Python 3.11 `pkg.mod.TestA`, as the
@@ -63,6 +73,25 @@ fn of_class((at, name): (String, String)) -> (String, String) {
 /// A class and a test in it, as the runner names them.
 type At = (String, String);
 
+/// The line of a test, and of a subtest with what it is called.
+static UNITTEST: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s*([\w.]+) \(([\w.<>]+)\)(?: \[(.*)\])?(?: \((.*)\))?(?: \.\.\.(?: (.*))?)?$")
+});
+static RESULT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^(?:ok|skipped .*|expected failure|unexpected success|FAIL|ERROR)$"));
+/// The same behind something that the test printed.
+static ENDED: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?:ok|skipped \S.*|expected failure|unexpected success|FAIL|ERROR)$"));
+/// What comes behind the list of tests.
+static LIST_END: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^(?:-{20,}|={20,}|Slowest test durations)$"));
+/// A line of `--durations`, below the list: `0.012s     test_a (m.T.test_a)`.
+static DURATION: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^\d+\.\d+s\s+[\w.]+ \([\w.<>]+\)(?: [\[(].*[\])])?$"));
+
+/// A doctest among the tests: its first line is `add (app.util)`.
+static DOCTEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^Doctest: \S+ \.\.\. \S.*$"));
+
 /// The lines of one run of unittest or Minitest.
 ///
 /// Both write the name of a test, run it, and write its result, so names and
@@ -71,57 +100,86 @@ type At = (String, String);
 /// not about B. Where every name of a run is followed by a result before the
 /// next name comes, no two tests were open at once, as one that is open stays
 /// so until its result is written: then each result is of the name before it,
-/// however many threads there were. In any other run, and in one that has
-/// another run in it, no line says which test passed.
+/// however many threads there were.
+///
+/// What a test prints can look like a result. Then the run has one more than
+/// it should, and when nothing was skipped before that one, all passed. In
+/// any other run, and in one that has another run in it, no line says which
+/// test passed.
 #[derive(Default)]
 struct Run {
     /// Minitest marks where it starts.
     minitest: bool,
-    /// The test whose result comes next.
-    open: Option<At>,
-    /// A line since then ends as a result does: something was printed before.
-    ended: bool,
+    /// The last test that began, whether its result is still to come, and
+    /// whether a subtest of it was skipped: then none comes.
+    last: Option<At>,
+    open: bool,
+    parted: bool,
     /// Two were open at once, or a result came for none.
     mixed: bool,
+    /// A result was no pass.
+    refused: bool,
     /// Those with a result, and whether one has two.
     seen: BTreeSet<At>,
     twice: bool,
     /// The results, and those of them that are no skips.
     results: usize,
     ran: usize,
+    /// `x ... ok` alone on the last line. The next one has to begin another
+    /// test or end the list: a test that printed that `ok` goes on.
+    held: Option<At>,
     /// Those whose line says in full that they passed, and all that can have.
     whole: Vec<At>,
-    passed: Vec<At>,
+    passed: BTreeSet<At>,
     /// What the lines say was skipped, and what the list at the end of a run
     /// of Minitest does, which has the right names in any run.
     skipped: BTreeSet<At>,
-    listed: Vec<At>,
+    listed: BTreeSet<At>,
 }
 
 impl Run {
     /// Something of a run was read.
     fn began(&self) -> bool {
-        self.minitest || self.open.is_some() || self.results > 0
+        self.minitest || self.last.is_some() || self.results > 0
+    }
+
+    /// The line behind `x ... ok` was read.
+    fn settle(&mut self, is_next: bool) {
+        let held = self.held.take().filter(|_| is_next);
+        self.whole.extend(held);
     }
 
     /// The line of `test` begins.
     fn begin(&mut self, test: At) {
-        // unittest writes it once more behind the skip of a subtest.
-        if self.open.as_ref() != Some(&test) {
-            self.close();
+        let again = self.last.as_ref() == Some(&test);
+        if again && self.parted {
+            // It has a result of its own behind the skip of a subtest.
+            self.results -= 1;
+            self.ran -= 1;
+            self.seen.remove(&test);
+            self.passed.remove(&test);
+            self.open = true;
         }
-        (self.open, self.ended) = (Some(test), false);
+        self.parted = false;
+        self.mixed |= self.open && !again;
+        (self.last, self.open) = (Some(test), true);
     }
 
-    /// Nothing more comes of the open test, if there is one. It can have
-    /// passed.
-    fn close(&mut self) {
-        if let Some(test) = self.open.take() {
-            self.mixed |= !self.ended || self.minitest;
-            self.results += 1;
-            self.ran += 1;
-            self.twice |= !self.seen.insert(test.clone());
-            self.passed.push(test);
+    fn count(&mut self, test: &At, ran: bool) {
+        self.results += 1;
+        self.ran += usize::from(ran);
+        self.twice |= !self.seen.insert(test.clone());
+    }
+
+    /// The skip of a subtest of `test`. It can have passed.
+    fn part(&mut self, test: At) {
+        self.mixed |= self.last.as_ref() != Some(&test);
+        if std::mem::take(&mut self.open) {
+            self.parted = true;
+            self.count(&test, true);
+            self.passed.insert(test);
+        } else {
+            self.mixed |= !self.parted && self.refused;
         }
     }
 
@@ -129,48 +187,90 @@ impl Run {
     /// stands before it on its line, and then it credits nobody.
     fn end(&mut self, said: &str, whole: bool) {
         let skipped = said.starts_with("skipped") || said == "S";
-        let Some(test) = self.open.take() else {
-            // A test printed `ok` itself, and this is its result, or in
-            // threads that of any test. That is all the same only as long as
-            // all passed.
-            self.mixed |= said != "ok" || self.passed.len() != self.results || self.minitest;
+        let passed = matches!(said, "ok" | ".");
+        let open = std::mem::take(&mut self.open);
+        let Some(test) = self.last.clone().filter(|_| open) else {
+            // A test printed the one before. In threads this can be of any.
+            self.mixed |= !passed || self.refused || self.minitest;
+            if skipped && let Some(test) = &self.last {
+                self.passed.remove(test);
+            }
             return;
         };
-        self.results += 1;
-        self.twice |= !self.seen.insert(test.clone());
         // unittest does not count each test that its class skips.
-        self.ran += usize::from(!skipped || !whole);
+        self.count(&test, !skipped || !whole);
+        self.refused |= !passed;
         if skipped {
             self.skipped.insert(test);
-        } else if matches!(said, "ok" | ".") {
-            self.whole.extend(whole.then(|| test.clone()));
-            self.passed.push(test);
+        } else if passed {
+            self.passed.insert(test.clone());
+            self.held = whole.then_some(test);
+            if self.minitest {
+                self.settle(true);
+            }
         }
     }
 
-    /// The sum of the run, which counts `n` tests.
-    fn sum(&mut self, n: usize, minitest: bool, out: &mut RunSkips) {
-        self.close();
-        let fits = match minitest {
-            true => self.results == n,
-            false => (self.ran..=self.results).contains(&n),
+    /// A line of unittest's list that does not begin with a test: whether it
+    /// is a result, or stands in the way of one.
+    fn text(&mut self, line: &str, after_name: bool) -> bool {
+        if DURATION.is_match(line) && !self.open && self.held.is_none() {
+            return true;
+        }
+        if let Some((test, said)) = beside(line) {
+            self.settle(false);
+            if !self.open && RESULT.is_match(said) {
+                // The one before it printed something without a line end.
+                self.begin(test);
+                self.end(said, false);
+                return true;
+            }
+            self.mixed = true;
+        }
+        if DOCTEST.is_match(line) {
+            self.mixed |= self.open;
+            self.settle(true);
+            self.results += 1;
+            self.ran += 1;
+            return true;
+        }
+        if self.last.is_none() || UNITTEST.is_match(line) {
+            return false;
+        }
+        self.settle(LIST_END.is_match(line));
+        let Some(said) = ENDED.find(line) else {
+            return false;
+        };
+        // A docstring can have ` ... ` itself.
+        let behind = line.rsplit_once(" ... ").map(|(_, said)| said);
+        self.end(said.as_str(), after_name && behind == Some(said.as_str()));
+        true
+    }
+
+    /// The sum of the run, which counts `n` tests, and of Minitest its skips.
+    fn sum(&mut self, n: usize, skips: Option<usize>, out: &mut RunSkips) {
+        self.settle(true);
+        let fits = match skips {
+            Some(skips) => self.results == n && self.listed.len() == skips,
+            None => (self.ran..=self.results).contains(&n),
         };
         // One that has two results has that of another. A class that is
         // imported elsewhere runs twice, and is counted twice.
-        let both =
-            self.passed.iter().any(|t| self.skipped.contains(t)) || self.twice && self.results != n;
-        self.mixed |= !fits || both || self.minitest != minitest;
+        let both = !self.passed.is_disjoint(&self.skipped) || self.twice && self.results != n;
+        self.mixed |= self.open || !fits || both || self.minitest != skips.is_some();
         let mut run = std::mem::take(self);
-        let whole = std::mem::take(&mut run.whole);
-        out.shown.extend(whole.into_iter().filter(|_| !run.mixed));
+        let whole = std::mem::take(&mut run.whole).into_iter();
+        let is_sure = |t: &At| !run.mixed && !run.listed.contains(t);
+        out.shown.extend(whole.filter(is_sure));
         run.tell(out);
     }
 
     /// What the run says, also when it is cut off.
     fn tell(mut self, out: &mut RunSkips) {
-        self.passed.extend(self.open.take());
+        out.verbose |= self.last.is_some();
+        self.passed.extend(self.last.take().filter(|_| self.open));
         if self.minitest && self.mixed {
-            (self.skipped, self.passed) = (self.listed.into_iter().collect(), Vec::new());
+            (self.skipped, self.passed) = (self.listed, BTreeSet::new());
         }
         // A test in threads can have the result of another before its own.
         let ran = |t: &At| !self.mixed || !self.skipped.contains(t);
@@ -184,20 +284,30 @@ impl Run {
     }
 }
 
+/// Whether unittest calls a test `name (at)`: from Python 3.11 on, `at` ends
+/// with the name.
+fn is_test(name: &str, at: &str) -> bool {
+    at.rsplit('.').next() == Some(name) || name.to_ascii_lowercase().contains("test")
+}
+
+/// The name of a test within a line, and what follows it: a second one, or
+/// one behind something that was printed without the end of a line.
+fn beside(line: &str) -> Option<(At, &str)> {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"([\w.]+) \((\w[\w<>]*\.[\w.<>]+)\)( \.\.\.(?: |$)|$)?"));
+    NAME.captures_iter(line).find_map(|c| {
+        let last = c[2].rsplit('.').next().unwrap_or_default();
+        let ends = c.get(3).is_some_and(|m| m.as_str().is_empty());
+        let is_name = match c.get(3) {
+            Some(_) => !ends || is_test(&c[1], &c[2]),
+            None => c[1].ends_with(last),
+        };
+        let rest = &line[c.get_match().end()..];
+        is_name.then(|| (of_class((c[2].to_string(), c[1].to_string())), rest))
+    })
+}
+
 fn read_into(text: &str, out: &mut RunSkips) {
-    static UNITTEST: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r"^\s*([\w.]+) \(([\w.<>]+)\)(?: \[(.*)\])?(?: \((.*)\))?(?: \.\.\.(?: (.*))?)?$")
-    });
-    // The name of a second test on the line of one.
-    static BESIDE: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"\w \(\w[\w<>]*\.[\w.<>]+\)(?: \.\.\.|$)"));
-    static RESULT: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r"^(?:ok|skipped .*|expected failure|unexpected success|FAIL|ERROR)$")
-    });
-    // The same behind something that the test printed.
-    static ENDED: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r"(?:ok|skipped ['\x22].*|expected failure|unexpected success|FAIL|ERROR)$")
-    });
     static RAN: LazyLock<Regex> = LazyLock::new(|| regex(r"^Ran (\d+) tests? in "));
     static MINITEST: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(\S.*)#(test_.*) = [\d.]+ s = ([SEF.])$"));
@@ -221,8 +331,9 @@ fn read_into(text: &str, out: &mut RunSkips) {
         LazyLock::new(|| regex(r"^SKIPPED \[(\d+)\] (\S.*?\.py)(?::(\d+))?: "));
     let number = |s: &str| s.parse::<usize>().unwrap_or(0);
     let mut run = Run::default();
-    // Its line has the name alone, so a docstring comes next.
-    let mut bare = false;
+    // Its line has the name alone, so a docstring comes next: that of a test,
+    // or that of a subtest.
+    let (mut bare, mut bare_part) = (false, false);
     // `1) Skipped:`: its name comes next.
     let mut names_skip = false;
     let mut pending = false;
@@ -230,32 +341,45 @@ fn read_into(text: &str, out: &mut RunSkips) {
     let mut ran = false;
     for line in text.lines() {
         let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
         let after_name = std::mem::take(&mut bare);
         let after_skip = std::mem::take(&mut names_skip);
-        if let Some(c) = UNITTEST.captures(line) {
+        if std::mem::take(&mut bare_part) && line.contains(" ... ") && beside(line).is_none() {
+            continue;
+        }
+        let test = UNITTEST.captures(line).filter(|_| !run.minitest);
+        // A text that only looks like one: `refund (pay.py)`.
+        let test = test.filter(|c| line.contains(" ...") || is_test(&c[1], &c[2]));
+        if let Some(c) = test {
             let at = of_class((c[2].to_string(), c[1].to_string()));
             let title = c.get(3).or(c.get(4)).map(|m| m.as_str().to_string());
             let said = c.get(5).map_or("", |m| m.as_str());
+            run.mixed |= beside(said).is_some();
             // A subtest, or a set-up that skips: no test of its own.
             if title.is_some() || at.1.starts_with("setUp") {
+                run.settle(title.is_none());
+                if title.is_some() {
+                    run.part(at.clone());
+                    bare_part = !line.contains(" ...");
+                }
                 if said.starts_with("skipped") {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
                 }
-                run.ended = true;
                 continue;
             }
-            // A text that only looks like one: `refund (pay)`.
-            if said.is_empty() && !c[2].contains('.') {
-                continue;
-            }
+            run.settle(run.held.as_ref() != Some(&at));
+            // `oktest_a (m.T.test_a)`: something was printed before it. A module
+            // that skips is `p.test_m (….ModuleSkipped.p.test_m)`.
+            let last = c[2].rsplit('.').next().unwrap_or_default();
+            run.mixed |= last.starts_with("test") && c[1].ends_with(last) && !c[2].ends_with(&c[1]);
             run.begin(at);
-            if RESULT.is_match(said) {
-                run.end(said, true);
+            if let Some(m) = ENDED.find(said) {
+                run.end(m.as_str(), RESULT.is_match(said));
             } else {
                 // Its docstring comes next, or what it prints.
                 bare = !line.contains(" ...");
-                run.ended = ENDED.is_match(said);
-                run.mixed |= BESIDE.is_match(said);
             }
         } else if let Some(c) = MINITEST.captures(line).filter(|c| !c[1].contains("#test_")) {
             run.begin((c[1].to_string(), c[2].to_string()));
@@ -272,34 +396,20 @@ fn read_into(text: &str, out: &mut RunSkips) {
             run.mixed |= run.began();
             run.minitest = true;
         } else if let Some(c) = MINITEST_AT.captures(line).filter(|_| after_skip) {
-            run.listed.push((c[1].to_string(), c[2].to_string()));
-        } else if RESULT.is_match(line) {
-            run.end(line, false);
-        } else if let Some((before, said)) = line
-            .rsplit_once(" ... ")
-            .filter(|(_, s)| RESULT.is_match(s))
-        {
-            match run.open {
-                Some(_) => run.end(said, after_name && !before.contains(" ... ")),
-                // The name stands behind what the test before it printed.
-                None if BESIDE.is_match(before) => {
-                    run.results += 1;
-                    run.ran += 1;
-                }
-                // A test of another kind, as a doctest, or a log.
-                None if said == "ok" => run.results += 1,
-                None => run.mixed = true,
-            }
+            run.listed.insert((c[1].to_string(), c[2].to_string()));
         } else if let Some(c) = RAN.captures(line) {
-            run.sum(number(&c[1]), false, out);
+            run.sum(number(&c[1]), None, out);
             ran = true;
+        } else if !run.minitest && run.text(line, after_name) {
+            // It is of a list that unittest writes.
         } else if let Some(c) = [&MINITEST_SUM, &UNITTEST_SUM, &PYTEST_SUM]
             .iter()
             .find_map(|r| r.captures(line))
         {
             if let Some(n) = c.get(2) {
-                run.sum(number(&c[1]), true, out);
-                out.counted += number(n.as_str());
+                let skips = number(n.as_str());
+                run.sum(number(&c[1]), Some(skips), out);
+                out.counted += skips;
             } else {
                 out.counted += number(&c[1]);
             }
@@ -323,7 +433,6 @@ fn read_into(text: &str, out: &mut RunSkips) {
             });
         } else {
             names_skip = line.ends_with("Skipped:");
-            run.ended |= ENDED.is_match(line);
         }
     }
     run.tell(out);
@@ -1617,7 +1726,8 @@ mod tests {
             }
             out += &format!("\n{n} runs, 1 assertions, 0 failures, 0 errors, {count} skips\n");
         } else {
-            out += &format!("\n---\nRan {n} tests in 0.1s\n\nOK (skipped={count})\n");
+            let rule = "-".repeat(70);
+            out += &format!("\n{rule}\nRan {n} tests in 0.1s\n\nOK (skipped={count})\n");
         }
         out
     }
@@ -1653,7 +1763,13 @@ mod tests {
             for (events, set) in all.iter().flat_map(|e| (0..1 << N).map(move |s| (e, s))) {
                 let skips: Vec<bool> = (0..N).map(|t| set >> t & 1 == 1).collect();
                 let serial = events.chunks(2).all(|e| e[0] == e[1]);
-                let told = ["told, and all is ok\n", "ok\n"];
+                let told = [
+                    "told, and all is ok\n",
+                    "ok\n",
+                    "ok\nconnecting: ",
+                    "ok\n\nskipped 'x'\n",
+                    "connecting: ",
+                ];
                 let told = told.iter().flat_map(|w| [Some((0, *w)), Some((2, *w))]);
                 for says in told.chain([None]) {
                     let text = printed(by, events, &skips, says);

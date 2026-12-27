@@ -38,7 +38,7 @@ regexes! {
     // `(pass) pay > adds [0.08ms]` of Bun, or in colour `✓ pay > adds`, below
     // the name of the file, and what a filter left out.
     BUN = r"^(\((?:pass|fail|skip|todo)\)|[✓✗»✎]) (.+?)(?: \[\d[\d.]*m?s\])?$";
-    BUN_FILE = r"^(\S+\.[cm]?[jt]sx?):$";
+    BUN_FILE = r"^(\S(?:.*\S)?\.[cm]?[jt]sx?):$";
     BUN_FILTERED = r"^ \d+ filtered out$";
     // Jest and Vitest.
     SUM = r"^(?:Tests:\s+(.*\d+) total|\s*Tests\s\s+(.*) \(\d+\))$";

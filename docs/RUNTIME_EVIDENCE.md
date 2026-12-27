@@ -86,9 +86,16 @@ A test of pytest with rows, by `parametrize` or by a fixture with `params`, can 
 
 **A test that `unittest -v` or `minitest -v` names as passed is credited** (1.0.0-rc.11), at the level `tested`, when nothing else in the project can have made the line: its class and module have to fit, by the rules above. The line may have the name, a docstring (of unittest) and `ok` or `.`, and nothing more. So a test that prints something while it runs stays at `traced`, and so does a tag on a subtest, which these lines do not name. `expected failure`, `unexpected success` and `skipped` are no pass, also when the test printed `ok` before. A mapped test that no line names is not refused; it stays at `traced`.
 
-Both write a name when a test begins and its result when it ends, so tests that run at once share lines. A run credits its tests only when each name has its result before the next name and there are as many as its sum counts. Otherwise no line credits a test, and Minitest's skips are read from the list below. This also holds for a run started inside a test's line, a Minitest run in which a test prints something, and `unittest-parallel`. Django's `--parallel` is credited.
+Both write a name when a test begins and its result when it ends, so tests that run at once share lines, and what a test prints can look like a result. Of unittest, a line credits its test only when the next line that is not empty begins another test or ends the list: a test that printed that `ok` itself goes on below it. No test of a run is credited:
 
-The passes and skips that Bun lists (`(pass)`, `(skip)`) are read as well, as evidence against a test only: a skip that it names is held against that test, and a pass gives no higher level.
+- when a name comes before the result of the one before it, or the results do not fit the sum of the run;
+- when a line that belongs to no open test ends like a result (`ok`, `skipped 'x'`), and it is not `ok` or a test before it did not pass. In a run where all passed up to there, a printed `ok` costs only the test that printed it;
+- of Minitest, when there is one result more than tests, or a test that Minitest lists as skipped is missing in the lines. Its skips are then read from that list;
+- when a run was started inside a test's line, and with `unittest-parallel`. Django's `--parallel` is credited.
+
+With tests that print, use `python -m unittest -v -b`: `--buffer` keeps their output away from these lines. A results file has none of these limits.
+
+The passes and skips that Bun lists (`(pass)`, `(skip)`) are read as well, as evidence against a test only: a skip that it names is held against that test, and a pass gives no higher level. For a higher one, use its results file: `bun test --reporter=junit --reporter-outfile=junit.xml`. The mark of a group in the log of GitHub Actions or Azure Pipelines (`::group::`, `##[group]`) before a line of a runner is left out.
 
 **A skip that is only counted,** or that is named by a title that no known test has, can be of any test. Each test that is not listed as passed gets the remark, for Maven only those of the class where its line counts it. There is one exception: when as many tests were skipped as the source marks to be skipped always (`it.skip`, `@Disabled`, `Skip = "…"`, `#[ignore]`), it was those, and the others get none. The sums are those of pytest, unittest, Minitest, Jest, Vitest, Mocha, Bun, Playwright, Deno, `cargo nextest`, gotestsum, `dotnet test` (VSTest, the terminal logger, Microsoft.Testing.Platform, xUnit's own runner), Maven and `cargo test -q`. A runner that is not in this list (AVA, Jasmine, Karma) is read by one general rule: when none of its lines is a known sum, a line that counts tests that passed and beside them some that were skipped, pending, ignored or left out (`1 passed, 1 skipped`), or that is nothing but such a count (`Skipped: 1`), is taken for the sum (1.0.0-rc.11).
 
@@ -182,7 +189,7 @@ Valid tests that are not credited, or not matched:
 
 - in a JUnit file of Node, every test with subtests;
 - node's tests beside another runner that names its own, unless Node writes TAP or a results file; the same goes for those of unittest and Minitest, which need a results file there;
-- with `unittest -v` and `minitest -v`, a test that prints something: it stays at the level `traced`;
+- with `unittest -v` (without `-b`) and `minitest -v`, a test that prints something: it stays at the level `traced`. When it prints a line that ends in `ok` after another test was skipped, so do all tests of the run;
 - each test of a Minitest run in which one prints, or in which tests ran at once: use a results file, or `MT_CPU=1`;
 - a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
 - a test that only an heir of its class ran, when the source does not lead from one to the other: a base that is a value, or an import of a name that several directories of `sys.path` can have;

@@ -416,14 +416,14 @@ fn a_test_that_a_filter_can_have_left_out_has_a_remark() {
 // @req(CP-78)
 #[test]
 fn a_skip_in_any_format_is_refused_or_has_a_remark() {
-    check(include_str!("data/rc11_match/reporters.txt"), 25);
+    check(include_str!("data/rc11_match/reporters.txt"), 29);
 }
 
 // T5: a tag on a row that no result names was verified by the other rows.
 // @req(CP-78)
 #[test]
 fn a_row_that_the_results_do_not_name_is_not_credited_by_the_others() {
-    check(include_str!("data/rc11_match/rows.txt"), 37);
+    check(include_str!("data/rc11_match/rows.txt"), 44);
 }
 
 // O7: `console_output_style = "count"` and `"times"` hid the results of
@@ -563,5 +563,5 @@ fn rows_and_findings_are_read_in_linear_time() {
 // @req(CP-78)
 #[test]
 fn a_pass_that_unittest_or_minitest_names_is_seen() {
-    check(include_str!("data/rc11_match/lines.txt"), 32);
+    check(include_str!("data/rc11_match/lines.txt"), 40);
 }

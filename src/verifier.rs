@@ -1589,14 +1589,14 @@ fn evaluate_single_requirement(
                 ),
                 false => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
-                    crate::observed_match::names_each(&unlisted)
+                    crate::observed_match::names_each(&unlisted, beside.skips)
                 ),
             });
             force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
-            let way_out = crate::observed_match::names_each(&unlisted);
+            let way_out = crate::observed_match::names_each(&unlisted, beside.skips);
             limitations.push(format!(
                     "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use {way_out} for per-test evidence."
                 ));

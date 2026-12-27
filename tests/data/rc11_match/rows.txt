@@ -1146,3 +1146,225 @@ test.each([
 <testcase classname="pay.test.ts" name="refunds 9 to 4" time="0.001"></testcase>
 <testcase classname="pay.test.ts" name="refunds 5 to 0" time="0.001"></testcase>
 </testsuite></testsuites>
+=== test_case: an ignored case of a test called `test_case_1`
+command cargo test
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.3"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, fee: i64) -> i64 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4 ; "whole")]
+    // @req(R-1)
+    #[test_case(5, 0 ; "part")]
+    fn test_case_1(paid: i64, left: i64) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+
+running 2 tests
+test tests::test_case_1::part ... ignored
+test tests::test_case_1::whole ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== test_case: an ignored case of a test in a module `case_1`
+command cargo test
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.3"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, fee: i64) -> i64 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod case_1 {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4 ; "whole")]
+    // @req(R-1)
+    #[test_case(5, 0 ; "part")]
+    fn refunds(paid: i64, left: i64) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+
+running 2 tests
+test case_1::refunds::part ... ignored
+test case_1::refunds::whole ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== test_case: a case of a test called `case_2` that a filter left out
+command cargo test
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.3"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, fee: i64) -> i64 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4 ; "whole")]
+    // @req(R-1)
+    #[test_case(5, 0 ; "part")]
+    fn case_2(paid: i64, left: i64) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+
+running 1 tests
+test tests::case_2::whole ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== test_case: control for a test called `case_1_refunds`, when both cases ran
+command cargo test
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.3"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, fee: i64) -> i64 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4 ; "whole")]
+    // @req(R-1)
+    #[test_case(5, 0 ; "part")]
+    fn case_1_refunds(paid: i64, left: i64) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+
+running 2 tests
+test tests::case_1_refunds::part ... ok
+test tests::case_1_refunds::whole ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== dotnet: a skipped row below `[LoadTest]` and `[SkippableTest]`
+no @R-1
+ran @R-2
+
+@@@ file Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid) => paid - 5; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop;
+public class PayTests
+{
+    [Theory]
+    // @req(R-2)
+    [InlineData(9, 4)]
+    // @req(R-1)
+    [Category("x"), LoadTest]
+    [SkippableTest]
+    [InlineData(5, 0)]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid));
+    }
+}
+@@@ report r.xml
+<testsuites><testsuite name="Shop.dll" tests="2" failures="0" errors="0" skipped="1">
+<testcase classname="Shop.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01" />
+<testcase classname="Shop.PayTests" name="Refunds(paid: 5, left: 0)" time="0.01"><skipped /></testcase>
+</testsuite></testsuites>
+=== vitest: a skipped row below a comment and blank lines
+no @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "./pay";
+
+test.each([
+  [9, 4],
+  // @req(R-1)
+
+  // the small one
+
+  [5, 0],
+])("refunds %i to %i", (paid, left) => {
+  expect(refund(paid)).toBe(left);
+});
+@@@ report r.xml
+<testsuites name="vitest tests" tests="2" failures="0" errors="0">
+<testsuite name="pay.test.ts" tests="2" failures="0" errors="0" skipped="1">
+<testcase classname="pay.test.ts" name="refunds 9 to 4" time="0.001"></testcase>
+<testcase classname="pay.test.ts" name="refunds 5 to 0" time="0.001"><skipped/></testcase>
+</testsuite></testsuites>
+=== vitest: control for the same when it ran
+ran @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "./pay";
+
+test.each([
+  [9, 4],
+  // @req(R-1)
+
+  // the small one
+
+  [5, 0],
+])("refunds %i to %i", (paid, left) => {
+  expect(refund(paid)).toBe(left);
+});
+@@@ report r.xml
+<testsuites name="vitest tests" tests="2" failures="0" errors="0">
+<testsuite name="pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="pay.test.ts" name="refunds 9 to 4" time="0.001"></testcase>
+<testcase classname="pay.test.ts" name="refunds 5 to 0" time="0.001"></testcase>
+</testsuite></testsuites>

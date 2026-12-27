@@ -97,14 +97,16 @@ enum Below {
     Test,
 }
 
+/// An attribute that makes a test.
+static MAKES: LazyLock<Regex> = LazyLock::new(|| {
+    let name = r"(?i)(?:^#?\[|[,:.])\s*\w*(?:test|theory|fact|testmethod)(?:attribute)?\s*[(,\]]";
+    Regex::new(name).expect("a pattern")
+});
+
 /// The next row below a tag, behind blank lines, comments, conditions and
-/// attributes that give no values.
-fn below_tag(language: Language, lines: &[&str], rows: RangeInclusive<usize>) -> Below {
-    static MAKES: LazyLock<Regex> = LazyLock::new(|| {
-        let name =
-            r"(?i)(?:^#?\[|[,:.])\s*\w*(?:test|theory|fact|testmethod)(?:attribute)?\s*[(,\]]";
-        Regex::new(name).expect("a pattern")
-    });
+/// attributes that give no values. An attribute like `[LoadTest]` is one of
+/// these where the test is `made` above it, by `[Theory]`.
+fn below_tag(language: Language, lines: &[&str], rows: RangeInclusive<usize>, made: bool) -> Below {
     let attributes = matches!(language, Language::CSharp | Language::Rust);
     let mut row = *rows.start();
     while row <= *rows.end() {
@@ -117,7 +119,7 @@ fn below_tag(language: Language, lines: &[&str], rows: RangeInclusive<usize>) ->
         } else if line.starts_with("/*") {
             let end = lines[row..].iter().position(|l| l.contains("*/"));
             end.unwrap_or(0) + 1
-        } else if attributes && line.starts_with(['#', '[']) && !MAKES.is_match(line) {
+        } else if attributes && line.starts_with(['#', '[']) && (made || !MAKES.is_match(line)) {
             // An attribute goes on until its brackets are closed.
             1 + match line.contains('[') {
                 true => code(lines, row).trim_end().matches('\n').count(),
@@ -305,8 +307,13 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
         let table = Arc::new(table);
         let alone = cases.len() == 1;
         let last = cases.keys().copied().max().unwrap_or(0);
+        let makes = |l: &str| l.starts_with(['#', '[']) && MAKES.is_match(l);
+        let maker = rows
+            .clone()
+            .find(|r| lines.get(*r).is_some_and(|l| makes(l.trim())));
         for (row, ids) in tagged {
-            let read = match below_tag(file.language, &lines, row..=*rows.end()) {
+            let made = maker.is_some_and(|m| m < row);
+            let read = match below_tag(file.language, &lines, row..=*rows.end(), made) {
                 Below::Row(row) => cases.remove(&row).or_else(|| Some(of_row(row)?.1)),
                 // Among the rows, and above one that is not read.
                 Below::Other(row) if row < last => Some(Read::unread(row)),

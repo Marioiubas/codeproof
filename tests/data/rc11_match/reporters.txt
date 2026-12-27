@@ -586,3 +586,156 @@ fn refunds_in_db() {
     Starting 1 test across 1 binary (1 test skipped)
 ────────────
      Summary [   0.005s] 1 test run: 1 passed, 1 skipped
+=== bun: a skip under GitHub Actions
+command bun test
+no @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file test/a.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+test("refunds", () => {
+  expect(refund(9)).toBe(4);
+});
+@@@ file test/b.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+// @req(R-1)
+test.skipIf(!process.env.PAY_DB)("refunds", () => {
+  expect(refund(5)).toBe(0);
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+::group::test/a.test.ts:
+(pass) refunds [0.10ms]
+
+::endgroup::
+
+::group::test/b.test.ts:
+(skip) refunds
+
+::endgroup::
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 2 files. [24.00ms]
+=== bun: control for the skip of another file under GitHub Actions
+command bun test
+why bun test --reporter=junit
+traced @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file test/a.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+// @req(R-1)
+test("refunds", () => {
+  expect(refund(9)).toBe(4);
+});
+@@@ file test/b.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+test.skipIf(!process.env.PAY_DB)("refunds", () => {
+  expect(refund(5)).toBe(0);
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+::group::test/a.test.ts:
+(pass) refunds [0.10ms]
+
+::endgroup::
+
+::group::test/b.test.ts:
+(skip) refunds
+
+::endgroup::
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 2 files. [24.00ms]
+=== bun: a skip under Azure Pipelines
+command bun test
+no @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file test/a.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+test("refunds", () => {
+  expect(refund(9)).toBe(4);
+});
+@@@ file test/b.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+// @req(R-1)
+test.skipIf(!process.env.PAY_DB)("refunds", () => {
+  expect(refund(5)).toBe(0);
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+##[group]test/a.test.ts:
+(pass) refunds [0.10ms]
+
+##[endgroup]
+
+##[group]test/b.test.ts:
+(skip) refunds
+
+##[endgroup]
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 2 files. [24.00ms]
+=== bun: a skip in a directory with a space in its name
+command bun test
+no @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file test/a.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+test("refunds", () => {
+  expect(refund(9)).toBe(4);
+});
+@@@ file my dir/b.test.ts
+import { expect, test } from "bun:test";
+import { refund } from "../pay.ts";
+
+// @req(R-1)
+test.skipIf(!process.env.PAY_DB)("refunds", () => {
+  expect(refund(5)).toBe(0);
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+test/a.test.ts:
+(pass) refunds [0.10ms]
+
+my dir/b.test.ts:
+(skip) refunds
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 2 files. [24.00ms]
