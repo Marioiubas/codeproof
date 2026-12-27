@@ -623,7 +623,7 @@ impl<'t> Idle<'t> {
 
     /// The spans in which no assertion can fail the test.
     pub(super) fn finish(
-        self,
+        mut self,
         body: Node<'_>,
         source: &str,
         leaves: &HashMap<&'t str, Vec<usize>>,
@@ -638,7 +638,24 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
+        let mut in_scope = std::mem::take(&mut self.handles.in_scope);
         self.handles.finish(leaves, &mut dead);
+        // The scope waits for what a thread of it starts, though nobody looks
+        // at how that thread itself ended.
+        let lost: HashSet<Span> = dead.iter().copied().collect();
+        in_scope.retain(|s| !lost.contains(s));
+        in_scope.sort_unstable();
+        for (from, to) in std::mem::take(&mut dead) {
+            let first = in_scope.partition_point(|s| s.0 < from);
+            let mut at = from;
+            for s in in_scope[first..].iter().take_while(|s| s.0 < to) {
+                if s.0 >= at {
+                    dead.push((at, s.0));
+                    at = s.1;
+                }
+            }
+            dead.push((at, to));
+        }
         if let Some(from) = self
             .scopes
             .iter()
@@ -703,6 +720,7 @@ struct Handles<'t> {
     /// `s` of `thread::scope(|s| …)`. It waits for what nobody else waits for,
     /// and panics with that; but not for what was joined.
     scopes: HashSet<&'t str>,
+    in_scope: Vec<Span>,
     /// Uses that only add to a collection (`hs.push(…)`).
     fills: HashSet<usize>,
     /// Handles put in a collection: where, and in which.
@@ -719,6 +737,9 @@ impl<'t> Handles<'t> {
         let kind = n.kind();
         if spawns(n, source, &self.scopes) {
             self.spawned.push(span(n));
+            if !spawns(n, source, &HashSet::new()) {
+                self.in_scope.push(span(n));
+            }
         }
         let mut dropped = statement.then_some(n);
         match kind {

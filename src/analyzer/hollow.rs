@@ -558,8 +558,8 @@ fn is_ruby_condition(subject: Node<'_>, source: &str) -> bool {
     }
 }
 
-/// Whether Ruby cannot have been given `message` to print: a number, a
-/// symbol, yes, no or nothing, a list or hash with nothing worked out in it,
+/// Whether Ruby cannot have been given `message` to print: a number, yes, no
+/// or nothing, a list or hash with nothing worked out in it,
 /// a constant that holds one of these, or a class of Ruby's own.
 fn is_ruby_value(message: Node<'_>, source: &str, constants: &BTreeSet<String>) -> bool {
     const CLASSES: &[&str] = &[
@@ -576,6 +576,9 @@ fn is_ruby_value(message: Node<'_>, source: &str, constants: &BTreeSet<String>) 
     ];
     let name = node_text(message, source).trim();
     match message.kind() {
+        // `:failed_to_price` says what is wrong, and so does `message: "…"`.
+        "simple_symbol" => false,
+        "pair" if name.starts_with("message:") => false,
         "constant" => CLASSES.contains(&name) || constants.contains(name),
         _ => is_ruby_literal(message),
     }
