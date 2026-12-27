@@ -479,12 +479,25 @@ pub(crate) struct Block {
     pub redirects: Vec<Word>,
 }
 
+impl Block {
+    fn new(list: List, own_shell: bool) -> Self {
+        Self {
+            list,
+            own_shell,
+            redirects: Vec::new(),
+        }
+    }
+}
+
 /// The first of the outermost commands that is not read, what it is, and
 /// whether something from there on may pass a failure on.
 pub(crate) struct Lost {
     pub at: usize,
     pub why: String,
     pub may_fail: bool,
+    /// All of it is an `if` or `case` that only asks `[ … ]`: whether an exit
+    /// code gets through can be told, and only which way is taken cannot.
+    pub is_plain: bool,
 }
 
 /// The commands of a text, and what of it is not read. `&>` is a redirection
@@ -500,9 +513,14 @@ pub(crate) fn commands(text: &str, is_bash: bool) -> Read<(List, Option<Lost>)> 
         is_bash,
         at: 0,
         lost: None,
+        is_plain: true,
+        ended_by: "",
         ways: Vec::new(),
     };
     let list = p.list(None, 0);
+    if let Some(lost) = &mut p.lost {
+        lost.is_plain = p.is_plain;
+    }
     Ok((list, p.lost))
 }
 
@@ -516,6 +534,9 @@ struct Parser<'a> {
     /// Which of the outermost commands this is.
     at: usize,
     lost: Option<Lost>,
+    is_plain: bool,
+    /// The word that ended a list: `fi`.
+    ended_by: &'a str,
     /// Those that are open, and whether this is one of its ways: what is asked
     /// in an `if` is none.
     ways: Vec<(Way, bool)>,
@@ -531,9 +552,14 @@ const CHANGES: &[&str] = &["alias", "enable", "hash", "return", "break", "contin
 const MAX_BLOCKS: usize = 24;
 const FAILS: &[&str] = &["exit", "false", "return", "wait", "eval", "PIPESTATUS"];
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     /// What begins with the token at `from` is not read.
     fn lose(&mut self, why: &str, from: usize) {
+        self.is_plain = false;
+        self.note(why, from);
+    }
+
+    fn note(&mut self, why: &str, from: usize) {
         if self.lost.is_none() {
             let left = self.tokens[from.min(self.tokens.len())..].iter();
             let mut left = left.filter_map(Token::as_word);
@@ -541,6 +567,7 @@ impl Parser<'_> {
                 at: self.at,
                 why: format!("`{why}`"),
                 may_fail: left.any(|w| FAILS.iter().any(|f| w.text.contains(f))),
+                is_plain: true,
             });
         }
     }
@@ -584,6 +611,10 @@ impl Parser<'_> {
             match op {
                 None => return list,
                 Some(Op::Close) if end.is_some() => return list,
+                Some(Op::EndCase) if end == Some('c') => {
+                    self.ended_by = ";;";
+                    return list;
+                }
                 Some(Op::Close | Op::EndCase) => self.lose(")", self.next - 1),
                 _ => {}
             }
@@ -633,10 +664,20 @@ impl Parser<'_> {
             let is_grammar = begins && !w.quoted && !w.redirects && GRAMMAR.contains(&text);
             if is_grammar && text == "{" && depth < MAX_BLOCKS {
                 block = Some(self.block('}', depth));
-            } else if is_grammar && text == "}" && end == Some('}') {
+            } else if is_grammar && ends(end, text) {
+                self.ended_by = text;
                 op = Some(Op::Close);
                 break;
             } else if is_grammar {
+                let (next, is_if) = (self.next, matches!(text, "if" | "case"));
+                if is_if && self.is_plain && depth < MAX_BLOCKS {
+                    self.note(text, next - 1);
+                    block = self.conditional(text, depth);
+                    if block.is_some() {
+                        continue;
+                    }
+                    self.next = next;
+                }
                 self.lose(text, self.next - 1);
                 match (text, self.ways.last_mut()) {
                     ("if" | "case", _) => self.ways.push(((self.next, 0), text == "case")),
@@ -672,13 +713,130 @@ impl Parser<'_> {
         (block.map(Command::Block).or(simple), op)
     }
 
-    fn block(&mut self, end: char, depth: usize) -> Block {
-        Block {
-            list: self.list(Some(end), depth + 1),
-            own_shell: end == ')',
-            redirects: Vec::new(),
-        }
+    /// The next list, and the word that ends it.
+    fn up_to(&mut self, end: char, depth: usize) -> (List, &'a str) {
+        self.ended_by = "";
+        let list = self.list(Some(end), depth + 1);
+        (list, std::mem::take(&mut self.ended_by))
     }
+
+    /// `if A; then B; else C; fi` as `{ A || { :; B; }; A || { :; C; }; }`, of
+    /// which one takes place: nobody knows how `A` ends, `$?` is not that of
+    /// what was before, and the end is that of what is taken, or 0.
+    fn conditional(&mut self, name: &str, depth: usize) -> Option<Block> {
+        let id = self.next;
+        let mut asked = String::new();
+        let mut list = List::new();
+        let mut end = name;
+        if name == "case" {
+            let mut words = self.tokens[self.next..].iter();
+            let (Some(Token::Word(of)), Some(Token::Word(is))) = (words.next(), words.next())
+            else {
+                return None;
+            };
+            if is.text != "in" || !of.runs.is_empty() {
+                return None;
+            }
+            asked = format!("case {}", of.text);
+            self.next += 2;
+        }
+        while !matches!(end, "fi" | "esac") {
+            let arm;
+            if name == "case" {
+                while matches!(self.tokens.get(self.next), Some(Token::Op(Op::Next))) {
+                    self.next += 1;
+                }
+                let left = self.tokens.get(self.next..)?;
+                if matches!(left.first(), Some(Token::Word(w)) if w.text == "esac" && !w.quoted) {
+                    self.next += 1;
+                    break;
+                }
+                let of = left
+                    .iter()
+                    .position(|t| matches!(t, Token::Op(Op::Close)))?;
+                let is_pattern = |t: &Token| match t {
+                    Token::Word(w) => w.runs.is_empty(),
+                    Token::Op(op) => matches!(op, Op::Open | Op::Pipe),
+                };
+                if !left[..of].iter().all(is_pattern) {
+                    return None;
+                }
+                self.next += of + 1;
+                (arm, end) = self.up_to('c', depth);
+            } else {
+                if end != "else" {
+                    let (condition, then) = self.up_to('t', depth);
+                    let text = only_asks(&condition).filter(|_| then == "then")?;
+                    if asked.is_empty() {
+                        asked = text;
+                    }
+                }
+                let was_else = end == "else";
+                (arm, end) = self.up_to('e', depth);
+                if was_else && end != "fi" {
+                    return None;
+                }
+            }
+            if end.is_empty() || !self.is_plain {
+                return None;
+            }
+            let simple = |words: &[&str]| {
+                let words = words.iter().map(|w| Word::new(w)).collect();
+                vec![Command::Simple(words)]
+            };
+            let pipe = |or, commands| Pipe { or, commands };
+            let of = |pipes, way| Chain {
+                pipes,
+                beside: false,
+                way,
+            };
+            let mut taken = vec![of(vec![pipe(false, simple(&[":"]))], None)];
+            taken.extend(arm);
+            let taken = vec![Command::Block(Block::new(taken, false))];
+            let way = Some((id, list.len()));
+            list.push(of(
+                vec![pipe(false, simple(&["[", &asked])), pipe(true, taken)],
+                way,
+            ));
+        }
+        Some(Block::new(list, false))
+    }
+
+    fn block(&mut self, end: char, depth: usize) -> Block {
+        Block::new(self.list(Some(end), depth + 1), end == ')')
+    }
+}
+
+/// Whether this word ends such a list: `{`, the question of an `if`, one of
+/// its ways, or one of a `case`.
+fn ends(end: Option<char>, text: &str) -> bool {
+    match end {
+        Some('}') => text == "}",
+        Some('t') => text == "then",
+        Some('e') => matches!(text, "else" | "elif" | "fi"),
+        Some('c') => text == "esac",
+        _ => false,
+    }
+}
+
+/// The text of a question that changes nothing and starts no runner.
+fn only_asks(list: &List) -> Option<String> {
+    let mut texts = Vec::new();
+    for pipe in list.iter().flat_map(|c| &c.pipes) {
+        let [Command::Simple(words)] = &pipe.commands[..] else {
+            return None;
+        };
+        let given: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        let is_harmless = |w: &Word| w.runs.is_empty() && !w.text.contains("((");
+        if !matches!(given[..], ["[" | "test", ..] | ["command", "-v", ..])
+            || !words.iter().all(is_harmless)
+        {
+            return None;
+        }
+        texts.push(given.join(" "));
+    }
+    let is_beside = list.iter().any(|c| c.beside);
+    (!texts.is_empty() && !is_beside).then(|| texts.join(" … "))
 }
 
 /// Takes off what stands before the name of a command and changes nothing of

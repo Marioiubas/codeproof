@@ -60,6 +60,10 @@ impl Place {
         }
     }
 
+    pub(crate) fn is_at(&self, other: &Self) -> bool {
+        (&self.root, &self.dir) == (&other.root, &other.dir)
+    }
+
     pub(crate) fn is_lost(&self) -> bool {
         self.is_lost
     }

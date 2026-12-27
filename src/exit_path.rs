@@ -58,6 +58,11 @@ pub(crate) struct Run {
     pub again: bool,
     /// It is on one of several ways of which one is taken.
     pub way: Option<Way>,
+    /// If it ran and failed, the command did not end with 0. Of one that is not
+    /// [`Fate::Own`]: all that is open is whether it ran.
+    pub keeps: bool,
+    /// What decides whether it runs.
+    pub asked: Option<String>,
 }
 
 impl Run {
@@ -70,11 +75,16 @@ impl Run {
             gone: false,
             again: false,
             way: None,
+            keeps: true,
+            asked: None,
         }
     }
 
     fn unread(by: By, why: &str, text: String) -> Self {
-        Self::new(by, Fate::Unread(why.to_string()), text)
+        Self {
+            keeps: false,
+            ..Self::new(by, Fate::Unread(why.to_string()), text)
+        }
     }
 
     /// It is one of several, or many: nobody knows how many sums there are.
@@ -228,6 +238,7 @@ impl Scripts<'_> {
         let state = State {
             place: place.clone(),
             strict: false,
+            is_muted: false,
             pipefail: false,
             away: false,
             gone: false,
@@ -263,6 +274,8 @@ struct Site {
     converts: bool,
     skipped: bool,
     is_new: bool,
+    /// What comes after it failed, with what is read of an `if`.
+    whole: Option<Tail>,
 }
 
 impl Site {
@@ -275,11 +288,13 @@ impl Site {
             converts: false,
             skipped: false,
             is_new: true,
+            whole: None,
         }
     }
 
     /// The same in a text whose own end says this.
     fn within(mut self, outer: &Fate) -> Self {
+        self.run.keeps &= matches!(outer, Fate::Own | Fate::Skipped);
         if self.run.fate == Fate::Own {
             self.run.fate = outer.clone();
         }
@@ -287,8 +302,13 @@ impl Site {
     }
 
     /// What the end of the text says of it; `trap` can end it with 0.
-    fn judged(self, trap: bool) -> Self {
+    fn judged(mut self, trap: bool) -> Self {
         let is_own = self.after.is_own() && !trap;
+        let keeps = self.whole.as_ref().unwrap_or(&self.after).is_own();
+        let keeps = self.run.keeps && keeps && !trap && !self.converts;
+        if self.skipped && self.run.asked.is_none() {
+            self.run.asked = Some("what stands before it".to_string());
+        }
         let fate = match &self.after.lost {
             Some(why) => Fate::Unread(why.clone()),
             None if !is_own && self.piped => Fate::Piped,
@@ -297,7 +317,9 @@ impl Site {
             None if self.converts => Fate::Converted,
             None => Fate::Own,
         };
-        self.within(&fate)
+        let mut site = self.within(&fate);
+        site.run.keeps = keeps;
+        site
     }
 }
 
@@ -305,6 +327,8 @@ impl Site {
 struct State {
     place: Place,
     strict: bool,
+    /// In a block before `&&` or `||`, where `set -e` has no effect.
+    is_muted: bool,
     pipefail: bool,
     /// `exec > log`
     away: bool,
@@ -325,9 +349,11 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn list(&mut self, list: &[Chain], mut state: State, is_outer: bool) -> State {
+        let mut moved = false;
         for (i, chain) in list.iter().enumerate() {
             // What the pipe before starts.
             let mut last = 0..0;
+            let start = state.clone();
             for (j, pipe) in chain.pipes.iter().enumerate() {
                 let is_last = j + 1 == chain.pipes.len();
                 let first = self.sites.len();
@@ -344,6 +370,7 @@ impl Walk<'_> {
                         Command::Block(block) => {
                             let mut within = state.clone();
                             within.strict &= is_last;
+                            within.is_muted |= !is_last;
                             within.away |= block.redirects.iter().any(is_away);
                             within.gone |= self.is_gone(&block.redirects);
                             let after = self.list(&block.list, within, false);
@@ -357,11 +384,26 @@ impl Walk<'_> {
                     if self.sites.len() > from {
                         let tried = if pipe.or { last.clone() } else { 0..0 };
                         self.show(from, chain, &pipe.commands[k + 1..], tried);
+                        if let (true, Some(last)) = (pipe.or, chain.pipes[..j].last()) {
+                            let asked = asked(last);
+                            for site in &mut self.sites[from..] {
+                                site.run.asked.get_or_insert_with(|| asked.clone());
+                            }
+                        }
                         self.go_on(from, (list, is_outer), (i, j, k), &state);
                     }
                 }
                 last = first..self.sites.len();
             }
+            if chain.way.is_some() && self.lost.as_ref().is_some_and(|l| l.is_plain) {
+                // The next way begins where this one did, and what is behind
+                // them is in one of these places.
+                moved |= !state.place.is_at(&start.place);
+                state.place = start.place;
+            }
+        }
+        if moved {
+            state.place.go(None);
         }
         state
     }
@@ -408,6 +450,12 @@ impl Walk<'_> {
                     site.run.fate = Fate::Unread(why.to_string());
                 }
             }
+        }
+        let is_plain = lost.is_some_and(|l| l.is_plain) && !list[i].beside;
+        if why.is_some() && !is_plain {
+            self.sites[from..]
+                .iter_mut()
+                .for_each(|s| s.run.keeps = false);
             return;
         }
         let mut before = Tail::failed();
@@ -442,6 +490,18 @@ impl Walk<'_> {
                 after.left |= is_new && state.strict && j + 1 == pipes.len();
             }
             after.pipes(&pipes[j + 1..], Some(pipe));
+            if list[i].way.is_some() {
+                // The others are not taken.
+                continue;
+            }
+            if lost.is_some() {
+                let mut whole = after.clone();
+                whole.list(&list[i + 1..]);
+                site.whole = is_plain.then_some(whole);
+            }
+            if why.is_some() {
+                continue;
+            }
             after.list(&list[i + 1..lost.map_or(list.len(), |l| l.at)]);
             if let Some(lost) = lost.filter(|_| !after.left) {
                 after.ended = None;
@@ -470,9 +530,10 @@ impl Walk<'_> {
                     }
                     let on = w.starts_with('-') && is_sure;
                     let off = w.starts_with('+');
+                    let is_strict = on && !state.is_muted;
                     let name = w.contains('o').then(|| given.next()).flatten().copied();
                     if w.contains('e') || name == Some("errexit") {
-                        state.strict = on || state.strict && !off;
+                        state.strict = is_strict || state.strict && !off;
                     }
                     if name == Some("pipefail") {
                         state.pipefail = on || state.pipefail && !off;
@@ -814,6 +875,19 @@ fn is_converter(command: &Command) -> bool {
         .first()
         .is_some_and(|w| name_of(&w.text) == "go-junit-report")
         && words.iter().any(sets)
+}
+
+/// What this asks: `[ -n $E2E ]`.
+fn asked(pipe: &Pipe) -> String {
+    let Some(Command::Simple(words)) = pipe.commands.last() else {
+        return "what stands before it".to_string();
+    };
+    let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    match words[..] {
+        // As it stands for an `if`.
+        ["[", text] => format!("`{text}`"),
+        _ => format!("`{}`", words.join(" ")),
+    }
 }
 
 /// Whether the second runs at least the tests of the first: it has the same

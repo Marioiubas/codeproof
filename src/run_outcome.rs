@@ -755,6 +755,8 @@ fn taken<'a>(runs: impl Iterator<Item = &'a Run>) -> usize {
 ///
 /// - The sum of a run that writes to a file is that of another one, unless the
 ///   command names the file again (`pytest > log; cat log`).
+/// - One whose failure the exit code would show is not lost if it did not run
+///   (`if [ -n "$E2E" ]; then pytest e2e; fi` at the end): the report names it.
 /// - A second try of the same tests (`pytest -n auto || pytest`) is no other
 ///   run, unless what the first printed went to a file.
 /// - A file of tests that is started as a program may use any runner, but for
@@ -808,6 +810,7 @@ fn silent<'a>(
     let any = plans > 0 || builds || kinds.iter().any(|by| count(*by) > 0);
     let is_lost = |run: &&Run| match &run.fate {
         Fate::Own => false,
+        _ if run.keeps && !is_one && any => false,
         Fate::Unread(_) if is_one => (!any || run.gone) && !has_file,
         _ if run.gone || run.away && !is_alone => true,
         _ if run.by.has_many_sums() && started(run.by) > 1 => true,
@@ -815,7 +818,17 @@ fn silent<'a>(
     };
     let mut notes = Vec::new();
     let lost = must().find(is_lost);
-    let unread = runs.iter().find(|r| matches!(r.fate, Fate::Unread(_)));
+    let unread = |r: &&Run| matches!(r.fate, Fate::Unread(_)) && (is_one || !r.keeps);
+    let unread = runs.iter().find(unread);
+    let open = must().filter(|r| r.keeps && r.fate != Fate::Own && !is_one && missing(r.by));
+    for run in open.filter(|_| lost.is_none()).take(5) {
+        if let Some(asked) = &run.asked {
+            notes.push(format!(
+                "Whether `{}` ran depends on {asked}, and no sum shows that it did: the pass is that of the other runs.",
+                shown(run)
+            ));
+        }
+    }
     if let (None, Some(run)) = (lost, unread) {
         notes.push(format!(
             "The test command could not be read to its end ({}). The pass is by the sum or the results file of a run; another run in it that printed no sum would not be noticed.",

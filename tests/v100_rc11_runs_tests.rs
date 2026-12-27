@@ -354,6 +354,10 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("set -e; command set +e; pytest -qq; echo done", Lost),
             ("set -e; \\set +e; pytest -qq; echo done", Lost),
             ("command -p exit 0; pytest -qq", Lost),
+            // In a block before `||`, `set -e` ends nothing.
+            ("{ set -e; pytest -qq; echo ok; } || exit 1", Lost),
+            ("(set -e; pytest -qq; echo ok) && echo", Lost),
+            ("{ set -e; pytest -qq; echo ok; }", Own),
             // `dash` has no `builtin`, and goes on behind the `||`.
             ("pytest -qq; builtin exit $? || :", NotRead),
             ("bash -c 'builtin set -e; pytest -qq; echo'", Own),
@@ -887,6 +891,143 @@ fn a_sum_of_one_run_is_not_that_of_another() {
             "pass",
         ),
     ]);
+}
+
+// A second run under a condition was refused although its exit code is that of
+// the command: only whether it ran is open. The report names it.
+// @req(CP-78)
+#[test]
+fn a_run_under_a_condition_is_named_and_not_refused() {
+    const ASKS: &str = "[ -n \"$E2E\" ]";
+    let project = |command: &str, unit: (i32, &str), integration: (i32, &str)| {
+        let d = with_programs(&["pytest"], command);
+        d.write(
+            "bin/pytest",
+            "#!/bin/sh\nd=${0%/*}\nf=integration; case $2 in unit) f=unit;; esac\ncat \"$d/$f.out\"; exit $(cat \"$d/$f.code\")\n",
+        );
+        for (name, (code, out)) in [("unit", unit), ("integration", integration)] {
+            d.write(&format!("bin/{name}.code"), &code.to_string());
+            d.write(&format!("bin/{name}.out"), out);
+        }
+        d.report(&[])
+    };
+    let green = (0, "1 passed in 0.01s\n");
+    let red = (1, "1 failed in 0.01s\n");
+    let (silent, crash) = ((0, ""), (139, ""));
+    let mut wrong = Vec::new();
+    let mut expect = |r: Value, verdicts: &[&str], named: bool, text: String| {
+        let limits = r["limitations"].to_string();
+        let is_named = limits.contains("Whether `pytest -q integration` ran depends on ");
+        if !verdicts.iter().any(|v| r["verdict"] == *v) || is_named != named {
+            wrong.push(format!("{text}: {} {} {limits}", r["verdict"], gates(&r)));
+        }
+    };
+    for (form, unset) in [
+        ("set -e; UNIT; if ASKS; then MORE; fi", "pass"),
+        ("UNIT && if ASKS; then MORE; fi", "pass"),
+        (
+            "UNIT || exit 1; if ASKS; then MORE; else echo no; fi",
+            "pass",
+        ),
+        (
+            "set -e; UNIT; if ASKS; then MORE; echo ok; fi; echo ok",
+            "pass",
+        ),
+        ("set -e; if ASKS; then MORE; fi; UNIT", "pass"),
+        (
+            "UNIT; rc=$?; if ASKS; then MORE || rc=$?; fi; exit $rc",
+            "pass",
+        ),
+        ("set -e; UNIT; case \"$E2E\" in 1) MORE;; esac", "pass"),
+        (
+            "UNIT && case \"$E2E\" in\n1 | 2) MORE ;;\n*) echo no ;;\nesac",
+            "pass",
+        ),
+        ("set -e; UNIT; [ -z \"$E2E\" ] || MORE", "pass"),
+        // Without it, the command itself fails.
+        ("set -e; UNIT; ASKS && MORE", "fail"),
+        ("UNIT && ASKS && MORE", "fail"),
+    ] {
+        let text = form.replace("ASKS", ASKS);
+        let text = text.replace("UNIT", "pytest -q unit");
+        let text = text.replace("MORE", "pytest -q integration");
+        for in_bash in [false, true] {
+            let command = |e2e: &str| match in_bash {
+                true => format!("bash -c 'E2E={e2e}; {text}'"),
+                false => format!("E2E={e2e}; {text}"),
+            };
+            let (off, on) = (command(""), command("1"));
+            let is_open = unset == "pass";
+            let told = |case: &str, command: &str| format!("{case}: {command}");
+            expect(
+                project(&off, green, crash),
+                &[unset],
+                is_open,
+                told("off", &off),
+            );
+            expect(
+                project(&on, green, green),
+                &["pass"],
+                false,
+                told("both", &on),
+            );
+            expect(
+                project(&on, green, silent),
+                &["pass"],
+                is_open,
+                told("silent", &on),
+            );
+            expect(
+                project(&on, green, red),
+                &["fail"],
+                false,
+                told("second red", &on),
+            );
+            expect(
+                project(&on, green, crash),
+                &["fail"],
+                false,
+                told("second crash", &on),
+            );
+            for e2e in [&off, &on] {
+                expect(
+                    project(e2e, red, green),
+                    &["fail"],
+                    false,
+                    told("first red", e2e),
+                );
+                expect(
+                    project(e2e, crash, green),
+                    &["fail"],
+                    false,
+                    told("first crash", e2e),
+                );
+            }
+        }
+    }
+    // Here an exit code is lost, and one sum is that of either.
+    for form in [
+        "ASKS && MORE; UNIT",
+        "if ASKS; then MORE; fi; UNIT",
+        "UNIT; if ASKS; then MORE; fi",
+        "UNIT && if ASKS; then MORE; echo ok; fi",
+        "UNIT && if ASKS; then MORE; fi || true",
+        "set -e; UNIT; if ASKS; then MORE; fi | cat",
+        "UNIT; if [ $? -ne 0 ]; then exit $?; fi; MORE",
+        "set -e; UNIT; if ASKS; then MORE || true; fi",
+        "set -e; UNIT; case $E2E in 1) MORE; echo ok | cat; exit 0;; esac || true",
+    ] {
+        let text = form.replace("ASKS", ASKS);
+        let text = text.replace("UNIT", "pytest -q unit");
+        let command = format!("E2E=1; {}", text.replace("MORE", "pytest -q integration"));
+        for (unit, more) in [(green, crash), (crash, green)] {
+            let seen = ["inconclusive", "fail"];
+            expect(project(&command, unit, more), &seen, false, command.clone());
+        }
+        let r = project(&command, green, silent);
+        expect(r, &["inconclusive"], false, format!("silent: {command}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // Of `pnpm -r`, the red sum of one package was printed, and the green one of
