@@ -969,7 +969,8 @@ fn a_missing_report_counts_by_what_its_decision_said() {
             vec![("a/2", "")],
             "a a\n",
             "pass",
-            None,
+            // Named since 1.0.0-rc.11, and still no part of the result.
+            Some((gone, true)),
         ),
         (
             "sealed later",

@@ -427,6 +427,11 @@ pub fn calibrate(
         path: String::new(),
         digest: format!("sha256:{humans_digest}"),
     });
+    if judge_digest == humans_digest {
+        report.limitations.push(
+            "the labels of the judge and of the people are the same, byte for byte: if one file is a copy of the other, the agreement says nothing".into(),
+        );
+    }
     report.refresh_verdict();
     queue.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(JudgeOutcome { report, queue })

@@ -867,6 +867,17 @@ fn correct_for_multiplicity(
     results: &mut [RuleResult],
     details: &mut [Vec<CheckOutcome>],
 ) {
+    // (1 − 0.95) / 2 is a hair above 0.025: that is no larger p-value. Beside
+    // the rounding of the level there is that of the confidence, which is one
+    // of 1 and not of the small difference to it; but it never makes up for
+    // more than a thousandth of the level.
+    let within = |h: &Hypothesis, level: f64| {
+        let rounded = match h.p_method {
+            "interval-bound" => (f64::EPSILON / 2.0).min(level * 1e-3),
+            _ => 0.0,
+        };
+        h.p <= level * (1.0 + 1e-12) + rounded
+    };
     // (rule index, check index, hypothesis index, p)
     let mut family: Vec<(usize, usize, usize, f64)> = Vec::new();
     for (ri, checks) in details.iter().enumerate() {
@@ -882,6 +893,7 @@ fn correct_for_multiplicity(
     }
     let mut order: Vec<usize> = (0..m).collect();
     order.sort_by(|&a, &b| family[a].3.total_cmp(&family[b].3));
+    let of = |i: usize| &details[family[i].0][family[i].1].hypotheses[family[i].2];
     let mut level = vec![0.0; m];
     let mut rejected = vec![false; m];
     match procedure {
@@ -890,7 +902,7 @@ fn correct_for_multiplicity(
             let mut still = true;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = alpha / (m - rank) as f64;
-                still = still && family[i].3 <= level[i];
+                still = still && within(of(i), level[i]);
                 rejected[i] = still;
             }
         }
@@ -899,7 +911,7 @@ fn correct_for_multiplicity(
             let mut k = 0;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = (rank + 1) as f64 * alpha / (m as f64 * c_m);
-                if family[i].3 <= level[i] {
+                if within(of(i), level[i]) {
                     k = rank + 1;
                 }
             }

@@ -15,3 +15,4 @@ mod numbers;
 pub mod otel;
 mod otel_read;
 pub mod serving;
+mod text_forms;
