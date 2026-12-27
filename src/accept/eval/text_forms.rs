@@ -8,10 +8,13 @@
 //! escaped twice (HTML in a feed) is read once more for each time. A form is
 //! only ever added, so whatever matches as written still does.
 //!
-//! No other encoding is undone: percent-encoding, JSON within a JSON string,
-//! quoted-printable, LaTeX (`\'e`) and words hyphenated at the end of a line.
+//! Letters are folded in Latin, Greek, Cyrillic, kana and Hangul; other
+//! scripts are compared as they are written. Of the named references those of
+//! HTML 4 are known, and few others. No other encoding is undone:
+//! percent-encoding, JSON within a JSON string, quoted-printable, LaTeX
+//! (`\'e`) and words hyphenated at the end of a line.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
@@ -65,15 +68,18 @@ pub(super) fn each_form(text: &str, mut f: impl FnMut(&str)) {
     }
 }
 
-/// How many words `text` has in the form that has fewest: neither a tag nor
-/// what a reference is spelled with makes a question longer.
+/// How many words `text` has as it is written.
+pub(super) fn length_as_written(text: &str) -> usize {
+    let mut n = 0;
+    each_word(text, |_| n += 1);
+    n
+}
+
+/// How many words `text` has in the form that has fewest: apart from tags and
+/// from what a reference is spelled with.
 pub(super) fn length(text: &str) -> usize {
     let mut least = usize::MAX;
-    each_form(text, |form| {
-        let mut n = 0;
-        each_word(form, |_| n += 1);
-        least = least.min(n);
-    });
+    each_form(text, |form| least = least.min(length_as_written(form)));
     least
 }
 
@@ -82,6 +88,10 @@ pub(super) fn length(text: &str) -> usize {
 /// costs nothing.
 fn runs(text: &str, n: usize, f: &mut impl FnMut(u64)) {
     const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+    // A word has a byte at least, so there is no such run.
+    if n > text.len() {
+        return;
+    }
     let first = (0..n).fold(1u64, |p, _| p.wrapping_mul(BASE));
     let mut run: VecDeque<u64> = VecDeque::new();
     let mut sum = 0u64;
@@ -102,12 +112,23 @@ fn runs(text: &str, n: usize, f: &mut impl FnMut(u64)) {
     });
 }
 
+/// The form in which a run of words is there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Seen {
+    Not,
+    /// Only once markup, accents or compatibility forms are undone.
+    Normal,
+    AsWritten,
+}
+
+/// The runs of an item, and in which form it has them.
+pub(super) type Runs = HashMap<u64, Seen>;
+
 /// The runs of `n` words in the texts of a dataset, and which of them a
 /// corpus has. Only the dataset is kept, however large the corpus is.
 pub(super) struct Overlap {
     n: usize,
-    /// Each run, and whether it was seen.
-    seen: HashMap<u64, bool>,
+    seen: HashMap<u64, Seen>,
 }
 
 impl Overlap {
@@ -119,30 +140,34 @@ impl Overlap {
     }
 
     /// The runs of an item, to be looked for.
-    pub(super) fn want(&mut self, text: &str) -> HashSet<u64> {
-        let mut own = HashSet::new();
+    pub(super) fn want(&mut self, text: &str, own: &mut Runs) {
+        let mut how = Seen::AsWritten;
         each_form(text, |form| {
             runs(form, self.n, &mut |r| {
-                own.insert(r);
+                own.entry(r).or_insert(how);
+                self.seen.entry(r).or_insert(Seen::Not);
             });
+            how = Seen::Normal;
         });
-        self.seen.extend(own.iter().map(|r| (*r, false)));
-        own
     }
 
     /// Looks for them in a text of a corpus.
     pub(super) fn look(&mut self, text: &str) {
+        let mut how = Seen::AsWritten;
         each_form(text, |form| {
             runs(form, self.n, &mut |r| {
                 if let Some(seen) = self.seen.get_mut(&r) {
-                    *seen = true;
+                    *seen = how.max(*seen);
                 }
             });
+            how = Seen::Normal;
         });
     }
 
-    pub(super) fn found(&self, own: &HashSet<u64>) -> bool {
-        own.iter().any(|r| self.seen.get(r) == Some(&true))
+    /// Whether a corpus has one of them: as written if it is so on both sides.
+    pub(super) fn found(&self, own: &Runs) -> Seen {
+        let of = |(r, how): (&u64, &Seen)| self.seen.get(r).map(|seen| *seen.min(how));
+        own.iter().filter_map(of).max().unwrap_or(Seen::Not)
     }
 }
 
@@ -204,7 +229,9 @@ fn tag(s: &str) -> Option<(usize, bool)> {
     if s.as_bytes()[end] == b'<' {
         return None;
     }
-    let name = named.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+    // `<b-col>` and `<a:t>` are other tags than `<b>` and `<a>`.
+    let name = named.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+    let name = name.take(1).next()?;
     let within = WITHIN.iter().any(|w| w.eq_ignore_ascii_case(name));
     Some((end + 1, within))
 }

@@ -32,7 +32,7 @@
 //! vector is caught. An item whose cosine similarity to any corpus vector
 //! reaches the threshold counts as semantically contaminated.
 
-use crate::accept::eval::text_forms::{Overlap, length, words};
+use crate::accept::eval::text_forms::{Overlap, Runs, Seen, length, length_as_written, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -210,8 +210,10 @@ fn own_lines(text: &str, shared: &HashSet<Vec<String>>) -> String {
 /// and passages, without what most items share. Fewer than an n-gram has,
 /// and a copy of it in a corpus cannot be seen. An item that has no question
 /// of its own under a known name asks it under another one (`sentence`,
-/// `premise`); there, `shared_beside` is what most items share.
+/// `premise`); there, `shared_beside` is what most items share. `length` counts
+/// the words of a text.
 fn question_length(
+    length: fn(&str) -> usize,
     item: &[(Part, String)],
     shared: &HashSet<Vec<String>>,
     shared_beside: &HashSet<Vec<String>>,
@@ -734,6 +736,7 @@ pub fn check_dataset(
             digest: format!("sha256:{digest}"),
         });
     }
+    let mut short_apart_from_markup = 0usize;
     if !opts.corpora.is_empty() {
         let n = opts.ngram.max(1);
         let mut overlap = Overlap::new(n);
@@ -783,7 +786,11 @@ pub fn check_dataset(
             } else {
                 &texts[..]
             };
-            wanted.push(texts.iter().flat_map(|t| overlap.want(t)).collect());
+            let mut own = Runs::new();
+            for t in texts {
+                overlap.want(t, &mut own);
+            }
+            wanted.push(own);
         }
         let mut unread: Vec<String> = Vec::new();
         for c in &opts.corpora {
@@ -798,12 +805,20 @@ pub fn check_dataset(
             }
         }
         let mut contaminated = 0usize;
+        let mut in_normal_form = 0usize;
         let mut too_short = 0usize;
         for (parts, wanted) in parts.iter().zip(&wanted) {
-            if overlap.found(wanted) {
-                contaminated += 1;
-            } else if question_length(parts, &shared, &shared_beside) < n {
-                too_short += 1;
+            let words = |length| question_length(length, parts, &shared, &shared_beside);
+            match overlap.found(wanted) {
+                Seen::AsWritten => contaminated += 1,
+                Seen::Normal => {
+                    contaminated += 1;
+                    in_normal_form += 1;
+                }
+                Seen::Not if words(length_as_written) < n => too_short += 1,
+                // Its markup is long enough to be compared with it.
+                Seen::Not if words(length) < n => short_apart_from_markup += 1,
+                Seen::Not => {}
             }
         }
         let share = if items.is_empty() {
@@ -850,6 +865,11 @@ pub fn check_dataset(
         } else {
             c.verdict(CheckVerdict::Pass)
         };
+        if in_normal_form > 0 {
+            c = c.reason(format!(
+                "{in_normal_form} of the {contaminated} overlapping item(s) match only once HTML tags, character references, accents or compatibility characters are undone, and not as written"
+            ));
+        }
         checks.push(c);
     }
     if let Some(p) = &opts.item_embeddings {
@@ -875,9 +895,15 @@ pub fn check_dataset(
     }
     .to_string();
     if !opts.corpora.is_empty() {
-        limits.push_str("; HTML tags, character references, accents and compatibility characters make no difference to it, but a copy in another encoding is not seen: percent-encoding, JSON within a JSON string, quoted-printable, LaTeX accents, words hyphenated at the end of a line");
+        limits.push_str("; HTML tags, character references by number or by a name of HTML 4, accents and compatibility characters of Latin, Greek, Cyrillic, kana and Hangul make no difference to it. Other scripts are compared as they are written, and a copy in another encoding is not seen: other named references, percent-encoding, JSON within a JSON string, quoted-printable, LaTeX accents, words hyphenated at the end of a line");
     }
     report.limitations = vec![limits];
+    if short_apart_from_markup > 0 {
+        report.limitations.push(format!(
+            "{short_apart_from_markup} item(s) have fewer than {} words apart from markup: only a copy with the same markup is seen",
+            opts.ngram.max(1)
+        ));
+    }
     Ok(report)
 }
 
