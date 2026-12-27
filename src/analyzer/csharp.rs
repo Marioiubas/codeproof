@@ -127,21 +127,25 @@ pub(crate) fn analyze_with<'t>(
     tests
 }
 
-/// NUnit `[Ignore]`/`[Explicit]` on a fixture, MSTest `[Ignore]` on a
-/// `[TestClass]`: it skips every test the class declares, as on a method.
-/// (xUnit has no class skip.) Memoized in `links`.
+/// NUnit `[Ignore]`/`[Explicit]` on a fixture, or `[TestFixture(Ignore = "…")]`
+/// for each time that it is run, MSTest `[Ignore]` on a `[TestClass]`: it skips
+/// every test the class declares, as on a method. (xUnit has no class skip.)
+/// Memoized in `links`.
 fn class_skip<'t>(n: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> Option<String> {
     let skip = |c: Node<'_>| -> Option<String> {
         if !matches!(c.kind(), "class_declaration" | "record_declaration") {
             return None;
         }
-        attributes(c, source)
-            .into_iter()
-            .find(|a| {
-                crate::packs::is_skip("csharp", attribute_name(a))
-                    || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
-            })
-            .map(|a| format!("[{a}]"))
+        let all = attributes(c, source);
+        let marked = all.iter().find(|a| {
+            crate::packs::is_skip("csharp", attribute_name(a))
+                || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
+        });
+        let mut fixtures = (all.iter())
+            .filter(|a| matches!(attribute_name(a), "TestFixture" | "TestFixtureSource"));
+        let first = fixtures.clone().next();
+        let each = first.filter(|_| fixtures.all(|a| mark(a) == Mark::Always));
+        marked.or(each).map(|a| format!("[{a}]"))
     };
     links
         .nearest(crate::walk::fact::CS_SKIPPED_CLASS, n, |c| {
@@ -244,7 +248,7 @@ fn value_of(code: &str, name: &str) -> Option<usize> {
 pub(super) fn mark(attribute: &str) -> Mark {
     let (code, texts) = code_of(attribute);
     let value = |name: &str| value_of(&code, name);
-    let skips = [
+    const SKIPS: [&str; 5] = [
         "Ignore",
         "IgnoreReason",
         "Skip",
@@ -256,7 +260,14 @@ pub(super) fn mark(attribute: &str) -> Mark {
         let day = texts.get(code[..at].matches('"').count());
         !(code[at..].starts_with('"') && day.is_some_and(|d| is_to_come(d)))
     };
-    if !skips.iter().any(|n| value(n).is_some()) {
+    // xUnit runs what has an empty reason.
+    let is_empty = |at: usize| {
+        let text = texts.get(code[..at].matches('"').count());
+        code[at..].trim_start_matches(['@', '$']).starts_with('"')
+            && text.is_some_and(|t| t.trim_matches(['"', '@', '$']).is_empty())
+    };
+    let skips = |n: &&str| value(n).is_some_and(|at| *n != "Skip" || !is_empty(at));
+    if !SKIPS.iter().any(skips) {
         Mark::No
     } else if value("SkipUnless").is_some()
         || value("SkipWhen").is_some()
@@ -409,7 +420,8 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         let name = attribute_name(a);
         // xUnit `[Fact(Skip = "…")]`; NUnit/MSTest `[Ignore]`, NUnit
         // `[Explicit]` (runs only when named).
-        let skip_arg = matches!(name, "Fact" | "Theory") && mark(a) == Mark::Always;
+        let is_xunit = name.ends_with("Fact") || name.ends_with("Theory");
+        let skip_arg = is_xunit && mark(a) == Mark::Always && !is_empty_constant(a, n, source);
         if skip_arg
             || crate::packs::is_skip("csharp", name)
             || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
@@ -418,6 +430,29 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         }
     }
     Some((kind, via))
+}
+
+/// `Skip = Reason`, where the class has `const string Reason = "";`.
+fn is_empty_constant(attribute: &str, test: Node<'_>, source: &str) -> bool {
+    /// How many members of the class are looked at for one test.
+    const MEMBERS: usize = 100;
+    let (code, _) = code_of(attribute);
+    let Some(at) = value_of(&code, "Skip") else {
+        return false;
+    };
+    let name = code[at..].split([',', ')']).next().unwrap_or("");
+    let Some(class) = test.parent().filter(|_| !name.contains('"')) else {
+        return false;
+    };
+    let mut w = class.walk();
+    class.named_children(&mut w).take(MEMBERS).any(|m| {
+        let said: String = match m.kind() {
+            "field_declaration" => node_text(m, source).split_whitespace().collect(),
+            _ => return false,
+        };
+        let value = said.split_once(&format!("conststring{name}="));
+        value.is_some_and(|(_, v)| matches!(v, "\"\";" | "@\"\";" | "null;" | "string.Empty;"))
+    })
 }
 
 /// `Assert.Equal`, `Assert.That`, `x.Should().Be(…)` (FluentAssertions),

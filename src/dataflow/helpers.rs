@@ -47,6 +47,10 @@ pub struct FileHelpers {
     /// that return one (`bail!`); one of another file as `::left`.
     #[serde(default)]
     pub by_error: BTreeSet<String>,
+    /// Ruby: the constants of the file that hold a number, a list or the
+    /// like. Per file, like `foreign`.
+    #[serde(default)]
+    pub ruby_constants: BTreeSet<String>,
     /// Rust: the modules that a file declares, and what it imports of them.
     /// Per file, like `foreign`.
     #[serde(default)]
@@ -153,7 +157,8 @@ pub struct FileHelpers {
     pub pack_focus: BTreeSet<String>,
     /// Names (classes, objects, functions, Ruby constants) that the symbol
     /// index resolved, for this file, to definitions in the repository's
-    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    /// production code (Kotlin, C#, Ruby; Go for examples alone). Per file,
+    /// like `foreign`.
     #[serde(default)]
     pub production: BTreeSet<String>,
     /// The symbol index ran for this file: `production` is then the whole

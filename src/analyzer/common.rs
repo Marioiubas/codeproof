@@ -162,7 +162,23 @@ pub(crate) fn count_assertions(
         match is_assertion(n) {
             Assertion::Yes => {
                 let text = node_text(n, source);
-                if is_tautological(family, text) {
+                let called = call_name(n).unwrap_or_default();
+                if let Some((subject, value)) =
+                    super::hollow::misplaced(n, &called, source, family, h)
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::TautologicalAssertion,
+                        Severity::High,
+                        file,
+                        n,
+                        test_name,
+                        format!(
+                            "`{}` in `{test_name}` only looks at `{subject}`: `{value}` is its message, not the value to compare with; use `assert_equal`",
+                            super::clip_chars(text.trim(), 120)
+                        ),
+                        source,
+                    ));
+                } else if is_tautological(family, text) {
                     out.findings.push(make_finding(
                         FindingKind::TautologicalAssertion,
                         Severity::High,

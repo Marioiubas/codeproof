@@ -52,9 +52,10 @@ use std::rc::Rc;
 /// Functions and calls looked at for one subtest at most; with more it is not
 /// known.
 const MOST_FUNCTIONS: usize = 200;
-const MOST_CALLS: usize = 4_000;
-/// The same for all subtests of a project.
-pub(super) const MOST_OF_ALL: usize = 4_000_000;
+pub(super) const MOST_CALLS: usize = 4_000;
+/// The same for all tagged subtests of a file together: each has an equal
+/// share, so that what is said of one does not depend on those before it.
+pub(super) const MOST_OF_FILE: usize = 500_000;
 
 /// What finds the function that a name stands for.
 pub(super) struct Lookup<'c> {
@@ -84,19 +85,26 @@ pub(super) struct Judge<'c, 'f> {
     /// What the calls of each file do.
     pub index: &'c SymbolIndex,
     /// Whether a function asserts by itself, or by one that does.
-    pub asserts: RefCell<HashMap<(usize, Span, Gives), bool>>,
+    pub asserts: RefCell<HashMap<(usize, Span, Gives, bool), bool>>,
     /// What a part of a file may hand to someone, by where it stands and what
     /// is around it.
     pub handed: RefCell<HashMap<Place, Rc<Handed>>>,
     /// The functions are looked up when one is first asked for.
     pub lookup: &'c dyn Fn() -> Lookup<'c>,
     pub found: OnceCell<Lookup<'c>>,
-    pub left: Cell<usize>,
+    /// How many calls are followed for one subtest.
+    pub share: Cell<usize>,
     pub depth: Cell<usize>,
+    /// The subtest that is asked about is the row of a table: what stands in
+    /// another row says nothing of it.
+    pub by_row: Cell<bool>,
     /// Go: the files of each directory, and the variables that another file
     /// than their own gives something to.
     pub packages: OnceCell<HashMap<&'f str, Vec<usize>>>,
     pub changed: RefCell<HashMap<(usize, String), bool>>,
+    /// For a call of a file, and a place in it: where the nearest call begins,
+    /// from there outwards, that loses what is in it.
+    pub lost: RefCell<HashMap<(usize, usize, usize), Option<usize>>>,
     /// What the names of the tests hold ([`super::subtest_certain`]).
     pub links: super::subtest_certain::Found<'f>,
 }
@@ -184,6 +192,7 @@ pub(super) struct Of<'a, 'f> {
 
 impl<'c, 'f: 'c> Judge<'c, 'f> {
     pub fn known(&self, helpers: &Helpers<'f>, of: Of<'c, 'f>) -> Known {
+        self.by_row.set(of.row.is_some());
         let part = Part {
             file: of.file,
             span: of.span,
@@ -207,7 +216,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             Body::Given(what) => {
                 let code = &self.code(of.file).code;
                 let mut runs = Follow::all(code, of.row, what);
-                let parts = self.resolve(helpers, &part, of.span, &mut runs);
+                let mut parts = self.resolve(helpers, &part, of.span, &mut runs);
+                // `run: quick ? check : skip`
+                let doubt = runs.doubt && of.row.is_some();
+                parts.iter_mut().for_each(|p| p.weak |= doubt);
                 let can_skip = |p: &Part| {
                     let source = &self.files[p.file].source;
                     source.get(p.span.0..p.span.1).is_some_and(can_skip)
@@ -252,6 +264,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         &self,
         helpers: &Helpers<'f>,
         part: &Part,
+        row: Option<Span>,
         out: &dyn Fn(usize) -> bool,
     ) -> Option<Result<usize, usize>> {
         let file = part.file;
@@ -262,6 +275,14 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         for at in all.iter().copied().filter(|at| !out(*at)) {
             let from = code.calls.partition_point(|c| c.at < at);
             let mut here = code.calls[from..].iter().take_while(|c| c.at == at);
+            // `c.run()` checks what the function in its row does, which is
+            // followed; not what one in another row does.
+            if let Some(runs) = here.clone().find_map(|c| self.of_row(part, c, row)) {
+                if runs.open {
+                    doubtful.get_or_insert(at);
+                }
+                continue;
+            }
             let asserts = |c: &&Call<'_>| self.verdict(file, (at, c.end)) == Some(true);
             // `e.execute()`: what a parameter holds was followed with it.
             let runs_given = |c: &&Call<'_>| {
@@ -297,6 +318,38 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         doubtful.map(Err)
     }
 
+    /// What a call runs that is a function of a table's row, or that the
+    /// function around it was given, when a row is asked about.
+    fn of_row(&self, part: &Part, c: &'c Call<'f>, row: Option<Span>) -> Option<Runs<'c>> {
+        let code = &self.code(part.file).code;
+        if !self.by_row.get() || c.made || c.alias || c.root.is_empty() || c.unnamed.is_some() {
+            return None;
+        }
+        let bare = c.root == c.name;
+        // `c.want.should.equal(2)`, `t.equal(…)`
+        let is_theirs = !bare && !code.holders.contains(c.name);
+        let through = names::is_of_a_function(c.name);
+        if code.is_handle(c.root) && !bare || is_theirs && !through {
+            return None;
+        }
+        let whole = match &c.whole {
+            // `c.run.call(null)`
+            Some(Expr::Member(of, ..)) if is_theirs => Some(&**of),
+            Some(whole) => Some(whole),
+            None if bare || c.direct => None,
+            None => return None,
+        };
+        let member = (!bare && !is_theirs).then_some(c.name);
+        let params = part.given.then_some(part.span.0);
+        let mut runs = Follow::row(code, row, params, (c.root, member, c.at), whole)?;
+        // `if (c.name !== "full refund") c.run()`
+        let text = self.files[part.file].source.get(c.at..c.end)?;
+        let called = text.split('(').next().unwrap_or(text);
+        let called = called.trim_end_matches("?.").trim();
+        runs.doubt |= code.is_decided(part.span, c.at, called);
+        Some(runs)
+    }
+
     /// Whether a call can only count for its name, which a function of the
     /// tests has, and not because it is an assertion of a library or of a
     /// test's handle.
@@ -330,9 +383,12 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let asserts = |s: &Span| self.asserts(helpers, &self.part(helpers, f, *s));
             !of.is_empty() && of.iter().all(asserts)
         };
+        // Asked once, whatever row it is asked for.
+        let by_row = self.by_row.replace(false);
         let is = (go || !names::BUILT_IN_METHODS.contains(&name))
             && !helpers.is_of_tested(name)
             && helpers.functions_of_tests(name).all(theirs);
+        self.by_row.set(by_row);
         self.links.checks.borrow_mut().insert(name, is);
         is
     }
@@ -402,21 +458,72 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         if back.any(|(s, object)| dropped(*object) && *s != part.span && holds(s)) {
             return true;
         }
-        let from = code.calls.partition_point(|c| c.at < part.span.0);
-        let around = code.calls[from..].iter().take_while(|c| c.at < at);
-        let mut around = around.filter(|c| at < c.end);
-        around.any(|c| {
-            // `await Promise.allSettled([…])` keeps what went wrong.
-            if (c.root, c.name) == ("Promise", "allSettled") {
+        // The calls that begin with the nearest one are asked for this place,
+        // those around them once for all that is in them.
+        let mut near = code.calls.partition_point(|c| c.at < at).checked_sub(1);
+        // One that is over before it: `f(g(), () => assert(…))`.
+        while let Some(i) = near.filter(|i| code.calls[*i].end <= at) {
+            count(1);
+            near = code.around[i];
+        }
+        let mut near = near.filter(|i| code.calls[*i].at >= part.span.0);
+        let Some(first) = near.map(|i| code.calls[i].at) else {
+            return false;
+        };
+        while let Some(i) = near.filter(|i| code.calls[*i].at == first) {
+            count(1);
+            let c = &code.calls[i];
+            if at < c.end && self.loses(helpers, part.file, c, at) {
                 return true;
             }
-            let of = |e: &Expr<'_>| matches!(e, Expr::Function(s) if holds(s));
-            let Some(i) = c.args.iter().position(of) else {
-                return false;
-            };
-            let to = self.called(helpers, part.file, (c.at, c.end));
-            to.is_some_and(|to| !self.uses(&to, i, c.args.len()))
-        })
+            near = code.around[i];
+        }
+        let lost = near.and_then(|i| self.lost_from(helpers, part.file, i, first));
+        lost.is_some_and(|from| from >= part.span.0)
+    }
+
+    /// Where the nearest call begins, from the one at `i` of a file outwards,
+    /// that loses what begins at `at` in it.
+    fn lost_from(&self, helpers: &Helpers<'f>, file: usize, i: usize, at: usize) -> Option<usize> {
+        let code = &self.code(file).code;
+        let (mut open, mut at, mut next) = (Vec::new(), at, Some(i));
+        let mut found = None;
+        while let Some(i) = next {
+            if let Some(known) = self.lost.borrow().get(&(file, i, at)) {
+                found = *known;
+                break;
+            }
+            count(1);
+            open.push((file, i, at));
+            let c = &code.calls[i];
+            if self.loses(helpers, file, c, at) {
+                found = Some(c.at);
+                break;
+            }
+            next = code.around[i];
+            // Calls that begin together are not in one another's arguments.
+            if next.is_some_and(|n| code.calls[n].at < c.at) {
+                at = c.at;
+            }
+        }
+        let mut lost = self.lost.borrow_mut();
+        lost.extend(open.into_iter().map(|key| (key, found)));
+        found
+    }
+
+    /// Whether what stands at `at` is in a function that a call is given and
+    /// does not run, or of which it drops what goes wrong.
+    fn loses(&self, helpers: &Helpers<'f>, file: usize, c: &Call<'_>, at: usize) -> bool {
+        // `await Promise.allSettled([…])` keeps what went wrong.
+        if (c.root, c.name) == ("Promise", "allSettled") {
+            return true;
+        }
+        let of = |e: &Expr<'_>| matches!(e, Expr::Function(s) if s.0 <= at && at < s.1);
+        let Some(i) = c.args.iter().position(of) else {
+            return false;
+        };
+        let to = self.called(helpers, file, (c.at, c.end));
+        to.is_some_and(|to| !self.uses(&to, i, c.args.len()))
     }
 
     /// Whether a function does anything with the argument `i` of `of` where
@@ -449,7 +556,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
     /// Whether a helper that whole tests are credited for asserts by the
     /// reading of its own body, or fails by a handle that it was given.
     fn asserts(&self, helpers: &Helpers<'f>, part: &Part) -> bool {
-        let key = (part.file, part.span, part.gives);
+        let key = (part.file, part.span, part.gives, self.by_row.get());
         if let Some(known) = self.asserts.borrow().get(&key) {
             return *known;
         }
@@ -458,7 +565,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let depth = self.depth.get();
         self.depth.set(depth + 1);
         let is = depth < MOST_FUNCTIONS
-            && (matches!(self.check_in(helpers, part, &|_| false), Some(Ok(_)))
+            && (matches!(self.check_in(helpers, part, None, &|_| false), Some(Ok(_)))
                 || self.fails_by_handle(helpers, part));
         self.depth.set(depth);
         self.asserts.borrow_mut().insert(key, is);
@@ -721,7 +828,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let first = open.first().map(|p| p.file);
         let of_row = first.filter(|_| row.is_some());
         let mut done: HashSet<Part> = HashSet::new();
-        let mut left = MOST_CALLS;
+        let mut left = self.share.get();
+        let too_many = |what: String| Checks::Unknown(Unread::TooMuch(what));
+        let functions = || too_many(format!("{MOST_FUNCTIONS} functions"));
         // The first thing that is not known.
         let mut unknown: Option<Unread> = None;
         let (mut runs_tested, mut too_much) = (false, false);
@@ -730,7 +839,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 continue;
             }
             if done.len() > MOST_FUNCTIONS {
-                return Checks::Unknown(Unread::TooMuch);
+                return functions();
             }
             let without = match Some(part.file) == first {
                 true => without,
@@ -776,7 +885,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 });
             };
             if part.is != Is::Tested {
-                match self.check_in(helpers, &part, &out) {
+                let row = row.filter(|_| of_row == Some(part.file));
+                match self.check_in(helpers, &part, row, &out) {
                     Some(Ok(_)) if !part.weak => return Checks::Found,
                     Some(Ok(at) | Err(at)) => note(at),
                     None => {}
@@ -827,12 +937,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let from = code.calls.partition_point(|c| c.at < part.span.0);
             let calls = code.calls[from..].iter().take_while(|c| c.at < part.span.1);
             for c in calls.filter(|c| !out(c.at)) {
-                left -= 1;
-                let of_all = self.left.get();
-                if left == 0 || of_all == 0 {
-                    return Checks::Unknown(Unread::TooMuch);
+                if left == 0 {
+                    let share = self.share.get();
+                    return too_many(match share < MOST_CALLS {
+                        true => format!(
+                            "{share} calls, its share of the {MOST_OF_FILE} that are followed for all tagged subtests of a file"
+                        ),
+                        false => format!("{share} calls"),
+                    });
                 }
-                self.left.set(of_all - 1);
+                left -= 1;
                 count(1);
                 let row = row.filter(|_| of_row == Some(part.file));
                 let language = self.files[part.file].language;
@@ -850,7 +964,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             }
         }
         if too_much {
-            return Checks::Unknown(Unread::TooMuch);
+            return functions();
         }
         // `price.notify = (n) => assert.equal(n, 4)`
         let reached = first.filter(|_| unknown.is_none() && runs_tested);
@@ -992,7 +1106,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let from = code.throws.partition_point(|at| *at < part.span.0);
             if done.len() > MOST_FUNCTIONS
                 || code.throws.get(from).is_some_and(|at| within(*at))
-                || self.check_in(helpers, &part, &|_| false).is_some()
+                || self.check_in(helpers, &part, None, &|_| false).is_some()
             {
                 return true;
             }
@@ -1137,7 +1251,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             // `s.T()`: what a suite has from its library says nothing of it.
             let of_library = |name: &str| !helpers.declares_function(name);
             let of_suite = suites.contains(u.name) && u.member.is_some_and(of_library);
-            if u.is_called() && (of_suite || self.runs_only(helpers, part, row, u)) {
+            if u.is_called() && of_suite || self.runs_only(helpers, part, row, u) {
                 continue;
             }
             // Also in `group.kit.left(6)`.
@@ -1171,7 +1285,8 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
 
     /// Whether what is called by a name is a function of the row of a table that
     /// the subtest is, to which nothing else is given, or a method in Go, and
-    /// does nothing with the object that it is called on: `tt.run(t)`.
+    /// does nothing with the object that it is called on: `tt.run(t)`. Or it
+    /// is something of the row that is no function.
     fn runs_only(
         &self,
         helpers: &Helpers<'f>,
@@ -1186,16 +1301,28 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return false;
         }
         let code = &self.code(part.file).code;
+        if !u.is_called() {
+            // `refund(5, c.amount)`: what the row has there is no function.
+            let params = part.given.then_some(part.span.0);
+            let of = (is_row && self.by_row.get())
+                .then(|| Follow::name(code, row, params, u.name, u.member, u.at));
+            return of.flatten().is_some_and(|r| r.of_row && r.is_data());
+        }
         let from = code.calls.partition_point(|c| c.at < u.at);
         let mut here = code.calls[from..].iter().take_while(|c| c.at == u.at);
-        let Some(c) = here.find(|c| c.direct && !c.made && Some(c.name) == u.member) else {
+        // `c.run()`, or `run()` after `const { run } = c`.
+        let is_it = |c: &&Call<'_>| match u.member {
+            Some(member) => c.direct && !c.made && c.name == member,
+            None => is_row && c.root == u.name && c.name == u.name,
+        };
+        let Some(c) = here.find(is_it) else {
             return false;
         };
         let call = (c.at, c.end);
         let found = match is_row {
             true => {
                 let params = part.given.then_some(part.span.0);
-                let runs = Follow::name(code, row, params, c.root, Some(c.name), c.at);
+                let runs = Follow::name(code, row, params, c.root, u.member, c.at);
                 let Some(mut runs) = runs else { return false };
                 let found = self.resolve(helpers, part, call, &mut runs);
                 if runs.open {
@@ -1306,6 +1433,15 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         };
         if !tested && c.names_assertion {
             return Does::Unknown;
+        }
+        if !tested && let Some(runs) = self.of_row(part, c, row) {
+            let doubt = runs.doubt;
+            let (found, known) = follow(runs);
+            open.extend(given(found).map(|p| Part {
+                weak: p.weak || doubt,
+                ..p
+            }));
+            return if_known(known);
         }
         let text = self.files[part.file].source.get(c.at..c.end).unwrap_or("");
         if let Some(of) = &c.unnamed {

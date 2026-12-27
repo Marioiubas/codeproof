@@ -165,6 +165,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
+    let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -417,6 +418,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             ),
             left_out: left_out(&root, &config)?,
             unwaited,
+            unsure_output,
             focuses,
             skips,
             root: &root,
@@ -1140,6 +1142,7 @@ struct Beside<'a> {
     left_out: Vec<String>,
     /// The tests that check only in tasks nothing visibly waits for.
     unwaited: BTreeSet<(String, usize)>,
+    unsure_output: BTreeSet<(String, usize)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1727,6 +1730,12 @@ fn evaluate_single_requirement(
         if beside.unwaited.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only inside a task that nothing visibly waits for; if it does not end in time, its failure is not seen.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.unsure_output.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}): it is not known whether what it prints comes from the project's code. Print what a call gives back: `fmt.Println(Refund(5, 3))`.",
                 t.name, t.file, t.line
             ));
         }

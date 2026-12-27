@@ -1113,6 +1113,7 @@ pub struct FileBindings {
     pub shadowed: BTreeSet<String>,
     /// Kotlin, C#, Ruby: names the file uses that resolve to a declaration
     /// of the repository's production code (not test code), unambiguously.
+    /// Go: see [`go_examples_code`].
     pub production: BTreeSet<String>,
     /// Python: the names bound by an import to something of test code.
     #[serde(default)]
@@ -1375,6 +1376,8 @@ impl SymbolIndex {
             let fam = family(input.language)?;
             let mut st = LanguageStats::default();
             let mut abst: Vec<Abstention> = Vec::new();
+            // What may be a module of the repository that was not found.
+            let mut open: Vec<&String> = Vec::new();
             let ms = modules.get(fam);
             let empty: BTreeMap<String, Module> = BTreeMap::new();
             let ms = ms.unwrap_or(&empty);
@@ -1517,9 +1520,19 @@ impl SymbolIndex {
                             out.push((class, ImportKind::Module, vec![id]));
                         }
                     }
-                    Resolved::External => st.external += 1,
+                    Resolved::External => {
+                        st.external += 1;
+                        // Go: without a `go.mod` it can be a package of ours.
+                        if fam == "go"
+                            && imp.spec.split('/').next().is_some_and(|s| s.contains('.'))
+                            && go_mods.module_of(input, probes).is_none()
+                        {
+                            open.push(&imp.local);
+                        }
+                    }
                     Resolved::Abstain(reason) => {
                         st.abstained += 1;
+                        open.push(&imp.local);
                         abst.push(Abstention {
                             file: input.rel_path.to_string(),
                             line: imp.line,
@@ -1529,7 +1542,10 @@ impl SymbolIndex {
                     }
                 }
             }
-            let (prod, prod_deps) = production_names(input, fam, &out, ms, &tables);
+            let (mut prod, prod_deps) = production_names(input, fam, &out, ms, &tables);
+            if fam == "go" {
+                prod = go_examples_code(input, &out, &open, ms);
+            }
             Some((fam, out, st, abst, prod, prod_deps))
         });
         let mut resolved: BTreeMap<&str, Vec<Bound>> = BTreeMap::new();
@@ -2624,6 +2640,36 @@ fn production_names(
         names.insert(name);
     }
     (names, deps)
+}
+
+/// Go: for a file with examples, the packages of the repository that it
+/// imports and the functions of its own package outside of test files, and
+/// with a `?` what it imports that may be one.
+fn go_examples_code(
+    input: &IndexInput<'_>,
+    out: &[(String, ImportKind, Vec<String>)],
+    open: &[&String],
+    ms: &BTreeMap<String, Module>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let defined = &input.symbols.defined;
+    if !defined.iter().any(|n| n.starts_with("Example")) {
+        return names;
+    }
+    let functions = |id: &str| ms.get(id).into_iter().flat_map(|m| m.defs.keys().cloned());
+    let package = input.symbols.package.as_deref().unwrap_or_default();
+    if !package.ends_with("_test") {
+        let dir = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+        names.extend(functions(dir));
+    }
+    for (local, kind, ids) in out {
+        match kind {
+            ImportKind::Star => names.extend(ids.iter().flat_map(|id| functions(id))),
+            _ => _ = names.insert(local.clone()),
+        }
+    }
+    names.extend(open.iter().map(|local| format!("?{local}")));
+    names
 }
 
 /// How a workspace package's entry point is declared.

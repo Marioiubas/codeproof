@@ -1122,7 +1122,7 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     }
 }
 
-/// Names bound to `*testing.T` or `testing.TB` anywhere in a Go function,
+/// Names bound to `*testing.T`, `*testing.F` or `testing.TB` anywhere in a Go function,
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
@@ -1136,7 +1136,7 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            if matches!(ty.as_str(), "*testing.T" | "testing.TB") {
+            if matches!(ty.as_str(), "*testing.T" | "*testing.F" | "testing.TB") {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
                     let name = node_text(name, source).trim().to_string();

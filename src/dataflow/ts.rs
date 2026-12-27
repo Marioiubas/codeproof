@@ -1,6 +1,7 @@
 //! TypeScript / JavaScript test data-flow (CP009, CP012, CP013) and
 //! cross-file test-helper summaries.
 
+use super::changed::{JsChanged, decides_itself};
 use super::js_stand_ins::{FileStandIns, TestStandIns};
 use super::*;
 
@@ -352,10 +353,17 @@ pub(super) struct DataflowState<'a> {
     /// What the test, its hooks and its file replace; none in a helper file.
     stand_ins: Option<&'a TestStandIns<'a, 'a, 'a>>,
     tainted_by_callback_or_receiver: BTreeSet<String>,
+    /// What else may have changed a local, and what each loop writes.
+    changed: std::rc::Rc<JsChanged<'a>>,
+    /// A statement that the test alone decides.
+    own: std::ops::Range<usize>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
     budget: Budget,
+    /// While one expression is read, the bytes of a chain of calls in it, and
+    /// [`asks_own`] of that: each call of the chain asks.
+    chain: std::cell::Cell<Option<(usize, usize, bool)>>,
 }
 
 /// Whether it cannot be told if the test says anything of the code (see
@@ -383,10 +391,13 @@ pub(super) fn analyze_test_body<'a>(
         params: BTreeSet::new(),
         stand_ins: Some(stand_ins),
         tainted_by_callback_or_receiver: BTreeSet::new(),
+        changed: Default::default(),
+        own: 0..0,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
         budget: Budget::default(),
+        chain: Default::default(),
     };
 
     // A local written inside a nested callback (`server.on('x', () => { got = v })`,
@@ -399,6 +410,9 @@ pub(super) fn analyze_test_body<'a>(
         false,
         &mut state.tainted_by_callback_or_receiver,
     );
+
+    let checks = |n: Node<'_>| is_assertion_call(n, source, symbols);
+    state.changed = JsChanged::new(body, source, &checks).into();
 
     // Function parameters in a test callback (e.g. Playwright fixtures `{ page }`) start Unknown.
     if let Some(params) = callback.child_by_field_name("parameters") {
@@ -648,7 +662,14 @@ fn statement<'a>(
             }
         }
         "if_statement" | "for_statement" | "for_in_statement" | "while_statement"
-        | "try_statement" | "catch_clause" | "statement_block" => {
+        | "do_statement" | "labeled_statement" | "try_statement" | "catch_clause"
+        | "statement_block" => {
+            state.is_own(stmt, source, symbols);
+            let runs = runs_as(stmt, source, symbols, state);
+            // What the round before left is there at the start of this one.
+            if !matches!(stmt.kind(), "if_statement" | "try_statement") {
+                state.join_writes(stmt, runs);
+            }
             // Conservatively collect assertions and mark reassigned variables inside branches as Unknown.
             let before_env = state.env.clone();
             // `thrown`, set where the calls of the `try` threw, is theirs.
@@ -682,12 +703,93 @@ fn statement<'a>(
                     *cur = cur.join(decided);
                 }
             }
+            state.join_writes(stmt, runs);
         }
         "return_statement" => {
             collect_assertions_in_node(stmt, source, symbols, state);
         }
+        // `switch (queue.next()) { case 1: n++; }`: not followed, and nor are
+        // `else` and `finally`.
         _ => {
+            state.is_own(stmt, source, symbols);
+            state.join_writes(stmt, ValueOrigin::Unknown);
             collect_assertions_in_node(stmt, source, symbols, state);
+        }
+    }
+}
+
+/// What decides whether, and how often, what is in a statement runs.
+fn runs_as<'a>(
+    stmt: Node<'a>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'a>,
+) -> ValueOrigin {
+    if state.is_in_own(stmt) || state.changed.flow.written(stmt.byte_range()).is_empty() {
+        return ValueOrigin::LocalPure;
+    }
+    let decides = match stmt.kind() {
+        "if_statement" => stmt.child_by_field_name("condition"),
+        "for_statement" | "while_statement" | "do_statement" | "for_in_statement"
+            if state.changed.flow.is_left_early(stmt.byte_range()) =>
+        {
+            return ValueOrigin::Unknown;
+        }
+        // Its names are declared after this is asked.
+        "for_statement" => {
+            let own = |id: &str| {
+                let names = stmt.child_by_field_name("initializer");
+                contains_identifier_token(names.map_or("", |n| node_text(n, source)), id)
+                    || state.is_pure(id, stmt, symbols)
+            };
+            let condition = stmt.child_by_field_name("condition");
+            let is_plain = condition.is_some_and(|c| decides_itself(c, source, own));
+            return match is_plain {
+                true => ValueOrigin::LocalPure,
+                false => ValueOrigin::Unknown,
+            };
+        }
+        "while_statement" | "do_statement" => stmt.child_by_field_name("condition"),
+        "for_in_statement" => stmt.child_by_field_name("right"),
+        // What a `try` tells is worked out where it is read.
+        _ => return ValueOrigin::LocalPure,
+    };
+    decides.map_or(ValueOrigin::Unknown, |d| {
+        eval_expr(d, source, symbols, state)
+    })
+}
+
+impl DataflowState<'_> {
+    fn is_pure(&self, name: &str, at: Node<'_>, symbols: &FileSymbolTable) -> bool {
+        resolve_identifier(name, at.start_byte(), symbols, self) == ValueOrigin::LocalPure
+    }
+
+    fn is_in_own(&self, node: Node<'_>) -> bool {
+        self.own.start <= node.start_byte() && node.end_byte() <= self.own.end
+    }
+
+    /// Notes whether a statement that writes is decided by the test alone:
+    /// `finally { done = true; }`.
+    fn is_own(&mut self, stmt: Node<'_>, source: &str, symbols: &FileSymbolTable) {
+        if !self.is_in_own(stmt)
+            && !self.changed.flow.written(stmt.byte_range()).is_empty()
+            && decides_itself(stmt, source, |id| self.is_pure(id, stmt, symbols))
+        {
+            self.own = stmt.byte_range();
+        }
+    }
+
+    /// `origin` decides whether, or how often, `node` runs, and so what is
+    /// in the locals it writes.
+    fn join_writes(&mut self, node: Node<'_>, origin: ValueOrigin) {
+        if origin == ValueOrigin::LocalPure || self.is_in_own(node) {
+            return;
+        }
+        let changed = self.changed.clone();
+        for (_, name) in changed.flow.written(node.byte_range()) {
+            if let Some(cur) = self.env.get_mut(*name) {
+                *cur = cur.join(origin);
+            }
         }
     }
 }
@@ -747,7 +849,7 @@ pub(super) fn handle_expression_statement<'a>(
         }
         for id in lhs_ids {
             let origin = if partial {
-                resolve_identifier(&id, symbols, state).join(rhs_origin)
+                resolve_identifier(&id, left.start_byte(), symbols, state).join(rhs_origin)
             } else {
                 rhs_origin
             };
@@ -760,6 +862,44 @@ pub(super) fn handle_expression_statement<'a>(
     if is_assertion_call(inner, source, symbols) {
         collect_assertions_in_node(inner, source, symbols, state);
         return;
+    }
+
+    // `sum += x`, `seen.push(x)`: the local keeps what it had, and gets that.
+    let put = match inner.kind() {
+        "augmented_assignment_expression" => inner
+            .child_by_field_name("left")
+            .zip(inner.child_by_field_name("right")),
+        "call_expression" => inner
+            .child_by_field_name("function")
+            .filter(|f| {
+                f.child_by_field_name("property")
+                    .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
+            })
+            .and_then(|f| f.child_by_field_name("object"))
+            .zip(inner.child_by_field_name("arguments")),
+        "update_expression" => None,
+        // `queue.next() && n++`
+        _ => {
+            state.join_writes(inner, ValueOrigin::Unknown);
+            None
+        }
+    };
+    if let Some((place, what)) = put
+        && let Some(name) = root_identifier(place, source)
+        && state.env.contains_key(&name)
+        && !state.is_in_own(stmt)
+    {
+        let mut w = what.walk();
+        let all: Vec<Node<'_>> = match what.kind() {
+            "arguments" => what.named_children(&mut w).collect(),
+            _ => vec![what],
+        };
+        for what in all {
+            let origin = eval_expr(what, source, symbols, state);
+            if let Some(cur) = state.env.get_mut(&name) {
+                *cur = cur.join(origin);
+            }
+        }
     }
 
     // Check bare call whose return value is ignored.
@@ -787,7 +927,7 @@ pub(super) fn handle_expression_statement<'a>(
 }
 
 /// Methods that change the receiver in place (arrays, maps, sets, dates).
-const MUTATORS: &[&str] = &[
+pub(super) const MUTATORS: &[&str] = &[
     "push",
     "pop",
     "shift",
@@ -1206,6 +1346,7 @@ pub(super) fn eval_expr<'a>(
     symbols: &FileSymbolTable,
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
+    state.chain.set(None);
     eval_joined(&state.budget, node, join_strict, |n, work| {
         eval_step(n, source, symbols, state, work)
     })
@@ -1245,7 +1386,7 @@ fn eval_step<'t>(
                     }
                 } else if ch.kind() == "shorthand_property_identifier" {
                     let name = node_text(ch, source).trim();
-                    origin = origin.join(resolve_identifier(name, symbols, state));
+                    origin = origin.join(resolve_identifier(name, ch.start_byte(), symbols, state));
                 } else if ch.kind() == "spread_element" {
                     let mut sw = ch.walk();
                     work.extend(ch.named_children(&mut sw));
@@ -1262,7 +1403,7 @@ fn eval_step<'t>(
         }
         "identifier" | "shorthand_property_identifier" => {
             let name = node_text(cur, source).trim();
-            resolve_identifier(name, symbols, state)
+            resolve_identifier(name, cur.start_byte(), symbols, state)
         }
         "member_expression" if asked_of_a_mock(cur, state).is_some() => {
             asked_of_a_mock(cur, state).unwrap_or(ValueOrigin::Unknown)
@@ -1326,6 +1467,7 @@ pub(super) fn eval_call_expr<'a>(
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
     let mut first = true;
+    state.chain.set(None);
     eval_joined(&state.budget, node, join_strict, |n, work| {
         if std::mem::take(&mut first) {
             call_step(n, source, symbols, state, work)
@@ -1455,14 +1597,65 @@ fn call_step<'t>(
             return ValueOrigin::ProductionDerived;
         }
         work.push(obj);
+        // `[1, 2].map((x) => double(x))`, `/total/.test(out)`
+        if asks_own(obj, source, state)
+            && let Some(args) = node.child_by_field_name("arguments")
+        {
+            let mut w = args.walk();
+            let is_js = |a: &Node<'_>| is_pure_builtin_call(node_text(*a, source).trim());
+            work.extend(args.named_children(&mut w).filter(|a| !is_js(a)));
+        }
         return ValueOrigin::LocalPure;
     }
 
     ValueOrigin::Unknown
 }
 
+/// Whether what a chain of calls starts with is a literal or a constant of
+/// the test, so that only what it is given can bring something else in.
+fn asks_own(chain: Node<'_>, source: &str, state: &DataflowState<'_>) -> bool {
+    // The calls of one chain begin where it begins.
+    let (start, end) = (chain.start_byte(), chain.end_byte());
+    if let Some((from, to, own)) = state.chain.get()
+        && from == start
+        && end <= to
+    {
+        return own;
+    }
+    let own = starts_with_own(chain, source, state);
+    state.chain.set(Some((start, end, own)));
+    own
+}
+
+fn starts_with_own(chain: Node<'_>, source: &str, state: &DataflowState<'_>) -> bool {
+    let mut cur = chain;
+    loop {
+        crate::walk::count(1);
+        cur = unwrap_await_parens(cur);
+        let next = cur
+            .child_by_field_name("function")
+            .or_else(|| cur.child_by_field_name("object"));
+        match next {
+            Some(n) => cur = n,
+            None if cur.kind() == "non_null_expression" => match cur.named_child(0) {
+                Some(n) => cur = n,
+                None => return false,
+            },
+            None => break,
+        }
+    }
+    match cur.kind() {
+        "array" | "object" | "string" | "template_string" | "regex" => true,
+        "identifier" => {
+            state.env.get(node_text(cur, source).trim()) == Some(&ValueOrigin::LocalPure)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn resolve_identifier(
     name: &str,
+    at: usize,
     symbols: &FileSymbolTable,
     state: &DataflowState<'_>,
 ) -> ValueOrigin {
@@ -1470,7 +1663,10 @@ pub(super) fn resolve_identifier(
         return ValueOrigin::Unknown;
     }
     if let Some(origin) = state.env.get(name) {
-        return *origin;
+        return match origin {
+            ValueOrigin::LocalPure if state.changed.is_changed(name, at) => ValueOrigin::Unknown,
+            _ => *origin,
+        };
     }
     if let Some(mod_spec) = symbols
         .imported_symbols
@@ -1892,10 +2088,13 @@ pub(super) fn classify_ts_exported_helper_fn<'a>(
         params: BTreeSet::new(),
         stand_ins: None,
         tainted_by_callback_or_receiver: BTreeSet::new(),
+        changed: Default::default(),
+        own: 0..0,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
         budget: Budget::default(),
+        chain: Default::default(),
     };
 
     let verdict = classify_helper_body(body, source, symbols, &mut state);

@@ -228,6 +228,10 @@ pub struct FileAnalysis {
     /// nothing in them visibly waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unwaited: Vec<usize>,
+    /// The lines of Go's examples that print something of which it is not
+    /// certain that the code gave it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsure_output: Vec<usize>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
