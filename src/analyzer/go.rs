@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::GoFile;
 use crate::dataflow::go_tables::{Runs, Shared};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
@@ -16,8 +17,19 @@ pub(crate) fn analyze<'t>(
 ) {
     let names = super::decl::GoFileNames::new(root, source);
     let shared = Shared::new(root, source);
+    let own = (root, std::cell::OnceCell::new());
     preorder(root, |node, _| {
-        walk(node, &names, &shared, source, file, is_test_file, h, out)
+        walk(
+            node,
+            &names,
+            &shared,
+            &own,
+            source,
+            file,
+            is_test_file,
+            h,
+            out,
+        )
     });
     let nothing_skips = &Parking {
         functions: &Default::default(),
@@ -51,6 +63,7 @@ fn walk<'t>(
     node: Node<'t>,
     go_names: &super::decl::GoFileNames,
     shared: &Shared<'t, '_>,
+    own: &(Node<'t>, std::cell::OnceCell<GoFile>),
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -75,7 +88,43 @@ fn walk<'t>(
                 && (suite_receiver.is_some()
                     || node
                         .child_by_field_name("parameters")
-                        .is_some_and(|p| node_text(p, source).contains("testing.T")));
+                        .is_some_and(|p| node_text(p, source).contains("testing.T")))
+                || file.ends_with("_test.go")
+                    && node.kind() == "function_declaration"
+                    && is_go_test_name(&fn_name, "Fuzz")
+                    && fuzz_checks(node, source, h, &|| go_names.of(node, source, None, h));
+
+            // `func ExampleRefund() { … // Output: 2 }`: `go test` runs it and
+            // compares what it prints.
+            if file.ends_with("_test.go")
+                && node.kind() == "function_declaration"
+                && is_go_test_name(&fn_name, "Example")
+                && let Some(body) = node.child_by_field_name("body")
+                && says_output(body, source)
+                && crate::dataflow::prints_what_code_gives(
+                    body,
+                    source,
+                    h,
+                    own.1.get_or_init(|| GoFile::new(own.0, source)),
+                    go_names.of(node, source, None, h),
+                )
+            {
+                out.tests.push(TestCase {
+                    only_stand_ins: false,
+                    scope: Vec::new(),
+                    titles: Vec::new(),
+                    reported_as: Vec::new(),
+                    requirement_ids: extract_requirement_ids(&fn_name),
+                    name: fn_name,
+                    file: file.to_string(),
+                    line: node.start_position().row + 1,
+                    end_line: node.end_position().row + 1,
+                    assertions: 1,
+                    skipped: false,
+                    kind: crate::model::TestKind::Normal,
+                });
+                return Visit::Skip;
+            }
 
             let useless = (in_test_file && fn_name == "TestMain")
                 .then(|| super::go_main::useless(node, source))
@@ -289,6 +338,107 @@ fn walk<'t>(
         _ => {}
     }
     Visit::Descend
+}
+
+/// Whether `go test` takes a function for one of its kind: `FuzzRefund`, but
+/// not `Fuzzy`.
+fn is_go_test_name(name: &str, kind: &str) -> bool {
+    name.strip_prefix(kind)
+        .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
+}
+
+/// Whether `go test` runs what a fuzz target checks: `f.Fuzz` is given a
+/// function that can fail, and `f.Add` something to run it with. Without a
+/// seed it runs with none, and what is in `testdata/fuzz` is not seen here.
+fn fuzz_checks(
+    func: Node<'_>,
+    source: &str,
+    h: &FileHelpers,
+    names: &dyn Fn() -> super::decl::GoTestNames,
+) -> bool {
+    let is_fuzz = |p: Node<'_>| node_text(p, source).contains("testing.F");
+    let (Some(params), Some(body)) = (
+        func.child_by_field_name("parameters"),
+        func.child_by_field_name("body"),
+    ) else {
+        return false;
+    };
+    if !is_fuzz(params) {
+        return false;
+    }
+    let given = go_param_names(func, source);
+    let (mut seeded, mut target) = (false, None);
+    preorder(body, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && let Some((of, method)) = node_text(f, source).trim().rsplit_once('.')
+            && given.iter().any(|g| g == of)
+        {
+            seeded |= method == "Add";
+            if method == "Fuzz" {
+                target = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0))
+                    .filter(|a| a.kind() == "func_literal");
+            }
+        }
+        Visit::Descend
+    });
+    let Some(target) = target.filter(|_| seeded) else {
+        return false;
+    };
+    let names = names();
+    let mut checks = false;
+    preorder(target, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && let callee = node_text(f, source).trim()
+        {
+            checks = names.is_failure_call(callee)
+                || names.is_assert_call(callee)
+                || h.asserts_at(callee, n);
+        }
+        if checks { Visit::Stop } else { Visit::Descend }
+    });
+    checks
+}
+
+/// Whether the last comment in an example's body says what it prints. `go
+/// test` only compiles an example without, and one that prints nothing says
+/// nothing.
+fn says_output(body: Node<'_>, source: &str) -> bool {
+    let mut group: Vec<Node<'_>> = Vec::new();
+    preorder(body, |n, _| {
+        if n.kind() == "comment" {
+            let follows = group
+                .last()
+                .is_some_and(|l| l.end_position().row + 1 >= n.start_position().row);
+            // Code between two lines of comments parts them.
+            let alone = group.last().is_some_and(|l| {
+                source
+                    .get(l.end_byte()..n.start_byte())
+                    .is_some_and(|t| t.trim().is_empty())
+            });
+            if !(follows && alone) {
+                group.clear();
+            }
+            group.push(n);
+        }
+        Visit::Descend
+    });
+    let text = group.iter().map(|n| {
+        let t = node_text(*n, source).trim();
+        let t = t.strip_prefix("//").unwrap_or(t);
+        let t = t.strip_prefix("/*").unwrap_or(t);
+        t.strip_suffix("*/").unwrap_or(t).to_string() + "\n"
+    });
+    let text = text.collect::<String>().to_lowercase();
+    let text = text.trim_start();
+    let text = text
+        .strip_prefix("unordered ")
+        .unwrap_or(text)
+        .strip_prefix("output:");
+    text.is_some_and(|expected| !expected.trim().is_empty())
 }
 
 /// Reports a placeholder panic or a swallowed error at one node of a

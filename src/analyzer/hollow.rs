@@ -11,6 +11,7 @@ use crate::dataflow::js_names::OwnAssert;
 use crate::dataflow::py_names::{canonical, holds};
 use crate::walk::{Visit, preorder};
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
@@ -485,6 +486,17 @@ pub(super) fn misplaced<'s>(
         {
             n.child_by_field_name("arguments").map(named)?
         }
+        // Minitest's and Test::Unit's with one operand: `assert v, 99`.
+        (Family::Ruby, "call")
+            if n.child_by_field_name("receiver").is_none()
+                && RUBY_ONE_OPERAND.contains(&callee_text)
+                // The project's own may compare the two.
+                && helpers.verdict(n).is_none()
+                && !helpers.calls.contains_key(callee_text)
+                && !helpers.asserting.contains(callee_text) =>
+        {
+            n.child_by_field_name("arguments").map(named)?
+        }
         _ => return None,
     };
     let [subject, message] = operands[..] else {
@@ -492,6 +504,7 @@ pub(super) fn misplaced<'s>(
     };
     // A test's own yes or no, with an odd message.
     let is_condition = answers_yes_or_no(subject, source)
+        || (family == Family::Ruby && is_ruby_condition(subject, source))
         || matches!(
             subject.kind(),
             "comparison_operator" | "not_operator" | "boolean_operator" | "true" | "false"
@@ -502,10 +515,126 @@ pub(super) fn misplaced<'s>(
                 node_text(o, source).contains(['=', '<', '>', '&', '|'])
                     || matches!(node_text(o, source), "in" | "instanceof")
             }));
-    (is_value(message, source) && !is_condition).then(|| {
+    let is_value = match family {
+        Family::Ruby => is_ruby_value(message, source, &helpers.ruby_constants),
+        _ => is_value(message, source),
+    };
+    (is_value && !is_condition).then(|| {
         let shown = |n| short(n, source).unwrap_or("…");
         (shown(subject), shown(message))
     })
+}
+
+/// Ruby's assertions whose second operand is a message.
+const RUBY_ONE_OPERAND: &[&str] = &[
+    "assert",
+    "refute",
+    "assert_nil",
+    "refute_nil",
+    "assert_not_nil",
+    "assert_empty",
+    "refute_empty",
+    "assert_not_empty",
+    "assert_not",
+    "assert_true",
+    "assert_false",
+];
+
+/// `a == b`, `!paid`, `list.include?(3)`; but `v.nil?` says little of `v`.
+fn is_ruby_condition(subject: Node<'_>, source: &str) -> bool {
+    let text = |field: &str| {
+        subject
+            .child_by_field_name(field)
+            .map_or("", |c| node_text(c, source).trim())
+    };
+    match subject.kind() {
+        "binary" => {
+            text("operator").contains(['=', '<', '>', '&', '|', '~'])
+                || matches!(text("operator"), "and" | "or")
+        }
+        "unary" => matches!(text("operator"), "!" | "not" | "defined?"),
+        "call" => text("method").ends_with('?') && text("method") != "nil?",
+        _ => false,
+    }
+}
+
+/// Whether Ruby cannot have been given `message` to print: a number, a
+/// symbol, yes, no or nothing, a list or hash with nothing worked out in it,
+/// a constant that holds one of these, or a class of Ruby's own.
+fn is_ruby_value(message: Node<'_>, source: &str, constants: &BTreeSet<String>) -> bool {
+    const CLASSES: &[&str] = &[
+        "Array",
+        "FalseClass",
+        "Float",
+        "Hash",
+        "Integer",
+        "NilClass",
+        "Numeric",
+        "String",
+        "Symbol",
+        "TrueClass",
+    ];
+    let name = node_text(message, source).trim();
+    match message.kind() {
+        "constant" => CLASSES.contains(&name) || constants.contains(name),
+        _ => is_ruby_literal(message),
+    }
+}
+
+/// Ruby: the constants to which a file only gives what is no message:
+/// `WANT = 4`.
+pub(super) fn ruby_constants(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let (mut values, mut others) = (BTreeSet::new(), BTreeSet::new());
+    preorder(root, |n, _| {
+        if n.kind() == "assignment"
+            && let Some(name) = n.child_by_field_name("left")
+            && name.kind() == "constant"
+        {
+            let name = node_text(name, source).trim().to_string();
+            match n.child_by_field_name("right").is_some_and(is_ruby_literal) {
+                true => values.insert(name),
+                false => others.insert(name),
+            };
+        }
+        Visit::Descend
+    });
+    &values - &others
+}
+
+fn is_ruby_literal(value: Node<'_>) -> bool {
+    if value.kind() == "string" {
+        return false;
+    }
+    let mut literal = true;
+    preorder(value, |n, _| {
+        let kind = n.kind();
+        let holds = matches!(
+            kind,
+            "array" | "hash" | "pair" | "range" | "unary" | "comment"
+        );
+        if !n.is_named() || holds {
+            return Visit::Descend;
+        }
+        literal &= matches!(
+            kind,
+            "integer"
+                | "float"
+                | "rational"
+                | "complex"
+                | "true"
+                | "false"
+                | "nil"
+                | "simple_symbol"
+                | "hash_key_symbol"
+                | "string_array"
+                | "symbol_array"
+        ) || kind == "string" && n.named_child_count() <= 1 && {
+            let part = n.named_child(0);
+            part.is_none_or(|p| p.kind() == "string_content")
+        };
+        if literal { Visit::Skip } else { Visit::Stop }
+    });
+    literal
 }
 
 /// `isinstance(v, int)`, `path.is_file()`, `s.startsWith("a")`: comparing one

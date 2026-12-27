@@ -47,6 +47,10 @@ pub struct FileHelpers {
     /// that return one (`bail!`); one of another file as `::left`.
     #[serde(default)]
     pub by_error: BTreeSet<String>,
+    /// Ruby: the constants of the file that hold a number, a list or the
+    /// like. Per file, like `foreign`.
+    #[serde(default)]
+    pub ruby_constants: BTreeSet<String>,
     /// Rust: the modules that a file declares, and what it imports of them.
     /// Per file, like `foreign`.
     #[serde(default)]
