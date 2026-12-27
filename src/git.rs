@@ -440,8 +440,7 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
         return true;
     }
     let git = hardened_git_in_submodule;
-    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
-    if !fields(git(dir), &args).is_ok_and(|s| edited_paths(dir, git, &s).is_empty()) {
+    if !edited_paths(dir, git, &[]).is_ok_and(|edited| edited.is_empty()) {
         return true;
     }
     dirty_submodules_at(dir, hardened_git_in_submodule(dir), depth + 1)
@@ -452,6 +451,8 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
 /// `--assume-unchanged` or `--skip-worktree` git never looks at, and calls
 /// unchanged whatever it holds.
 pub(crate) struct OpenIndex {
+    /// Makes a command that runs in the repository.
+    pub(crate) git: fn(&Path) -> Command,
     copy: Option<tempfile::TempDir>,
     /// The files that had one.
     marked: HashSet<String>,
@@ -461,6 +462,11 @@ impl OpenIndex {
     /// The index of the repository at `top`, or a copy without these marks if
     /// it has any. A file that a sparse checkout leaves out keeps its own.
     pub(crate) fn new(top: &Path) -> Result<Self> {
+        Self::with(top, hardened_git)
+    }
+
+    /// [`OpenIndex::new`] for a repository that `git` makes commands for.
+    fn with(top: &Path, git: fn(&Path) -> Command) -> Result<Self> {
         let run = |git: &mut Command| -> Result<Vec<u8>> {
             let out = git.output().context("git could not be run")?;
             if !out.status.success() {
@@ -471,7 +477,7 @@ impl OpenIndex {
             }
             Ok(out.stdout)
         };
-        let listed = run(hardened_git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
+        let listed = run(git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
         let mut marked = Vec::new();
         for entry in listed.split(|b| *b == 0) {
             // `<mark>` SPACE `<path>`
@@ -490,15 +496,17 @@ impl OpenIndex {
         }
         if marked.is_empty() {
             return Ok(Self {
+                git,
                 copy: None,
                 marked: HashSet::new(),
             });
         }
-        let index = run(hardened_git(top).args(["rev-parse", "--git-path", "index"]))?;
+        let index = run(git(top).args(["rev-parse", "--git-path", "index"]))?;
         let index = index.strip_suffix(b"\n").unwrap_or(&index);
         let index = exact_os_string(index).context("the index has no name on this system")?;
         let names = marked.split(|b| *b == 0).filter(|n| !n.is_empty());
         let copy = Self {
+            git,
             copy: Some(tempfile::tempdir()?),
             marked: names
                 .map(|n| String::from_utf8_lossy(n).into_owned())
@@ -506,9 +514,8 @@ impl OpenIndex {
         };
         std::fs::copy(top.join(index), copy.path().context("no copy")?)?;
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
-            let mut git = hardened_git(top);
-            copy.use_in(&mut git);
-            run(git
+            run(copy
+                .git(top)
                 .args(["update-index", mark, "-z", "--stdin"])
                 .stdin(input(&marked)?))?;
         }
@@ -522,6 +529,13 @@ impl OpenIndex {
     /// Whether `path` had a mark.
     pub(crate) fn marked(&self, path: &str) -> bool {
         self.marked.contains(path)
+    }
+
+    /// A command that runs at `top` and reads it.
+    pub(crate) fn git(&self, top: &Path) -> Command {
+        let mut git = (self.git)(top);
+        self.use_in(&mut git);
+        git
     }
 
     /// Makes `git` read it.
@@ -816,9 +830,15 @@ pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<Strin
         .collect()
 }
 
-/// The paths in the output of `git status --porcelain=v1 -z` that differ from
-/// `HEAD`, without those that are [`as_checked_out`].
-fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec<String> {
+/// The paths that `git status` with the options `more` names at `top`, without
+/// those that are [`as_checked_out`]. Files that git was told not to look at
+/// are looked at, as the gate does ([`OpenIndex`]): with an edit hidden from
+/// it, `verify` called a tree clean that was not its commit (1.0.0-rc.10
+/// audit).
+fn edited_paths(top: &Path, git: fn(&Path) -> Command, more: &[&str]) -> Result<Vec<String>> {
+    let index = OpenIndex::with(top, git)?;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    let status = fields(index.git(top), &[&args[..], more].concat())?;
     let mut out = Vec::new();
     let mut maybe = HashMap::new();
     let mut entries = status.iter();
@@ -834,11 +854,14 @@ fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec
         }
         out.push(path.to_string());
     }
-    if !maybe.is_empty() {
+    if maybe.keys().any(|path| index.marked(path)) {
+        let edited = crate::accept::gate::edited_since_index(top, &index)?;
+        out.retain(|p| !maybe.contains_key(p) || edited.contains(p));
+    } else if !maybe.is_empty() {
         let same = as_checked_out(top, git, None, &maybe);
         out.retain(|p| !same.contains(p));
     }
-    out
+    Ok(out)
 }
 
 /// The files of the work tree at `top` that git tracks and that differ from
@@ -900,14 +923,7 @@ fn edits_at(
     depth: usize,
     out: &mut Vec<String>,
 ) -> Result<()> {
-    let args = [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=no",
-        IGNORE_SUBMODULE_TREES,
-    ];
-    let edited = edited_paths(dir, git, &fields(git(dir), &args)?);
+    let edited = edited_paths(dir, git, &["--untracked-files=no"])?;
     out.extend(edited.iter().map(|path| format!("{prefix}{path}")));
     for rel in submodules_in(dir, git)? {
         let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
@@ -960,9 +976,7 @@ fn untracked_at(
 /// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {
     let (top, _) = top_and_prefix(root)?;
-    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
-    let status = fields(hardened_git(&top), &args).ok()?;
-    if !edited_paths(&top, hardened_git, &status).is_empty() {
+    if !edited_paths(&top, hardened_git, &[]).ok()?.is_empty() {
         return Some(true);
     }
     // `git status` answered for the whole work tree; the submodules must be

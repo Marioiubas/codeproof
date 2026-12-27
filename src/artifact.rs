@@ -257,7 +257,7 @@ const MAX_UNCOMMITTED: usize = 20;
 /// the work tree. Reports, policies and other output that lies untracked in
 /// the tree are not part of what was judged, nor is source that the project
 /// excludes: packages, generated code.
-fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Option<Vec<String>> {
+pub(crate) fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Option<Vec<String>> {
     let top = crate::accept::gate::repo_toplevel(root).ok()?;
     let mut out = crate::git::tracked_edits(&top).ok()?;
     let globs = |patterns: &[String]| crate::analyzer::build_exclude_globset(patterns).ok();
@@ -342,6 +342,12 @@ pub(crate) fn still_uncommitted(
 /// Names are kept as they are. A lossy copy of a name that is not UTF-8
 /// names no file, so the file's content would go unread (1.0.0-rc.3 audit).
 pub fn project_files(src: &Path) -> Result<Vec<PathBuf>> {
+    files_below(src, true)
+}
+
+/// [`project_files`], or, without `git`, those that are found where git
+/// cannot be run or refuses the repository.
+fn files_below(src: &Path, git: bool) -> Result<Vec<PathBuf>> {
     use std::collections::{BTreeMap, BTreeSet};
     let excludes = crate::analyzer::build_exclude_globset(&crate::config::default_excludes())?;
     // Keyed by the bytes of the `/`-separated name: the digest's order.
@@ -363,13 +369,15 @@ pub fn project_files(src: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     let on_disk: BTreeSet<String> = utf8_names(&paths);
-    for rel in crate::git::unignored_files(src) {
-        paths.insert(slash_bytes(&rel), rel);
-    }
     let mut tracked = std::collections::HashSet::new();
-    for rel in crate::git::tracked_files(src).files() {
-        tracked.insert(slash_bytes(rel));
-        paths.insert(slash_bytes(rel), rel.clone());
+    if git {
+        for rel in crate::git::unignored_files(src) {
+            paths.insert(slash_bytes(&rel), rel);
+        }
+        for rel in crate::git::tracked_files(src).files() {
+            tracked.insert(slash_bytes(rel));
+            paths.insert(slash_bytes(rel), rel.clone());
+        }
     }
     // On a case-insensitive filesystem git can list `A.rs` and `a.rs` while
     // only one is on disk, and both names would read that one file: keep
@@ -413,19 +421,95 @@ fn utf8_names(
 /// fixtures, build configuration and every other file the tests could read;
 /// it is the same set the mutation sandbox copies.
 pub fn input_tree_digest(src: &Path) -> Result<String> {
+    Ok(states_digest(&input_states(src)?, |_| true))
+}
+
+/// A file by the bytes of its name, and [`file_state`] of it.
+type InputState = (Vec<u8>, (&'static [u8; 2], Vec<u8>));
+
+fn input_states(src: &Path) -> Result<Vec<InputState>> {
+    let states = project_files(src)?.into_iter().filter_map(|rel| {
+        // Submodule work trees and other directories are not files.
+        Some((slash_bytes(&rel), file_state(&src.join(&rel))?))
+    });
+    Ok(states.collect())
+}
+
+fn states_digest(states: &[InputState], counts: impl Fn(&[u8]) -> bool) -> String {
     let mut h = Sha256::new();
-    for rel in project_files(src)? {
-        let Some((kind, value)) = file_state(&src.join(&rel)) else {
-            // Submodule work trees and other directories are not files.
-            continue;
-        };
+    for (name, (kind, value)) in states.iter().filter(|(name, _)| counts(name)) {
         h.update(kind);
-        h.update(slash_bytes(&rel));
+        h.update(name);
         h.update([0u8]);
-        h.update(&value);
+        h.update(value);
         h.update([0u8]);
     }
-    Ok(hex::encode(h.finalize()))
+    hex::encode(h.finalize())
+}
+
+/// How the files that the tests may read compare with those that a report
+/// recorded ([`compare_inputs`]).
+pub(crate) enum Inputs {
+    NotRecorded,
+    /// They are not seen to be the same.
+    Differ,
+    Same {
+        /// Files that git does not track are here beside them.
+        more: bool,
+        /// Files that git tracks and that were not recorded.
+        unrecorded: Vec<String>,
+    },
+}
+
+/// Compares the files under `root` with `recorded`, the
+/// [`input_tree_digest`] in the report at `report`.
+///
+/// A digest of all files says only that something differs, and in an honest
+/// run something does: the report itself was written into the tree, or other
+/// results that git does not track. And a run that had no git did not know of
+/// the tracked files that an ignore pattern names. So these are left out, and
+/// what is left has to be the whole of what was recorded.
+pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path) -> Result<Inputs> {
+    use std::collections::HashSet;
+    type Keep<'a> = &'a dyn Fn(&[u8]) -> bool;
+    let Some(recorded) = recorded else {
+        return Ok(Inputs::NotRecorded);
+    };
+    let states = input_states(root)?;
+    let same = |more, unrecorded| Ok(Inputs::Same { more, unrecorded });
+    if states_digest(&states, |_| true) == recorded {
+        return same(false, vec![]);
+    }
+    let own = report.canonical().ok();
+    let own = own.and_then(|r| Some(slash_bytes(r.strip_prefix(root).ok()?)));
+    let is_own = |name: &[u8]| own.as_deref() == Some(name);
+    let untracked: HashSet<Vec<u8>> = crate::git::top_and_prefix(root)
+        .and_then(|(top, prefix)| {
+            let files = crate::git::untracked_files(&top).ok()?;
+            let here = files.iter().filter_map(|f| f.strip_prefix(&prefix));
+            Some(here.map(|f| f.as_bytes().to_vec()).collect())
+        })
+        .unwrap_or_default();
+    let tries: [(bool, Keep); 2] = [
+        (false, &|name| !is_own(name)),
+        (true, &|name| !is_own(name) && !untracked.contains(name)),
+    ];
+    for (more, counts) in tries {
+        if states_digest(&states, counts) == recorded {
+            return same(more, vec![]);
+        }
+    }
+    let walked = files_below(root, false)?;
+    let walked: HashSet<Vec<u8>> = walked.iter().map(|rel| slash_bytes(rel)).collect();
+    for (more, counts) in tries {
+        if states_digest(&states, |name| walked.contains(name) && counts(name)) == recorded {
+            let left_out = states.iter().map(|(name, _)| name);
+            let left_out = left_out.filter(|n| !walked.contains(*n) && counts(n));
+            let name = |n: &Vec<u8>| String::from_utf8_lossy(n).into_owned();
+            return same(more, left_out.map(name).collect());
+        }
+    }
+    Ok(Inputs::Differ)
 }
 
 /// What is at `path`, for a digest: a mark for its kind, and the digest of
