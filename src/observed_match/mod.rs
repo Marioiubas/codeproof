@@ -1631,9 +1631,11 @@ fn keys(name: &str, lengths: &HashSet<usize>) -> Keys {
     }
 }
 
-/// White space as one space, as XML attributes and reporters write it.
+/// White space as one space, as XML attributes and reporters write it. A title
+/// can have a code for a terminal in it, which an output has lost.
 fn squeeze(s: &str) -> String {
-    flat(s).split_whitespace().collect::<Vec<_>>().join(" ")
+    let s = crate::plain::plain(s);
+    flat(&s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A line break or a tab in a title as a space. TAP writes it as `\n`, and

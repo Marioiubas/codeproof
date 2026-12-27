@@ -95,7 +95,6 @@ pub(super) fn read(text: &str) -> Option<ObservedTests> {
     if !text.contains('ℹ') && !text.contains('﹣') {
         return None;
     }
-    let text = crate::term::strip_ansi(text);
     let mut sums = Sums::default();
     let mut results: Vec<Result> = Vec::new();
     let mut open: Vec<(usize, String)> = Vec::new();

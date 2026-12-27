@@ -203,7 +203,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Pytest, Collected, r"^(?:collecting (?:\.\.\. )?)?collected (?P<tests>\d+) items?\b"),
         (Pytest, Sum, shared(&lines::PYTEST)),
         (Pytest, End, r"^=+ .* in \d+\.\d\ds.* =+$"),
-        (Pytest, Weak, r"^(?P<points>[.sxXFERu,-]+) +\[ *\d+%\]$"),
+        (Pytest, Weak, r"^(?P<points>[.sxXFERu,-]+) +\[ *\d+(?:%|/\d+)\]$"),
         (Pytest, Crash, r"^(?P<red>Fatal Python error): "),
         (Unittest, Sum, shared(&lines::UNITTEST)),
         (Unittest, Rest, r"^(?P<red>FAILED) \((?:[a-z ]+=\d+(?:, )?)+\)$"),
@@ -771,7 +771,7 @@ pub(crate) fn judge_text(
     stderr: &str,
 ) -> Outcome {
     let said = lines::said(root, stdout, stderr).into_failures();
-    let mut observed = crate::observed::parse_observed_tests_in(root, stdout, stderr, true);
+    let mut observed = crate::observed::parse_plain(root, stdout, stderr, true);
     judge(command, &said, observed.as_mut())
 }
 

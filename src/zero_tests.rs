@@ -336,10 +336,12 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
         // No runner writes a sum that long.
         let line = &lines[start..end.min(start + MAX_LINE)];
         let line = String::from_utf8_lossy(line);
-        let line = crate::term::strip_ansi(&line);
-        said.read(&line, None);
-        // Which of the points is a suite's is not told here: in doubt, none.
-        said.may_have_run |= TAP_POINT.is_match(&line) && !TAP_NO_RUN.is_match(&line);
+        // It has not been cleaned with the rest: see `crate::plain`.
+        for line in crate::plain::plain(&line).lines() {
+            said.read(line, None);
+            // Which of the points is a suite's is not told here: in doubt, none.
+            said.may_have_run |= TAP_POINT.is_match(line) && !TAP_NO_RUN.is_match(line);
+        }
         looked_at += 1;
         from = end;
     }
@@ -369,7 +371,6 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     let mut node = NodeFiles::new(root);
     for (stream, text) in [stdout, stderr].into_iter().enumerate() {
         said.stream = stream;
-        let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
         let mut echo = Echo::default();
         said.around = Around::default();
@@ -738,7 +739,6 @@ pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> boo
     }
     let mut passed = false;
     for text in [stdout, stderr] {
-        let text = crate::term::strip_ansi(text);
         for line in text.lines() {
             let line = line.trim();
             let from_go = go_json(line);
@@ -884,7 +884,7 @@ pattern!(
 pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
 // The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
 // subtests.
-pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+(?:%|/\d+)\]$");
 // `test_a.py::test_a PASSED [100%]`, below the same name without a result
 // if the test has subtests.
 pattern!(
@@ -993,7 +993,6 @@ const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"
 
 /// A word of each rule there is, so that most lines need no other look.
 const WORDS_OF_RULES: &[&str] = &[
-    "\u{1b}[",
     // Of the lines around one, too: see `Around`.
     "Running ",
     "PHPUnit ",
@@ -1091,7 +1090,9 @@ fn words_of_rules() -> String {
 
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&words_of_rules()).expect("a pattern"));
 static WORDS_BYTES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    let all = [words_of_rules(), crate::run_outcome::in_any_sum()].join("|");
+    // A code for the terminal can stand in the middle of a word.
+    let codes = r"(?-u:[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r+[^\r\n]|\xc2[\x80-\x9f])";
+    let all = [&words_of_rules(), &crate::run_outcome::in_any_sum(), codes].join("|");
     regex::bytes::Regex::new(&all).expect("a pattern")
 });
 
