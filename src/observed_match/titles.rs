@@ -2588,6 +2588,10 @@ fn calls(text: &str, all: bool) -> Calls {
         if !matches!(tokens.get(at), Some(Token::Sign('('))) {
             continue;
         }
+        // `nt.test("a", …)` is one call, by whichever name it is found.
+        if found.last().is_some_and(|f: &Found<'_>| f.at == at) {
+            continue;
+        }
         // `function it(title, run) {` declares one.
         if start > 0 && matches!(tokens[start - 1], Token::Word("function")) {
             continue;
@@ -3473,6 +3477,17 @@ mod tests {
             ("it.skipIf(a(1))('b', f)", open(&["b"]), true),
             (
                 "import { test as run } from 'node:test'; run('a', f)",
+                open(&["a"]),
+                true,
+            ),
+            // One call, and not one of `test` as well.
+            (
+                "const nt = require('node:test'); nt.test('a', f)",
+                open(&["a"]),
+                true,
+            ),
+            (
+                "const test = require('node:test'); test.test('a', f)",
                 open(&["a"]),
                 true,
             ),
