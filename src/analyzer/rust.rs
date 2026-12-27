@@ -172,9 +172,11 @@ fn walk<'t>(
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let attrs = collect_preceding_attributes(node, fam, source);
+            // `#[tokio::test]` below `#[test_case(…)]`: it has a table.
             let test_kind = attrs
                 .iter()
-                .find_map(|a| super::decl::rust_test_attribute(a));
+                .filter_map(|a| super::decl::rust_test_attribute(a))
+                .max_by_key(|k| *k == crate::model::TestKind::Parameterised);
             let is_test_fn = test_kind.is_some();
             let ignored = super::decl::rust_ignored(&attrs);
             let is_ignored = ignored == RustIgnored::All;

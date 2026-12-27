@@ -788,6 +788,219 @@ fn go_fuzz_targets_and_examples_are_tests() {
     ]);
 }
 
+/// A Go file with `tests`, and what `go test` printed.
+fn go_file(tests: &str, ran: &str) -> Files {
+    let test = format!(
+        "package pay\n\nimport (\n\t\"fmt\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nvar _ = fmt.Sprint\nvar _ = filepath.Join\n{tests}"
+    );
+    vec![
+        ("go.mod", "module x\n\ngo 1.24\n".into()),
+        ("src/pay.go", GO_SHOP.into()),
+        ("src/pay_test.go", test),
+        ("saved.txt", ran.into()),
+    ]
+}
+
+/// How each differs from a status, and from whether a limitation has `told`.
+fn each_told(cases: Vec<(String, Files, &str, &str)>) {
+    let mut wrong = Vec::new();
+    for (name, files, want, told) in cases {
+        let (got, why) = verify(&files);
+        let is_told = why.contains(if told.is_empty() {
+            "Only the other mapped"
+        } else {
+            told
+        });
+        if got != want || is_told == told.is_empty() {
+            wrong.push(format!("{name}: want {want} {told:?}, got {got}: {why}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const TEST_ADD: &str = "\n// @req(PAY-02)\nfunc TestAdd(t *testing.T) {\n\tif Refund(5, 3) != 2 {\n\t\tt.Fatal()\n\t}\n}\n";
+const FUZZ_CHECK: &str =
+    "\tf.Fuzz(func(t *testing.T, a, b int) { if Refund(a, b)+b != a { t.Fatal(a, b) } })\n";
+
+fn fuzz_add(seeds: &str) -> String {
+    format!("\n// @req(PAY-02)\nfunc FuzzAdd(f *testing.F) {{\n{seeds}\n{FUZZ_CHECK}}}\n")
+}
+
+// A fuzz target whose seeds come from a loop or from `testdata/fuzz` was said
+// to have perhaps no input, and that took the requirement from the test beside
+// it as well.
+// @req(CP-78)
+#[test]
+fn the_seeds_of_a_fuzz_target_are_known_where_they_are_written_out() {
+    const QUIET: &str = "ok  \tx/src\t0.002s\n";
+    let add = "{ f.Add(s, s) }";
+    let corpus = |dir: &str| {
+        let mut files = go_file(&fuzz_add(""), QUIET);
+        let dir: &'static str = dir.to_string().leak();
+        files.push((dir, "go test fuzz v1\nint(1)\nint(2)\n".into()));
+        files
+    };
+    let mut cases = vec![
+        (
+            "a corpus".to_string(),
+            corpus("src/testdata/fuzz/FuzzAdd/abc"),
+            "verified",
+            "",
+        ),
+        (
+            "of another target".into(),
+            corpus("src/testdata/fuzz/FuzzAll/abc"),
+            "inconclusive",
+            "",
+        ),
+        (
+            "elsewhere".into(),
+            corpus("testdata/fuzz/FuzzAdd/abc"),
+            "inconclusive",
+            "",
+        ),
+        (
+            "in a directory of it".into(),
+            corpus("src/testdata/fuzz/FuzzAdd/more/abc"),
+            "inconclusive",
+            "",
+        ),
+    ];
+    let known = [
+        format!("\tfor _, s := range []int{{1, 2}} {add}"),
+        format!("\tfor _, s := range [...]int{{1}} {add}"),
+        format!("\tseeds := []int{{1, 2}}\n\tfor _, s := range seeds {add}"),
+        format!("\tvar seeds = []int{{1, 2}}\n\tfor _, s := range seeds {add}"),
+        format!("\tfor _, s := range written {add}"),
+        "\tfor _, s := range written {\n\t\tn := s + 1\n\t\tf.Add(s, n)\n\t\tif n > 5 {\n\t\t\tbreak\n\t\t}\n\t}".into(),
+    ];
+    let unknown = [
+        format!("\tfor _, s := range []int{{}} {add}"),
+        format!("\tseeds := []int{{}}\n\tfor _, s := range seeds {add}"),
+        format!("\tseeds := []int{{1}}\n\tseeds = seeds[:0]\n\tfor _, s := range seeds {add}"),
+        format!("\twritten := Items(0)\n\tfor _, s := range written {add}"),
+        format!("\tfor _, s := range changed {add}"),
+        format!("\tfor _, s := range Items(0) {add}"),
+        "\tfiles, _ := filepath.Glob(\"*.txt\")\n\tfor i := range files { f.Add(i, i) }".into(),
+        "\tfor _, s := range written {\n\t\tif s > 0 {\n\t\t\tcontinue\n\t\t}\n\t\tf.Add(s, s)\n\t}".into(),
+        "\tfor _, s := range written {\n\t\tif s > 9 {\n\t\t\tf.Add(s, s)\n\t\t}\n\t}".into(),
+        "\taddAll(f)".into(),
+    ];
+    let rest = "\nvar written = []int{1, 2}\nvar changed = []int{1}\n\nfunc init() { changed = nil }\nfunc addAll(f *testing.F) { f.Add(1, 2) }\n";
+    for seeds in known {
+        let target = format!("{}{rest}", fuzz_add(&seeds));
+        cases.push((seeds, go_file(&target, QUIET), "verified", ""));
+    }
+    for seeds in unknown {
+        let target = format!("{}{rest}", fuzz_add(&seeds));
+        let beside = format!("{TEST_ADD}{target}");
+        cases.push((seeds.clone(), go_file(&target, QUIET), "inconclusive", ""));
+        let told = "Only the other mapped test(s) are evidence, not FuzzAdd";
+        cases.push((seeds, go_file(&beside, QUIET), "verified", told));
+    }
+    each_told(cases);
+}
+
+// `go test -run ^Test` leaves fuzz targets and examples out: the requirement
+// was not tested then, though its test passed.
+// @req(CP-78)
+#[test]
+fn a_fuzz_target_that_was_left_out_takes_nothing_from_the_test_beside_it() {
+    let ran = |names: &[&str]| {
+        let of = |n: &&str| format!("=== RUN   {n}\n--- PASS: {n} (0.00s)\n");
+        let all: String = names.iter().map(of).collect();
+        format!("{all}PASS\nok  \tx/src\t0.002s\n")
+    };
+    let fuzz = fuzz_add("\tf.Add(5, 3)");
+    let example = "\n// @req(PAY-02)\nfunc ExampleRefund() {\n\tfmt.Println(Refund(5, 3))\n\t// Output: 2\n}\n";
+    let second = TEST_ADD.replace("TestAdd", "TestMore");
+    let other = TEST_ADD
+        .replace("PAY-02", "PAY-09")
+        .replace("TestAdd", "TestOther");
+    let patterns = |mut files: Files| {
+        for (_, text) in &mut files {
+            *text = text.replace("// @req(PAY-02)\n", "");
+        }
+        let config = format!("{TOML}tests = [\"src/pay_test.go\"]\n");
+        files.push(("codeproof.toml", config));
+        files
+    };
+    let left = "`-run ^Test` leaves them out";
+    let alone = "`-run ^Test` leaves FuzzAdd out";
+    let both = format!("{TEST_ADD}{fuzz}{example}");
+    let failed = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   FuzzAdd\n--- FAIL: FuzzAdd (0.00s)\nFAIL\nFAIL\tx/src\t0.002s\n";
+    let case = |name: &str, tests: &str, ran: &str, want, told| {
+        (name.to_string(), go_file(tests, ran), want, told)
+    };
+    let add = ran(&["TestAdd"]);
+    each_told(vec![
+        case(
+            "a target",
+            &format!("{TEST_ADD}{fuzz}"),
+            &add,
+            "verified",
+            left,
+        ),
+        case(
+            "an example",
+            &format!("{TEST_ADD}{example}"),
+            &add,
+            "verified",
+            left,
+        ),
+        (
+            "by a pattern".into(),
+            patterns(go_file(&both, &add)),
+            "verified",
+            left,
+        ),
+        case(
+            "all ran",
+            &both,
+            &ran(&["TestAdd", "FuzzAdd/seed#0", "FuzzAdd", "ExampleRefund"]),
+            "verified",
+            "",
+        ),
+        // Without the test, or with one for something else, it is as before.
+        case(
+            "alone",
+            &format!("{other}{fuzz}"),
+            &ran(&["TestOther"]),
+            "not_tested",
+            alone,
+        ),
+        case(
+            "the test is left out",
+            &both,
+            &ran(&["TestOther"]),
+            "not_tested",
+            alone,
+        ),
+        // Another test that was left out is no such thing.
+        case(
+            "two tests",
+            &format!("{TEST_ADD}{second}"),
+            &add,
+            "not_tested",
+            "",
+        ),
+        case(
+            "two tests and a target",
+            &format!("{TEST_ADD}{second}{fuzz}"),
+            &add,
+            "not_tested",
+            "",
+        ),
+        case(
+            "one that failed",
+            &format!("{TEST_ADD}{fuzz}"),
+            failed,
+            "failed",
+            "",
+        ),
+    ]);
+}
+
 // How much is read for one tagged subtest depended on those before it, and
 // the reason did not say what had run out.
 // @req(CP-78)
@@ -892,6 +1105,299 @@ fn what_skips_a_csharp_test() {
         constant("\"\"", "verified"),
         constant("null", "verified"),
         constant("\"later\"", SKIPPED),
+    ]);
+}
+
+/// A C# test under `attributes`, whose JUnit report has these cases; `!`
+/// before one of them says that it was skipped.
+fn table_in_csharp(attributes: &str, ran: &[&str]) -> Files {
+    let test = format!(
+        "using NUnit.Framework;\nnamespace Pay.Tests;\npublic class PayTests {{\n{attributes}  public void Refunds(int a, int b, int w) {{ Assert.That(P.Refund(a, b), Is.EqualTo(w)); }}\n}}\n"
+    );
+    let of = |name: &&str| match name.strip_prefix('!') {
+        Some(name) => format!(
+            "<testcase name=\"{name}\" classname=\"Pay.Tests.PayTests\"><skipped/></testcase>"
+        ),
+        None => format!("<testcase name=\"{name}\" classname=\"Pay.Tests.PayTests\"/>"),
+    };
+    let skipped = ran.iter().filter(|n| n.starts_with('!')).count();
+    let xml = format!(
+        "<?xml version=\"1.0\"?><testsuite name=\"Pay.Tests.PayTests\" tests=\"{}\" failures=\"0\" errors=\"0\" skipped=\"{skipped}\">{}</testsuite>\n",
+        ran.len(),
+        ran.iter().map(of).collect::<String>()
+    );
+    let config = TOML.replace(
+        "\"cat saved.txt\"",
+        "\"cp saved.xml report.xml\"\nresults = [\"report.xml\"]",
+    );
+    vec![
+        (
+            "src/Pay.cs",
+            "namespace Pay; public static class P { public static int Refund(int a, int b) => a - b; }\n".into(),
+        ),
+        ("tests/PayTests.cs", test),
+        ("saved.xml", xml),
+        ("codeproof.toml", config),
+    ]
+}
+
+/// A Rust test under `attributes`, and the lines of its results.
+fn table_in_rust(attributes: &str, ran: &[&str]) -> Files {
+    let test = format!(
+        "use pay::refund;\nuse rstest::rstest;\nuse test_case::test_case;\n\n{attributes}fn refunds(a: i32, b: i32, w: i32) {{\n    assert_eq!(refund(a, b), w);\n}}\n"
+    );
+    let ok = ran.iter().filter(|l| l.ends_with("ok")).count();
+    let lines: String = ran.iter().map(|l| format!("test {l}\n")).collect();
+    let saved = format!(
+        "     Running tests/pay.rs (target/debug/deps/pay-1)\n\nrunning {} tests\n{lines}\ntest result: ok. {ok} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+        ran.len(),
+        ran.len() - ok
+    );
+    vec![
+        (
+            "Cargo.toml",
+            "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\ntest-case = \"3\"\nrstest = \"0.23\"\n".into(),
+        ),
+        (
+            "src/lib.rs",
+            "pub fn refund(a: i32, b: i32) -> i32 { a - b }\n".into(),
+        ),
+        ("tests/pay.rs", test),
+        ("saved.txt", saved),
+    ]
+}
+
+/// The status of each, and whether the report says where the tag has to stand
+/// for the whole test.
+fn each_first_row(cases: Vec<(&str, Files, &str, bool)>) {
+    let mut wrong = Vec::new();
+    for (name, files, want, told) in cases {
+        let (got, why) = verify(&files);
+        let got = got.split(' ').next().unwrap().to_string();
+        let says = why.contains("if it is about the whole test, put it")
+            || why.contains("when any row is enough");
+        if got != want || says != told || want == "verified" && !told && why.contains("the row on")
+        {
+            wrong.push(format!(
+                "{name}: want {want} {told}, got {got} {says}: {why}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A tag above the first `[TestCase]` was about the whole test alone: it gave
+// credit, without a remark, when that row did not run or is ignored.
+// @req(CP-78)
+#[test]
+fn a_tag_above_the_first_row_asks_for_the_test_and_the_row() {
+    let tag = "  // @req(PAY-02)\n";
+    let rows = "  [TestCase(5, 5, 0)]\n  [TestCase(5, 3, 2)]\n  [TestCase(9, 3, 6)]\n";
+    let ignored = rows.replace("5, 0)", "5, 0, Ignore = \"later\")");
+    let first = format!("{tag}{rows}");
+    let all = ["Refunds(5,5,0)", "Refunds(5,3,2)", "Refunds(9,3,6)"];
+    let skipped = ["!Refunds(5,5,0)", all[1], all[2]];
+    let no_first = &all[1..];
+    let cs = table_in_csharp;
+    // First, below `[Test]`, and with the tag below the rows.
+    let forms = |row: &str, test: &str| {
+        let rows = rows.replace("TestCase", row);
+        [
+            format!("{tag}{rows}  [{test}]\n"),
+            format!("{tag}  [{test}]\n{rows}"),
+            format!("{rows}{tag}  [{test}]\n"),
+        ]
+    };
+    let labels = ["Refunds(a: 5, b: 3, w: 2)", "Refunds(a: 9, b: 3, w: 6)"];
+    let mut cases = vec![
+        ("all ran", cs(&first, &all), "verified", false),
+        ("missing", cs(&first, no_first), "not_tested", true),
+        ("skipped", cs(&first, &skipped), "not_tested", true),
+        (
+            "ignored",
+            cs(&format!("{tag}{ignored}"), &skipped),
+            "inconclusive",
+            true,
+        ),
+        (
+            "ignored, and left out",
+            cs(&format!("{tag}{ignored}"), no_first),
+            "inconclusive",
+            true,
+        ),
+        // Another row is none of its business.
+        (
+            "second skipped",
+            cs(&first, &[all[0], "!Refunds(5,3,2)", all[2]]),
+            "verified",
+            false,
+        ),
+        (
+            "second missing",
+            cs(&first, &[all[0], all[2]]),
+            "verified",
+            false,
+        ),
+        // Results that do not name the rows.
+        ("one result", cs(&first, &["Refunds"]), "verified", false),
+        // Which was skipped is not known: a remark.
+        (
+            "numbers",
+            cs(
+                &first,
+                &[
+                    "Refunds(Int32)[1]",
+                    "!Refunds(Int32)[2]",
+                    "Refunds(Int32)[3]",
+                ],
+            ),
+            "verified",
+            true,
+        ),
+        // Where the tag stands for the whole test alone.
+        (
+            "above the method",
+            cs(&format!("{rows}{tag}"), no_first),
+            "verified",
+            false,
+        ),
+        (
+            "above another attribute",
+            cs(&format!("{tag}  [Category(\"a\")]\n{rows}"), no_first),
+            "verified",
+            false,
+        ),
+        (
+            "above `[Test, TestCase(…)]`",
+            cs(&first.replacen("[TestCase", "[Test, TestCase", 1), no_first),
+            "verified",
+            false,
+        ),
+        // A row on which it stands for sure.
+        (
+            "behind the first row",
+            cs(&rows.replacen("]\n", "] // @req(PAY-02)\n", 1), no_first),
+            "not_tested",
+            false,
+        ),
+        (
+            "on the first two",
+            cs(
+                &first.replacen("  [TestCase(5, 3", &format!("{tag}  [TestCase(5, 3"), 1),
+                &[all[0], all[2]],
+            ),
+            "not_tested",
+            false,
+        ),
+    ];
+    for (row, test, ran) in [
+        ("InlineData", "Theory", &labels[..]),
+        ("DataRow", "TestMethod", no_first),
+        ("TestCase", "Test", no_first),
+    ] {
+        let [first, below, behind] = forms(row, test);
+        cases.push((row, cs(&first, ran), "not_tested", true));
+        cases.push((row, cs(&below, ran), "verified", false));
+        cases.push((row, cs(&behind, ran), "verified", false));
+    }
+    each_first_row(cases);
+}
+
+// The same of `#[test_case]`, where a `#[test]` above the rows does not
+// compile. A tag above `#[rstest]` or `@ParameterizedTest` is about the test,
+// and so is one above `@CsvSource`, which gives all rows.
+// @req(CP-78)
+#[test]
+fn a_tag_above_the_first_row_in_rust_and_java() {
+    let tag = "// @req(PAY-02)\n";
+    let named = "#[test_case(5, 5, 0; \"full\")]\n#[test_case(5, 3, 2; \"part\")]\n#[test_case(5, 1, 4; \"most\")]\n";
+    let plain = "#[test_case(5, 5, 0)]\n#[test_case(5, 3, 2)]\n";
+    let ignore = "#[test_case(5, 5 => ignore 0; \"full\")]\n#[test_case(5, 3 => 2; \"part\")]\n";
+    let rstest = "#[rstest]\n#[case(5, 5, 0)]\n#[case(5, 3, 2)]\n";
+    let rs = table_in_rust;
+    let on = |rows: &str| format!("{tag}{rows}");
+    let full = "refunds::full ... ok";
+    let part = "refunds::part ... ok";
+    let most = "refunds::most ... ok";
+    let numbered = "refunds::test_case_2_5_3_2_expects ... ok";
+    let skipped = "refunds::full ... ignored";
+    let java = |first: &str, second: &str| {
+        let test = format!(
+            "package pay;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.params.*;\nimport org.junit.jupiter.params.provider.*;\nclass PayTest {{\n  // @req(PAY-02)\n  {first}\n  {second}\n  void refunds(int a, int b, int w) {{ assertEquals(w, Pay.refund(a, b)); }}\n}}\n"
+        );
+        let xml = "<?xml version=\"1.0\"?><testsuite name=\"pay.PayTest\" tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\"><testcase name=\"refunds(int, int, int)[2] 5, 3, 2\" classname=\"pay.PayTest\"/></testsuite>\n";
+        let config = TOML.replace(
+            "\"cat saved.txt\"",
+            "\"cp saved.xml report.xml\"\nresults = [\"report.xml\"]",
+        );
+        let main =
+            "package pay;\nclass Pay { static int refund(int a, int b) { return a - b; } }\n";
+        vec![
+            ("src/main/java/pay/Pay.java", main.into()),
+            ("src/test/java/pay/PayTest.java", test),
+            ("saved.xml", xml.into()),
+            ("codeproof.toml", config),
+        ]
+    };
+    let csv = "@CsvSource({\n    \"5, 5, 0\",\n    \"5, 3, 2\",\n  })";
+    each_first_row(vec![
+        (
+            "all ran",
+            rs(&on(named), &[full, part, most]),
+            "verified",
+            false,
+        ),
+        ("missing", rs(&on(named), &[part, most]), "not_tested", true),
+        (
+            "skipped",
+            rs(&on(named), &[skipped, part, most]),
+            "not_tested",
+            true,
+        ),
+        (
+            "second missing",
+            rs(&on(named), &[full, most]),
+            "verified",
+            false,
+        ),
+        ("by number", rs(&on(plain), &[numbered]), "not_tested", true),
+        (
+            "ignored",
+            rs(&on(ignore), &[skipped, part]),
+            "inconclusive",
+            true,
+        ),
+        (
+            "`#[test]` below",
+            rs(&format!("{tag}{named}#[test]\n"), &[part, most]),
+            "not_tested",
+            true,
+        ),
+        // About the whole test.
+        (
+            "above the function",
+            rs(&format!("{named}{tag}"), &[part, most]),
+            "verified",
+            false,
+        ),
+        (
+            "above `#[rstest]`",
+            rs(&on(rstest), &["refunds::case_2 ... ok"]),
+            "verified",
+            false,
+        ),
+        (
+            "above `@CsvSource`",
+            java(csv, "@ParameterizedTest"),
+            "verified",
+            false,
+        ),
+        (
+            "above `@ParameterizedTest`",
+            java("@ParameterizedTest", csv),
+            "verified",
+            false,
+        ),
     ]);
 }
 

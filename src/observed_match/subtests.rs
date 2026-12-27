@@ -430,10 +430,17 @@ pub(super) fn judge(
                 .into_iter()
                 .chain(places.map(|p| &unnamed[p]))
                 .collect();
-            if let Some(said) = says_of_row(case, &all, others) {
-                put(&mut out, f, said);
+            // What a tag that may be about the test asks of the row is only
+            // what the results show of it.
+            let shown = || case.or_test.is_none() || all.iter().any(|r| r.name_rows(&case.table));
+            let key = || (f.test, f.id.to_ascii_lowercase());
+            if let Some((said, why)) = says_of_row(case, &all, others) {
+                let known = said == Observation::Ignored || case.skipped && shown();
+                match case.or_test.is_none() || known {
+                    true => put(&mut out, f, (said, why)),
+                    false => drop(notes.insert(key(), why)),
+                }
             } else if results.whole && !all.iter().any(|r| r.of_row(case).is_some()) {
-                let key = || (f.test, f.id.to_ascii_lowercase());
                 match missing.get_or_init(|| Missing::of(&case.table, &all)) {
                     Missing::None if !case.unread => {}
                     // A tag on `[MemberData]` is about all that are more.
@@ -441,10 +448,12 @@ pub(super) fn judge(
                     Missing::Only(line) if *line == case.line && results.complete => {
                         put(&mut out, f, (Observation::Ignored, did_not_run(case)));
                     }
+                    _ if !shown() => {}
                     _ => {
                         let why = format!(
-                            "The results name fewer cases of the table than it has rows, or it has rows from elsewhere, and they do not tell whether the row on line {} that the tag is about ran. Put its values in the title of the test, or give the row a test of its own",
-                            case.line
+                            "The results name fewer cases of the table than it has rows, or it has rows from elsewhere, and they do not tell whether the row on line {} that the tag is about ran. Put its values in the title of the test, or give the row a test of its own{}",
+                            case.line,
+                            or_test(case)
                         );
                         notes.insert(key(), why);
                     }
@@ -642,6 +651,12 @@ impl Rows {
         of.filter(|_| !words.is_empty()).copied()
     }
 
+    /// Whether one of the results is seen to be a row of the table.
+    fn name_rows(&self, table: &Table) -> bool {
+        let is_row = |words: &Vec<String>| table.known.contains(words);
+        !self.by_number.is_empty() || self.names.iter().any(|n| n.values.iter().any(is_row))
+    }
+
     /// Whether the source tells that those that were skipped are other rows
     /// than one that is not found here: they have the values of these, or as
     /// many are marked, and nobody knows which it was when a marked one ran.
@@ -656,9 +671,19 @@ impl Rows {
 
 fn did_not_run(case: &Case) -> String {
     format!(
-        "the row on line {} that the tag is about did not run",
-        case.line
+        "the row on line {} that the tag is about did not run{}",
+        case.line,
+        or_test(case)
     )
+}
+
+/// What to do when a tag above the first row is about the test.
+fn or_test(case: &Case) -> String {
+    case.or_test.map_or_else(String::new, |place| {
+        format!(
+            ". A tag above the first row can be about that row alone; if it is about the whole test, put it {place}"
+        )
+    })
 }
 
 /// Which rows of a table the results do not name.
@@ -759,8 +784,12 @@ fn says_of_row(
     Some((
         Observation::Ambiguous,
         format!(
-            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or put the tag above the test when any row is enough",
-            case.line
+            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or {}",
+            case.line,
+            match case.or_test {
+                Some(place) => format!("put the tag {place}, when any row is enough"),
+                None => "put the tag above the test when any row is enough".into(),
+            }
         ),
     ))
 }
@@ -769,8 +798,9 @@ fn says_of_row(
 fn marked(case: &Case) -> Option<String> {
     case.skipped.then(|| {
         format!(
-            "the row on line {} that the tag is about is marked as skipped. Let it run, or put the tag on a row that does",
-            case.line
+            "the row on line {} that the tag is about is marked as skipped. Let it run, or put the tag on a row that does{}",
+            case.line,
+            or_test(case)
         )
     })
 }
@@ -813,7 +843,9 @@ pub(super) fn unchecked(f: &Focus) -> Option<String> {
         return Some(no_input(line));
     }
     if let Row::Case(case) = &f.row {
-        return marked(case).or_else(|| nothing_in(case));
+        // Without results of rows, one that may be about the test is.
+        let marked = marked(case).filter(|_| case.or_test.is_none());
+        return marked.or_else(|| nothing_in(case));
     }
     (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Checks::Nothing))
         .then(|| {
