@@ -209,7 +209,7 @@ pub(crate) fn read(
     .collect();
     for f in files.iter().filter(|f| f.source.contains("testing.F")) {
         let of = by_file.get(f.rel_path.as_str()).into_iter().flatten();
-        let targets = super::go::fuzz_targets(&f.source);
+        let targets = super::go::fuzz_targets(f);
         for &test in of {
             let line = tests[test].line;
             let Some(&seeded) = targets.get(&line) else {

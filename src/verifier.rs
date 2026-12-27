@@ -1515,6 +1515,13 @@ fn evaluate_single_requirement(
         }
         // Those that the results cannot name.
         let mut unlisted: Vec<&TestCase> = Vec::new();
+        let beside_others = go_beside_others(
+            &active_tests,
+            observed.map(|(_, m)| m),
+            |t| crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec),
+            spec,
+        );
+        let is_beside = |t: &TestCase| beside_others.iter().any(|(of, _)| std::ptr::eq(*of, t));
         match observed {
             _ if force_not_tested || force_inconclusive => {}
             Some((obs, matches)) => {
@@ -1535,6 +1542,9 @@ fn evaluate_single_requirement(
                 }
                 for t in &active_tests {
                     let (said, why) = matches.for_requirement(t, spec);
+                    if said != Observation::Failed && is_beside(t) {
+                        continue;
+                    }
                     match said {
                         Observation::Passed => {}
                         Observation::NotObserved if obs.hints.only_against => unlisted.push(t),
@@ -1567,8 +1577,9 @@ fn evaluate_single_requirement(
                 } else if !(missing.is_empty() && parts.is_empty()) && obs.complete {
                     if !missing.is_empty() {
                         reasons.push(format!(
-                            "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
-                            missing.join(", ")
+                            "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}{}",
+                            missing.join(", "),
+                            go_left_out(&active_tests, &missing)
                         ));
                     }
                     if !parts.is_empty() {
@@ -1653,6 +1664,7 @@ fn evaluate_single_requirement(
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
+                        .filter(|_| !is_beside(t))
                 {
                     unchecked.push(format!("{} ({}:{}): {why}", t.name, t.file, t.line));
                 }
@@ -1727,6 +1739,9 @@ fn evaluate_single_requirement(
                         filtered.join(", ")
                     ));
             }
+        }
+        if !(hard_failed || force_not_tested || force_inconclusive) {
+            limitations.extend(told_beside_others(&beside_others));
         }
     }
 
@@ -2251,6 +2266,80 @@ fn compute_trust_score(
     score.clamp(0.0, 100.0).round() as u8
 }
 
+/// Whether `go test` runs it beside the tests, and `-run` or `-skip` can leave
+/// it out: a fuzz target or an example.
+fn is_go_extra(t: &TestCase) -> bool {
+    let is_of = |kind| crate::analyzer::go::is_go_test_name(&t.name, kind);
+    t.file.ends_with("_test.go") && (is_of("Fuzz") || is_of("Example"))
+}
+
+/// The mapped fuzz targets and examples of Go that are not seen to have run
+/// with an input, where another mapped test passed: that one is the evidence,
+/// and these are only named (`-run ^Test` is common, and the seeds of a target
+/// can come from anywhere). With why, if there is more to say than that.
+fn go_beside_others<'t>(
+    active: &[&&'t TestCase],
+    matches: Option<&crate::observed_match::Matches>,
+    unchecked: impl Fn(&TestCase) -> Option<String>,
+    spec: &RequirementSpec,
+) -> Vec<(&'t TestCase, Option<String>)> {
+    if !active.iter().any(|t| is_go_extra(t)) {
+        return Vec::new();
+    }
+    // Without results of each, all that ran passed.
+    let unseen = |t: &TestCase| match matches {
+        None => unchecked(t).map(Some),
+        Some(m) => match m.for_requirement(t, spec) {
+            (Observation::NotObserved | Observation::Ignored, why) => Some(why),
+            (Observation::Ambiguous, Some(why)) => Some(Some(why)),
+            _ => None,
+        },
+    };
+    let passed = |t: &TestCase| match matches {
+        None => !is_go_extra(t) && unchecked(t).is_none(),
+        Some(m) => m.for_requirement(t, spec).0 == Observation::Passed,
+    };
+    if !active.iter().any(|t| passed(t)) {
+        return Vec::new();
+    }
+    let extras = active.iter().filter(|t| is_go_extra(t));
+    extras.filter_map(|t| Some((**t, unseen(t)?))).collect()
+}
+
+/// What the report says of them.
+fn told_beside_others(all: &[(&TestCase, Option<String>)]) -> Vec<String> {
+    let at = |t: &TestCase| format!("{} ({}:{})", t.name, t.file, t.line);
+    let not_run = all.iter().filter(|(_, why)| why.is_none());
+    let not_run: Vec<String> = not_run.map(|(t, _)| at(t)).collect();
+    let mut out = Vec::new();
+    if !not_run.is_empty() {
+        out.push(format!(
+            "These mapped fuzz target(s) or example(s) are not among the tests that the runner's results have as run, and only the other mapped test(s) are evidence: {}. `-run` and `-skip` of `go test` choose them by name, too: `-run ^Test` leaves them out.",
+            not_run.join(", ")
+        ));
+    }
+    let whys = all.iter().filter_map(|(t, why)| Some((t, why.as_ref()?)));
+    out.extend(whys.map(|(t, why)| {
+        format!(
+            "Only the other mapped test(s) are evidence, not {}: {why}.",
+            at(t)
+        )
+    }));
+    out
+}
+
+/// What to do when a fuzz target or an example is among those that did not
+/// run.
+fn go_left_out(active: &[&&TestCase], missing: &[String]) -> String {
+    let extras = active.iter().filter(|t| is_go_extra(t)).map(|t| &t.name);
+    let extra = extras.into_iter().find(|name| missing.contains(name));
+    extra.map_or_else(String::new, |name| {
+        format!(
+            ". `-run` and `-skip` of `go test` choose fuzz targets and examples by name, too: `-run ^Test` leaves {name} out. Run them without, or map a test as well"
+        )
+    })
+}
+
 /// Why the report names no commit, and what follows from that.
 fn no_commit_note(root: &Path) -> String {
     let why = match crate::git::tracked_files(root) {
@@ -2261,7 +2350,7 @@ fn no_commit_note(root: &Path) -> String {
         }
     };
     format!(
-        "No commit was recorded ({why}). A gate takes this report only for a tree with the same files, and a strict gate refuses it when it cannot tell. Not recorded, and so not compared, are whether a file is executable, and tracked files in `.codeproof/`."
+        "No commit was recorded ({why}). A gate compares the files instead: it refuses this report as stale when the sources are others under the same configuration, or tracked files are edited. When another file or the configuration is another, it warns, and a strict gate leaves the report unresolved. Not recorded, and so not compared, are whether a file is executable, and tracked files in `.codeproof/`."
     )
 }
 
