@@ -101,7 +101,7 @@ fn walk<'t>(
                 && is_go_test_name(&fn_name, "Example")
                 && let Some(body) = node.child_by_field_name("body")
                 && says_output(body, source)
-                && crate::dataflow::prints_what_code_gives(
+                && let Some(sure) = crate::dataflow::prints_what_code_gives(
                     body,
                     source,
                     h,
@@ -109,6 +109,9 @@ fn walk<'t>(
                     go_names.of(node, source, None, h),
                 )
             {
+                if !sure {
+                    out.unsure_output.push(node.start_position().row + 1);
+                }
                 out.tests.push(TestCase {
                     only_stand_ins: false,
                     scope: Vec::new(),
@@ -347,9 +350,63 @@ fn is_go_test_name(name: &str, kind: &str) -> bool {
         .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
 }
 
-/// Whether `go test` runs what a fuzz target checks: `f.Fuzz` is given a
-/// function that can fail, and `f.Add` something to run it with. Without a
-/// seed it runs with none, and what is in `testdata/fuzz` is not seen here.
+/// The fuzz targets of a file by their lines, and whether `go test` surely
+/// runs what each checks: `f.Add` is one of its own statements, with nothing
+/// before `f.Fuzz` that may leave it or skip it. What is in `testdata/fuzz`,
+/// and what a loop adds, only the results show.
+pub(super) fn fuzz_targets(source: &str) -> std::collections::BTreeMap<usize, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(tree) = super::parse_guarded(crate::language::Language::Go, source) else {
+        return out;
+    };
+    preorder(tree.root_node(), |n, depth| {
+        let name = n.child_by_field_name("name");
+        if n.kind() == "function_declaration"
+            && name.is_some_and(|name| is_go_test_name(node_text(name, source), "Fuzz"))
+            && let Some(body) = n.child_by_field_name("body")
+        {
+            let given = go_param_names(n, source);
+            let is = |s: Node<'_>, method: &str| {
+                let call = node_text(s, source).trim();
+                let of = |g: &String| call.strip_prefix(g.as_str());
+                let rest = given.iter().find_map(of);
+                rest.is_some_and(|r| r.starts_with(method))
+            };
+            let (mut seeded, mut runs) = (false, false);
+            let mut left = super::subtests::can_skip(node_text(body, source));
+            for s in go_statements(body) {
+                seeded |= !runs && is(s, ".Add(");
+                runs |= is(s, ".Fuzz(");
+                preorder(s, |n, _| {
+                    left |= !runs && matches!(n.kind(), "return_statement" | "goto_statement");
+                    Visit::Descend
+                });
+            }
+            out.insert(n.start_position().row + 1, seeded && runs && !left);
+        }
+        match depth {
+            0 => Visit::Descend,
+            _ => Visit::Skip,
+        }
+    });
+    out
+}
+
+/// The statements of a block.
+fn go_statements(body: Node<'_>) -> Vec<Node<'_>> {
+    let mut w = body.walk();
+    let all: Vec<Node<'_>> = body.named_children(&mut w).collect();
+    match all[..] {
+        [list] if list.kind() == "statement_list" => {
+            let mut w = list.walk();
+            list.named_children(&mut w).collect()
+        }
+        _ => all,
+    }
+}
+
+/// Whether a fuzz target checks something: `f.Fuzz` is given a function that
+/// can fail. Whether that runs with any input is asked of the results.
 fn fuzz_checks(
     func: Node<'_>,
     source: &str,
@@ -367,14 +424,13 @@ fn fuzz_checks(
         return false;
     }
     let given = go_param_names(func, source);
-    let (mut seeded, mut target) = (false, None);
+    let mut target = None;
     preorder(body, |n, _| {
         if n.kind() == "call_expression"
             && let Some(f) = n.child_by_field_name("function")
             && let Some((of, method)) = node_text(f, source).trim().rsplit_once('.')
             && given.iter().any(|g| g == of)
         {
-            seeded |= method == "Add";
             if method == "Fuzz" {
                 target = n
                     .child_by_field_name("arguments")
@@ -384,7 +440,7 @@ fn fuzz_checks(
         }
         Visit::Descend
     });
-    let Some(target) = target.filter(|_| seeded) else {
+    let Some(target) = target else {
         return false;
     };
     let names = names();

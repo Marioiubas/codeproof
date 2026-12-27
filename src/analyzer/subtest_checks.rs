@@ -91,6 +91,11 @@ pub(super) struct Code<'s> {
     pub parameters: HashSet<&'s str>,
     /// The call around each of `calls`, by its place among them.
     pub(super) around: Vec<Option<usize>>,
+    /// What runs only as a condition says, with that: a branch, or what
+    /// follows one that returns.
+    branches: Vec<(Span, &'s str)>,
+    /// The ends of the functions around what is read.
+    ends: Vec<usize>,
     /// The names that a loop or a function takes a row apart into.
     patterns: Vec<(usize, Vec<&'s str>)>,
     /// Those that are taken from the key of the same name.
@@ -160,10 +165,14 @@ pub(super) fn is_handle(n: Node<'_>, source: &str) -> bool {
     })
 }
 
+/// How many branches of a function are looked at for one call in it.
+const MOST_BRANCHES: usize = 200;
+
 impl<'s> Code<'s> {
     /// Notes what `n` says; called for every node in document order.
     pub fn note(&mut self, language: Language, n: Node<'_>, source: &'s str) {
         let kind = n.kind();
+        self.note_branch(n, source);
         self.values.note(language, n, source);
         self.made.note(language, n, source);
         self.changes.note(language, n, source);
@@ -899,7 +908,55 @@ impl<'s> Code<'s> {
     }
 
     /// To be called when every node was noted.
+    fn note_branch(&mut self, n: Node<'_>, source: &'s str) {
+        while self.ends.last().is_some_and(|end| *end <= n.start_byte()) {
+            self.ends.pop();
+        }
+        match n.kind() {
+            "if_statement" | "if_expression" | "ternary_expression" => {
+                let of = n.child_by_field_name("condition").or(n.named_child(0));
+                if let Some(of) = of {
+                    let within = (of.end_byte(), n.end_byte());
+                    self.branches.push((within, text(of, source)));
+                }
+            }
+            "binary_expression" => {
+                let is_and = |o: Node<'_>| matches!(text(o, source), "&&" | "||");
+                let left = n.child_by_field_name("left");
+                if n.child_by_field_name("operator").is_some_and(is_and)
+                    && let Some(left) = left
+                {
+                    let within = (left.end_byte(), n.end_byte());
+                    self.branches.push((within, text(left, source)));
+                }
+            }
+            "return_statement" => {
+                let at = n.start_byte();
+                let holds = |(of, _): &&(Span, &str)| of.0 <= at && at < of.1;
+                let end = self.ends.last().copied();
+                let of = self.branches.iter().rev().take(MOST_BRANCHES).find(holds);
+                if let Some((&(of, condition), end)) = of.zip(end).filter(|(b, e)| b.0.1 < *e) {
+                    self.branches.push(((of.1, end), condition));
+                }
+            }
+            _ if n.child_by_field_name("body").is_some() => self.ends.push(n.end_byte()),
+            _ => {}
+        }
+    }
+
+    /// Whether what is at `at` in `part` runs only if something else than
+    /// `called`, that it is there, is so.
+    pub fn is_decided(&self, part: Span, at: usize, called: &str) -> bool {
+        let from = self.branches.partition_point(|(b, _)| b.0 < part.0);
+        let to = self.branches.partition_point(|(b, _)| b.0 <= at);
+        let all = self.branches.get(from..to).unwrap_or_default();
+        crate::walk::count(all.len().min(MOST_BRANCHES));
+        let holds = |(b, condition): &(Span, &str)| at < b.1 && !condition.contains(called);
+        all.len() > MOST_BRANCHES || all.iter().any(holds)
+    }
+
     pub fn finish(&mut self) {
+        self.branches.sort_by_key(|(b, _)| *b);
         for of in self.names.values_mut() {
             of.sort_by_key(|(at, _)| *at);
         }

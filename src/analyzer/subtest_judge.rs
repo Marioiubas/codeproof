@@ -52,8 +52,9 @@ use std::rc::Rc;
 /// Functions and calls looked at for one subtest at most; with more it is not
 /// known.
 const MOST_FUNCTIONS: usize = 200;
-const MOST_CALLS: usize = 4_000;
-/// The same for all subtests of a file together.
+pub(super) const MOST_CALLS: usize = 4_000;
+/// The same for all tagged subtests of a file together: each has an equal
+/// share, so that what is said of one does not depend on those before it.
 pub(super) const MOST_OF_FILE: usize = 500_000;
 
 /// What finds the function that a name stands for.
@@ -91,7 +92,8 @@ pub(super) struct Judge<'c, 'f> {
     /// The functions are looked up when one is first asked for.
     pub lookup: &'c dyn Fn() -> Lookup<'c>,
     pub found: OnceCell<Lookup<'c>>,
-    pub left: Cell<usize>,
+    /// How many calls are followed for one subtest.
+    pub share: Cell<usize>,
     pub depth: Cell<usize>,
     /// The subtest that is asked about is the row of a table: what stands in
     /// another row says nothing of it.
@@ -214,7 +216,10 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             Body::Given(what) => {
                 let code = &self.code(of.file).code;
                 let mut runs = Follow::all(code, of.row, what);
-                let parts = self.resolve(helpers, &part, of.span, &mut runs);
+                let mut parts = self.resolve(helpers, &part, of.span, &mut runs);
+                // `run: quick ? check : skip`
+                let doubt = runs.doubt && of.row.is_some();
+                parts.iter_mut().for_each(|p| p.weak |= doubt);
                 let can_skip = |p: &Part| {
                     let source = &self.files[p.file].source;
                     source.get(p.span.0..p.span.1).is_some_and(can_skip)
@@ -336,7 +341,13 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         };
         let member = (!bare && !is_theirs).then_some(c.name);
         let params = part.given.then_some(part.span.0);
-        Follow::row(code, row, params, (c.root, member, c.at), whole)
+        let mut runs = Follow::row(code, row, params, (c.root, member, c.at), whole)?;
+        // `if (c.name !== "full refund") c.run()`
+        let text = self.files[part.file].source.get(c.at..c.end)?;
+        let called = text.split('(').next().unwrap_or(text);
+        let called = called.trim_end_matches("?.").trim();
+        runs.doubt |= code.is_decided(part.span, c.at, called);
+        Some(runs)
     }
 
     /// Whether a call can only count for its name, which a function of the
@@ -817,7 +828,9 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
         let first = open.first().map(|p| p.file);
         let of_row = first.filter(|_| row.is_some());
         let mut done: HashSet<Part> = HashSet::new();
-        let mut left = MOST_CALLS;
+        let mut left = self.share.get();
+        let too_many = |what: String| Checks::Unknown(Unread::TooMuch(what));
+        let functions = || too_many(format!("{MOST_FUNCTIONS} functions"));
         // The first thing that is not known.
         let mut unknown: Option<Unread> = None;
         let (mut runs_tested, mut too_much) = (false, false);
@@ -826,7 +839,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
                 continue;
             }
             if done.len() > MOST_FUNCTIONS {
-                return Checks::Unknown(Unread::TooMuch);
+                return functions();
             }
             let without = match Some(part.file) == first {
                 true => without,
@@ -924,12 +937,16 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             let from = code.calls.partition_point(|c| c.at < part.span.0);
             let calls = code.calls[from..].iter().take_while(|c| c.at < part.span.1);
             for c in calls.filter(|c| !out(c.at)) {
-                left -= 1;
-                let of_all = self.left.get();
-                if left == 0 || of_all == 0 {
-                    return Checks::Unknown(Unread::TooMuch);
+                if left == 0 {
+                    let share = self.share.get();
+                    return too_many(match share < MOST_CALLS {
+                        true => format!(
+                            "{share} calls, its share of the {MOST_OF_FILE} that are followed for all tagged subtests of a file"
+                        ),
+                        false => format!("{share} calls"),
+                    });
                 }
-                self.left.set(of_all - 1);
+                left -= 1;
                 count(1);
                 let row = row.filter(|_| of_row == Some(part.file));
                 let language = self.files[part.file].language;
@@ -947,7 +964,7 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             }
         }
         if too_much {
-            return Checks::Unknown(Unread::TooMuch);
+            return functions();
         }
         // `price.notify = (n) => assert.equal(n, 4)`
         let reached = first.filter(|_| unknown.is_none() && runs_tested);
@@ -1418,8 +1435,12 @@ impl<'c, 'f: 'c> Judge<'c, 'f> {
             return Does::Unknown;
         }
         if !tested && let Some(runs) = self.of_row(part, c, row) {
+            let doubt = runs.doubt;
             let (found, known) = follow(runs);
-            open.extend(given(found));
+            open.extend(given(found).map(|p| Part {
+                weak: p.weak || doubt,
+                ..p
+            }));
             return if_known(known);
         }
         let text = self.files[part.file].source.get(c.at..c.end).unwrap_or("");

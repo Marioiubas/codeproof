@@ -806,6 +806,8 @@ pub(super) struct Runs<'c> {
     pub open: bool,
     /// It is one of what is in a table, or what a function was given.
     pub of_row: bool,
+    /// Not each of them runs for the row, or one is of another row.
+    pub doubt: bool,
 }
 
 impl Runs<'_> {
@@ -825,6 +827,11 @@ pub(super) struct Follow<'c, 's> {
     params: Option<usize>,
     left: usize,
     out: Runs<'c>,
+}
+
+/// Whether the element at `at` of a table is in the row that is asked about.
+fn row_is(at: Span, row: Span) -> bool {
+    row.0 < at.1 && at.0 < row.1
 }
 
 fn is_struct(own: &Type<'_>, of: Option<&Type<'_>>) -> bool {
@@ -912,6 +919,12 @@ impl<'c, 's> Follow<'c, 's> {
         let found = match (whole, code.values.at(name, at)) {
             (Some(whole), _) => {
                 f.follow(whole, false, 0);
+                // `({ ...c }).run()`
+                if let Expr::Member(of, ..) = whole
+                    && let Expr::List(l) = &**of
+                {
+                    f.out.of_row |= l.more;
+                }
                 true
             }
             (None, Known::Is(is, outer)) => {
@@ -933,6 +946,14 @@ impl<'c, 's> Follow<'c, 's> {
             _ => return None,
         };
         f.out.open |= !found;
+        // `const d = { ...c }; d.run()`
+        if let (false, Known::Is(is, _)) = (found, code.values.at(name, at)) {
+            match is {
+                Expr::List(l) => f.out.of_row |= l.more,
+                Expr::Call(..) => f.follow(is, true, 0),
+                _ => {}
+            }
+        }
         f.out.of_row.then_some(f.out)
     }
 
@@ -995,6 +1016,7 @@ impl<'c, 's> Follow<'c, 's> {
                 None => self.out.open = true,
             },
             Expr::Either(all) => {
+                self.out.doubt = true;
                 for e in all {
                     self.follow(e, given, depth + 1);
                 }
@@ -1063,6 +1085,13 @@ impl<'c, 's> Follow<'c, 's> {
                 }
                 let on = self.elements(of, depth + 1)?;
                 if let Some(key) = key {
+                    // `cases[1].run()`, whatever row runs.
+                    if let (Some(row), [(Expr::List(l), _)]) = (self.row, &on[..])
+                        && let Some(i) = l.items.iter().position(|(at, ..)| at.0 == row.0)
+                    {
+                        self.out.of_row = true;
+                        self.out.doubt |= key.parse() != Ok(i);
+                    }
                     return self.members(on, key);
                 }
                 self.out.of_row = true;
@@ -1074,6 +1103,7 @@ impl<'c, 's> Follow<'c, 's> {
                 Some(out)
             }
             Expr::Either(all) => {
+                self.out.doubt = true;
                 let mut out = Vec::new();
                 for e in all {
                     out.extend(self.elements(e, depth + 1)?);
@@ -1089,7 +1119,7 @@ impl<'c, 's> Follow<'c, 's> {
     fn rows(&mut self, l: &'c List<'s>) -> Option<Vec<Element<'c, 's>>> {
         if let Some(row) = self.row {
             let i = l.items.partition_point(|(at, ..)| at.1 <= row.0);
-            let item = l.items.get(i).filter(|(at, ..)| at.0 < row.1);
+            let item = l.items.get(i).filter(|(at, ..)| row_is(*at, row));
             if let Some((_, _, e)) = item {
                 return Some(vec![(e, Some(&l.of))]);
             }

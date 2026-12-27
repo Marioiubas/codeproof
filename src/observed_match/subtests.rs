@@ -429,15 +429,44 @@ pub(super) fn judge(
             of.index(&f.written, language == Some(Language::Go));
             of
         });
-        let said = match unchecked(f) {
-            Some(why) => Some((Observation::Ambiguous, why)),
-            None => says(f, known, language),
+        let said = match (&f.row, unchecked(f)) {
+            (Row::Inputs(line, seeded), _) => says_of_inputs((*line, *seeded), known),
+            (_, Some(why)) => Some((Observation::Ambiguous, why)),
+            (_, None) => says(f, known, language),
         };
         if let Some(said) = said {
             put(&mut out, f, said);
         }
     }
     out
+}
+
+/// What the results say of a fuzz target. `go test` runs it once for each of
+/// its inputs, as a subtest, and passes it without any.
+fn says_of_inputs((line, seeded): (usize, bool), of: &Children) -> Option<(Observation, String)> {
+    if of.of.iter().any(|c| c.outcome == Outcome::Passed) || !of.all && seeded {
+        return None;
+    }
+    let what = format!("the fuzz target on line {line} that the tag is about");
+    Some(match (of.all, seeded && of.of.is_empty()) {
+        (true, false) => (
+            Observation::Ignored,
+            format!("{what} did not run with any input. Give it one with `f.Add`"),
+        ),
+        (true, true) => (
+            Observation::Ambiguous,
+            format!(
+                "the results name no input that {what} ran with. Run its inputs with `go test -v`, without `-fuzz`"
+            ),
+        ),
+        (false, _) => (Observation::Ambiguous, no_input(line)),
+    })
+}
+
+fn no_input(line: usize) -> String {
+    format!(
+        "the results do not say whether the fuzz target on line {line} that the tag is about had an input. Call `f.Add` first in it, without a condition, or run `go test -v`"
+    )
 }
 
 /// Keeps the worst of several tags.
@@ -618,6 +647,9 @@ fn called(f: &Focus) -> String {
 
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
+    if let Row::Inputs(line, false) = f.row {
+        return Some(no_input(line));
+    }
     if let Row::Case(case) = &f.row {
         return marked(case).or_else(|| nothing_in(case));
     }
@@ -660,8 +692,8 @@ pub(super) fn unread(f: &Focus) -> Option<String> {
             "no check was found in {called} but `{}` in {path}, and it is not known whether that is a helper of the tests or a part of what they test. Assert in the subtest, or keep the helpers of the tests where test code is (`test/`, `tests/`)",
             crate::exec::redact_secrets(&what)
         ),
-        Unread::TooMuch => format!(
-            "{called} runs too much to follow, so it is not known whether it checks anything. Assert in the subtest itself"
+        Unread::TooMuch(what) => format!(
+            "{called} runs more than {what}, so it is not known whether it checks anything. Assert in the subtest itself"
         ),
     })
 }
@@ -698,7 +730,7 @@ fn says(
         Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
-        Row::Case(_) | Row::Unknown => ("", Vec::new()),
+        Row::Case(_) | Row::Inputs(..) | Row::Unknown => ("", Vec::new()),
     };
     for s in checked() {
         for text in &names {

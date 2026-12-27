@@ -11,7 +11,7 @@ use super::reading::Reading;
 use super::subtest_bodies::{Body, Expr, read as read_expr};
 use super::subtest_checks::{self as checks, Code, Helpers};
 use super::subtest_held::Held;
-use super::subtest_judge::{Judge, Known, Lookup, Of};
+use super::subtest_judge::{Judge, Known, Lookup, MOST_CALLS, MOST_OF_FILE, Of};
 use super::tags::Tags;
 use super::{Again, ScannedFile, node_text};
 use crate::language::Language;
@@ -19,7 +19,7 @@ use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
 use regex::Regex;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use tree_sitter::Node;
 
@@ -52,6 +52,9 @@ pub(crate) enum Row {
     Has(Arc<[String]>),
     /// The test runs its rows itself, and has no subtests.
     Case(Arc<super::table_rows::Case>),
+    /// The tag is on a fuzz target of Go's, on this line, which checks nothing
+    /// without an input; and whether it surely has one.
+    Inputs(usize, bool),
     #[default]
     Unknown,
 }
@@ -91,8 +94,8 @@ pub(crate) enum Unread {
     /// This assertion, in this file, which is no test code by its path: a
     /// helper of the tests, or what they test and only checks its input.
     Beside(String, String),
-    /// It runs more than is looked at.
-    TooMuch,
+    /// It runs more than is looked at: more than so many functions or calls.
+    TooMuch(String),
 }
 
 /// How a subtest gets its name where it is not written.
@@ -204,6 +207,23 @@ pub(crate) fn read(
     .into_iter()
     .flatten()
     .collect();
+    for f in files.iter().filter(|f| f.source.contains("testing.F")) {
+        let of = by_file.get(f.rel_path.as_str()).into_iter().flatten();
+        let targets = super::go::fuzz_targets(&f.source);
+        for &test in of {
+            let line = tests[test].line;
+            let Some(&seeded) = targets.get(&line) else {
+                continue;
+            };
+            out.extend(tests[test].requirement_ids.iter().map(|id| Focus {
+                test,
+                id: id.clone(),
+                of: Arc::new([]),
+                row: Row::Inputs(line, seeded),
+                written: Arc::default(),
+            }));
+        }
+    }
     // The rows of `test.each` that may have functions, by their files.
     let mut rows: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, f) in out.iter().enumerate() {
@@ -277,7 +297,7 @@ pub(crate) fn read(
         by_row: Cell::new(false),
         lookup: &lookup,
         found: OnceCell::new(),
-        left: Cell::new(super::subtest_judge::MOST_OF_FILE),
+        share: Cell::new(MOST_CALLS),
         packages: OnceCell::new(),
         changed: RefCell::default(),
         lost: RefCell::default(),
@@ -285,7 +305,12 @@ pub(crate) fn read(
     };
     let mut helpers: Vec<(Language, Helpers<'_>)> = Vec::new();
     for (i, f, marks, bodies) in &mut marked {
-        judge.left.set(super::subtest_judge::MOST_OF_FILE);
+        let of_rows = rows.get(f.rel_path.as_str()).map_or(0, Vec::len);
+        let of_marks = marks
+            .iter()
+            .flat_map(|m| m.of.iter().map(|(n, _)| (*n, m.on)));
+        let all = of_rows + of_marks.collect::<HashSet<_>>().len();
+        judge.share.set(MOST_CALLS.min(MOST_OF_FILE / all.max(1)));
         if !helpers.iter().any(|(l, _)| *l == f.language) {
             helpers.push((
                 f.language,
