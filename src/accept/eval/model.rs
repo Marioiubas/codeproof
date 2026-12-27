@@ -17,9 +17,11 @@ use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
+use crate::accept::policy::percent;
 use crate::accept::stats::{
-    bootstrap_mean_interval, mcnemar_exact_p, paired_bootstrap_difference,
-    paired_difference_exact_interval, quantile, wilson_interval, wilson_interval_of,
+    bootstrap_mean_interval, bootstrap_resolves, clopper_pearson_interval, mcnemar_exact_p,
+    paired_difference_exact_interval, paired_difference_interval, quantile, whole_items,
+    wilson_interval, wilson_interval_of,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -495,8 +497,8 @@ pub fn evaluate_model(
             .measure("threshold_min_samples", t.min_samples as f64);
         let v = threshold_verdict(lo, hi, n, t);
         c = c.reason(format!(
-            "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {:.0}% vs ≥ {} with n={n} (min {})",
-            opts.confidence * 100.0,
+            "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {}% vs ≥ {} with n={n} (min {})",
+            percent(opts.confidence),
             t.min_score,
             t.min_samples
         ));
@@ -725,8 +727,8 @@ pub fn slice_checks(
             all_pass &= v == CheckVerdict::Pass;
             c = c
                 .reason(format!(
-                    "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {:.0}%, n={n}",
-                    opts.confidence * 100.0
+                    "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {}%, n={n}",
+                    percent(opts.confidence)
                 ))
                 .verdict(v);
             c.estimate = Some(est.clone());
@@ -791,14 +793,16 @@ pub struct CompareOptions {
     /// Largest drop in score (candidate − baseline) that is acceptable, e.g.
     /// 0.02. `None` leaves the decision to the release policy.
     pub max_regression: Option<f64>,
+    /// No effect since 1.0.0-rc.11: no interval of a comparison is resampled.
     pub bootstrap_iterations: usize,
+    /// No effect, as above.
     pub seed: u64,
     /// Fewest paired items that can support a PASS or FAIL; below it the
     /// comparison is INCONCLUSIVE.
     pub min_samples: usize,
-    /// Below this many discordant pairs the paired bootstrap cannot see
-    /// the variance of the difference (with none it returns a zero-width
-    /// interval), so the exact conservative interval is used instead.
+    /// Below this many discordant pairs the wider interval of
+    /// [`paired_difference_exact_interval`] is used, which needs no estimate
+    /// of how often the two models differ.
     pub min_discordant: usize,
 }
 
@@ -822,9 +826,9 @@ impl Default for CompareOptions {
 /// prediction file does not cover at all makes the comparison INCONCLUSIVE:
 /// the two models were not scored on the same items. The check
 /// `model.regression.<metric>` carries the interval of the difference
-/// (paired bootstrap, or the exact conservative interval when there are
-/// fewer than `min_discordant` discordant pairs) and the exact McNemar
-/// p-value.
+/// ([`paired_difference_interval`], or the exact conservative interval when
+/// there are fewer than `min_discordant` discordant pairs) and the exact
+/// McNemar p-value.
 pub fn compare_models(
     candidate: &ModelInfo,
     ds: &Dataset,
@@ -881,13 +885,7 @@ pub fn compare_models(
     let (delta, lo, hi) = if exact {
         paired_difference_exact_interval(b, c, n, opts.confidence)
     } else {
-        paired_bootstrap_difference(
-            &cv,
-            &bv,
-            opts.confidence,
-            opts.bootstrap_iterations,
-            opts.seed,
-        )
+        paired_difference_interval(b, c, n, opts.confidence)
     };
     let p = mcnemar_exact_p(b, c);
     let base_score = if n == 0 {
@@ -939,13 +937,13 @@ pub fn compare_models(
         method: if exact {
             "exact-paired-clopper-pearson".into()
         } else {
-            "paired-bootstrap-percentile".into()
+            "exact-paired-restricted-estimate".into()
         },
         dataset_digest: Some(format!("sha256:{}", ds.sha256)),
     });
     if exact && n > 0 {
         check = check.reason(format!(
-            "{} discordant pair(s), fewer than {}: the paired bootstrap cannot estimate the variance, so the exact conservative interval is used",
+            "{} discordant pair(s), fewer than {}: too few to estimate how often the models differ, so the exact conservative interval is used",
             b + c,
             opts.min_discordant
         ));
@@ -992,8 +990,8 @@ pub fn compare_models(
         CheckVerdict::Inconclusive
     } else if let Some(r) = opts.max_regression {
         check = check.measure("max_regression", r).reason(format!(
-            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {:.0}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant)",
-            opts.confidence * 100.0
+            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant)",
+            percent(opts.confidence)
         ));
         if lo >= -r {
             CheckVerdict::Pass
@@ -1028,6 +1026,11 @@ pub fn compare_models(
     report.limitations = vec![
         "the comparison covers this dataset only; a difference within the interval is not evidence of equivalence".into(),
     ];
+    if cand.sha256 == base.sha256 {
+        report.limitations.push(
+            "the predictions of both models are the same, byte for byte: if one file is a copy, or was given twice by mistake, nothing was compared".into(),
+        );
+    }
     report
 }
 
@@ -1062,9 +1065,10 @@ impl Default for TrialOptions {
 /// item scores the share of its trials that succeeded, and the interval
 /// resamples items (a clustered bootstrap). It is widened to at least the
 /// Wilson interval over the items, so that it does not collapse to a point
-/// when every item behaves the same way in every trial. A missing or errored
-/// prediction counts as a failed trial. Items whose outcome differs between
-/// trials are reported as unstable.
+/// when every item behaves the same way in every trial. At a level that the
+/// resamples cannot resolve the exact interval takes their place. A missing or
+/// errored prediction counts as a failed trial. Items whose outcome differs
+/// between trials are reported as unstable.
 pub fn evaluate_trials(
     model: &ModelInfo,
     ds: &Dataset,
@@ -1092,8 +1096,17 @@ pub fn evaluate_trials(
     } else {
         item_means.iter().sum::<f64>() / n as f64
     };
-    let (blo, bhi) =
-        bootstrap_mean_interval(&item_means, opts.confidence, opts.iterations, opts.seed);
+    let resolved = bootstrap_resolves(opts.confidence, opts.iterations);
+    // Above the level that the resamples resolve, the exact interval for whole
+    // items takes their place. It is a safe one: shares of trials vary less
+    // than answers that are right or wrong (Hoeffding 1956).
+    let (blo, bhi) = if resolved {
+        bootstrap_mean_interval(&item_means, opts.confidence, opts.iterations, opts.seed)
+    } else {
+        let (least, most) = whole_items(score, n);
+        let lower = clopper_pearson_interval(least, n, opts.confidence).0;
+        (lower, clopper_pearson_interval(most, n, opts.confidence).1)
+    };
     // Not of whole items: 92.5 of 100 rounded to 93 had a lower bound that
     // the measured share does not have (1.0.0-rc.9 audit).
     let (wlo, whi) = wilson_interval_of(score, n, opts.confidence);
@@ -1146,7 +1159,11 @@ pub fn evaluate_trials(
         confidence: opts.confidence,
         n,
         trials: t,
-        method: "clustered-bootstrap+wilson".into(),
+        method: if resolved {
+            "clustered-bootstrap+wilson".into()
+        } else {
+            "clopper-pearson-of-items+wilson".into()
+        },
         dataset_digest: Some(format!("sha256:{}", ds.sha256)),
     });
     c = model_attrs(c, model, ds);
@@ -1154,6 +1171,13 @@ pub fn evaluate_trials(
         .iter()
         .map(|p| p.path.to_string_lossy().into_owned())
         .collect();
+    if !resolved && n > 0 {
+        c = c.reason(format!(
+            "{} resamples cannot resolve a level of {}%, so the exact interval is used and the seed has no effect",
+            opts.iterations,
+            percent(opts.confidence)
+        ));
+    }
     if unstable > 0 {
         c = c.reason(format!(
             "{unstable} of {n} item(s) gave different outcomes across trials"

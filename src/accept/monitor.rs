@@ -33,6 +33,7 @@
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
+use crate::accept::policy::percent;
 use crate::accept::stats::{sequential_confidence, wilson_interval_of, z_for_confidence};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -236,8 +237,8 @@ pub fn monitor(
                     .measure("look", f64::from(look))
                     .measure("nominal_confidence", opts.confidence)
                     .reason(format!(
-                        "look {look} of a monitoring series: interval at {confidence:.6} so the series keeps {:.0}% overall",
-                        opts.confidence * 100.0
+                        "look {look} of a monitoring series: interval at {confidence:.6} so the series keeps {}% overall",
+                        percent(opts.confidence)
                     ));
             }
             k.estimate = Some(Estimate {

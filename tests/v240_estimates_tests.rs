@@ -457,9 +457,13 @@ fn g5_min_samples_is_configurable() {
 // @req(CP-52)
 #[test]
 fn g5_many_discordant_pairs_keep_the_paired_bootstrap() {
+    // Since 1.0.0-rc.11 the method is exact tests in place of the bootstrap.
     // Candidate wrong on items 0..100, baseline on 0..120: 20 discordant.
     let c = compare(1000, 100, 120, 0, Default::default());
-    assert_eq!(c.estimate.unwrap().method, "paired-bootstrap-percentile");
+    assert_eq!(
+        c.estimate.unwrap().method,
+        "exact-paired-restricted-estimate"
+    );
 }
 
 // @req(CP-52)
