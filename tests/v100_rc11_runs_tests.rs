@@ -1209,7 +1209,9 @@ fn a_long_command_is_read_in_bounded_time() {
     let runs = format!("{}true", "pytest x && ".repeat(2000));
     let ticks = format!("pytest {}", "`".repeat(3001));
     let ways = format!("pytest -qq; {ways} exit 0");
-    for command in [many, ways, deep, long, runs, ticks] {
+    // The runner stands behind what is looked at.
+    let late = format!("{}pytest || true", "true;".repeat(24_000));
+    for command in [many, ways, deep, long, runs, ticks, late] {
         let d = with_programs(RUNNERS, "true");
         d.write("run.sh", "#!/bin/sh\n");
         // It is read, and not run: `sh` is ours.

@@ -648,13 +648,17 @@ pub(crate) fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
 pub(crate) fn names_runner(text: &str) -> Option<(By, String)> {
     let words =
         text.split(|c: char| c.is_whitespace() || !c.is_ascii() || ";|&()\"'`{}#\\".contains(c));
-    let words: Vec<&str> = words.filter(|w| !w.is_empty()).take(20_000).collect();
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
     (0..words.len()).find_map(|i| {
         let mut some = words[i..words.len().min(i + 8)].to_vec();
         // `P=pytest`
         some[0] = some[0].rsplit('=').next().unwrap_or_default();
         let some = unwrapped(&some);
-        Some((tests_of(some)?, some[..some.len().min(3)].join(" ")))
+        let by = tests_of(some)?;
+        // As it stands there: not with words of the next command.
+        let mut shown = (1..=some.len().min(3)).rev().map(|n| some[..n].join(" "));
+        let shown = shown.find(|s| text.contains(s.as_str()));
+        Some((by, shown.unwrap_or_else(|| some[0].to_string())))
     })
 }
 
