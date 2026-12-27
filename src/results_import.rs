@@ -71,7 +71,7 @@ fn stamp(root: &Path, path: &Path) -> Option<Stamp> {
     })
 }
 
-fn pattern_set(patterns: &[String], refused: &mut Vec<String>) -> Option<GlobSet> {
+pub(crate) fn pattern_set(patterns: &[String], refused: &mut Vec<String>) -> Option<GlobSet> {
     if patterns.is_empty() {
         return None;
     }

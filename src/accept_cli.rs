@@ -549,6 +549,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
                 keyring: keyring.as_ref(),
                 min_serial,
                 logged_serial,
+                strict: a.strict,
             },
             &policy.policy,
         )?;
@@ -3066,22 +3067,23 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
         } => {
             let (repo, bases) = layers.split_last().context("no layers")?;
             let repo = Policy::load(repo)?;
-            let merged = match &layer_key {
-                Some(k) => policy_layers::resolve(bases, k, &repo.policy)?.0,
-                None => {
-                    if !bases.is_empty() {
-                        note!(
-                            "warning: base layers are not checked for a signature (no --layer-key)"
-                        );
-                    }
-                    let mut all = Vec::new();
-                    for b in bases {
-                        all.push(Policy::load(b)?.policy);
-                    }
-                    all.push(repo.policy);
-                    policy_layers::merge_all(&all)?
-                }
-            };
+            if let Some(k) = &layer_key {
+                policy_layers::resolve(bases, k, &repo.policy)?;
+            } else if !bases.is_empty() {
+                note!("warning: base layers are not checked for a signature (no --layer-key)");
+            }
+            let mut all = Vec::new();
+            for b in bases {
+                all.push(Policy::load(b)?.policy);
+            }
+            all.push(repo.policy);
+            let merged = policy_layers::merge_all(&all)?;
+            if let Err(e) = policy_layers::merge_all_for(&all, true) {
+                // In one file nothing tells which layer states the level.
+                note!(
+                    "warning: gate with --base-policy, not with this output, if the gate has --strict, which refuses these layers: {e}"
+                );
+            }
             if merged.policy.correcting_rules.is_some() || !merged.policy.correcting_for.is_empty()
             {
                 // The policy format has no field for it.

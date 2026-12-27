@@ -424,6 +424,33 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
     Ok(states_digest(&input_states(src)?, |_| true))
 }
 
+/// The files that the tests may read, as they are before a run.
+pub(crate) struct InputsBefore(Vec<InputState>);
+
+impl InputsBefore {
+    pub(crate) fn read(root: &Path) -> Result<Self> {
+        Ok(Self(input_states(root)?))
+    }
+
+    /// The [`input_tree_digest`] of then, without the files of `[project]
+    /// results` that have been written since: what a run writes is no input
+    /// of it, and the next one writes something else.
+    pub(crate) fn digest(&self, root: &Path, results: &[String]) -> String {
+        let Some(results) = crate::results_import::pattern_set(results, &mut Vec::new()) else {
+            return states_digest(&self.0, |_| true);
+        };
+        let is = |name: &[u8]| file_state(&root.join(crate::git::exact_os_string(name)?));
+        let written = self.0.iter().filter(|(name, was)| {
+            // Only of these is a file read again.
+            results.is_match(String::from_utf8_lossy(name).as_ref())
+                && is(name).as_ref() != Some(was)
+        });
+        let written: std::collections::HashSet<&[u8]> =
+            written.map(|(name, _)| name.as_slice()).collect();
+        states_digest(&self.0, |name| !written.contains(name))
+    }
+}
+
 /// A file by the bytes of its name, and [`file_state`] of it.
 type InputState = (Vec<u8>, (&'static [u8; 2], Vec<u8>));
 
@@ -451,10 +478,11 @@ fn states_digest(states: &[InputState], counts: impl Fn(&[u8]) -> bool) -> Strin
 /// recorded ([`compare_inputs`]).
 pub(crate) enum Inputs {
     NotRecorded,
-    /// They are not seen to be the same.
-    Differ,
+    /// They are not seen to be the same. Those that git does not track, the
+    /// one written last first.
+    Differ(Vec<String>),
     Same {
-        /// Files that git does not track are here beside them.
+        /// Source files that git does not track may be here beside them.
         more: bool,
         /// Files that git tracks and that were not recorded.
         unrecorded: Vec<String>,
@@ -468,17 +496,20 @@ pub(crate) enum Inputs {
 /// run something does: the report itself was written into the tree, or other
 /// results that git does not track. And a run that had no git did not know of
 /// the tracked files that an ignore pattern names. So these are left out, and
-/// what is left has to be the whole of what was recorded.
+/// what is left has to be the whole of what was recorded. Files that git does
+/// not track can have been there before the run, and are written later than
+/// those if they came after it: the ones written last are left out first.
 pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path) -> Result<Inputs> {
-    use std::collections::HashSet;
-    type Keep<'a> = &'a dyn Fn(&[u8]) -> bool;
+    use std::collections::{HashMap, HashSet};
     let Some(recorded) = recorded else {
         return Ok(Inputs::NotRecorded);
     };
     let states = input_states(root)?;
-    let same = |more, unrecorded| Ok(Inputs::Same { more, unrecorded });
     if states_digest(&states, |_| true) == recorded {
-        return same(false, vec![]);
+        return Ok(Inputs::Same {
+            more: false,
+            unrecorded: vec![],
+        });
     }
     let own = report.canonical().ok();
     let own = own.and_then(|r| Some(slash_bytes(r.strip_prefix(root).ok()?)));
@@ -490,27 +521,71 @@ pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path)
             Some(here.map(|f| f.as_bytes().to_vec()).collect())
         })
         .unwrap_or_default();
-    let tries: [(bool, Keep); 2] = [
-        (false, &|name| !is_own(name)),
-        (true, &|name| !is_own(name) && !untracked.contains(name)),
-    ];
-    for (more, counts) in tries {
-        if states_digest(&states, counts) == recorded {
-            return same(more, vec![]);
+    let written = |name: &[u8]| {
+        let path = root.join(crate::git::exact_os_string(name)?);
+        fs::symlink_metadata(path).ok()?.modified().ok()
+    };
+    let mut loose: Vec<_> = (states.iter().map(|(name, _)| name.as_slice()))
+        .filter(|name| untracked.contains(*name) && !is_own(name))
+        .map(|name| (std::cmp::Reverse(written(name)), name))
+        .collect();
+    loose.sort();
+    // The place of each among them; those of one time have the same.
+    let mut places: HashMap<&[u8], usize> = HashMap::new();
+    let mut last = 0;
+    for (i, (time, name)) in loose.iter().enumerate() {
+        if i > 0 && *time != loose[i - 1].0 {
+            last += 1;
+        }
+        places.insert(name, last);
+    }
+    let source = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name);
+        crate::language::Language::from_path(Path::new(name.as_ref())).is_some()
+    };
+    // How many of the times are left out, and whether source files are too.
+    // Each try reads the digests of all files once more.
+    let few = (MAX_COMPARED / states.len().max(1)).min(last);
+    let mut tries = vec![(0, true), (usize::MAX, false), (usize::MAX, true)];
+    tries.extend((1..=few).map(|n| (n, true)));
+    let left_out = |(n, sources): (usize, bool), name: &[u8]| {
+        is_own(name) || places.get(name).is_some_and(|p| *p < n) && (sources || !source(name))
+    };
+    let more = |tried| {
+        let mut out = places.keys().filter(|name| left_out(tried, name));
+        out.any(|name| source(name))
+    };
+    for tried in &tries {
+        if states_digest(&states, |name| !left_out(*tried, name)) == recorded {
+            return Ok(Inputs::Same {
+                more: more(*tried),
+                unrecorded: vec![],
+            });
         }
     }
     let walked = files_below(root, false)?;
     let walked: HashSet<Vec<u8>> = walked.iter().map(|rel| slash_bytes(rel)).collect();
-    for (more, counts) in tries {
-        if states_digest(&states, |name| walked.contains(name) && counts(name)) == recorded {
-            let left_out = states.iter().map(|(name, _)| name);
-            let left_out = left_out.filter(|n| !walked.contains(*n) && counts(n));
-            let name = |n: &Vec<u8>| String::from_utf8_lossy(n).into_owned();
-            return same(more, left_out.map(name).collect());
+    if states.iter().any(|(name, _)| !walked.contains(name)) {
+        for tried in &tries {
+            let counts = |name: &[u8]| !left_out(*tried, name);
+            if states_digest(&states, |name| walked.contains(name) && counts(name)) == recorded {
+                let unknown = states.iter().map(|(name, _)| name);
+                let unknown = unknown.filter(|n| !walked.contains(*n) && counts(n));
+                let name = |n: &Vec<u8>| String::from_utf8_lossy(n).into_owned();
+                return Ok(Inputs::Same {
+                    more: more(*tried),
+                    unrecorded: unknown.map(name).collect(),
+                });
+            }
         }
     }
-    Ok(Inputs::Differ)
+    let name = |(_, name): &(_, &[u8])| String::from_utf8_lossy(name).into_owned();
+    Ok(Inputs::Differ(loose.iter().map(name).collect()))
 }
+
+/// How many digests of files [`compare_inputs`] reads to find those that came
+/// after the run, beside others that git does not track either.
+const MAX_COMPARED: usize = 4_000_000;
 
 /// What is at `path`, for a digest: a mark for its kind, and the digest of
 /// a file's content or a link's target. None for a directory.

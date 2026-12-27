@@ -452,10 +452,12 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
 /// unchanged whatever it holds.
 pub(crate) struct OpenIndex {
     /// Makes a command that runs in the repository.
-    pub(crate) git: fn(&Path) -> Command,
+    git: fn(&Path) -> Command,
     copy: Option<tempfile::TempDir>,
     /// The files that had one.
     marked: HashSet<String>,
+    /// Those that are marked to be skipped and are not there.
+    absent: Vec<String>,
 }
 
 impl OpenIndex {
@@ -478,7 +480,7 @@ impl OpenIndex {
             Ok(out.stdout)
         };
         let listed = run(git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
-        let mut marked = Vec::new();
+        let (mut marked, mut absent) = (Vec::new(), Vec::new());
         for entry in listed.split(|b| *b == 0) {
             // `<mark>` SPACE `<path>`
             let [mark, b' ', path @ ..] = entry else {
@@ -489,7 +491,9 @@ impl OpenIndex {
                 path.is_none_or(|p| std::fs::symlink_metadata(p).is_ok())
             };
             let skipped = mark.eq_ignore_ascii_case(&b'S');
-            if (skipped && there()) || (!skipped && mark.is_ascii_lowercase()) {
+            if skipped && !there() {
+                absent.push(String::from_utf8_lossy(path).into_owned());
+            } else if skipped || mark.is_ascii_lowercase() {
                 marked.extend_from_slice(path);
                 marked.push(0);
             }
@@ -499,6 +503,7 @@ impl OpenIndex {
                 git,
                 copy: None,
                 marked: HashSet::new(),
+                absent,
             });
         }
         let index = run(git(top).args(["rev-parse", "--git-path", "index"]))?;
@@ -511,6 +516,7 @@ impl OpenIndex {
             marked: names
                 .map(|n| String::from_utf8_lossy(n).into_owned())
                 .collect(),
+            absent,
         };
         std::fs::copy(top.join(index), copy.path().context("no copy")?)?;
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
@@ -532,7 +538,7 @@ impl OpenIndex {
     }
 
     /// A command that runs at `top` and reads it.
-    pub(crate) fn git(&self, top: &Path) -> Command {
+    fn git(&self, top: &Path) -> Command {
         let mut git = (self.git)(top);
         self.use_in(&mut git);
         git
@@ -544,6 +550,64 @@ impl OpenIndex {
             git.env("GIT_INDEX_FILE", path);
         }
     }
+}
+
+/// Splits `absent`, files of the work tree at `top` that git was told to skip
+/// and that are not there, into those that a sparse checkout leaves out and
+/// the others. The mark alone says nothing: whoever deletes a file can set it.
+fn left_out(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    absent: Vec<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let ask = |args: &[&str]| -> Result<Vec<u8>> {
+        Ok(git(top).args(args).output()?.stdout.trim_ascii().to_vec())
+    };
+    if absent.is_empty() || ask(&["config", "--bool", "core.sparseCheckout"])? != b"true" {
+        return Ok((vec![], absent));
+    }
+    let file = ask(&["rev-parse", "--git-path", "info/sparse-checkout"])?;
+    let file = exact_os_string(&file).context("git named no file of patterns")?;
+    // As in a `.gitignore`, only that what matches is there, and that a
+    // directory decides for what lies in it unless the file is named itself.
+    let mut patterns = ignore::gitignore::GitignoreBuilder::new("");
+    if patterns.add(top.join(file)).is_some() {
+        return Ok((vec![], absent));
+    }
+    let patterns = patterns.build()?;
+    let out = |path: &String| {
+        !patterns
+            .matched_path_or_any_parents(path, false)
+            .is_ignore()
+    };
+    Ok(absent.into_iter().partition(out))
+}
+
+/// The files that git tracks in the work tree at `top` and in its submodules,
+/// and that a sparse checkout leaves out.
+pub fn not_checked_out(top: &Path) -> Result<Vec<String>> {
+    fn at(
+        dir: &Path,
+        git: fn(&Path) -> Command,
+        prefix: &str,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) -> Result<()> {
+        let absent = OpenIndex::with(dir, git)?.absent;
+        let left_out = left_out(dir, git, absent)?.0;
+        out.extend(left_out.iter().map(|path| format!("{prefix}{path}")));
+        for rel in submodules_in(dir, git)? {
+            let sub = dir.join(&rel);
+            if depth < MAX_SUBMODULE_DEPTH && is_own_work_tree(&sub) {
+                let prefix = format!("{prefix}{rel}/");
+                at(&sub, hardened_git_in_submodule, &prefix, depth + 1, out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    at(top, hardened_git, "", 0, &mut out)?;
+    Ok(out)
 }
 
 /// The attributes that decide which bytes a checkout writes for a file. The
@@ -832,14 +896,14 @@ pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<Strin
 
 /// The paths that `git status` with the options `more` names at `top`, without
 /// those that are [`as_checked_out`]. Files that git was told not to look at
-/// are looked at, as the gate does ([`OpenIndex`]): with an edit hidden from
-/// it, `verify` called a tree clean that was not its commit (1.0.0-rc.10
-/// audit).
+/// are looked at like any other ([`OpenIndex`]): with an edit hidden from it,
+/// `verify` called a tree clean that was not its commit (1.0.0-rc.10 audit).
+/// One that is not there is an edit too, unless it is [`left_out`].
 fn edited_paths(top: &Path, git: fn(&Path) -> Command, more: &[&str]) -> Result<Vec<String>> {
-    let index = OpenIndex::with(top, git)?;
+    let mut index = OpenIndex::with(top, git)?;
     let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
     let status = fields(index.git(top), &[&args[..], more].concat())?;
-    let mut out = Vec::new();
+    let mut out = left_out(top, git, std::mem::take(&mut index.absent))?.1;
     let mut maybe = HashMap::new();
     let mut entries = status.iter();
     while let Some(e) = entries.next() {
@@ -854,11 +918,8 @@ fn edited_paths(top: &Path, git: fn(&Path) -> Command, more: &[&str]) -> Result<
         }
         out.push(path.to_string());
     }
-    if maybe.keys().any(|path| index.marked(path)) {
-        let edited = crate::accept::gate::edited_since_index(top, &index)?;
-        out.retain(|p| !maybe.contains_key(p) || edited.contains(p));
-    } else if !maybe.is_empty() {
-        let same = as_checked_out(top, git, None, &maybe);
+    if !maybe.is_empty() {
+        let same = as_checked_out(top, git, Some(&index), &maybe);
         out.retain(|p| !same.contains(p));
     }
     Ok(out)

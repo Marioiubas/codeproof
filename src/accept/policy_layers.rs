@@ -15,8 +15,10 @@
 //!   below 80% unresolved unless a rule says that it is enough (1.0.0-rc.9
 //!   audit). Where a base rule is about the same checks, that rule still asks
 //!   for its own;
-//! - nor may a `min_level` below `tested`, which a strict gate asks of every
-//!   requirement unless a rule says that less is enough (1.0.0-rc.11). The
+//! - where the gate is strict, by a layer or by its flag, nor may a
+//!   `min_level` below `tested`, which it then asks of every requirement
+//!   unless a rule says that less is enough (1.0.0-rc.11). Without it nothing
+//!   is asked, and a level that is stated only adds to that. The
 //!   verdict of a verification rests on its requirements, so a base that asks
 //!   for that one asks for them;
 //! - `on_inconclusive` may go from `escalate` to `block`, not back;
@@ -55,6 +57,11 @@ fn strength(m: Multiplicity) -> u8 {
 /// `[protect]` is combined strictest-wins by [`merge`], because a layer
 /// that leaves a field out gets the loosest default.
 pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
+    loosenings_of(base, over, base.policy.strict || over.policy.strict)
+}
+
+/// [`loosenings`] for a gate that is strict or not, whatever the two say.
+fn loosenings_of(base: &Policy, over: &Policy, strict: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !base.policy.subjects.is_empty() {
         for s in &over.policy.subjects {
@@ -78,7 +85,9 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
         }
         let software = |r: &Rule| r.subject.is_none_or(|s| s == SubjectKind::Software);
         let whole = |r: &Rule| software(r) && all_match(&r.checks, VERIFICATION);
-        if let Some(level) = or.min_level.filter(|l| *l < SEEN_TO_RUN && software(or))
+        if let Some(level) = or
+            .min_level
+            .filter(|l| strict && *l < SEEN_TO_RUN && software(or))
             && base_expects_more(
                 base,
                 or,
@@ -225,7 +234,11 @@ fn rule_loosenings(b: &Rule, o: &Rule, out: &mut Vec<String>) {
 /// - `[protect]`: the union of protected paths; v1 approvals only if both
 ///   layers accept them.
 pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
-    let bad = loosenings(base, over);
+    merge_for(base, over, base.policy.strict || over.policy.strict)
+}
+
+fn merge_for(base: &Policy, over: &Policy, strict: bool) -> Result<Policy> {
+    let bad = loosenings_of(base, over, strict);
     if !bad.is_empty() {
         bail!(
             "policy `{}` loosens `{}`:\n  - {}",
@@ -316,12 +329,18 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
 /// Merges layers in order (org first), each checked against the result of
 /// the ones above it.
 pub fn merge_all(layers: &[Policy]) -> Result<Policy> {
+    merge_all_for(layers, false)
+}
+
+/// [`merge_all`] for a gate that is strict by its flag, or by any layer.
+pub fn merge_all_for(layers: &[Policy], strict: bool) -> Result<Policy> {
+    let strict = strict || layers.iter().any(|l| l.policy.strict);
     let Some((first, rest)) = layers.split_first() else {
         bail!("no policy layers");
     };
     let mut acc = first.clone();
     for l in rest {
-        acc = merge(&acc, l)?;
+        acc = merge_for(&acc, l, strict)?;
     }
     Ok(acc)
 }
@@ -352,6 +371,8 @@ pub struct LayerTrust<'a> {
     pub min_serial: std::collections::BTreeMap<String, u64>,
     /// Highest serial seen per (layer name, layer key id), from the log.
     pub logged_serial: std::collections::BTreeMap<(String, String), u64>,
+    /// Whether the gate is strict by its flag, whatever the layers say.
+    pub strict: bool,
 }
 
 fn refuse_below(name: &str, serial: Option<u64>, floor: u64) -> Result<()> {
@@ -479,5 +500,5 @@ pub fn resolve_with(
         }
     }
     layers.push(repo.clone());
-    Ok((merge_all(&layers)?, refs))
+    Ok((merge_all_for(&layers, trust.strict)?, refs))
 }

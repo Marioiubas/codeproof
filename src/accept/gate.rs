@@ -1025,7 +1025,8 @@ fn check_protection(
         warnings = found.warnings;
         if let Some(why) = found.unread {
             let root = opts.repo_root.as_deref();
-            let there = |root| has_checkout(root, &policy.policy.protect.paths, changed);
+            let own = opts.policy_repo_path.as_deref();
+            let there = |root| has_checkout(root, &policy.policy.protect.paths, changed, own);
             if p.strict && root.is_some_and(there) {
                 p.reasons.push(format!("strict acceptance: {why}. Run the gate where git can open the checkout (install git, name the checkout in `safe.directory`, keep its .git)"));
                 if p.outcome == RuleOutcome::Satisfied {
@@ -1040,14 +1041,23 @@ fn check_protection(
 }
 
 /// Whether the files of the repository are at `root`, although git does not
-/// open it. A pipeline can also hand over a list of changed files alone.
-fn has_checkout(root: &Path, protect: &[String], changed: &[String]) -> bool {
-    let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+/// open it. A pipeline can also hand over a list of changed files alone, and
+/// the policy file, at `own`, with it.
+fn has_checkout(root: &Path, protect: &[String], changed: &[String], own: Option<&str>) -> bool {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let own = own.map(|own| root.join(own));
+    // A file, or a directory that has one in it.
+    let there = |path: &Path| {
+        let mut walk = ignore::WalkBuilder::new(path);
+        let mut found = walk.standard_filters(false).build().flatten();
+        found
+            .any(|e| !e.file_type().is_some_and(|t| t.is_dir()) && Some(e.path()) != own.as_deref())
+    };
     // `golden` for `golden/**` and `golden/v*`, and a path without a pattern.
     let starts = protect.iter().map(|p| literal_start(p));
     let mut starts = starts.flat_map(|s| [s[..s.rfind('/').unwrap_or(0)].to_string(), s]);
-    root.ancestors().any(|dir| there(&dir.join(".git")))
+    root.ancestors()
+        .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
         || changed.iter().any(|c| there(&root.join(c)))
         || starts.any(|start| !start.is_empty() && there(&root.join(start)))
 }
@@ -1820,20 +1830,20 @@ pub fn bind_evidence(
             }
         }
         if stale.is_empty() && commit.is_none() {
+            let other_config = "its configuration is not the one here (codeproof.toml changed, or `verify --config` named another)";
+            let other_sources = "the sources that it scanned are not known to be those here";
             let unseen = [
-                (!fresh.config_fresh).then_some(
-                    "its configuration is not the one here (codeproof.toml changed, or `verify --config` named another)",
-                ),
-                (!fresh.source_fresh).then_some("the sources that it scanned are not known to be those here"),
-                match inputs {
+                (!fresh.config_fresh).then(|| other_config.to_string()),
+                (!fresh.source_fresh).then(|| other_sources.to_string()),
+                match &inputs {
                     Inputs::Same { .. } => None,
-                    Inputs::Differ => Some("the files here are not those that it recorded"),
+                    Inputs::Differ(loose) => Some(other_files(loose)),
                     Inputs::NotRecorded => {
-                        Some("it does not record the files that the tests may read")
+                        Some("it does not record the files that the tests may read".to_string())
                     }
                 },
             ];
-            let unseen: Vec<&str> = unseen.into_iter().flatten().collect();
+            let unseen: Vec<String> = unseen.into_iter().flatten().collect();
             if !unseen.is_empty() {
                 return Ok(Some(format!(
                     "{named} names no commit, so it counts for this tree only while nothing has changed, and that is not seen: {}. {MAKE_GIT_USABLE}",
@@ -1845,7 +1855,7 @@ pub fn bind_evidence(
             {
                 let files: Vec<&str> = unrecorded.iter().map(String::as_str).collect();
                 let what = format!(
-                    "{}, which git tracks and an ignore pattern names",
+                    "{}, which git tracks although an ignore pattern or a default exclude (`build/`, `target/`) names it",
                     few(&files)
                 );
                 super::evidence::limit(report, not_recorded(&what));
@@ -1856,7 +1866,8 @@ pub fn bind_evidence(
             }
         }
         // With another configuration it is not known which sources there
-        // were. It is, that the commit has them: so none may be beside it.
+        // were. It is, that the commit has them: so none may be beside it that
+        // the report did not have as well.
         let seen_all = matches!(inputs, Inputs::Same { more: false, .. });
         if stale.is_empty()
             && unplaced.is_none()
@@ -1866,8 +1877,9 @@ pub fn bind_evidence(
             if !beside.is_empty() {
                 let beside: Vec<&str> = beside.iter().map(String::as_str).collect();
                 return Ok(Some(format!(
-                    "{named} was made with another configuration, and source files are here that its commit does not have: {}. Commit them (or list generated code in [project].exclude) and verify again",
-                    few(&beside)
+                    "{named} was made with another configuration, and source files are here that its commit does not have: {}. Commit them and verify again. For generated code, list it under `[project] exclude` in {}, which is the configuration that a gate reads: it does not know the one that `verify --config` named",
+                    few(&beside),
+                    root.join("codeproof.toml").display()
                 )));
             }
         }
@@ -1926,6 +1938,20 @@ const MAKE_GIT_USABLE: &str = "Make git usable where `verify` runs (install it, 
 fn not_recorded(what: &str) -> String {
     format!(
         "the report names no commit and does not record {what}: a change there is not seen. {MAKE_GIT_USABLE}"
+    )
+}
+
+/// That the files are not those of a report. Which ones it had is not known,
+/// only which of them git does not track: `loose`, the newest first.
+fn other_files(loose: &[String]) -> String {
+    let differ = "the files here are not those that it recorded".to_string();
+    if loose.is_empty() {
+        return differ;
+    }
+    let loose: Vec<&str> = loose.iter().map(String::as_str).collect();
+    format!(
+        "{differ}. Git does not track {} (the last written first): a file that each run writes again, as a log, is not the same after the next one. Have git ignore it, or name it in `[project] results` if it holds test results",
+        few(&loose)
     )
 }
 
@@ -2151,7 +2177,7 @@ fn really_different(top: &Path, index: &OpenIndex, mut found: Vec<Differs>) -> V
         .map(|d| (d.path.as_str(), d.objects[0].as_str()))
         .collect();
     // Not known to be the same is changed.
-    let turned = only_line_ends(top, index, &marked).unwrap_or_default();
+    let turned = only_line_ends(top, &marked).unwrap_or_default();
     found.retain(|d| !turned.contains(&d.path));
     let maybe: std::collections::HashMap<String, Option<String>> = found
         .iter()
@@ -2161,37 +2187,23 @@ fn really_different(top: &Path, index: &OpenIndex, mut found: Vec<Differs>) -> V
         .map(|d| (d.path.clone(), Some(d.objects[0].clone())))
         .collect();
     if !maybe.is_empty() {
-        let same = crate::git::as_checked_out(top, index.git, Some(index), &maybe);
+        let same = crate::git::as_checked_out(top, crate::git::hardened_git, Some(index), &maybe);
         found.retain(|d| !same.contains(&d.path));
     }
     found
 }
 
-/// The files whose content in the work tree is not the one in the index.
-pub(crate) fn edited_since_index(
-    top: &Path,
-    index: &OpenIndex,
-) -> Result<std::collections::HashSet<String>> {
-    let edited = really_different(top, index, differences(top, index, &[])?);
-    Ok(edited.into_iter().map(|d| d.path).collect())
-}
-
 /// Those of `files`, each a path and an object, that differ from the object
 /// in their line ends at most. One git process answers for all, and one
 /// answer at a time is held.
-fn only_line_ends(
-    top: &Path,
-    index: &OpenIndex,
-    files: &[(&str, &str)],
-) -> Result<std::collections::HashSet<String>> {
+fn only_line_ends(top: &Path, files: &[(&str, &str)]) -> Result<std::collections::HashSet<String>> {
     use std::io::{BufRead, Read};
     let mut same = std::collections::HashSet::new();
     if files.is_empty() {
         return Ok(same);
     }
     let list: String = files.iter().flat_map(|(_, id)| [*id, "\n"]).collect();
-    let mut git = index
-        .git(top)
+    let mut git = crate::git::hardened_git(top)
         .args(["cat-file", "--batch"])
         .stdin(crate::git::input(list.as_bytes())?)
         .stdout(std::process::Stdio::piped())
@@ -2228,8 +2240,9 @@ fn only_line_ends(
 }
 
 fn git_text(top: &Path, index: &OpenIndex, args: &[&str]) -> Result<String> {
-    let o = index
-        .git(top)
+    let mut git = crate::git::hardened_git(top);
+    index.use_in(&mut git);
+    let o = git
         .args(args)
         .output()
         .with_context(|| format!("failed to run git {}", args.join(" ")))?;

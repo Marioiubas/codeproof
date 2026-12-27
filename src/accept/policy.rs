@@ -794,8 +794,9 @@ fn level_of(check: &Check) -> EvidenceLevel {
 
 /// The rule: a requirement of a verification report counts only if its mapped
 /// tests were seen to run, or a contract of it was. An exit code of 0 says
-/// nothing of a test that was not collected. Whoever accepts less says so with
-/// `min_level`, as with `min_confidence` ([`confidence_levels`]).
+/// nothing of a test that was not collected, and a mutant that was killed only
+/// that some test failed: the report does not say which. Whoever accepts less
+/// says so with `min_level`, as with `min_confidence` ([`confidence_levels`]).
 ///
 /// The verdict of the verification rests on all of them, so a rule about that
 /// one relies on each that no rule is about itself. The result of a suite says
@@ -804,9 +805,11 @@ pub(crate) fn unseen_requirements(
     policy: &Policy,
     reports: &[AcceptanceReport],
 ) -> UnseenRequirements {
-    const NOT_SEEN: &str = "nothing shows that the tests mapped to them ran";
+    const NOT_SEEN: &str = "no result names the tests mapped to them";
     const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `go test -v`, `cargo test`, `node --test`) or a JUnit file in `[project] results`";
-    const ACCEPT: &str = "accept it in the policy with a rule about `requirement.*` that states `min_level = \"traced\"`";
+    const ACCEPT: &str = "accept it: leave the rules as they are, and add one about `requirement.*` that states `min_level = \"traced\"`";
+    // What such a rule asks of other checks must not go with the level.
+    const SPLIT: &str = "accept it with two rules in place of this one: this one without the requirements in its `checks`, and one that asks for the same of `requirement.*` and states `min_level = \"traced\"`";
     let rules: Vec<(&Rule, GlobMatcher)> = policy
         .rules
         .iter()
@@ -848,8 +851,12 @@ pub(crate) fn unseen_requirements(
             let own = about(&c.id);
             let who = match own.iter().find(|r| r.min_level.is_none()) {
                 Some(r) => format!(
-                    "rule `{}` sets no `min_level`. {WAY_OUT}, or accept it with `min_level = \"traced\"` in that rule, which must then be about `requirement.*` alone",
-                    r.id
+                    "rule `{}` sets no `min_level`. {WAY_OUT}, or {}",
+                    r.id,
+                    match r.checks.starts_with("requirement.") {
+                        true => "accept it with `min_level = \"traced\"` in that rule",
+                        false => SPLIT,
+                    }
                 ),
                 None if !own.is_empty() => continue,
                 None if policy.policy.require_all_checks_pass => {

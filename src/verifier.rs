@@ -200,7 +200,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.
-    let input_tree_digest = crate::artifact::input_tree_digest(&root).ok();
+    let inputs = crate::artifact::InputsBefore::read(&root).ok();
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
@@ -237,7 +237,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_rt_label.as_deref(),
         container_img_label.as_deref(),
     );
-    manifest.input_tree_digest = input_tree_digest;
+    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &config.project.results));
 
     let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
@@ -490,6 +490,15 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let git_commit = manifest.git_commit.clone();
     if git_commit.is_none() {
         limitations.push(no_commit_note(&root));
+    } else if let Some((top, _)) = crate::git::top_and_prefix(&root)
+        && let Ok(absent) = crate::git::not_checked_out(&top)
+        && let Some(first) = absent.first()
+    {
+        limitations.push(format!(
+            "A sparse checkout leaves out {} file(s) that the commit has (first: {}): the tests ran without them, and nothing here is about them.",
+            absent.len(),
+            crate::term::sanitize(first)
+        ));
     }
 
     let mut report = VerificationReport {
@@ -2154,7 +2163,7 @@ fn no_commit_note(root: &Path) -> String {
         }
     };
     format!(
-        "No commit was recorded ({why}). A gate takes this report only for a tree with the same files, and a strict gate refuses it when it cannot tell."
+        "No commit was recorded ({why}). A gate takes this report only for a tree with the same files, and a strict gate refuses it when it cannot tell. Not recorded, and so not compared, are whether a file is executable, and tracked files in `.codeproof/`."
     )
 }
 

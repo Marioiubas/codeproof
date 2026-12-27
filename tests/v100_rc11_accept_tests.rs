@@ -483,6 +483,9 @@ fn verify_says_that_it_recorded_no_commit() {
     let said = d.verify(false, "", "r.json", &[]);
     assert!(said.contains("No commit was recorded"), "{said}");
     assert!(said.contains("safe.directory"), "{said}");
+    // What such a report has no record of.
+    assert!(said.contains("is executable"), "{said}");
+    assert!(said.contains("tracked files in `.codeproof/`"), "{said}");
     let said = d.verify(true, "", "r.json", &[]);
     assert!(!said.contains("No commit was recorded"), "{said}");
     std::fs::remove_dir_all(d.path("repo/.git")).unwrap();
@@ -549,9 +552,20 @@ fn many_files_beside_the_report_take_no_longer_than_reading_them() {
     for n in 0..4000 {
         d.write(&format!("repo/out/{}/{n}.txt", n % 40), "x\n");
     }
+    // One was there before.
+    d.write("repo/early.txt", "1\n");
+    d.verify(false, "", "r.json", &[]);
+    for n in 0..500 {
+        d.write(&format!("repo/late/{n}.txt"), "x\n");
+    }
     let start = std::time::Instant::now();
     let said = d.gate(RULES, "r.json", true, &[]);
     assert_eq!(said.code, 0, "{}", said.out);
+    // And when none of it helps.
+    d.write("repo/data.txt", "good\nmore\n");
+    d.git(&["commit", "-q", "-m", "c", "data.txt"]);
+    let said = d.gate(RULES, "r.json", true, &[]);
+    assert_eq!(said.code, 3, "{}", said.out);
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
@@ -648,6 +662,36 @@ fn links_that_could_not_be_read_are_said() {
         // Nobody can look at the links of what is not there.
         ("no checkout", &golden, "empty", "link.txt", 0, 0, true),
     ]);
+    // Nor of a job that has the policy file and nothing else.
+    let own = format!(
+        "[policy]\nname = \"p\"\n[protect]\npaths = [\"golden/**\", \"policy/**\"]\n{rule}"
+    );
+    let digest = codeproof::accept::evidence::sha256_hex(own.as_bytes());
+    d.write("job/policy/release.toml", own)
+        .write("policy.txt", "docs/x.md\n");
+    let gate = [
+        "gate",
+        "--strict",
+        "--repo",
+        "job",
+        "--policy",
+        "job/policy/release.toml",
+        "--policy-digest",
+        &digest,
+        "--report",
+        "model.json",
+        "--evidence-key",
+        PUBLIC,
+        "--changed-files",
+        "policy.txt",
+    ];
+    let (code, out) = d.run(&gate);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(SAYS), "{out}");
+    d.write("job/golden/b.json", "1\n");
+    let (code, out) = d.run(&gate);
+    assert_eq!(code, 3, "with a protected file: {out}");
+
     let ask = |strict: bool, repo: Value| {
         let policy = d.path("policy.toml");
         d.write("policy.toml", format!("[policy]\nname = \"p\"\n{golden}"));
@@ -689,23 +733,30 @@ fn verify_sees_an_edit_that_git_was_told_not_to_look_at() {
     };
     let gone: Step = &|d| std::fs::remove_file(d.path("repo/readme.md")).unwrap();
     let nothing: Step = &|_| {};
-    // (case, the marked file, its change, dirty with each mark)
-    let cases: &[(&str, &str, Step, [bool; 2])] = &[
-        ("nothing", "data.txt", nothing, [false, false]),
-        ("an edit", "data.txt", edit, [true, true]),
-        ("an executable bit", "data.txt", executable, [true, true]),
-        // As a sparse checkout leaves it out, and as nothing does.
-        ("a file that is not there", "readme.md", gone, [false, true]),
-        ("an edit of another file", "readme.md", edit, [true, true]),
-        ("other line ends", "data.txt", line_ends, [false, false]),
+    let attribute: Step = &|d| {
+        d.write("repo/.gitattributes", "data.txt text eol=crlf\n");
+        d.commit();
+        d.write("repo/data.txt", "good\r\n");
+    };
+    // (case, the marked file, its change, dirty with a mark as without one)
+    let cases: &[(&str, &str, Step, bool)] = &[
+        ("nothing", "data.txt", nothing, false),
+        ("an edit", "data.txt", edit, true),
+        ("an executable bit", "data.txt", executable, true),
+        ("a file that is not there", "readme.md", gone, true),
+        ("an edit of another file", "readme.md", edit, true),
+        ("other line ends", "data.txt", line_ends, true),
+        ("those of a checkout", "data.txt", attribute, false),
     ];
     for (case, marked, change, dirty) in cases {
-        for (mark, dirty) in ["--skip-worktree", "--assume-unchanged"].iter().zip(dirty) {
+        for mark in ["", "--skip-worktree", "--assume-unchanged"] {
             let d = Dir::project("");
             // Its line may end in either way.
             let run = "read line < data.txt\ncase \"$line\" in good*) ;; *) exit 1;; esac\necho 'test_lib.py::test_add PASSED'\necho '===== 1 passed in 0.01s ====='\n";
             d.write("repo/run.sh", run).commit();
-            d.git(&["update-index", mark, marked]);
+            if !mark.is_empty() {
+                d.git(&["update-index", mark, marked]);
+            }
             change(&d);
             d.verify(true, "", "r.json", &[]);
             let manifest = &d.json("r.json")["manifest"];
@@ -744,6 +795,8 @@ fn marks_in_a_submodule_and_a_sparse_checkout() {
     assert!(!dirty(), "marked, and as it was");
     d.write("repo/sub/x.txt", "2\n");
     assert!(dirty(), "an edit in the submodule");
+    std::fs::remove_file(d.path("repo/sub/x.txt")).unwrap();
+    assert!(dirty(), "a file of the submodule that is gone");
     d.write("repo/sub/x.txt", "1\n");
     d.git(&["config", "core.sparseCheckout", "true"]);
     d.write("repo/.git/info/sparse-checkout", "/*\n!/docs/\n");
@@ -752,6 +805,52 @@ fn marks_in_a_submodule_and_a_sparse_checkout() {
     assert!(!dirty(), "left out of a sparse checkout");
     d.write("repo/docs/a.txt", "2\n");
     assert!(dirty(), "written there all the same");
+}
+
+/// The mark of a file that is not there says nothing: a failing test could be
+/// deleted with it. Only the patterns of a sparse checkout leave files out, and
+/// then the report and the decision say how many.
+// @req(CP-78)
+#[test]
+fn a_file_that_is_not_there_is_an_edit_or_left_out_by_a_sparse_checkout() {
+    const SAYS: &str = "sparse checkout leaves out 2 file(s) that the commit has (first: docs/a";
+    // (the patterns, whether they leave out `docs/`)
+    for (patterns, out) in [
+        (None, false),
+        (Some("/*\n!/docs/\n"), true),
+        (Some("/*\n!/*/\n"), true),
+        (Some("/*\n!docs/\n"), true),
+        (Some("/*\n!/*/\n/docs/\n"), false),
+        (Some("/*\n!/other/\n"), false),
+    ] {
+        let d = Dir::project("");
+        d.write("repo/docs/a.txt", "1\n")
+            .write("repo/docs/deep/b.txt", "1\n")
+            .commit();
+        if let Some(patterns) = patterns {
+            d.git(&["config", "core.sparseCheckout", "true"]);
+            d.write("repo/.git/info/sparse-checkout", patterns);
+        }
+        let names = ["docs/a.txt", "docs/deep/b.txt"];
+        d.git(&[&["update-index", "--skip-worktree"][..], &names].concat());
+        std::fs::remove_dir_all(d.path("repo/docs")).unwrap();
+        let said = d.verify(true, "", "r.json", &[]);
+        let dirty = d.json("r.json")["manifest"]["git_dirty"].clone();
+        assert_eq!(dirty, !out, "{patterns:?}: {said}");
+        assert_eq!(said.contains(SAYS), out, "{patterns:?}: {said}");
+        d.git(&["clone", "-q", ".", "../other"]);
+        for (repo, want) in [("repo", 0), ("other", if out { 0 } else { 3 })] {
+            let said = d.gate(RULES, "r.json", true, &["--repo", repo]);
+            assert_eq!(said.code, want, "{patterns:?}, {repo}: {}", said.out);
+            assert_eq!(said.warnings.contains(SAYS), out, "{}", said.warnings);
+        }
+        // One that the patterns do not leave out is an edit beside them.
+        d.git(&["update-index", "--skip-worktree", "readme.md"]);
+        std::fs::remove_file(d.path("repo/readme.md")).unwrap();
+        d.verify(true, "", "r.json", &[]);
+        let named = d.json("r.json")["manifest"]["uncommitted"].to_string();
+        assert!(named.contains("readme.md"), "{patterns:?}: {named}");
+    }
 }
 
 // ------------------------------- requirements whose tests nobody saw run
@@ -831,7 +930,7 @@ fn a_strict_gate_asks_that_the_tests_of_a_requirement_were_seen_to_run() {
                     let want = if named { 0 } else { want };
                     let what = format!("{case}, {report}, {named}, {is_strict}: {}", said.out);
                     assert_eq!(said.code, want, "{what}");
-                    let unseen = "nothing shows that the tests mapped to them ran";
+                    let unseen = "no result names the tests mapped to them";
                     let told = said.reasons.contains(unseen);
                     let own = policy.contains("\"tested\"");
                     assert_eq!(told, want != 0 && !own, "{what}");
@@ -963,8 +1062,10 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
             false,
         ),
     ];
-    let d = Dir::new();
+    let d = seen_to_run(false);
+    d.verify(true, "", "r.json", &[]);
     d.ok(&["keygen", "--out-dir", "org"]);
+    let key = "org/codeproof-ed25519.pub.pem";
     let layer = |name: &str, settings: &str, rules: &str| {
         let text = format!("[policy]\nname = \"{name}\"\n{settings}{rules}");
         d.write(&format!("{name}.toml"), text);
@@ -972,22 +1073,68 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
         let what = ["org/codeproof-ed25519.pem", &format!("{name}.toml")];
         d.ok(&[&sign[..], &what].concat());
     };
+    let by_policy = "schema_version = \"2\"\nstrict = true\n";
+    let files = ["base.toml", "repo.toml", "--layer-key", key];
     for (case, settings, base, repo, refused) in &cases {
-        layer("base", settings, base);
-        layer("repo", "", repo);
-        let key = "org/codeproof-ed25519.pub.pem";
-        let args = [
-            "policy",
-            "resolve",
-            "base.toml",
-            "repo.toml",
-            "--layer-key",
-            key,
-        ];
-        let (code, out) = d.run(&args);
-        assert_eq!(code != 0, *refused, "{case}: {out}");
-        assert!(!refused || out.contains("min_level"), "{case}: {out}");
+        // Strict by the base, by the repository's layer, by the flag, by none.
+        for strict in ["base", "repo", "flag", ""] {
+            let of = |layer: &str| if strict == layer { by_policy } else { "" };
+            layer("base", &format!("{}{settings}", of("base")), base);
+            layer("repo", of("repo"), repo);
+            // What is stated can be lowered by nobody.
+            let stated = *case == "lower than stated";
+            let what = format!("{case}, strict by {strict:?}");
+
+            let (code, out) = d.run(&[&["policy", "resolve"][..], &files].concat());
+            let known = matches!(strict, "base" | "repo");
+            assert_eq!(code != 0, *refused && (known || stated), "{what}: {out}");
+            // It does not know the flag.
+            assert_eq!(
+                out.contains("min_level") && out.contains("loosens"),
+                *refused,
+                "{what}: {out}"
+            );
+
+            let mut gate = vec![
+                "gate",
+                "--policy",
+                "repo.toml",
+                "--base-policy",
+                "base.toml",
+            ];
+            gate.extend(["--layer-key", key, "--report", "r.json", "--repo", "repo"]);
+            gate.extend(["--diff", "base", "--evidence-key", PUBLIC]);
+            if strict == "flag" {
+                gate.push("--strict");
+            }
+            let (code, out) = d.run(&gate);
+            let refused = *refused && (!strict.is_empty() || stated);
+            assert_eq!(code == 2, refused, "{what}: {out}");
+            assert_eq!(out.contains("loosens"), refused, "{what}: {out}");
+        }
     }
+}
+
+/// The first block of TOML after `heading` in the documentation.
+fn documented(heading: &str) -> String {
+    let text = include_str!("../docs/EVIDENCE_INTEGRITY.md");
+    let after = text.split(heading).nth(1).unwrap();
+    let block = after.split("```toml\n").nth(1).unwrap().split("```").next();
+    block.unwrap().replace("[policy]\nname = \"release\"\n", "")
+}
+
+/// A placeholder in code that no requirement is about: the verification fails,
+/// and each requirement is met.
+fn failing(d: &Dir) {
+    let later = "def later():\n    raise NotImplementedError(\"TODO\")\n";
+    d.write("repo/later.py", later).commit();
+    let args = ["verify", "repo", "--no-cache", "--sign-key", KEY];
+    assert_eq!(d.run(&args).0, 1);
+    let report = d.path("repo/.codeproof/report.json");
+    std::fs::copy(report, d.path("fail.json")).unwrap();
+    let report = d.json("fail.json");
+    assert_eq!(report["verdict"], "fail");
+    assert_eq!(report["requirements"][0]["status"], "verified");
 }
 
 /// The policy that the documentation shows for strict acceptance passes a
@@ -995,15 +1142,310 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
 // @req(CP-78)
 #[test]
 fn the_documented_strict_policy_works() {
-    let text = include_str!("../docs/EVIDENCE_INTEGRITY.md");
-    let after = text.split("Switch it on in either place:").nth(1).unwrap();
-    let block = after.split("```toml\n").nth(1).unwrap().split("```").next();
-    let policy = block.unwrap().replace("[policy]\nname = \"release\"\n", "");
+    let policy = documented("Switch it on in either place:");
     assert!(policy.contains("strict = true"), "{policy}");
     for (named, want) in [(true, 0), (false, 3)] {
         let d = seen_to_run(named);
         d.verify(true, "", "r.json", &[]);
         let said = d.gate(&policy, "r.json", true, &[]);
         assert_eq!(said.code, want, "{}", said.out);
+    }
+}
+
+/// The reason for a refusal said to state the level in the same rule, about
+/// requirements alone. Done so with the documented policy, nothing asked for
+/// the verdict of the verification any more, and one that failed passed.
+// @req(CP-78)
+#[test]
+fn what_a_refusal_says_keeps_what_the_policy_asks() {
+    let strict = "schema_version = \"2\"\nstrict = true\n";
+    let every = "require_all_checks_pass = true\n";
+    let verdict = |more: &str| rule("verified", "software.verification", more);
+    let level = |more: &str| rule("level", "requirement.*", &format!("{more}{TRACED}"));
+    let first = documented("Switch it on in either place:");
+    let rules = documented("### Requirements that count");
+    // (case, the policy, what it is told, the policy after it)
+    let cases = [
+        (
+            "as documented",
+            first,
+            "with two rules in place of this one",
+            format!("{strict}{rules}"),
+        ),
+        (
+            "with more in the rule",
+            strict.to_string()
+                + &rule(
+                    "all",
+                    "{software.verification,requirement.*}",
+                    "kinds = [\"observed\"]",
+                ),
+            "asks for the same of `requirement.*`",
+            strict.to_string()
+                + &verdict("kinds = [\"observed\"]")
+                + &level("kinds = [\"observed\"]\n"),
+        ),
+        (
+            "the verdict alone",
+            strict.to_string() + &verdict(""),
+            "leave the rules as they are, and add one",
+            strict.to_string() + &verdict("") + &level(""),
+        ),
+        (
+            "all checks",
+            format!("{strict}{every}"),
+            "leave the rules as they are, and add one",
+            format!("{strict}{every}") + &level(""),
+        ),
+        (
+            "a rule about requirements",
+            strict.to_string() + &verdict("") + &rule("r", "requirement.R*", ""),
+            "with `min_level = \\\"traced\\\"` in that rule",
+            strict.to_string() + &verdict("") + &rule("r", "requirement.R*", TRACED),
+        ),
+    ];
+    let d = seen_to_run(false);
+    d.verify(true, "", "pass.json", &[]);
+    let before: Vec<Said> = (cases.iter())
+        .map(|(_, policy, ..)| d.gate(policy, "pass.json", true, &[]))
+        .collect();
+    let after: Vec<Said> = (cases.iter())
+        .map(|(.., policy)| d.gate(policy, "pass.json", true, &[]))
+        .collect();
+    failing(&d);
+    for (((case, old, says, new), before), after) in cases.iter().zip(before).zip(after) {
+        assert_eq!(before.code, 3, "{case}: {}", before.out);
+        assert!(before.reasons.contains(says), "{case}: {}", before.reasons);
+        assert_eq!(after.code, 0, "{case}: {}", after.out);
+        for policy in [old, new] {
+            let said = d.gate(policy, "fail.json", true, &[]);
+            assert_eq!(said.outcome, "block", "{case}: {}", said.out);
+        }
+    }
+}
+
+/// A killed mutant shows that some test failed. The report does not say which
+/// one, so it is no evidence that those of the requirement ran.
+// @req(CP-78)
+#[test]
+fn killed_mutants_do_not_name_the_test_that_ran() {
+    let d = Dir::project("");
+    d.write("repo/run.sh", "grep -q 'a + b' lib.py\n").commit();
+    d.verify(true, "", "r.json", &["--mutate"]);
+    let requirement = &d.json("r.json")["requirements"][0];
+    let killed = requirement["mutation_evidence"]["killed"].as_u64();
+    assert!(killed.is_some_and(|n| n > 0), "{requirement}");
+    assert_eq!(requirement["evidence_level"], "traced");
+    let all = rule("all", "requirement.*", "");
+    let said = d.gate(&all, "r.json", true, &[]);
+    assert_eq!(said.code, 3, "{}", said.out);
+    let why = "no result names the tests mapped to them";
+    assert!(said.reasons.contains(why), "{}", said.reasons);
+    assert_eq!(d.gate(&all, "r.json", false, &[]).code, 0);
+}
+
+/// Whoever reads a decision by another way than the gate's output: the export,
+/// the check of a fix, and the overview of many repositories.
+// @req(CP-78)
+#[test]
+fn a_requirement_nobody_saw_tested_is_told_to_whoever_reads_the_decision() {
+    let d = seen_to_run(false);
+    d.ok(&["keygen", "--out-dir", "gate"]);
+    let policy = format!(
+        "[policy]\nname = \"p\"\n{}",
+        rule("all", "requirement.*", "")
+    );
+    let digest = codeproof::accept::evidence::sha256_hex(policy.as_bytes());
+    d.write("policy.toml", policy);
+    let decide = |report: &str, to: &str, strict: &[&str]| {
+        let mut args = vec![
+            "gate",
+            "--policy",
+            "policy.toml",
+            "--policy-digest",
+            &digest,
+        ];
+        args.extend(["--repo", "repo", "--diff", "base", "--evidence-key", PUBLIC]);
+        args.extend([
+            "--report",
+            report,
+            "--log",
+            "log.jsonl",
+            "--decision-out",
+            to,
+        ]);
+        args.extend(["--sign-key", "gate/codeproof-ed25519.pem"]);
+        d.run(&[&args[..], strict].concat())
+    };
+    std::fs::create_dir(d.path("reports")).unwrap();
+    d.verify(true, "", "reports/traced.json", &[]);
+    let (code, out) = decide("reports/traced.json", "before.json", &["--strict"]);
+    assert_eq!(code, 3, "{out}");
+
+    let export = |decision: &str| {
+        let args = [
+            "export",
+            "intelos",
+            "--decision",
+            decision,
+            "--output",
+            "env.json",
+        ];
+        d.ok(&args);
+        d.json("env.json")
+    };
+    let envelope = export("before.json");
+    assert_eq!(envelope["status"], "inconclusive", "{envelope}");
+    let why = "no result names the tests mapped to them";
+    assert!(envelope.to_string().contains(why), "{envelope}");
+
+    // The report itself passed: that is what the overview is about. When it
+    // is gone, the decision that did not accept it is all that is left.
+    let overview = || {
+        d.write("repos.txt", "p reports\n");
+        let args = [
+            "fleet",
+            "report",
+            "--repos",
+            "repos.txt",
+            "--log",
+            "log.jsonl",
+        ];
+        d.ok(&[&args[..], &["--format", "json", "--output", "fleet.json"]].concat());
+        d.json("fleet.json")
+    };
+    let all = overview();
+    assert_eq!(all["repositories"][0]["latest"]["verdict"], "pass", "{all}");
+
+    // A gate that is not strict accepts the same report. That is no fix.
+    let (code, out) = decide("reports/traced.json", "lax.json", &[]);
+    assert_eq!(code, 0, "{out}");
+    let named = "echo 'test_lib.py::test_add PASSED'\necho '===== 1 passed in 0.01s ====='\n";
+    d.write("repo/run.sh", named).commit();
+    d.verify(true, "", "reports/tested.json", &[]);
+    let (code, out) = decide("reports/tested.json", "after.json", &["--strict"]);
+    assert_eq!(code, 0, "{out}");
+    for (fresh, fixed) in [("lax.json", false), ("after.json", true)] {
+        let key = "gate/codeproof-ed25519.pub.pem";
+        let args = ["remediation", "--original", "before.json", "--fresh", fresh];
+        let more = ["--gate-key", key, "--repo", "repo", "--output", "fix.json"];
+        let (_, out) = d.run(&[&args[..], &more].concat());
+        let fix = d.json("fix.json");
+        let checks = fix["checks"].as_array().unwrap();
+        let strict = |c: &&Value| c["id"].as_str().unwrap().ends_with("protection_as_strict");
+        let strict = checks.iter().find(strict).unwrap();
+        assert_eq!(strict["verdict"] == "pass", fixed, "{fresh}: {out}");
+    }
+    assert_eq!(export("after.json")["status"], "pass");
+}
+
+/// The results that a run writes are no input of it, and were taken for one
+/// from the second run on. Of any other file that git does not track the
+/// message says that it can be the reason.
+// @req(CP-78)
+#[test]
+fn what_a_run_writes_again_is_no_other_input() {
+    let xml = "echo x >> ../runs\nn=$(($(wc -c < ../runs)))\necho \"<testsuite name='t$n' tests='1'><testcase classname='test_lib' file='test_lib.py' name='test_add' time='0.01'/></testsuite>\" > r.xml\n";
+    let log = "echo x >> out.log\necho 'test_lib.py::test_add PASSED'\necho '===== 1 passed in 0.01s ====='\n";
+    let results = CONFIG.replace("[[req", "results = [\"*.xml\"]\n[[req");
+    // (case, what runs, the configuration, what strict says of the second run)
+    for (case, run, config, want) in [
+        ("results", xml, results.as_str(), 0),
+        ("a log", log, CONFIG, 3),
+    ] {
+        let d = Dir::project("");
+        d.write("repo/run.sh", run)
+            .write("repo/codeproof.toml", config)
+            .commit();
+        d.write("repo/notes.txt", "there from the start\n")
+            .write("repo/older.xml", "<not-of-this-run/>\n");
+        d.verify(false, "", "first.json", &[]);
+        let said = d.gate(RULES, "first.json", true, &[]);
+        assert_eq!(said.code, 0, "{case}: {}", said.out);
+        d.verify(false, "", "second.json", &[]);
+        let said = d.gate(RULES, "second.json", true, &[]);
+        assert_eq!(said.code, want, "{case}: {}", said.out);
+        assert_eq!(d.gate(RULES, "second.json", false, &[]).code, 0, "{case}");
+        if want != 0 {
+            let names = "Git does not track out.log, ";
+            assert!(said.reasons.contains(names), "{case}: {}", said.reasons);
+            // As it says.
+            d.write("repo/.gitignore", ".codeproof/\nout.log\n")
+                .commit();
+            d.verify(false, "", "third.json", &[]);
+            let said = d.gate(RULES, "third.json", true, &[]);
+            assert_eq!(said.code, 0, "{case}: {}", said.out);
+        }
+        // Another file is an input as before.
+        d.verify(false, "", "last.json", &[]);
+        d.write("repo/data.txt", "bad\n");
+        d.git(&["commit", "-q", "-m", "c", "data.txt"]);
+        let said = d.gate(RULES, "last.json", true, &[]);
+        assert_eq!(said.code, 3, "{case}: {}", said.out);
+    }
+}
+
+/// A gate does not know which file `verify --config` named. Source files that
+/// this one excludes were called unknown, although the report has them.
+// @req(CP-78)
+#[test]
+fn source_files_that_another_configuration_excludes() {
+    let d = Dir::project("");
+    let excluding = CONFIG.replace("[project]\n", "[project]\nexclude = [\"gen/**\"]\n");
+    std::fs::remove_file(d.path("repo/codeproof.toml")).unwrap();
+    d.write("repo/ci/codeproof.toml", &excluding).commit();
+    d.write("repo/gen/g.py", "x = 1\n");
+    let named = ["--config", "repo/ci/codeproof.toml"];
+    d.verify(true, "", "r.json", &named);
+    assert_eq!(d.json("r.json")["manifest"]["uncommitted"], json!([]));
+    let gate = |report: &str| d.gate(RULES, report, true, &[]);
+    assert_eq!(gate("r.json").code, 0, "{}", gate("r.json").out);
+    d.write("repo/changed.txt", "lib.py\n")
+        .write("repo/decision.json", "{}");
+    assert_eq!(gate("r.json").code, 0, "{}", gate("r.json").out);
+    // Not what the report had.
+    d.write("repo/gen/g.py", "x = 2\n");
+    let said = gate("r.json");
+    assert_eq!(said.code, 3, "{}", said.out);
+    for word in ["gen/g.py", "/repo/codeproof.toml", "verify --config"] {
+        assert!(said.reasons.contains(word), "{word}: {}", said.reasons);
+    }
+    // As it says.
+    d.write("repo/codeproof.toml", &excluding);
+    d.git(&["add", "codeproof.toml"]);
+    d.git(&["commit", "-q", "-m", "c"]);
+    d.verify(true, "", "r.json", &named);
+    d.write("repo/gen/g.py", "x = 3\n");
+    assert_eq!(gate("r.json").code, 0, "{}", gate("r.json").out);
+}
+
+/// A pipeline for a pull request checks out the merge of it. The report of
+/// that commit counts there, and that of the branch does not.
+// @req(CP-78)
+#[test]
+fn a_merge_commit_in_a_pipeline_has_a_report_of_its_own() {
+    let d = Dir::project("");
+    d.git(&["checkout", "-q", "-b", "change"]);
+    d.write("repo/readme.md", "changed\n").commit();
+    d.verify(true, "", "branch.json", &[]);
+    d.git(&["checkout", "-q", "-b", "main", "base"]);
+    d.write("repo/other.md", "1\n").commit();
+    let base = d.git(&["rev-parse", "HEAD"]);
+    d.git(&["merge", "-q", "--no-ff", "-m", "m", "change"]);
+    let merge = d.git(&["rev-parse", "HEAD"]);
+    d.git(&["checkout", "-q", "--detach", &merge]);
+    d.git(&["tag", "-f", "base", &base]);
+    d.verify(true, "", "merge.json", &[]);
+    d.verify(false, "", "none.json", &[]);
+    d.verify(false, "", "none.json", &[]);
+    for (report, want) in [("merge.json", 0), ("none.json", 0), ("branch.json", 1)] {
+        let said = d.gate(RULES, report, true, &[]);
+        assert_eq!(said.code, want, "{report}: {}", said.out);
+    }
+    // The one that names no commit counts for these files alone.
+    d.write("repo/data.txt", "good\nmore\n").commit();
+    for (report, want) in [("merge.json", 1), ("none.json", 3)] {
+        let said = d.gate(RULES, report, true, &[]);
+        assert_eq!(said.code, want, "{report}: {}", said.out);
     }
 }
