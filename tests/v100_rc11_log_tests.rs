@@ -378,32 +378,163 @@ fn letters_are_the_same_in_every_alphabet() {
     }
 }
 
-// `<p>` and `&egrave;` counted as words of a question. It seemed long enough
-// for a copy to be seen, and was not.
+// `<p>` and `&egrave;` count as words of a question, so it is long enough to
+// be compared with its markup, and only so. The report says how many are, and
+// calls none of them too short, which would block the whole dataset.
 // @req(CP-78)
 #[test]
-fn markup_does_not_make_a_question_longer() {
+fn a_question_that_is_short_apart_from_its_markup_is_named() {
     let d = Dir::new();
     let corpus = "Nothing of all this is in here, whoever looks for it and however long";
-    for (item, short) in [
-        ("Qual è il caffè più caro?", true),
+    let link = "What does <a href=\"a.example/x\" target=\"_blank\" rel=\"noopener\"> do?";
+    let said =
+        "have fewer than 8 words apart from markup: only a copy with the same markup is seen";
+    // Short in both, only apart from markup, in none.
+    for (item, short, named) in [
+        ("Qual è il caffè più caro?", 1.0, false),
+        ("<p>Che ora &egrave;?</p>", 1.0, false),
         (
             "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro?</p>",
+            0.0,
+            true,
+        ),
+        (link, 0.0, true),
+        (
+            "What does &lt;a href=&quot;x&quot; target=&quot;_blank&quot;&gt; do?",
+            0.0,
             true,
         ),
         (
             "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro in citt&agrave;, oggi?</p>",
+            0.0,
             false,
         ),
-        ("What is the type of Vec<u8> in the first line?", false),
+        ("What is the type of Vec<u8> in the first line?", 0.0, false),
     ] {
-        let (c, _) = d.overlap(item, corpus);
+        let (c, r) = d.overlap(item, corpus);
+        assert_eq!(c.measurements["items_shorter_than_ngram"], short, "{item}");
+        assert_eq!(c.verdict == CheckVerdict::Pass, short == 0.0, "{item}");
+        let limits = r.limitations.join("\n");
         assert_eq!(
-            c.measurements["items_shorter_than_ngram"],
-            f64::from(u8::from(short)),
-            "{item}"
+            limits.contains(&format!("1 item(s) {said}")),
+            named,
+            "{item}: {limits}"
         );
-        assert_eq!(c.verdict == CheckVerdict::Pass, !short, "{item}");
+        // With the same markup it is found, whatever its length without.
+        let (c, r) = d.overlap(item, &format!("so {item} it"));
+        assert_eq!(c.measurements["contaminated_items"], 1.0 - short, "{item}");
+        assert!(!r.limitations.join("\n").contains(said), "{item}");
+    }
+}
+
+// A name that only begins like that of a tag within a word glued two words.
+// @req(CP-78)
+#[test]
+fn a_tag_is_known_by_its_whole_name() {
+    let d = Dir::new();
+    let plain = "one two three four five six seven eight nine ten";
+    for (mark, ends) in [
+        ("<b-col>", true),
+        ("</b-col><b-col class=\"x\">", true),
+        ("<a:t>", true),
+        ("<i.x>", true),
+        ("<td>", true),
+        ("<b>", false),
+        ("<b/>", false),
+        ("</B >", false),
+        ("<a\nhref=\"x\">", false),
+    ] {
+        let between = plain.replace(' ', mark);
+        let within = plain.replace("e", &format!("e{mark}"));
+        assert_eq!(
+            d.overlap(plain, &between).0.measurements["contaminated_items"] > 0.0,
+            ends,
+            "{mark}"
+        );
+        assert_eq!(
+            d.overlap(plain, &within).0.measurements["contaminated_items"] > 0.0,
+            !ends,
+            "{mark}"
+        );
+    }
+}
+
+// A copy that is one only once markup is undone looked like one as written:
+// nobody who searched the corpus for the text would find it.
+// @req(CP-78)
+#[test]
+fn a_match_in_the_normal_form_only_is_said_to_be_one() {
+    let d = Dir::new();
+    for (item, corpus, normal) in [
+        (ITALIAN, page(&named(ITALIAN)), true),
+        (&named(ITALIAN), ITALIAN.to_string(), true),
+        (&named(ITALIAN), named(ITALIAN), false),
+        (ITALIAN, format!("{}\n{ITALIAN}", named(ITALIAN)), false),
+        (ITALIAN, ITALIAN.to_uppercase(), false),
+        // JSON escapes are read before anything is compared.
+        (OFFICE, json!({"text": OFFICE}).to_string(), false),
+    ] {
+        let (c, _) = d.overlap(item, &corpus);
+        assert_eq!(
+            c.measurements["contaminated_items"], 1.0,
+            "{item}: {corpus}"
+        );
+        let said = c
+            .reasons
+            .iter()
+            .any(|r| r.contains("1 of the 1 overlapping item(s) match only once"));
+        assert_eq!(said, normal, "{item}: {:?}", c.reasons);
+    }
+}
+
+// A run of words longer than any text took as many steps as it had words.
+// @req(CP-78)
+#[test]
+fn a_run_longer_than_the_text_ends_at_once() {
+    let d = Dir::new();
+    d.overlap(ITALIAN, ITALIAN);
+    let start = Instant::now();
+    for n in ["10000000000", "18446744073709551615"] {
+        let args = [
+            "eval",
+            "dataset",
+            "--dataset",
+            "ds.jsonl",
+            "--against",
+            "corpus.txt",
+            "--ngram",
+            n,
+        ];
+        let (code, out) = d.run(&args);
+        assert!(code == 3 && out.contains("could not be checked"), "{out}");
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    // Control: exactly as long as the text is still one run.
+    let words = ENGLISH
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .count();
+    for (n, found) in [(words, 1.0), (words + 1, 0.0)] {
+        let options = dataset::DatasetCheckOptions {
+            corpora: vec![d.path("corpus.txt")],
+            ngram: n,
+            ..Default::default()
+        };
+        d.overlap(ENGLISH, ENGLISH);
+        let r = dataset::check_dataset(&d.path("ds.jsonl"), None, &options).unwrap();
+        let c = r
+            .checks
+            .iter()
+            .find(|c| c.id == "dataset.contamination")
+            .unwrap();
+        assert_eq!(
+            c.measurements["contaminated_items"], found,
+            "{n} of {words}"
+        );
     }
 }
 
@@ -482,10 +613,6 @@ fn binomial(n: usize, p: f64) -> Vec<f64> {
 /// whether the drop is within the margin, or beyond it.
 fn decided(b: usize, c: usize, n: usize, level: f64, margin: f64, passes: bool) -> bool {
     let error = (1.0 - level) / 2.0;
-    if b + c < 10 {
-        let (_, lo, hi) = stats::paired_difference_exact_interval(b, c, n, level);
-        return if passes { lo >= -margin } else { hi < -margin };
-    }
     if passes {
         stats::paired_difference_p(b, c, n, -margin) <= error
     } else {
@@ -497,16 +624,28 @@ fn decided(b: usize, c: usize, n: usize, level: f64, margin: f64, passes: bool) 
 // 100 cases where 2.5 were stated, and far more often at high levels. This
 // adds up every outcome of the comparison instead of sampling some.
 //
-// The tolerance is 2% of the stated rate (0.0005 at 95%). The method is not
-// proved to keep the rate, as it estimates how often the models differ; it is
-// below the rate at every place looked at, and 2% is much less than what one
-// more item changes.
+// The method is not proved to keep the rate, as it estimates how often the
+// models differ. A wrong pass stays below it everywhere, also where only 0 to
+// 15 items differ. A wrong fail is above it by up to 8% where the drop is a
+// few items (0.027 for 0.025): the last sizes here are the worst of all from 30
+// to 330 and of every third one up to 1,000. 9% is the tolerance.
 // @req(CP-78)
 #[test]
 fn a_drop_as_large_as_the_margin_passes_no_more_often_than_stated() {
     let mut worst = [(0.0, String::new()), (0.0, String::new())];
-    for n in [50, 100, 200, 500, 1000] {
-        for margin in [0.02, 0.05, 0.10] {
+    let sizes = [50, 100, 200, 500, 1000];
+    let sizes = sizes.map(|n| (n, &[0.01, 0.02, 0.05, 0.10][..]));
+    let few = [
+        (45, &[0.2][..]),
+        (117, &[0.2]),
+        (126, &[0.05]),
+        (209, &[0.03]),
+        (249, &[0.025]),
+        (250, &[0.025]),
+        (414, &[0.015]),
+    ];
+    for (n, margins) in sizes.into_iter().chain(few) {
+        for &margin in margins {
             for level in [0.90, 0.95, 0.99, 0.999, 0.9999] {
                 for passes in [true, false] {
                     // For each number of wins, up to how many losses pass, or
@@ -520,7 +659,7 @@ fn a_drop_as_large_as_the_margin_passes_no_more_often_than_stated() {
                         }
                         edge.push(b);
                     }
-                    for wins in [0.0, 0.005, 0.02, 0.05, 0.2] {
+                    for wins in [0.0, 0.001, 0.002, 0.004, 0.007, 0.01, 0.02, 0.05, 0.2] {
                         let mut wrong = 0.0;
                         for (c, chance) in binomial(n, wins).iter().enumerate() {
                             if c > most || *chance < 1e-14 {
@@ -548,11 +687,77 @@ fn a_drop_as_large_as_the_margin_passes_no_more_often_than_stated() {
             }
         }
     }
-    for (share, at) in &worst {
-        assert!(*share <= 1.02, "{share} of the stated rate: {at}");
+    for ((share, at), most) in worst.iter().zip([1.09, 1.0]) {
+        assert!(*share <= most, "{share} of the stated rate: {at}");
         // Nor is it so careful that nothing passes.
         assert!(*share > 0.9, "{share} of the stated rate: {at}");
     }
+}
+
+// Below ten items that differ there was another interval, so that one more loss
+// made a PASS of an INCONCLUSIVE one. Now it can only make a verdict worse.
+// @req(CP-78)
+#[test]
+fn one_more_loss_never_makes_a_better_verdict() {
+    let d = Dir::new();
+    let verdict = |n: usize, b: usize, c: usize, drop: f64, options: model::CompareOptions| {
+        compared(&d, n, b, c);
+        let of = |f: &str| model::load_predictions(&d.path(f)).unwrap();
+        let set = model::load_dataset(&d.path("d.jsonl")).unwrap();
+        let options = model::CompareOptions {
+            max_regression: Some(drop),
+            ..options
+        };
+        let info = model_info();
+        let r = model::compare_models(&info, &set, &of("c.jsonl"), &of("b.jsonl"), "b", &options);
+        let e = r.checks[0].estimate.clone().unwrap();
+        (r.checks[0].verdict, e.method)
+    };
+    for (n, drop, level) in [
+        (200, 0.05, 0.95),
+        (100, 0.1, 0.9),
+        (400, 0.02, 0.99),
+        (60, 0.0, 0.8),
+    ] {
+        for c in [0, 1, 4, 9, 15] {
+            let options = model::CompareOptions {
+                confidence: level,
+                ..Default::default()
+            };
+            let of = |b| verdict(n, b, c, drop, options.clone());
+            let all: Vec<_> = (0..40).map(of).collect();
+            let rank = |v: CheckVerdict| match v {
+                CheckVerdict::Pass => 0,
+                CheckVerdict::Inconclusive => 1,
+                _ => 2,
+            };
+            assert!(
+                all.is_sorted_by_key(|v| rank(v.0)),
+                "{n} {drop} {level} {c}: {all:?}"
+            );
+            assert!(
+                all.iter()
+                    .all(|v| v.1 == "exact-paired-restricted-estimate")
+            );
+            // Control: they are not all the same.
+            assert_ne!(all[0].0, all[39].0, "{n} {drop} {level} {c}");
+        }
+    }
+    // The case of the review, and the wider interval for who asks for it.
+    let of = |b, min_discordant| {
+        let options = model::CompareOptions {
+            min_discordant,
+            ..Default::default()
+        };
+        verdict(200, b, 4, 0.05, options)
+    };
+    assert_eq!(
+        (of(5, 0).0, of(6, 0).0),
+        (CheckVerdict::Pass, CheckVerdict::Pass)
+    );
+    let (asked, method) = of(5, 10);
+    assert_eq!(asked, CheckVerdict::Inconclusive);
+    assert_eq!(method, "exact-paired-clopper-pearson");
 }
 
 // The interval says the same as the test it is made of, is the same from both
@@ -607,6 +812,18 @@ fn the_interval_of_a_paired_difference_is_that_of_its_test() {
     }
 }
 
+fn model_info() -> model::ModelInfo {
+    model::ModelInfo {
+        name: "m".into(),
+        version: None,
+        digest: None,
+        task: "t".into(),
+        split: None,
+        provider: None,
+        location: None,
+    }
+}
+
 /// Files with `n` items: the candidate is wrong on the first `b`, the
 /// baseline on the next `c`.
 fn compared(d: &Dir, n: usize, b: usize, c: usize) {
@@ -640,6 +857,39 @@ const COMPARE: &[&str] = &[
     "o.json",
     "--baseline",
 ];
+
+// (1 - 0.95) / 2 is 0.025000000000000022, so a comparison at 95% was not
+// enough for `family_alpha = 0.025`, which is what it has.
+// @req(CP-78)
+#[test]
+fn a_level_that_is_reached_exactly_is_reached() {
+    let d = Dir::new();
+    compared(&d, 200, 10, 0);
+    for (level, how, alpha, code) in [
+        ("0.95", "holm", "0.025", 0),
+        ("0.95", "by", "0.025", 0),
+        ("0.99", "holm", "0.005", 0),
+        ("0.9", "holm", "0.05", 0),
+        // Truly larger, if only by a little.
+        ("0.94999999", "holm", "0.025", 3),
+        ("0.95", "by", "0.02499999", 3),
+        ("0.95", "holm", "0.0249999999", 3),
+    ] {
+        d.run(&[COMPARE, &["b.jsonl", "--confidence", level]].concat());
+        d.write("p.toml", format!("[policy]\nschema_version = \"2\"\nname = \"p\"\nmultiplicity = \"{how}\"\nfamily_alpha = {alpha}\n[[rules]]\nid = \"r\"\nchecks = \"model.*\"\nmetric = \"delta_exact_match\"\nmin = -0.2\n"));
+        let args = [
+            "gate",
+            "--policy",
+            "p.toml",
+            "--report",
+            "o.json",
+            "--decision-out",
+            "g.json",
+        ];
+        let (got, out) = d.run(&args);
+        assert_eq!(got == 0, code == 0, "{level} {how} {alpha}: {out}");
+    }
+}
 
 // The level that a report states was not that of its interval: 10,000
 // resamples say nothing about one in a million, the verdict changed with the
@@ -691,15 +941,7 @@ fn trials_at_a_level_that_no_resample_reaches_have_an_exact_interval() {
     let d = Dir::new();
     compared(&d, 300, 30, 25);
     let trials = |level: f64, seed: u64| {
-        let info = model::ModelInfo {
-            name: "m".into(),
-            version: None,
-            digest: None,
-            task: "t".into(),
-            split: None,
-            provider: None,
-            location: None,
-        };
+        let info = model_info();
         let set = model::load_dataset(&d.path("d.jsonl")).unwrap();
         let of = |f: &str| model::load_predictions(&d.path(f)).unwrap();
         let options = model::TrialOptions {
@@ -897,6 +1139,27 @@ fn trend_and_change_are_those_of_the_reports_that_have_a_place() {
     );
     std::fs::remove_file(d.path("r/2.json")).unwrap();
     assert!(!of(true).1.contains("ot anchored"));
+    // One that says that it is newer is named, whether or not it is.
+    let newer = "Newer than the latest here by the time that they state themselves";
+    assert!(!of(true).1.contains(newer));
+    software(&d, "r/0.json", 1, "2");
+    assert!(!of(true).1.contains(newer), "an older one");
+    software(&d, "r/8.json", 1, "8");
+    let (r, text) = of(true);
+    assert!(
+        text.contains(newer) && text.contains("r/8.json (2026-12-22T08:00:00Z)"),
+        "{text}"
+    );
+    assert_eq!(r.latest.unwrap().log_seq, Some(1));
+    software(&d, "r/9.json", 1, "9");
+    assert!(of(true).1.contains("2 reports, the last of them"));
+    assert!(
+        !of(false).1.contains(newer),
+        "without a log the time decides"
+    );
+    for gone in ["r/0.json", "r/8.json", "r/9.json"] {
+        std::fs::remove_file(d.path(gone)).unwrap();
+    }
     // Nothing has a place.
     std::fs::remove_file(d.path("r/1.json")).unwrap();
     software(&d, "r/3.json", 3, "3");
@@ -1025,9 +1288,12 @@ fn a_judge_is_not_compared_with_itself() {
             .to_string()
             .contains("byte for byte")
     };
-    assert_eq!(run("j.jsonl", "copy.jsonl").0, 0);
+    let (code, out) = run("j.jsonl", "copy.jsonl");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("warning: the labels of the judge"), "{out}");
     assert!(copied(&d));
-    assert_eq!(run("j.jsonl", "h.jsonl").0, 0);
+    let (code, out) = run("j.jsonl", "h.jsonl");
+    assert!(code == 0 && !out.contains("warning"), "{out}");
     assert!(!copied(&d));
     let (judge, jd) = judge::load_labels(&d.path("j.jsonl")).unwrap();
     assert_eq!((judge.len(), jd.len()), (60, 64));
@@ -1040,6 +1306,11 @@ fn a_judge_is_not_compared_with_itself() {
         let (code, out) = d.run(&[COMPARE, &[base, "--max-regression", "0.02"]].concat());
         assert_eq!(code, 0, "{base}: {out}");
         assert_eq!(copied(&d), same, "{base}");
+        assert_eq!(
+            out.contains("warning: the predictions of both"),
+            same,
+            "{out}"
+        );
     }
 }
 
@@ -1112,7 +1383,11 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         cut("2026-12-2").replace(HOST, "there"),
         cut("pid:[4026").replace(HOST, "hereafter"),
         "4000000 here do not write, migration".into(),
-        "4000000 here 2026-12-27 until noon".into(),
+        "4000000 here until 2026-12-28 at noon".into(),
+        // A whole name of an older release that has no process to ask.
+        name.replace(" os-lock ThreadId(1)", "")
+            .replace(HOST, "there"),
+        " \n".into(),
         "do not write\n".into(),
         "\0\0 do not write".into(),
     ];
@@ -1135,7 +1410,15 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
     for (text, part) in [
         ("\0\0\0", "it holds NUL bytes only"),
         ("", "it is empty"),
-        ("4000000", "does not name it (4000000)"),
+        (
+            "4000000",
+            "does not name it (4000000). If no writer is at work, remove",
+        ),
+        (
+            " \n",
+            "it holds white space only). If no writer is at work, remove",
+        ),
+        ("\0", "If no writer is at work, wait longer"),
         (&cut("2026-12-2"), "CODEPROOF_LOG_LOCK_WAIT_SECS"),
         (
             &name.replace(HOST, "there").replace(" os-lock", ""),
