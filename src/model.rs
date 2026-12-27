@@ -676,6 +676,10 @@ pub struct RunSkips {
     pub by_unittest: bool,
     /// Its lines name each test, as those of `unittest -v` and `minitest -v`.
     pub verbose: bool,
+    /// The languages of the runs of unittest and Minitest in it.
+    pub ran: std::collections::BTreeSet<crate::language::Language>,
+    /// The tests that these list as failed at their end.
+    pub failed: std::collections::BTreeSet<(String, String)>,
     /// Bun ran the tests.
     pub by_bun: bool,
     /// Results that only tell what was skipped: those of node's `spec`
@@ -785,6 +789,9 @@ pub struct ResultHints {
     /// of tests outside its `rootdir` as if they were in it. Not so when it
     /// says that this is the root of the project.
     pub moved_ids: bool,
+    /// Some of them are of a `rootdir` that is above the project, not there or
+    /// not said: from where they start is not known.
+    pub unplaced_ids: bool,
     /// The paths that one run of a runner reports, for each output that is
     /// certain to be of one run: it takes all of them from one directory.
     pub sessions: Vec<std::collections::BTreeSet<String>>,

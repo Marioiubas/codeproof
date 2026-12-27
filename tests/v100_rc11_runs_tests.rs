@@ -1381,9 +1381,11 @@ fn a_remote_run_without_a_sum_is_judged_by_the_same_rule() {
 fn gradle_xml(refund: &str) -> String {
     let count = |t: &str| usize::from(refund.contains(t));
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"shop.ShopTest\" tests=\"2\" skipped=\"{}\" failures=\"{}\" errors=\"0\" timestamp=\"2026-12-27T10:06:11.860Z\" hostname=\"vm\" time=\"0.136\">\n  <properties/>\n  <testcase name=\"refundWorks()\" classname=\"shop.ShopTest\" time=\"0.102\">{refund}</testcase>\n  <testcase name=\"addWorks()\" classname=\"shop.ShopTest\" time=\"0.032\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"shop.ShopTest\" tests=\"2\" skipped=\"{}\" failures=\"{}\" errors=\"0\" timestamp=\"{}\" hostname=\"vm\" time=\"0.136\">\n  <properties/>\n  <testcase name=\"refundWorks()\" classname=\"shop.ShopTest\" time=\"0.102\">{refund}</testcase>\n  <testcase name=\"addWorks()\" classname=\"shop.ShopTest\" time=\"0.032\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n",
         count("<skipped"),
-        count("<failure")
+        count("<failure"),
+        // A report of an earlier day is stale.
+        jiff::Timestamp::now()
     )
 }
 

@@ -97,6 +97,17 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(o.status.success(), "git {args:?}: {o:?}");
 }
 
+/// The text as a runner writes it now: a report of an earlier day is stale.
+fn of_today(text: &str) -> String {
+    let now = jiff::Timestamp::now();
+    let stamp = regex::Regex::new(r#"timestamp="20[^"]*""#).unwrap();
+    let text = stamp.replace_all(text, format!("timestamp=\"{now}\""));
+    let ctrf = regex::Regex::new(r#""(start|stop)": ?\d{13}\b"#).unwrap();
+    let ms = now.as_millisecond();
+    ctrf.replace_all(&text, format!("\"$1\": {ms}"))
+        .into_owned()
+}
+
 fn write(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -143,7 +154,7 @@ fn judged(case: &Case) -> (Value, f64) {
     // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
-        write(dir, &format!("recorded/{i}"), text);
+        write(dir, &format!("recorded/{i}"), &of_today(text));
         if let Some((above, _)) = path.rsplit_once('/') {
             run.push(format!("mkdir -p {above}"));
         }

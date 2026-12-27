@@ -84,7 +84,7 @@ impl By {
     }
 
     /// The languages of its tests.
-    fn languages(self) -> &'static [Language] {
+    pub(crate) fn languages(self) -> &'static [Language] {
         use Language::*;
         match self {
             Self::Pytest | Self::Unittest => &[Python],

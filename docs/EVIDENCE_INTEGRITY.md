@@ -114,7 +114,7 @@ So a strict gate does not take evidence about a second repository, nor an accept
 
 Where the output of a test runner names no test, a requirement is `traced`: tests are mapped to it, and the suite exited with 0. That says nothing of a test that was never collected. Since 1.0.0-rc.11 a strict gate counts a requirement of a verification report, raw or converted, only from the level `tested` on: each mapped test was seen to run and to pass. Below that, or without a level, it is unresolved, and the reason says what to do:
 
-- use a reporter that names each test (`pytest -v`, `go test -v`, `cargo test`, `node --test`, `python -m unittest -v`, Minitest with `-v`), or give a JUnit file in `[project] results`;
+- use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v` for Minitest), or give a JUnit file in `[project] results`;
 - or say in the policy that less is enough. The rule above then becomes two, so that the verdict of the verification is still asked for:
 
 ```toml

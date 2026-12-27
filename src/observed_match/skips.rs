@@ -291,10 +291,11 @@ fn is_test(name: &str, at: &str) -> bool {
 }
 
 /// The name of a test within a line, and what follows it: a second one, or
-/// one behind something that was printed without the end of a line.
+/// one behind something that was printed without the end of a line. A time of Go,
+/// `TestAdd (0.00s)`, is no module.
 fn beside(line: &str) -> Option<(At, &str)> {
     static NAME: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"([\w.]+) \((\w[\w<>]*\.[\w.<>]+)\)( \.\.\.(?: |$)|$)?"));
+        LazyLock::new(|| regex(r"([\w.]+) \(([^\W\d][\w<>]*\.[\w.<>]+)\)( \.\.\.(?: |$)|$)?"));
     NAME.captures_iter(line).find_map(|c| {
         let last = c[2].rsplit('.').next().unwrap_or_default();
         let ends = c.get(3).is_some_and(|m| m.as_str().is_empty());
@@ -316,6 +317,10 @@ fn read_into(text: &str, out: &mut RunSkips) {
     static ENDS: LazyLock<Regex> = LazyLock::new(|| regex(r"\d\.\d+ s = ([SEF.])$"));
     static MINITEST_AT: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(\S.*)#(test_.*) \[.*:\d+\]:$"));
+    static MINITEST_FAILED: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^(\S.*)#(test_\S*)(?: \[.*:\d+\])?:$"));
+    static UNITTEST_FAILED: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^(?:FAIL|ERROR): (test\w*) \((\w[\w<>]*\.[\w.<>]+)\)$"));
     static MINITEST_SUM: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(\d+) (?:runs|tests), .*\b(\d+) skips$"));
     // A run of pytest in which nothing was skipped.
@@ -336,6 +341,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
     let (mut bare, mut bare_part) = (false, false);
     // `1) Skipped:`: its name comes next.
     let mut names_skip = false;
+    let mut names_failure = false;
     let mut pending = false;
     // unittest has written how many tests ran, and not yet how.
     let mut ran = false;
@@ -346,6 +352,16 @@ fn read_into(text: &str, out: &mut RunSkips) {
         }
         let after_name = std::mem::take(&mut bare);
         let after_skip = std::mem::take(&mut names_skip);
+        let after_failure = std::mem::take(&mut names_failure);
+        let failed = match after_failure {
+            true => MINITEST_FAILED.captures(line).map(|c| (1, 2, c)),
+            false => UNITTEST_FAILED.captures(line).map(|c| (2, 1, c)),
+        };
+        if let Some((class, name, c)) = failed {
+            let at = (c[class].to_string(), c[name].to_string());
+            out.failed.insert(of_class(at));
+        }
+        names_failure = line.ends_with(") Failure:") || line.ends_with(") Error:");
         if std::mem::take(&mut bare_part) && line.contains(" ... ") && beside(line).is_none() {
             continue;
         }
@@ -399,6 +415,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
             run.listed.insert((c[1].to_string(), c[2].to_string()));
         } else if let Some(c) = RAN.captures(line) {
             run.sum(number(&c[1]), None, out);
+            out.ran.insert(Language::Python);
             ran = true;
         } else if !run.minitest && run.text(line, after_name) {
             // It is of a list that unittest writes.
@@ -407,6 +424,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
             .find_map(|r| r.captures(line))
         {
             if let Some(n) = c.get(2) {
+                out.ran.insert(Language::Ruby);
                 let skips = number(n.as_str());
                 run.sum(number(&c[1]), Some(skips), out);
                 out.counted += skips;
@@ -756,7 +774,7 @@ fn without_notes(obs: &ObservedTests, tests: &[TestCase]) -> ObservedTests {
 }
 
 /// A result of the test `name` in `class`, as pytest's reports have it.
-fn result(class: String, name: &str, outcome: &str) -> LocatedResult {
+pub(super) fn result(class: String, name: &str, outcome: &str) -> LocatedResult {
     LocatedResult {
         name: name.to_string(),
         file: String::new(),
@@ -1127,15 +1145,18 @@ impl CanSkip {
         self.shown.contains(&(test.file.clone(), test.line))
     }
 
+    /// Whether a reporter whose lines are no evidence lists it as passed.
+    pub fn is_listed(&self, test: &TestCase) -> bool {
+        let mut lists = self.listed.iter().filter(|l| !l.doubtful && l.covers(test));
+        lists.any(|l| l.matches.of(test) == Observation::Passed)
+    }
+
     /// How many tests a run left out of which `test` can be one: those of its
     /// language, unless the output names it as passed.
     /// Skips of an unknown runner that are as many as the source marks are
     /// those.
     pub fn left_out(&self, by: &[LeftOut], test: &TestCase) -> usize {
-        let mut lists = self.listed.iter().filter(|l| !l.doubtful && l.covers(test));
-        let ran = self.passed_elsewhere(test)
-            || self.shown(test)
-            || lists.any(|l| l.matches.of(test) == Observation::Passed);
+        let ran = self.passed_elsewhere(test) || self.shown(test) || self.is_listed(test);
         let language = super::language(test).filter(|_| !ran);
         let of = |l: &&LeftOut| {
             language.is_some_and(|t| l.of.contains(&t)) && !(l.skips && l.count == self.marked)

@@ -1,0 +1,1404 @@
+=== H1: pytest from above: the test here was skipped, its namesake ran
+in a
+command cd .. && pytest -v
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 2 items
+
+a/tests/test_calc.py::test_adds SKIPPED (x)
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed, 1 skipped in 0.01s ===============================
+=== H1: pytest from above: control, both ran
+in a
+command cd .. && pytest -v
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 2 items
+
+a/tests/test_calc.py::test_adds PASSED
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 2 passed in 0.01s ===============================
+=== H1: pytest from above: `testpaths` has only the other member
+in a
+command cd .. && pytest -v
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file pytest.ini
+[pytest]
+testpaths = b/tests
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+configfile: pytest.ini
+collected 1 item
+
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: pytest from above: control, the tests of this member
+in a
+command cd .. && pytest -v a/tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 1 item
+
+a/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: pytest in the other member
+in a
+command cd ../b && pytest -v
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: pytest is given the other member
+in a
+command pytest -v ../b
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 1 item
+
+../b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: pytest is given the other member and this one, control
+in a
+command pytest -v ../b .
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 2 items
+
+../b/tests/test_calc.py::test_adds PASSED
+tests/test_calc.py::test_adds PASSED
+
+============================== 2 passed in 0.01s ===============================
+=== H1: pytest here and in the other member, control
+in a
+command pytest -v && cd ../b && pytest -v
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/a
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: make above: the target of the other member
+in a
+command make -C .. test-b
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file Makefile
+test: test-a test-b
+
+test-a:
+	cd a && pytest -v
+
+test-b:
+	cd b && pytest -v
+
+all-b:
+	pytest -v b
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: make above: the other member is an argument
+in a
+command make -C .. all-b
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file Makefile
+test: test-a test-b
+
+test-a:
+	cd a && pytest -v
+
+test-b:
+	cd b && pytest -v
+
+all-b:
+	pytest -v b
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 1 item
+
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: make above: control, the target of this member
+in a
+command make -C .. test-a
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file Makefile
+test: test-a test-b
+
+test-a:
+	cd a && pytest -v
+
+test-b:
+	cd b && pytest -v
+
+all-b:
+	pytest -v b
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/a
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: make above: control, both targets
+in a
+command make -C .. test
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file Makefile
+test: test-a test-b
+
+test-a:
+	cd a && pytest -v
+
+test-b:
+	cd b && pytest -v
+
+all-b:
+	pytest -v b
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/a
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: make here goes to the other member
+in a
+command make test
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file a/Makefile
+B := ../b
+.PHONY: test
+test:
+	@cd $(B) && \
+	  pytest -v
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a script goes to the other member
+in a
+command sh ../ci/run.sh
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file ci/run.sh
+#!/bin/sh
+set -e
+cd "$(dirname "$0")/../b"
+pytest -v
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+configfile: pytest.ini
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a script goes to this member, control
+in a
+command ../ci/run.sh
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file ci/run.sh
+#!/bin/sh
+set -e
+cd "$(dirname "$0")/../a"
+pytest -v
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+configfile: pytest.ini
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a program that is not read runs the other member
+in a
+command python3 ../ci.py
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file ci.py
+import os
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/b
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a program that is not read runs this member, control
+in a
+command python3 ../ci.py
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file ci.py
+import os
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}/a
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a container, control
+in a
+command docker compose run --rm a pytest -v
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: /app
+collected 1 item
+
+tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a container with the whole repository: the other member
+in a
+command docker compose run --rm all pytest -v
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: /app
+collected 1 item
+
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a container with the whole repository, control
+in a
+command docker compose run --rm all pytest -v
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: /app
+collected 2 items
+
+a/tests/test_calc.py::test_adds PASSED
+b/tests/test_calc.py::test_adds PASSED
+
+============================== 2 passed in 0.01s ===============================
+=== H1: a member two levels down: its neighbour ran
+in packages/a
+command cd ../.. && pytest -v packages/b
+no @A-1
+@@@ file packages/a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file packages/b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 1 item
+
+packages/b/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: a member two levels down, control
+in packages/a
+command cd ../.. && pytest -v packages/a
+ran @A-1
+@@@ file packages/a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file packages/b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 1 item
+
+packages/a/tests/test_calc.py::test_adds PASSED
+
+============================== 1 passed in 0.01s ===============================
+=== H1: the other member has no such file, control
+in a
+command cd .. && pytest -v
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_other.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0
+rootdir: {top}
+collected 2 items
+
+a/tests/test_calc.py::test_adds PASSED
+b/tests/test_other.py::test_adds PASSED
+
+============================== 2 passed in 0.01s ===============================
+=== H1: a path in a container, control
+in a
+command ./run-tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"/app/tests/test_calc.py"}]}}
+=== H1: a path on another machine, control
+in a
+command ./run-tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"/home/ci/work/repo/a/tests/test_calc.py"}]}}
+=== H1: a path on another machine, of the other member
+in a
+command ./run-tests
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"/home/ci/work/repo/b/tests/test_calc.py"}]}}
+=== H1: a path of Windows, control
+in a
+command ./run-tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"C:\\work\\repo\\a\\tests\\test_calc.py"}]}}
+=== H1: a path of Windows, of the other member
+in a
+command ./run-tests
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"C:\\work\\repo\\b\\tests\\test_calc.py"}]}}
+=== H1: a path from above, with the separators of Windows, control
+in a
+command ./run-tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"a\\tests\\test_calc.py"}]}}
+=== H1: a path of the other member, with the separators of Windows
+in a
+command ./run-tests
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"..\\b\\tests\\test_calc.py"}]}}
+=== H1: a path of this machine, control
+in a
+command ./run-tests
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"{top}/a/tests/test_calc.py"}]}}
+=== H1: a path of this machine, of the other member
+in a
+command ./run-tests
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.json
+{"results":{"tool":{"name":"x"},"summary":{"tests":1,"passed":1,"failed":0},"tests":[{"name":"test_adds","status":"passed","duration":1,"filePath":"{top}/b/tests/test_calc.py"}]}}
+=== H1: a report of the other member
+in a
+command cd ../b && pytest --junitxml=../a/r.xml
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_calc" name="test_adds" time="0.001" /></testsuite></testsuites>
+=== H1: a report from above, of the other member
+in a
+command cd .. && pytest --junitxml=a/r.xml b
+no @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="b.tests.test_calc" name="test_adds" time="0.001" /></testsuite></testsuites>
+=== H1: a report from above, control
+in a
+command cd .. && pytest --junitxml=a/r.xml a
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="a.tests.test_calc" name="test_adds" time="0.001" /></testsuite></testsuites>
+=== H1: a report of this member, control
+in a
+command pytest --junitxml=r.xml
+ran @A-1
+@@@ file a/tests/test_calc.py
+import calc
+
+
+# @req(A-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ file b/tests/test_calc.py
+import calc
+
+
+# @req(B-1)
+def test_adds():
+    assert calc.add(1, 2) == 3
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="tests.test_calc" name="test_adds" time="0.001" /></testsuite></testsuites>
+=== H1: node in the other member
+in a
+command cd ../b && node --test --test-reporter=tap
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: node from above, with the file of the other member
+in a
+command cd .. && node --test --test-reporter=tap b/test/calc.test.js
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: node from above, with the file of this member, control
+in a
+command cd .. && node --test --test-reporter=tap a/test/calc.test.js
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm in the other member
+in a
+command cd ../b && npm test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/package.json
+{"name": "x", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm with a prefix
+in a
+command npm --prefix ../b test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/package.json
+{"name": "x", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm above starts this member, control
+in a
+command npm --prefix .. test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "x", "scripts": {"test": "cd a && node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm here, control
+in a
+command npm test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file a/package.json
+{"name": "x", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: go in the other module
+in a
+command cd ../b && go test -v ./...
+no @A-1
+@@@ file a/go.mod
+module example.com/a
+
+go 1.22
+@@@ file a/calc_test.go
+package calc
+
+import "testing"
+
+// @req(A-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file b/go.mod
+module example.com/b
+
+go 1.22
+@@@ file b/calc_test.go
+package calc
+
+import "testing"
+
+// @req(B-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ console
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/b	0.002s
+=== H1: go in both modules, control
+in a
+command go test -v ./... && cd ../b && go test -v ./...
+ran @A-1
+@@@ file a/go.mod
+module example.com/a
+
+go 1.22
+@@@ file a/calc_test.go
+package calc
+
+import "testing"
+
+// @req(A-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file b/go.mod
+module example.com/b
+
+go 1.22
+@@@ file b/calc_test.go
+package calc
+
+import "testing"
+
+// @req(B-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ console
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/a	0.002s
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/b	0.002s
+=== H1: go from above, control
+in a
+command cd .. && go test -v ./a/...
+ran @A-1
+@@@ file a/go.mod
+module example.com/a
+
+go 1.22
+@@@ file a/calc_test.go
+package calc
+
+import "testing"
+
+// @req(A-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file b/go.mod
+module example.com/b
+
+go 1.22
+@@@ file b/calc_test.go
+package calc
+
+import "testing"
+
+// @req(B-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file go.work
+go 1.22
+
+use ./a
+use ./b
+@@@ console
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/a	0.002s
+=== H1: Maven above: both modules have the class
+in a
+command cd .. && mvn test
+why names no file
+no @A-1
+@@@ file a/src/test/java/shop/CalcTest.java
+package shop;
+
+class CalcTest {
+    // @req(A-1)
+    @Test
+    void adds() {
+        assertEquals(3, Calc.add(1, 2));
+    }
+}
+@@@ file b/src/test/java/shop/CalcTest.java
+package shop;
+
+class CalcTest {
+    // @req(B-1)
+    @Test
+    void adds() {
+        assertEquals(3, Calc.add(1, 2));
+    }
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="shop.CalcTest" name="adds" time="0.001" /></testsuite></testsuites>
+=== H1: Maven above: only this module has the class, control
+in a
+command cd .. && mvn test
+ran @A-1
+@@@ file a/src/test/java/shop/CalcTest.java
+package shop;
+
+class CalcTest {
+    // @req(A-1)
+    @Test
+    void adds() {
+        assertEquals(3, Calc.add(1, 2));
+    }
+}
+@@@ file b/src/test/java/shop/OtherTest.java
+package shop;
+
+class OtherTest {
+    // @req(B-1)
+    @Test
+    void adds() {
+        assertEquals(3, Other.add(1, 2));
+    }
+}
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="shop.CalcTest" name="adds" time="0.001" /></testsuite></testsuites>

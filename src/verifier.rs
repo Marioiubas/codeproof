@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::observed::Observation;
-use crate::observed_match::Skipped;
+use crate::observed_match::{Runners, Skipped};
 use crate::paths::PathExt as _;
 use crate::runner::run_command_keeping_workspace;
 use crate::runtime::{
@@ -373,6 +373,24 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .filter(|t| t.observed_tests.is_none())
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
+    let command = config.project.test_command.as_deref();
+    let runners = Runners::read(&root, command);
+    let can_skip = |s| {
+        crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
+    };
+    let also = test_run
+        .as_ref()
+        .filter(|t| t.observed_tests.is_some())
+        .map(|t| {
+            let s = &t.skips;
+            let any = !(s.ran.is_empty() && s.reported.is_empty() && s.listed.is_none());
+            (s, if any { can_skip(s) } else { Default::default() })
+        });
+    let failed = test_run
+        .as_ref()
+        .filter(|_| outcome.failed.is_some())
+        .map(|t| crate::observed_match::named_as_failed(&root, command, &t.skips, &tests, &focuses))
+        .unwrap_or_default();
     let expected = expected::Expected::read(
         &scanned_files,
         &tests,
@@ -395,18 +413,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 .filter(|t| t.observed_tests.is_none())
                 .map(crate::run_outcome::left_out)
                 .unwrap_or_default(),
-            can_skip: skips
-                .map(|s| {
-                    crate::observed_match::CanSkip::read(
-                        s,
-                        &root,
-                        config.project.test_command.as_deref(),
-                        &scanned_files,
-                        &tests,
-                        &focuses,
-                    )
-                })
-                .unwrap_or_default(),
+            can_skip: skips.map(can_skip).unwrap_or_default(),
+            runners,
+            also,
+            failed,
             expected,
             dead_patterns: dead_patterns(&root, &config.requirements, &scanned_files, MAX_IGNORED),
             dead_names: crate::dead_names::dead_names(
@@ -1156,6 +1166,60 @@ struct Beside<'a> {
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
+    /// What the command starts.
+    runners: Runners,
+    /// What the run says in other forms beside the results that name each
+    /// test, and those of its lines that credit a test.
+    also: Option<(&'a crate::model::RunSkips, crate::observed_match::CanSkip)>,
+    /// The tests that some run names as failed, though all of it exited 0.
+    failed: BTreeSet<(String, usize, String)>,
+}
+
+impl Beside<'_> {
+    /// Whether a run beside the one that names its tests says that `test`
+    /// passed: `unittest -v` after `pytest -v`.
+    fn is_shown_too(&self, tests: &[TestCase], test: &TestCase, spec: &RequirementSpec) -> bool {
+        self.outcome.failed.is_none()
+            && self.also.as_ref().is_some_and(|(_, can)| {
+                crate::observed_match::is_shown(can, &self.focuses, tests, test, spec)
+            })
+    }
+
+    /// Whether `test`, which no result names, can have run all the same: in a
+    /// runner whose output does not name each test, or outside of the project.
+    fn is_unlisted(
+        &self,
+        (obs, matches): (&ObservedTests, &crate::observed_match::Matches),
+        tests: &[TestCase],
+        test: &TestCase,
+        spec: &RequirementSpec,
+    ) -> bool {
+        let beside = |also| {
+            crate::observed_match::is_unlisted(obs, also, &self.runners, test)
+                && !matches!(
+                    self.skipped_beside(tests, test, spec),
+                    Some(Skipped::Named(_))
+                )
+        };
+        obs.complete
+            && (matches.is_nameless()
+                || self.also.as_ref().is_some_and(|(s, can)| beside((s, can))))
+    }
+
+    /// See [`crate::observed_match::skipped_beside`].
+    fn skipped_beside(
+        &self,
+        tests: &[TestCase],
+        test: &TestCase,
+        spec: &RequirementSpec,
+    ) -> Option<Skipped> {
+        let (skips, can) = self.also.as_ref()?;
+        crate::observed_match::skipped_beside((skips, can), tests, &self.focuses, test, spec)
+    }
+
+    fn is_failed(&self, t: &TestCase) -> bool {
+        !self.failed.is_empty() && (self.failed).contains(&(t.file.clone(), t.line, t.name.clone()))
+    }
 }
 
 /// The line of the test that each finding with the name of a test is about:
@@ -1536,7 +1600,18 @@ fn evaluate_single_requirement(
                 for t in &active_tests {
                     let (said, why) = matches.for_requirement(t, spec);
                     match said {
+                        _ if beside.is_failed(t) && !matches.is_flaky(t) => {
+                            failed.push(t.name.clone());
+                        }
                         Observation::Passed => {}
+                        Observation::NotObserved
+                            if why.is_none() && beside.is_shown_too(tests, t, spec) => {}
+                        Observation::NotObserved
+                            if why.is_none()
+                                && beside.is_unlisted((obs, matches), tests, t, spec) =>
+                        {
+                            unlisted.push(t);
+                        }
                         Observation::NotObserved if obs.hints.only_against => unlisted.push(t),
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ambiguous => {
@@ -1616,6 +1691,15 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 }
             }
+            None if active_tests.iter().any(|t| beside.is_failed(t)) => {
+                let failed = active_tests.iter().filter(|t| beside.is_failed(t));
+                let failed: Vec<&str> = failed.map(|t| t.name.as_str()).collect();
+                reasons.push(format!(
+                    "Mapped test(s) reported failing by the runner: {}",
+                    failed.join(", ")
+                ));
+                hard_failed = true;
+            }
             None => {
                 let shown = |t: &TestCase| {
                     let can = &beside.can_skip;
@@ -1626,8 +1710,15 @@ fn evaluate_single_requirement(
                 per_test_confirmed = unlisted.is_empty();
             }
         }
+        let confirmed = per_test_confirmed && unlisted.is_empty();
+        if let Some(failed) = beside.outcome.failed.as_ref().filter(|_| confirmed) {
+            limitations.push(format!(
+                "The test command exited 0, but {failed}. The results name each mapped test of this requirement as passed, and that is all that speaks for it."
+            ));
+        }
+        let skips = beside.skips.or(beside.also.as_ref().map(|(s, _)| *s));
         // Any of those that failed can be the one that is mapped.
-        if !unlisted.is_empty() && beside.outcome.failed.is_some() {
+        if !unlisted.is_empty() && beside.outcome.failed.is_some() && !hard_failed {
             let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
             let names = names.join(", ");
             reasons.push(match beside.outcome.is_silent() {
@@ -1636,17 +1727,31 @@ fn evaluate_single_requirement(
                 ),
                 false => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
-                    crate::observed_match::names_each(&unlisted, beside.skips)
+                    crate::observed_match::names_each(&unlisted, skips, &beside.runners)
                 ),
             });
             force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
-            let way_out = crate::observed_match::names_each(&unlisted, beside.skips);
-            limitations.push(format!(
+            let way_out = crate::observed_match::names_each(&unlisted, skips, &beside.runners);
+            let nameless = observed.is_some_and(|(_, m)| m.is_nameless());
+            if nameless || beside.skips.is_some() && beside.runners.is_outside() {
+                let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
+                limitations.push(format!(
+                    "The test command starts the runner outside of this project, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, with {way_out}.",
+                    names.join(", ")
+                ));
+            } else {
+                limitations.push(format!(
                     "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use {way_out} for per-test evidence."
                 ));
+            }
+            limitations.extend(crate::observed_match::not_named(
+                &unlisted,
+                skips,
+                &beside.runners,
+            ));
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
             let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
@@ -1666,6 +1771,7 @@ fn evaluate_single_requirement(
                         spec,
                     )
                 });
+                let said = said.or_else(|| beside.skipped_beside(tests, t, spec));
                 let left_out = beside.can_skip.left_out(&beside.filtered, t);
                 if left_out > 0 {
                     filtered.push(t.name.clone());

@@ -46,6 +46,18 @@ A pass credits a test only when nothing else in the project can have made it, go
 - **A Go result** without its package, or with only the last part of it, is a test's when no other package has a test of that name.
 - **A skip** that names the test is made up for only by a pass of the same test: in a second run, or in a class that inherits that very method. A pass of another class with a method of that name, from a mixin for example, makes up for nothing. This holds where a runner prints a line for each test, as `unittest -v`, Django and `minitest -v` do, and in reports.
 
+### A run that starts outside of the project (`1.0.0-rc.11`)
+
+`cd .. && pytest -v`, `pytest -v ../b`, `cd ../b && node --test` and `make -C .. test` run the tests of other members of a repository, too, or only those. Two members often have a file and a test of the same names, so a result counts for this project only when it says that it is of it.
+
+- **A path** is that of the file that it leads to: from where the command starts the runner, from the `rootdir` that pytest prints, or from the top of the repository. When that file is in another member, the result says nothing of the test here. A test that only its namesake had a result for was never observed running.
+- **A path that leads to no file,** as in a container or on another machine, is that of a file of this project whose path it ends in, if what stands before that leads to the project: `/app/tests/test_a.py`, `/home/ci/repo/a/tests/test_a.py` and `C:\repo\a\tests\test_a.py` for the member `a`. `/home/ci/repo/b/tests/test_a.py` does not when the repository has a member `b`.
+- **A result without a path** credits nobody when the command starts the runner outside, or gives it a file there: TAP, `minitest -v`, a title in a report. The level stays `traced`, and the remark says to start the runner in the directory of this project. A class of Python counts as the path of its module. One of Java, Kotlin or C# counts as long as no other member has a file at the same path. Cargo names the crate, and Go the package: these are told apart as before.
+
+Runs that keep their credit: `cd .. && pytest a/tests`, `make -C .. test-a`, a script that goes to the directory of this member, a container with another root, and a run of all members whose paths say whose each result is.
+
+The start is read from the command, and from what it runs: a script of the shell with its `cd`, also with `$(dirname "$0")`, the recipes and plain variables of a Makefile, and the scripts of `package.json`. *Not seen:* a directory that is put together when the command runs, functions of `make`, the packages that `pnpm --filter`, `yarn workspace` or `npm -w` choose, and programs in other languages (`python3 ci.py`, tox, just). Then a path is judged by the repository and the `rootdir` alone, and a result without a path is taken for the project's. A copy of the project elsewhere on the machine, and a member that was deleted since, are not known to be others. With `pytest -c ../b/pytest.ini` the `rootdir` is `../b`; where that has a file of the same path as well, its results are taken for those. Start the runner in the directory of the member.
+
 ### One name with a skip and a pass in one run (`1.0.0-rc.10`)
 
 Within one run of one suite, a name that has both a skip and a pass credits nobody, whatever the source says. A row of a table that is called `refunds()`, a test in a loop, a `@DisplayName` that a case has too, or tests that a package makes can have made the pass, and the results cannot say it. The requirement is inconclusive: give the test and the cases beside it names of their own. When nothing under that name was skipped, a plain test beside such cases keeps its credit.
@@ -102,6 +114,8 @@ Both write a name when a test begins and its result when it ends, so tests that 
 - when a run was started inside a test's line, and with `unittest-parallel`. Django's `--parallel` is credited.
 
 With tests that print, use `python -m unittest -v -b`: `--buffer` keeps their output away from these lines. A results file has none of these limits.
+
+**When one command has several runs** (1.0.0-rc.11), such as `pytest -v && python -m unittest`, and one of them names its tests, a test that it does not name can be of the other. It is not refused then: a line of `unittest -v` or `minitest -v` credits it, and else it stays at `traced`, with the reporter that would name it. This is so for a test in a class when unittest or Minitest ran beside, for a language that another reporter in the output is of, unless that one lists its tests and not this, and for a language that none of the results can be of when the command starts a runner for it. It is never observed running when the command is read to its end and starts no runner for its language, and when a results file has the results of the run.
 
 The passes and skips that Bun lists (`(pass)`, `(skip)`) are read as well, as evidence against a test only: a skip that it names is held against that test, and a pass gives no higher level. For a higher one, use its results file: `bun test --reporter=junit --reporter-outfile=junit.xml`. The mark of a group in the log of GitHub Actions or Azure Pipelines (`::group::`, `##[group]`) before a line of a runner is left out.
 
@@ -219,6 +233,12 @@ Valid tests that are not credited, or not matched:
 ### A test that failed and passed (`1.0.0-rc.10`)
 
 A failure in the results counts, also if a pass of the same name stands beside it: that may be another row of a data provider, another configuration, or a second test with that title. It does not count where the results say that this test was run again and passed: `flakyFailure` of Maven, nextest, and Gradle's test-retry with `mergeReruns = true`, or `RERUN` of pytest-rerunfailures. A command that only repeats its runner (`pytest || pytest --lf`) says so, too. A `rerunFailure` without a last result makes the report unusable for passes. When the command exits 0 although tests failed, see [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md).
+
+In such a run (1.0.0-rc.11), a mapped test that any runner in the output names as failed has failed, also when a later run of the same command names it as passed, and also when that runner is only read for skips and failures: Node's `spec`, Jest, Vitest, Mocha, unittest, Minitest. A requirement whose tests are all named as passed keeps its level, with a remark that the command exited 0 although failures were reported.
+
+### A report of an earlier day (`1.0.0-rc.11`)
+
+A results file has to be written by the run: its time and its content are looked at. A command that copies, touches or checks out an old one passes both, so what the report says of itself counts, too. When a suite of JUnit XML (`timestamp`), a TRX file (`<Times start>`) or CTRF (`summary.start`) says that it ran more than a day before the test run began, its results are not read, and the limitation says so. A report without a time, or with one that is none (`1970-01-01`, another form of a date), is read as before, and so is one of the same day.
 
 ## Diff Invalidation Rule (`CP014`)
 
