@@ -269,12 +269,12 @@ pub(super) fn visit_tests(
     let js = crate::analyzer::decl::JsFile::new(root, source);
     let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
     let mut unclear = BTreeSet::new();
-    // Not a hook of tape, which is no test.
+    // A possible hook of tape is a test where the analyzer took it for one.
     let tests: BTreeSet<usize> = out.tests.iter().map(|t| t.line).collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
-            && tests.contains(&(node.start_position().row + 1))
             && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
+            && (!test_info.may_be_hook || tests.contains(&(node.start_position().row + 1)))
         {
             let is_unclear = analyze_test_body(
                 test_info.callback,
@@ -298,6 +298,7 @@ pub(super) fn visit_tests(
 pub(super) struct TestBlock<'a> {
     name: String,
     callback: Node<'a>,
+    may_be_hook: bool,
 }
 
 /// The test `node` declares, if it runs. `js` and `inactive` are the
@@ -319,6 +320,7 @@ pub(super) fn extract_active_test_callback<'a>(
     }
     let callback = decl.body?;
     Some(TestBlock {
+        may_be_hook: js.may_be_hook(&decl),
         name: decl.name,
         callback,
     })
