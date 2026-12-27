@@ -929,6 +929,44 @@ fn the_object_of_a_test_has_any_name() {
     );
 }
 
+// `require('assert').equal(a, b)` was no assertion, for want of a name.
+// @req(CP-78)
+#[test]
+fn a_module_that_is_required_on_the_spot_asserts() {
+    let of = |body: &str| {
+        format!("const {{ test }} = require('node:test');\ntest('x', () => {{\n  {body}\n}});\n")
+    };
+    let cases = [
+        ("whole", Quiet, of("require('assert')(half(4) === 2);")),
+        ("one", Quiet, of("require('assert').equal(half(4), 2);")),
+        (
+            "strict",
+            Quiet,
+            of("require(\"node:assert\").strict.deepEqual([half(4)], [2]);"),
+        ),
+        (
+            "strict_module",
+            Quiet,
+            of("require('node:assert/strict').equal(half(4), 2);"),
+        ),
+        (
+            "chai",
+            Quiet,
+            of("require('chai').expect(half(4)).to.equal(2);"),
+        ),
+        ("always", ALWAYS, of("require('assert').equal(1, 1);")),
+        ("other", EMPTY, of("require('./assert').equal(half(4), 2);")),
+        ("no_check", EMPTY, of("require('assert');\n  half(4);")),
+    ];
+    let cases: Vec<_> = cases.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    judge(
+        JS,
+        "test/{}.js",
+        "const { half } = require('../src/pay');\n",
+        &cases,
+    );
+}
+
 // A test that is declared on the module itself was not found at all.
 // @req(CP-78)
 #[test]
@@ -1387,24 +1425,31 @@ fn a_directory_of_tests_is_one_by_itself() {
     }
 }
 
-/// Holds the time for four times as much to less than twelve times as long:
-/// linear work takes four times, quadratic sixteen.
+/// Holds the time for four times as much to less than six times as long: linear
+/// work takes four times, and what was quadratic in 1.0.0-rc.10 took seven to
+/// sixteen.
 fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
-    let time = |n: usize| {
+    let repos = [n, 4 * n].map(|n| {
         let repo = Repo::new(&[]);
         make(&repo, n);
-        let runs = (0..3).map(|_| {
-            let start = Instant::now();
-            repo.scan(".");
-            start.elapsed()
-        });
-        runs.min().unwrap()
+        repo
+    });
+    let time = |repo: &Repo| {
+        let start = Instant::now();
+        repo.scan(".");
+        start.elapsed()
     };
-    let (small, large) = (time(n), time(4 * n));
-    assert!(
-        large < small * 12 || large < Duration::from_secs(2),
-        "{what}: {small:?} for {n}, {large:?} for four times as much"
-    );
+    // Both are timed at once, again and again: what else the machine does makes
+    // one round slow, what is quadratic makes each.
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        let (small, large) = (time(&repos[0]), time(&repos[1]));
+        if large < small * 6 || large < Duration::from_secs(1) {
+            return;
+        }
+        seen.push((small, large));
+    }
+    panic!("{what}: for {n} and for four times as much: {seen:?}");
 }
 
 // `a = b = … = Mock()` was read to its end for each of its names.
@@ -1444,7 +1489,7 @@ fn a_chain_of_names_and_many_set_ups_are_linear() {
     });
     // Each test with a mock of its own looked for the properties of its class
     // among all tests.
-    scales("mocks of Kotlin tests", 500, |repo, n| {
+    scales("mocks of Kotlin tests", 1_000, |repo, n| {
         let mut all = String::new();
         for i in 0..n {
             let _ = write!(

@@ -4902,6 +4902,13 @@ pub fn js_dealias<'t>(
             return std::borrow::Cow::Owned(named);
         }
     };
+    // `require('node:assert').equal(…)`, a module that is given no name.
+    if let Some((module, rest)) = super::js_names::required_there(text) {
+        return std::borrow::Cow::Owned(match module {
+            "" => rest.trim_start().strip_prefix('.').unwrap_or(rest).into(),
+            module => format!("{module}{rest}"),
+        });
+    }
     if aliases.is_empty() {
         return std::borrow::Cow::Borrowed(text);
     }

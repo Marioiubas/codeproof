@@ -435,7 +435,7 @@ pub(super) fn analyze_test_body<'a>(
         match rec.origin {
             ValueOrigin::LocalPure => {
                 // CP004 reports the tautologies; `assert(false)` marks a line not to reach.
-                if is_constant_js_text(rec.text) {
+                if is_constant_js_text(&symbols.dealias(rec.text)) {
                     continue;
                 }
                 emitted_disconnected = true;

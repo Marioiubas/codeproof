@@ -335,6 +335,19 @@ fn module(spec: &str) -> Option<&'static str> {
     }
 }
 
+/// What the module stands for that the text of a call requires on the spot, if
+/// its members assert, and the text behind it.
+pub(crate) fn required_there(text: &str) -> Option<(&'static str, &str)> {
+    let of = text.trim_start().strip_prefix("require(")?;
+    let (spec, rest) = of.split_once(')')?;
+    let spec = spec.trim().trim_matches(['\'', '"', '`']);
+    let rest = rest
+        .strip_prefix(".strict")
+        .filter(|r| r.starts_with(['.', '(']))
+        .unwrap_or(rest);
+    Some((module(spec)?, rest))
+}
+
 /// What a member of the module stands for, if it asserts.
 fn member(spec: &str, name: &str) -> Option<String> {
     // `assertSpyCalls`, `assertSnapshot`
