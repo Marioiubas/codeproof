@@ -1,7 +1,7 @@
 //! TypeScript / JavaScript test data-flow (CP009, CP012, CP013) and
 //! cross-file test-helper summaries.
 
-use super::changed::JsChanged;
+use super::changed::{JsChanged, decides_itself};
 use super::js_stand_ins::{FileStandIns, TestStandIns};
 use super::*;
 
@@ -349,7 +349,9 @@ pub(super) struct DataflowState<'a> {
     stand_ins: Option<&'a TestStandIns<'a, 'a, 'a>>,
     tainted_by_callback_or_receiver: BTreeSet<String>,
     /// What else may have changed a local, and what each loop writes.
-    changed: std::rc::Rc<JsChanged>,
+    changed: std::rc::Rc<JsChanged<'a>>,
+    /// A statement that the test alone decides.
+    own: std::ops::Range<usize>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
@@ -382,6 +384,7 @@ pub(super) fn analyze_test_body<'a>(
         stand_ins: Some(stand_ins),
         tainted_by_callback_or_receiver: BTreeSet::new(),
         changed: Default::default(),
+        own: 0..0,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
@@ -651,6 +654,7 @@ fn statement<'a>(
         "if_statement" | "for_statement" | "for_in_statement" | "while_statement"
         | "do_statement" | "labeled_statement" | "try_statement" | "catch_clause"
         | "statement_block" => {
+            state.is_own(stmt, source, symbols);
             let runs = runs_as(stmt, source, symbols, state);
             // What the round before left is there at the start of this one.
             if !matches!(stmt.kind(), "if_statement" | "try_statement") {
@@ -694,20 +698,10 @@ fn statement<'a>(
         "return_statement" => {
             collect_assertions_in_node(stmt, source, symbols, state);
         }
-        // `finally { done = true; }`: a clause without a call that reads only
-        // what the test wrote says nothing new. (The `if` has its `else`.)
-        "else_clause" | "finally_clause" => {
-            let mut ids = Vec::new();
-            collect_identifiers_in_subtree(stmt, source, &mut ids);
-            let own =
-                |id: &String| resolve_identifier(id, symbols, state) == ValueOrigin::LocalPure;
-            if contains_any_call(stmt) || !ids.iter().all(own) {
-                state.join_writes(stmt, ValueOrigin::Unknown);
-            }
-            collect_assertions_in_node(stmt, source, symbols, state);
-        }
-        // `switch (queue.next()) { case 1: n++; }`: not followed.
+        // `switch (queue.next()) { case 1: n++; }`: not followed, and nor are
+        // `else` and `finally`.
         _ => {
+            state.is_own(stmt, source, symbols);
             state.join_writes(stmt, ValueOrigin::Unknown);
             collect_assertions_in_node(stmt, source, symbols, state);
         }
@@ -721,39 +715,25 @@ fn runs_as<'a>(
     symbols: &FileSymbolTable,
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
-    if state.changed.written(stmt.byte_range()).is_empty() {
+    if state.is_in_own(stmt) || state.changed.written(stmt.byte_range()).is_empty() {
         return ValueOrigin::LocalPure;
     }
     let decides = match stmt.kind() {
         "if_statement" => stmt.child_by_field_name("condition"),
-        // `for (let i = 0; …`: that `i` begins as a constant.
         "for_statement" | "while_statement" | "do_statement" | "for_in_statement"
             if state.changed.is_left_early(stmt.byte_range()) =>
         {
             return ValueOrigin::Unknown;
         }
+        // Its names are declared after this is asked.
         "for_statement" => {
-            let names = stmt.child_by_field_name("initializer");
-            let names = names.map_or("", |n| node_text(n, source));
-            let Some(condition) = stmt.child_by_field_name("condition") else {
-                return ValueOrigin::Unknown;
+            let own = |id: &str| {
+                let names = stmt.child_by_field_name("initializer");
+                contains_identifier_token(names.map_or("", |n| node_text(n, source)), id)
+                    || state.is_pure(id, stmt, symbols)
             };
-            let condition = match condition.kind() {
-                "expression_statement" => condition.named_child(0),
-                _ => Some(condition),
-            };
-            let Some(condition) = condition else {
-                return ValueOrigin::Unknown;
-            };
-            // Its own names are declared after this is asked.
-            let mut ids = Vec::new();
-            collect_identifiers_in_subtree(condition, source, &mut ids);
-            let own = |id: &String| contains_identifier_token(names, id);
-            let is_plain = condition.kind() == "binary_expression"
-                && !contains_any_call(condition)
-                && ids.iter().all(|id| {
-                    own(id) || resolve_identifier(id, symbols, state) == ValueOrigin::LocalPure
-                });
+            let condition = stmt.child_by_field_name("condition");
+            let is_plain = condition.is_some_and(|c| decides_itself(c, source, own));
             return match is_plain {
                 true => ValueOrigin::LocalPure,
                 false => ValueOrigin::Unknown,
@@ -770,15 +750,34 @@ fn runs_as<'a>(
 }
 
 impl DataflowState<'_> {
+    fn is_pure(&self, name: &str, at: Node<'_>, symbols: &FileSymbolTable) -> bool {
+        resolve_identifier(name, at.start_byte(), symbols, self) == ValueOrigin::LocalPure
+    }
+
+    fn is_in_own(&self, node: Node<'_>) -> bool {
+        self.own.start <= node.start_byte() && node.end_byte() <= self.own.end
+    }
+
+    /// Notes whether a statement that writes is decided by the test alone:
+    /// `finally { done = true; }`.
+    fn is_own(&mut self, stmt: Node<'_>, source: &str, symbols: &FileSymbolTable) {
+        if !self.is_in_own(stmt)
+            && !self.changed.written(stmt.byte_range()).is_empty()
+            && decides_itself(stmt, source, |id| self.is_pure(id, stmt, symbols))
+        {
+            self.own = stmt.byte_range();
+        }
+    }
+
     /// `origin` decides whether, or how often, `node` runs, and so what is
     /// in the locals it writes.
     fn join_writes(&mut self, node: Node<'_>, origin: ValueOrigin) {
-        if origin == ValueOrigin::LocalPure {
+        if origin == ValueOrigin::LocalPure || self.is_in_own(node) {
             return;
         }
         let changed = self.changed.clone();
         for (_, name) in changed.written(node.byte_range()) {
-            if let Some(cur) = self.env.get_mut(name) {
+            if let Some(cur) = self.env.get_mut(*name) {
                 *cur = cur.join(origin);
             }
         }
@@ -840,7 +839,7 @@ pub(super) fn handle_expression_statement<'a>(
         }
         for id in lhs_ids {
             let origin = if partial {
-                resolve_identifier(&id, symbols, state).join(rhs_origin)
+                resolve_identifier(&id, left.start_byte(), symbols, state).join(rhs_origin)
             } else {
                 rhs_origin
             };
@@ -878,6 +877,7 @@ pub(super) fn handle_expression_statement<'a>(
     if let Some((place, what)) = put
         && let Some(name) = root_identifier(place, source)
         && state.env.contains_key(&name)
+        && !state.is_in_own(stmt)
     {
         let mut w = what.walk();
         let all: Vec<Node<'_>> = match what.kind() {
@@ -1373,7 +1373,7 @@ fn eval_step<'t>(
                     }
                 } else if ch.kind() == "shorthand_property_identifier" {
                     let name = node_text(ch, source).trim();
-                    origin = origin.join(resolve_identifier(name, symbols, state));
+                    origin = origin.join(resolve_identifier(name, ch.start_byte(), symbols, state));
                 } else if ch.kind() == "spread_element" {
                     let mut sw = ch.walk();
                     work.extend(ch.named_children(&mut sw));
@@ -1390,7 +1390,7 @@ fn eval_step<'t>(
         }
         "identifier" | "shorthand_property_identifier" => {
             let name = node_text(cur, source).trim();
-            resolve_identifier(name, symbols, state)
+            resolve_identifier(name, cur.start_byte(), symbols, state)
         }
         "member_expression" if asked_of_a_mock(cur, state).is_some() => {
             asked_of_a_mock(cur, state).unwrap_or(ValueOrigin::Unknown)
@@ -1583,14 +1583,50 @@ fn call_step<'t>(
             return ValueOrigin::ProductionDerived;
         }
         work.push(obj);
+        // `[1, 2].map((x) => double(x))`, `/total/.test(out)`
+        if asks_own(obj, source, state)
+            && let Some(args) = node.child_by_field_name("arguments")
+        {
+            let mut w = args.walk();
+            let is_js = |a: &Node<'_>| is_pure_builtin_call(node_text(*a, source).trim());
+            work.extend(args.named_children(&mut w).filter(|a| !is_js(a)));
+        }
         return ValueOrigin::LocalPure;
     }
 
     ValueOrigin::Unknown
 }
 
+/// Whether what a chain of calls starts with is a literal or a constant of
+/// the test, so that only what it is given can bring something else in.
+fn asks_own(chain: Node<'_>, source: &str, state: &DataflowState<'_>) -> bool {
+    let mut cur = chain;
+    loop {
+        cur = unwrap_await_parens(cur);
+        let next = cur
+            .child_by_field_name("function")
+            .or_else(|| cur.child_by_field_name("object"));
+        match next {
+            Some(n) => cur = n,
+            None if cur.kind() == "non_null_expression" => match cur.named_child(0) {
+                Some(n) => cur = n,
+                None => return false,
+            },
+            None => break,
+        }
+    }
+    match cur.kind() {
+        "array" | "object" | "string" | "template_string" | "regex" => true,
+        "identifier" => {
+            state.env.get(node_text(cur, source).trim()) == Some(&ValueOrigin::LocalPure)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn resolve_identifier(
     name: &str,
+    at: usize,
     symbols: &FileSymbolTable,
     state: &DataflowState<'_>,
 ) -> ValueOrigin {
@@ -1599,7 +1635,7 @@ pub(super) fn resolve_identifier(
     }
     if let Some(origin) = state.env.get(name) {
         return match origin {
-            ValueOrigin::LocalPure if state.changed.handed.contains(name) => ValueOrigin::Unknown,
+            ValueOrigin::LocalPure if state.changed.is_changed(name, at) => ValueOrigin::Unknown,
             _ => *origin,
         };
     }
@@ -2017,6 +2053,7 @@ pub(super) fn classify_ts_exported_helper_fn<'a>(
         stand_ins: None,
         tainted_by_callback_or_receiver: BTreeSet::new(),
         changed: Default::default(),
+        own: 0..0,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),

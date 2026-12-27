@@ -700,6 +700,12 @@ pub(super) fn taint_rust_mutated_vars(node: Node<'_>, source: &str, state: &mut 
         let field = |name: &str| node.child_by_field_name(name);
         let mut decided = around;
         match node.kind() {
+            // `for i in 0..3 { if i == 2 { break; } n += 1; }`
+            "for_expression" | "while_expression" | "loop_expression"
+                if state.is_own(node, source) =>
+            {
+                return None;
+            }
             "for_expression" | "while_expression" | "loop_expression" => {
                 let runs = field("value").or_else(|| field("condition"));
                 // One without end, or that is left before it, runs as its
@@ -796,6 +802,12 @@ impl RustTestState<'_> {
         let mut ids = Vec::new();
         collect_rust_identifiers(names, source, &mut ids);
         self.env.extend(ids.into_iter().map(|id| (id, origin)));
+    }
+
+    /// Whether nothing but the test decides what is in a loop.
+    fn is_own(&self, node: Node<'_>, source: &str) -> bool {
+        let is_own = |name: &str| self.env.get(name) == Some(&ValueOrigin::LocalPure);
+        super::changed::decides_itself(node, source, is_own)
     }
 
     /// Whether something in a loop ends it, or a round of it.
