@@ -193,10 +193,16 @@ pub fn paired_difference_exact_interval(
 /// often the two answers differ is not known, and is taken where the data
 /// are most likely given `delta` (the restricted estimate of Tango 1998). The
 /// normal approximation of that score test says up to five times too much at
-/// high levels, on the side where the difference is skewed. This keeps the
-/// stated rate for a wrong pass and is up to 8% of it above for a wrong fail
-/// (0.027 for 0.025), where few items differ: `v100_rc11_log_tests` adds up
-/// every outcome.
+/// high levels, on the side where the difference is skewed.
+///
+/// It is not proved to keep the stated rate, but was checked by adding up
+/// every outcome, at levels from 80% to 99.99%. From 30 items on, with
+/// margins up to 0.2, a drop as large as the margin passes no more often than
+/// stated. On the other side of the interval the rate is up to 8% of itself
+/// higher (0.027 for 0.025; up to 10% below 30 items), where few items differ:
+/// that of a wrong fail, and also that of a wrong pass where an improvement is
+/// demanded (`min` above 0). Below 15 items, any wrong pass can be up to 9%
+/// more frequent than stated. `v100_rc11_log_tests` repeats the worst cases.
 pub fn paired_difference_p(b: usize, c: usize, n: usize, delta: f64) -> f64 {
     if n == 0 || b + c > n || !(-1.0..=1.0).contains(&delta) {
         return f64::NAN;

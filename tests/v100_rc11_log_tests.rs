@@ -378,53 +378,199 @@ fn letters_are_the_same_in_every_alphabet() {
     }
 }
 
-// `<p>` and `&egrave;` count as words of a question, so it is long enough to
-// be compared with its markup, and only so. The report says how many are, and
-// calls none of them too short, which would block the whole dataset.
+// `<p>` and `&egrave;` count as words of a question, so it was long enough to
+// be compared with its markup, and only so: thirty short questions that were
+// all in the corpus as plain text passed with a note. All that is left of the
+// question is looked for now. Found, it is too short to tell; else it is new.
 // @req(CP-78)
 #[test]
-fn a_question_that_is_short_apart_from_its_markup_is_named() {
+fn a_question_that_is_short_apart_from_its_markup_is_looked_for_as_a_whole() {
     let d = Dir::new();
-    let corpus = "Nothing of all this is in here, whoever looks for it and however long";
+    let other = "Nothing of all this is in here, whoever looks for it and however long";
+    let alone = "1 item(s) ask in fewer than two words apart from markup: only a copy with the same markup is seen";
     let link = "What does <a href=\"a.example/x\" target=\"_blank\" rel=\"noopener\"> do?";
-    let said =
-        "have fewer than 8 words apart from markup: only a copy with the same markup is seen";
-    // Short in both, only apart from markup, in none.
-    for (item, short, named) in [
-        ("Qual è il caffè più caro?", 1.0, false),
-        ("<p>Che ora &egrave;?</p>", 1.0, false),
+    let spelled = "What does &lt;a href=&quot;x&quot; target=&quot;_blank&quot;&gt; do?";
+    let coffee = "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro?</p>";
+    let planet = "<p>Which <b>planet</b> is the largest?</p>";
+    // What the corpus has, whether that is too short to tell, and whether
+    // there is a note.
+    for (item, corpus, short, note) in [
+        (coffee, other, false, false),
+        (link, other, false, false),
+        (spelled, other, false, false),
+        (planet, other, false, false),
+        // Not all of it, not in a row, not in this order.
         (
-            "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro?</p>",
-            0.0,
-            true,
-        ),
-        (link, 0.0, true),
-        (
-            "What does &lt;a href=&quot;x&quot; target=&quot;_blank&quot;&gt; do?",
-            0.0,
-            true,
-        ),
-        (
-            "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro in citt&agrave;, oggi?</p>",
-            0.0,
+            planet,
+            "Which planet is the smallest? The largest?",
+            false,
             false,
         ),
-        ("What is the type of Vec<u8> in the first line?", 0.0, false),
+        (planet, "Which is the largest planet?", false, false),
+        // As plain text, with other markup, and within a longer text.
+        (planet, "which planet is the largest", true, false),
+        (
+            planet,
+            "So: Which <i>planet</i> is <u>the</u> largest? Jupiter",
+            true,
+            false,
+        ),
+        (
+            coffee,
+            "Dimmi, qual è il caffè più caro? Quello",
+            true,
+            false,
+        ),
+        (coffee, "Qual e il caffe piu caro", true, false),
+        (coffee, "Qual &#232; il caff&#xe8; più caro?", true, false),
+        (link, "And what does <a> do?", true, false),
+        // Short with its markup, too: too short whatever the corpus has.
+        ("Qual è il caffè più caro?", other, true, false),
+        ("<p>Che ora &egrave;?</p>", other, true, false),
+        // Long without it.
+        (
+            "<p>Qual &egrave; il caff&egrave; pi&ugrave; caro in citt&agrave;, oggi?</p>",
+            other,
+            false,
+            false,
+        ),
+        (
+            "What is the type of Vec<u8> in the first line?",
+            other,
+            false,
+            false,
+        ),
+        // One word is in every corpus, and none is nowhere.
+        (
+            "<p class=\"a b c\"><b>Nothing</b></p><br><br>",
+            other,
+            false,
+            true,
+        ),
+        (
+            "<img src=\"a.example/a/b/c/d.png\" width=\"3\">",
+            other,
+            false,
+            true,
+        ),
+        (
+            "<p class=\"a b c\"><b>Nothing</b> new</p><br><br>",
+            other,
+            false,
+            false,
+        ),
     ] {
         let (c, r) = d.overlap(item, corpus);
-        assert_eq!(c.measurements["items_shorter_than_ngram"], short, "{item}");
-        assert_eq!(c.verdict == CheckVerdict::Pass, short == 0.0, "{item}");
-        let limits = r.limitations.join("\n");
+        let short_items = f64::from(u8::from(short));
         assert_eq!(
-            limits.contains(&format!("1 item(s) {said}")),
-            named,
-            "{item}: {limits}"
+            c.measurements["items_shorter_than_ngram"], short_items,
+            "{item} | {corpus}"
         );
+        assert_eq!(
+            c.measurements["contaminated_items"], 0.0,
+            "{item} | {corpus}"
+        );
+        assert_eq!(c.verdict == CheckVerdict::Pass, !short, "{item} | {corpus}");
+        assert_eq!(
+            c.verdict == CheckVerdict::Inconclusive,
+            short,
+            "{item} | {corpus}"
+        );
+        let limits = r.limitations.join("\n");
+        assert_eq!(limits.contains(alone), note, "{item}: {limits}");
         // With the same markup it is found, whatever its length without.
-        let (c, r) = d.overlap(item, &format!("so {item} it"));
-        assert_eq!(c.measurements["contaminated_items"], 1.0 - short, "{item}");
-        assert!(!r.limitations.join("\n").contains(said), "{item}");
+        if item.len() > 30 {
+            let (c, _) = d.overlap(item, &format!("so {item} it"));
+            assert_eq!(c.measurements["contaminated_items"], 1.0, "{item}");
+        }
     }
+    let (c, _) = d.overlap(planet, "Which planet is the largest?");
+    let said = "1 item(s) have fewer than 8 words apart from markup, and a corpus has them all in a row: too short to tell";
+    assert!(
+        c.reasons.iter().any(|r| r.contains(said)),
+        "{:?}",
+        c.reasons
+    );
+}
+
+// The same for a whole set, for a set in which a longer item has the words of a
+// short one, and for a `--ngram` that no text reaches.
+// @req(CP-78)
+#[test]
+fn a_set_of_short_questions_with_markup_is_no_new_one() {
+    let d = Dir::new();
+    let check = |items: &[String], corpus: &str, ngram: usize, max_overlap: f64| {
+        let lines = items.iter().enumerate();
+        let lines = lines.map(|(i, q)| json!({"id": i, "input": q, "expected": "A"}).to_string());
+        d.write("ds.jsonl", lines.collect::<Vec<_>>().join("\n"))
+            .write("corpus.txt", corpus);
+        let options = dataset::DatasetCheckOptions {
+            corpora: vec![d.path("corpus.txt")],
+            ngram,
+            max_overlap,
+            ..Default::default()
+        };
+        let r = dataset::check_dataset(&d.path("ds.jsonl"), None, &options).unwrap();
+        let c = r
+            .checks
+            .into_iter()
+            .find(|c| c.id == "dataset.contamination")
+            .unwrap();
+        let of = |name: &str| c.measurements[name];
+        (
+            c.verdict,
+            of("items_shorter_than_ngram"),
+            of("contaminated_items"),
+        )
+    };
+    let of_what = [
+        "planet", "ocean", "river", "desert", "mountain", "country", "island", "lake", "city",
+        "volcano",
+    ];
+    let marked = of_what.map(|w| format!("<p>Which <b>{w}</b> is the largest?</p>"));
+    let plain = of_what.map(|w| format!("Which {w} is the largest? A"));
+    let (pass, unsure) = (CheckVerdict::Pass, CheckVerdict::Inconclusive);
+    assert_eq!(
+        check(&marked, &plain.join("\n"), 8, 0.01),
+        (unsure, 10.0, 0.0)
+    );
+    assert_eq!(
+        check(&marked, &plain[..1].join("\n"), 8, 0.01),
+        (unsure, 1.0, 0.0)
+    );
+    // As many as --max-overlap allows.
+    assert_eq!(
+        check(&marked, &plain[..1].join("\n"), 8, 0.1),
+        (pass, 1.0, 0.0)
+    );
+    assert_eq!(
+        check(&marked, "Which town is the largest?", 8, 0.01),
+        (pass, 0.0, 0.0)
+    );
+    // The way out that the reason names: they are copies, then.
+    assert_eq!(
+        check(&marked, &plain.join("\n"), 5, 0.01),
+        (unsure, 0.0, 10.0)
+    );
+    // No text has so many words, but some have as many as is looked for.
+    let long = "word ".repeat(50);
+    let tags = [format!(
+        "<p>Which planet is the largest?</p>{}",
+        "<br>".repeat(60)
+    )];
+    assert_eq!(
+        check(&tags, &format!("{} {long}", plain[0]), 60, 0.01),
+        (unsure, 1.0, 0.0)
+    );
+    assert_eq!(check(&tags, &plain[0], 60, 0.01), (unsure, 1.0, 0.0));
+    assert_eq!(check(&tags, &long, 60, 0.01), (pass, 0.0, 0.0));
+    // A longer item with those words is no copy because of them.
+    let longer =
+        "Tell us which planet is the largest and why nobody has ever been there".to_string();
+    let both = [marked[0].clone(), longer.clone()];
+    assert_eq!(check(&both, &plain[0], 8, 0.5), (pass, 1.0, 0.0));
+    let both = [longer, marked[0].clone()];
+    assert_eq!(check(&both, &plain[0], 8, 0.5), (pass, 1.0, 0.0));
 }
 
 // A name that only begins like that of a tag within a word glued two words.
@@ -625,10 +771,12 @@ fn decided(b: usize, c: usize, n: usize, level: f64, margin: f64, passes: bool) 
 // adds up every outcome of the comparison instead of sampling some.
 //
 // The method is not proved to keep the rate, as it estimates how often the
-// models differ. A wrong pass stays below it everywhere, also where only 0 to
-// 15 items differ. A wrong fail is above it by up to 8% where the drop is a
-// few items (0.027 for 0.025): the last sizes here are the worst of all from 30
-// to 330 and of every third one up to 1,000. 9% is the tolerance.
+// models differ. From 30 items on, at levels from 80% to 99.99% and margins up
+// to 0.2, a wrong pass stays below it, also where only 0 to 15 items differ. A
+// wrong fail, or a wrong pass where an improvement is demanded, is above it by
+// up to 8% where the drop is a few items (0.027 for 0.025): the last sizes here
+// are the worst of all from 30 to 330 and of every third one up to 1,000. 9% is
+// the tolerance. Smaller sets can be further above it, on both sides.
 // @req(CP-78)
 #[test]
 fn a_drop_as_large_as_the_margin_passes_no_more_often_than_stated() {
@@ -859,7 +1007,8 @@ const COMPARE: &[&str] = &[
 ];
 
 // (1 - 0.95) / 2 is 0.025000000000000022, so a comparison at 95% was not
-// enough for `family_alpha = 0.025`, which is what it has.
+// enough for `family_alpha = 0.025`, which is what it has. Nor was one at
+// 99.9999% for 0.0000005: 1 - 0.999999 is off by the rounding of 0.999999.
 // @req(CP-78)
 #[test]
 fn a_level_that_is_reached_exactly_is_reached() {
@@ -870,10 +1019,20 @@ fn a_level_that_is_reached_exactly_is_reached() {
         ("0.95", "by", "0.025", 0),
         ("0.99", "holm", "0.005", 0),
         ("0.9", "holm", "0.05", 0),
+        // The nearer to 1 a level is, the more its rounding is of the rest.
+        ("0.999", "holm", "0.0005", 0),
+        ("0.99999", "holm", "0.000005", 0),
+        ("0.999999", "holm", "0.0000005", 0),
+        ("0.999999", "by", "0.0000005", 0),
+        ("0.99999999", "holm", "0.000000005", 0),
         // Truly larger, if only by a little.
         ("0.94999999", "holm", "0.025", 3),
         ("0.95", "by", "0.02499999", 3),
         ("0.95", "holm", "0.0249999999", 3),
+        ("0.999999", "holm", "0.0000004999", 3),
+        ("0.999999", "holm", "0.0000004999999", 3),
+        ("0.99999899", "by", "0.0000005", 3),
+        ("0.99999999", "holm", "0.00000000499", 3),
     ] {
         d.run(&[COMPARE, &["b.jsonl", "--confidence", level]].concat());
         d.write("p.toml", format!("[policy]\nschema_version = \"2\"\nname = \"p\"\nmultiplicity = \"{how}\"\nfamily_alpha = {alpha}\n[[rules]]\nid = \"r\"\nchecks = \"model.*\"\nmetric = \"delta_exact_match\"\nmin = -0.2\n"));
@@ -1341,9 +1500,13 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         assert!(append(&d, "5").0);
         d
     };
-    let name = format!(
-        "4000000 {HOST} 2026-12-27T08:00:00.123456789Z pid:[4026531836] os-lock ThreadId(1)\n"
-    );
+    // As `codeproof` finds it, which looks in its own namespace only.
+    let namespace = std::fs::read_link("/proc/self/ns/pid");
+    let namespace = namespace.map_or("-".into(), |n| n.to_string_lossy().into_owned());
+    let name =
+        format!("4000000 {HOST} 2026-12-27T08:00:00.123456789Z {namespace} os-lock ThreadId(1)\n");
+    let of = |namespace: &str| namespace[..namespace.len() / 2].to_string();
+    let part = of(&namespace);
     let cut = |at: &str| name[..name.find(at).unwrap() + at.len()].to_string();
     let nul = |text: String, n: usize| text + &"\0".repeat(n);
     let free = [
@@ -1354,10 +1517,9 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         cut("2026-12-2"),
         cut("Z"),
         cut("Z "),
-        cut("Z pi"),
-        cut("pid:["),
-        cut("pid:[4026"),
-        cut("] "),
+        cut(&format!("Z {part}")),
+        cut(&namespace),
+        cut(&format!("{namespace} ")),
         cut("os-l"),
         nul(cut("2026-12-2"), 60),
     ];
@@ -1381,7 +1543,10 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         "4000000 her".into(),
         "4000000 here".into(),
         cut("2026-12-2").replace(HOST, "there"),
-        cut("pid:[4026").replace(HOST, "hereafter"),
+        cut(&format!("Z {part}")).replace(HOST, "hereafter"),
+        // Another namespace, as far as it is there: its process cannot be asked.
+        cut("Z ") + "pid:[1]",
+        cut("Z ") + "pid:[x",
         "4000000 here do not write, migration".into(),
         "4000000 here until 2026-12-28 at noon".into(),
         // A whole name of an older release that has no process to ask.
@@ -1403,6 +1568,34 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
             text.as_bytes()
         );
     }
+    // A name without its end whose process runs is no part that a crash left:
+    // this one was taken over after five seconds. Its process is this test.
+    let mine = std::process::id().to_string();
+    let live = |text: String| text.replace("4000000", &mine);
+    let running = [
+        live(cut("here ")),
+        live(cut("2026-12-2")),
+        live(cut("Z")),
+        live(cut(&namespace)),
+        live(cut("os-l")),
+        format!("{mine} {HOST} 1798000000"),
+        live(cut("Z ")) + "pid:[1]",
+        live(cut("Z")) + "\0\0\0",
+    ];
+    std::thread::scope(|all| {
+        for text in &running {
+            all.spawn(move || {
+                let d = new();
+                d.write("a.jsonl.lock", text);
+                let (ok, took, said) = append(&d, "7");
+                assert!(!ok && took >= Duration::from_secs(7), "{text:?}: {said}");
+                // Waiting longer would not help.
+                assert!(!said.contains("wait longer"), "{text:?}: {said}");
+                let there = std::fs::read(d.path("a.jsonl.lock")).unwrap();
+                assert_eq!(there, text.as_bytes());
+            });
+        }
+    });
     d.write("a.jsonl.lock", &held[4]);
     let (ok, took, said) = append(&d, "6");
     assert!(!ok && took >= Duration::from_secs(6), "{said}");
