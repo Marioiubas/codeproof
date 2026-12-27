@@ -842,9 +842,15 @@ fn subtest<'s>(
             if head.is_none() && args.kind() == "value_arguments" && given.len() < 2 {
                 return None;
             }
+            // `c.name` too, and the last of `displayName = c.name`.
             let mut first = args;
-            while !matches!(first.kind(), "string_literal" | "line_string_literal") {
-                first = named(first).into_iter().next()?;
+            loop {
+                first = match first.kind() {
+                    "call_suffix" | "value_arguments" => named(first).into_iter().next()?,
+                    "value_argument" => named(first).pop()?,
+                    "annotated_lambda" => return None,
+                    _ => break,
+                };
             }
             // `dynamicTest("a", ::refund)`; most have a block behind them.
             let handed = (head.is_none() && given.len() > 1)
