@@ -223,7 +223,7 @@ pub(crate) const QUIET: &[&str] = &[
 ];
 
 /// Options with which a runner takes only the tests that failed before.
-pub(crate) const ONLY_FAILED: &[&str] = &[
+const ONLY_FAILED: &[&str] = &[
     "--lf",
     "--last-failed",
     "--ff",
@@ -269,6 +269,17 @@ pub(crate) fn shape(command: &str) -> Shape {
         }
         [] => Shape::Several,
     }
+}
+
+/// Whether the second runs the tests of the first once more, or those that
+/// failed: `pytest`, `pytest --lf`.
+pub(crate) fn is_again(first: &[Word], next: &[Word]) -> bool {
+    let all = |words: &[Word]| -> Vec<String> {
+        let words = words.iter().map(|w| w.text.as_str());
+        let left = words.filter(|w| !ONLY_FAILED.contains(w));
+        left.map(str::to_string).collect()
+    };
+    all(first) == all(next)
 }
 
 /// The words of a line that is no command, such as the options in a file.
@@ -365,6 +376,8 @@ const WRAPPERS: &[(&str, &[&str])] = &[
             "--concurrency",
         ],
     ),
+    ("nyc", &["-r", "--reporter"]),
+    ("c8", &["-r", "--reporter"]),
     ("php", &["-c", "-d"]),
     ("node", &[]),
     ("ruby", &[]),
@@ -416,9 +429,7 @@ pub(crate) fn unwrapped<T: AsRef<str>>(mut words: &[T]) -> &[T] {
         while let Some(w) = words.first().map(|w| w.as_ref()) {
             let passes = w.starts_with('-')
                 || is_setting(w)
-                || w.trim_end_matches(['s', 'm', 'h', 'd'])
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || b == b'.')
+                || is_number(w)
                 || matches!(w, "run" | "exec" | "x" | "dlx");
             if !passes {
                 break;
@@ -469,7 +480,7 @@ pub(crate) fn setting(w: &Word) -> Option<(&str, &str)> {
     is_setting(&w.text).then_some((name, value))
 }
 
-fn is_setting(word: &str) -> bool {
+pub(crate) fn is_setting(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
@@ -556,12 +567,13 @@ fn is_load(word: &str) -> bool {
     word.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
-/// `4`, or the `30s` of `timeout`.
+/// `4`, or the `2.5s` of `timeout`. `sh` is none.
 fn is_number(word: &str) -> bool {
-    word.strip_suffix(['s', 'm', 'h'])
-        .unwrap_or(word)
-        .bytes()
-        .all(|b| b.is_ascii_digit())
+    word.starts_with(|c: char| c.is_ascii_digit())
+        && word
+            .trim_end_matches(['s', 'm', 'h', 'd'])
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 /// What `name` does with these words, if it is a test runner.
@@ -715,118 +727,102 @@ fn script_of(manager: &str, words: &[Word]) -> Option<String> {
     Some(name.to_string())
 }
 
-/// A call of scripts in the package of the directory, or in others.
+/// A call of scripts of a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScriptCall {
-    /// `test:*` stands for all that fit.
-    pub names: Vec<String>,
-    /// What it hands on to them.
-    pub more: String,
-    /// In packages that it does not name by a directory, or in these.
-    pub everywhere: bool,
-    pub only: Vec<String>,
-    pub dir: Option<String>,
-    /// Turborepo, Nx or Lerna.
-    pub tool: Option<String>,
+pub(crate) enum Call {
+    /// The package of the directory, or of `dir`; `more` is handed on.
+    One {
+        name: String,
+        more: String,
+        dir: Option<String>,
+    },
+    /// Those of several packages, or several at once: these are not opened.
+    Several,
 }
 
-/// What npm, pnpm, Yarn, Bun, npm-run-all, Turborepo, Nx and Lerna are told to
-/// run. Whether there are such scripts, or `yarn jest` is a program, only the
-/// packages tell.
-pub(crate) fn script_call(words: &[Word]) -> Option<ScriptCall> {
+/// What npm, pnpm, Yarn and Bun are told to run, and the tools that run
+/// scripts by their names. Whether there is such a script, or `yarn jest` is a
+/// program, only the package tells.
+pub(crate) fn script_call(words: &[Word]) -> Option<Call> {
     let (first, rest) = words.split_first()?;
     let manager = name_of(&first.text);
-    let mut call = ScriptCall {
-        names: Vec::new(),
-        more: String::new(),
-        everywhere: matches!(manager, "turbo" | "nx" | "lerna"),
-        only: Vec::new(),
-        dir: None,
-        tool: None,
-    };
-    call.tool = call.everywhere.then(|| manager.to_string());
+    let is_tool = matches!(
+        manager,
+        "turbo" | "nx" | "lerna" | "run-s" | "run-p" | "npm-run-all" | "npm-run-all2"
+    );
+    // `node --run test`
+    if let ("node", [run, name, ..]) = (manager, rest)
+        && run.text == "--run"
+    {
+        return Some(Call::One {
+            name: name.text.clone(),
+            more: String::new(),
+            dir: None,
+        });
+    }
+    if !is_tool && !matches!(manager, "npm" | "pnpm" | "yarn" | "bun") {
+        return None;
+    }
     let own = rest.iter().take_while(|w| w.text != "--").count();
-    let mut given: Vec<&Word> = Vec::new();
-    let mut passed: Vec<&Word> = rest.iter().skip(own + 1).collect();
-    let mut left = rest[..own].iter();
-    while let Some(w) = left.next() {
-        let (key, value) = match w.text.split_once('=') {
-            Some((key, value)) if key.starts_with('-') => (key, Some(value.to_string())),
-            _ => (w.text.as_str(), None),
+    // Yarn and pnpm hand on what stands behind the name; npm no options.
+    let is_npm = manager == "npm";
+    let is_word = |w: &Word| !w.text.starts_with('-') && !w.text.starts_with("run");
+    let before = rest[..own].iter().position(is_word).filter(|_| !is_npm);
+    let several = is_tool
+        || rest[..before.map_or(own, |i| i + 1)].iter().any(|w| {
+            const MANY: &[&str] = &[
+                "-w",
+                "--workspace",
+                "--workspaces",
+                "-ws",
+                "-r",
+                "--recursive",
+                "--filter",
+                "-F",
+            ];
+            let key = w.text.split('=').next().unwrap_or_default();
+            MANY.contains(&key) || matches!(key, "workspace" | "workspaces" | "recursive")
+        });
+    if several {
+        // `turbo run build` is no run of tests.
+        const OTHER: &[&str] = &[
+            "build", "lint", "format", "type", "clean", "install", "dev", "publish",
+        ];
+        let is = |w: &Word, of: &[&str]| of.iter().any(|o| w.text.contains(o));
+        let tests = rest.iter().any(|w| is(w, &["test", "spec", "e2e"]));
+        // `run-s lint unit`: there each word is a script.
+        let mut names = rest.iter().filter(|w| !w.text.starts_with('-'));
+        let is_other = match manager.starts_with("run-") || manager.starts_with("npm-") {
+            true => names.all(|w| is(w, OTHER)),
+            false => names.any(|w| is(w, OTHER)),
         };
-        let mut value = || {
-            value
-                .clone()
-                .or_else(|| left.next().map(|w| w.text.clone()))
-        };
-        // Yarn and pnpm pass on what stands after the name.
-        let named = given
-            .iter()
-            .any(|w| !matches!(w.text.as_str(), "run" | "run-script"));
-        match key {
-            _ if w.redirects => {}
-            _ if named && matches!(manager, "yarn" | "pnpm" | "bun") => given.push(w),
-            "--prefix" | "-C" | "--dir" | "--cwd" => call.dir = value(),
-            "-w" | "--workspace" | "--filter" | "-F" => {
-                call.everywhere = true;
-                call.only.extend(value());
-            }
-            "--workspaces" | "-ws" | "-r" | "--recursive" => call.everywhere = true,
-            "--loglevel" => _ = value(),
-            "-t" | "--target" | "--targets" if manager == "nx" => {
-                let of = value().unwrap_or_default();
-                call.names.extend(of.split(',').map(str::to_string));
-            }
-            "--run" if manager == "node" => call.names.extend(value()),
-            _ if key.starts_with('-') => {}
-            _ => given.push(w),
+        return (tests || !is_other).then_some(Call::Several);
+    }
+    let (mut name, mut dir) = (None, None);
+    let mut at = 0;
+    while name.is_none() && at < own {
+        let word = rest[at].text.as_str();
+        at += 1;
+        let (key, value) = word
+            .split_once('=')
+            .map_or((word, None), |(k, v)| (k, Some(v)));
+        if matches!(key, "--prefix" | "-C" | "--dir" | "--cwd") {
+            at += usize::from(value.is_none());
+            dir = value.or(rest.get(at - 1).map(|w| w.text.as_str()));
+        } else if !word.starts_with('-') {
+            name = script_of(manager, &rest[at - 1..own]);
+            at += usize::from(matches!(word, "run" | "run-script"));
+            name.as_ref()?;
         }
     }
-    let texts: Vec<&str> = given.iter().map(|w| w.text.as_str()).collect();
-    let mut taken = 0;
-    match (manager, &texts[..]) {
-        ("npm" | "pnpm" | "yarn" | "bun", ["run" | "run-script", name, ..]) => {
-            call.names.push(name.to_string());
-            taken = 2;
-        }
-        ("npm" | "pnpm" | "yarn", ["test" | "t" | "tst", ..]) => {
-            call.names.push("test".into());
-            taken = 1;
-        }
-        ("yarn", ["workspaces" | "workspace", ..]) | ("pnpm", ["recursive", ..]) => {
-            call.everywhere = true;
-            let after = match texts.iter().position(|w| *w == "run") {
-                Some(i) => i + 1,
-                None => 2,
-            };
-            call.names.extend(texts.get(after).map(|w| w.to_string()));
-            if texts[0] == "workspace" {
-                call.only.extend(texts.get(1).map(|w| w.to_string()));
-            }
-            taken = after + 1;
-        }
-        ("yarn" | "pnpm", [name, ..]) => {
-            call.names.push(name.to_string());
-            taken = 1;
-        }
-        ("run-s" | "run-p" | "npm-run-all" | "npm-run-all2", _) => {
-            // `run-s "test -- --ci"`
-            let names = texts.iter().filter_map(|w| w.split_whitespace().next());
-            call.names.extend(names.map(str::to_string));
-            passed.clear();
-        }
-        ("turbo" | "nx" | "lerna", _) => {
-            // `nx run app:test`
-            let names = texts.iter().flat_map(|w| w.split(':'));
-            call.names.extend(names.map(str::to_string));
-        }
-        _ => {}
-    }
-    if taken > 0 {
-        passed.splice(..0, given.into_iter().skip(taken));
-    }
-    call.more = passed.iter().map(|w| handed_on(w)).collect();
-    (!call.names.is_empty()).then_some(call)
+    let more = rest[at.min(own)..own].iter();
+    let more = more.filter(|w| !is_npm || !w.text.starts_with('-'));
+    let more = more.chain(rest.iter().skip(own + 1));
+    Some(Call::One {
+        name: name?,
+        more: more.map(handed_on).collect(),
+        dir: dir.map(str::to_string),
+    })
 }
 
 fn handed_on(w: &Word) -> String {
@@ -1161,6 +1157,20 @@ mod tests {
                 got.extend(is.then_some(what));
             }
             assert_eq!(got.join(", "), wanted, "{command}");
+        }
+    }
+
+    // `sh` was taken for a duration, so what `timeout` runs was not looked at.
+    // @req(CP-78)
+    #[test]
+    fn a_duration_has_a_digit() {
+        for (words, first) in [
+            ("timeout 300 sh -c x", "sh"),
+            ("timeout -k 5 2.5m pytest", "pytest"),
+            ("timeout 1d d", "d"),
+        ] {
+            let words: Vec<&str> = words.split(' ').collect();
+            assert_eq!(unwrapped(&words)[0], first, "{words:?}");
         }
     }
 }

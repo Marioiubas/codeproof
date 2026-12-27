@@ -78,7 +78,7 @@ impl By {
     fn has_many_sums(self) -> bool {
         matches!(
             self,
-            Self::Cargo | Self::Go | Self::Surefire | Self::Gradle | Self::Other
+            Self::Cargo | Self::Go | Self::Dotnet | Self::Surefire | Self::Gradle | Self::Other
         )
     }
 
@@ -287,6 +287,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         // words are not known here.
         (Dotnet, Sum, r"^(?:Passed|Failed|Skipped)!\s+[-–:]\s+Failed:\s+(?P<n>\d+),\s+Passed:\s+\d+,\s+Skipped:\s+\d+,\s+Total:\s+\d+,"),
         (Dotnet, Sum, r"^(?:Bestanden|Fehler|Nicht bestanden)!\s+[-–:]\s+(?:Fehler|Nicht bestanden):\s+(?P<n>\d+),\s+(?:[Ee]rfolgreich|[Bb]estanden):\s+\d+,\s+[Üü]bersprungen:\s+\d+,\s+[Gg]esamt:\s+\d+,"),
+        (Dotnet, Sum, r"^(?P<red>The active test run was aborted)"),
         (Dotnet, Sum, r"^(?:Total tests|Gesamtzahl Tests): \d+$"),
         (Dotnet, Rest, r"^(?:Failed|Fehler|Nicht bestanden): +(?P<n>\d+)$"),
         (Dotnet, Sum, r"^Test run summary: (?:Passed!|(?P<red>\S))"),
@@ -303,6 +304,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Other, Sum, r"^\d+ success(?:es)? / \d+ failures? / \d+ errors?"),
         (Other, Sum, r"^(?:\d+ (?:doctests?|properties|property), )*\d+ (?:tests?|specs?), \d+ failures?\b"),
         (Other, Sum, r"^\d+ tests? (?:passed|failed)$"),
+        (Other, Sum, r"^\d+ (?P<red>uncaught exceptions?|unhandled rejections?)$"),
         (Other, Sum, r"^Result: (?:PASS|(?P<red>FAIL))$"),
     ]
     .into_iter()
@@ -621,7 +623,7 @@ pub(crate) fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
         "go" if next == "test" => By::Go,
         "dotnet" if matches!(next, "test" | "vstest") => By::Dotnet,
         "rails" if matches!(next, "test" | "t") || next.starts_with("test:") => By::Ruby,
-        "rake" if given.any(|w| w.contains("test") || w.contains("spec")) => By::Named,
+        "rake" if given.any(is_rake_test) => By::Named,
         "mix" | "swift" if next == "test" => By::Named,
         "ctest" | "ava" | "prove" | "bats" | "jasmine" | "busted" => By::Named,
         "cucumber" | "cucumber-js" | "behave" => By::Named,
@@ -640,6 +642,36 @@ pub(crate) fn runner_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
         file if is_test_file(file, ".rb") => By::Ruby,
         _ => return None,
     })
+}
+
+/// The first runner that a text names, with some words behind it.
+pub(crate) fn names_runner(text: &str) -> Option<(By, String)> {
+    let words =
+        text.split(|c: char| c.is_whitespace() || !c.is_ascii() || ";|&()\"'`{}#\\".contains(c));
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).take(20_000).collect();
+    (0..words.len()).find_map(|i| {
+        let mut some = words[i..words.len().min(i + 8)].to_vec();
+        // `P=pytest`
+        some[0] = some[0].rsplit('=').next().unwrap_or_default();
+        let some = unwrapped(&some);
+        Some((tests_of(some)?, some[..some.len().min(3)].join(" ")))
+    })
+}
+
+/// The runner that these words start, if they ask it for tests: `mvn clean`
+/// and `gradle assemble` do not.
+pub(crate) fn tests_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
+    let by = runner_of(words)?;
+    let mut asked = words[1..].iter().map(AsRef::as_ref);
+    let is_asked = match by {
+        By::Surefire => asked.any(|w| {
+            const PHASES: &[&str] = &["verify", "install", "deploy", "package"];
+            w.contains("test") || PHASES.contains(&w)
+        }),
+        By::Gradle => asked.any(|w| !crate::not_again::is_other_task(w)),
+        _ => true,
+    };
+    is_asked.then_some(by)
 }
 
 /// The one runner that a command starts, if it is known, and whether the
@@ -662,6 +694,12 @@ pub(crate) fn names_all(run: &TestRunSummary) -> bool {
         && started_by(&run.command, &run.failures.started).0.is_some()
 }
 
+/// `test`, `spec:models`; not `db:test:prepare` or `RAILS_ENV=test`.
+fn is_rake_test(task: &str) -> bool {
+    let name = task.split([':', '[']).next();
+    matches!(name, Some("test" | "spec"))
+}
+
 fn is_test_file(path: &str, end: &str) -> bool {
     // `a.test.js` is what programs of Node are called that hold tests.
     if end.is_empty() {
@@ -674,37 +712,81 @@ fn is_test_file(path: &str, end: &str) -> bool {
     name.is_some_and(|n| n.starts_with("test_") || n.ends_with("_test") || n == "tests")
 }
 
-/// A run that the exit code says nothing of, and of which no sum is there. A
-/// file of tests that is started as a program may use any runner, but for what
-/// the command starts itself: of that, only what is one too many.
-fn silent<'a>(runs: &'a [Run], told: &[Vec<Sum>; 2], plans: usize) -> Option<&'a Run> {
+/// A run that the exit code says nothing of, and of which no sum is there; and
+/// what to say of those that are let pass.
+///
+/// - One that must have run needs a sum of its own. A file of tests that is
+///   started as a program may use any runner, but for what the command starts
+///   itself: of that, only what is one too many.
+/// - One on a branch needs none if there is any: another was taken.
+/// - Of those in a part that could not be read, one must have a sum, or a
+///   results file (`has_file`). Then the command matters less, but nobody
+///   would notice a run that printed none.
+fn silent<'a>(
+    runs: &'a [Run],
+    told: &[Vec<Sum>; 2],
+    plans: usize,
+    has_file: bool,
+) -> (Option<&'a Run>, Vec<String>) {
     let is_file = |by: By| matches!(by, By::Unittest | By::Ruby | By::Tap | By::Named);
     let sums = |of: &dyn Fn(By) -> bool| {
         let ends = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
-        told.iter()
-            .flatten()
-            .filter(ends)
-            .filter(|s| of(s.by))
-            .count()
+        let all = told.iter().flatten().filter(ends);
+        all.filter(|s| of(s.by)).count()
     };
-    let started = |by: By| runs.iter().filter(|r| r.by == by).count();
+    let is_unread = |r: &&Run| matches!(r.fate, Fate::Unread(_));
+    let must = |r: &&Run| !r.may_wait && !is_unread(r);
+    let started = |by: By| runs.iter().filter(must).filter(|r| r.by == by).count();
+    let of = |by: By| move |b: By| b == by || by.ignores_failures() && b == By::Build;
     let missing = |by: By| {
         if !is_file(by) {
-            return sums(&|b| b == by || by.ignores_failures() && b == By::Build) < started(by);
+            return sums(&of(by)) < started(by);
         }
         let mut there = sums(&|b| is_file(b) || b != By::Build && started(b) == 0);
         for (i, Run { by: b, .. }) in runs.iter().enumerate() {
             let is_first = runs[..i].iter().all(|r| r.by != *b);
-            if is_first && !is_file(*b) && !b.has_many_sums() {
+            if is_first && !is_file(*b) && !b.has_many_sums() && started(*b) > 0 {
                 there += sums(&|of| of == *b).saturating_sub(started(*b));
             }
         }
         if by == By::Named {
             there += plans;
         }
-        there < runs.iter().filter(|r| is_file(r.by)).count()
+        there < runs.iter().filter(must).filter(|r| is_file(r.by)).count()
     };
-    runs.iter().find(|r| r.fate != Fate::Own && missing(r.by))
+    let is_there = |by: By| match is_file(by) {
+        true => sums(&|b| b != By::Build) + plans > 0,
+        false => sums(&of(by)) > 0,
+    };
+    let mut notes = Vec::new();
+    let lost = runs
+        .iter()
+        .filter(must)
+        .find(|r| r.fate != Fate::Own && missing(r.by));
+    if lost.is_some() {
+        return (lost, notes);
+    }
+    let unread: Vec<&Run> = runs.iter().filter(is_unread).collect();
+    if let Some(first) = unread.first() {
+        if !has_file && !unread.iter().any(|r| is_there(r.by)) {
+            return (Some(first), notes);
+        }
+        notes.push(format!(
+            "The test command could not be read to its end ({}). The pass is by the sum or the results file of a run; another run in it that printed no sum would not be noticed.",
+            why_unread(&first.fate)
+        ));
+    }
+    let waits = |r: &&Run| r.may_wait && !is_unread(r) && r.fate != Fate::Own && !is_there(r.by);
+    for run in runs.iter().filter(waits) {
+        if !has_file && sums(&|b| b != By::Build) + plans == 0 {
+            return (Some(run), notes);
+        }
+        notes.push(format!(
+            "`{}` printed no sum: the test command took another way, or that run ended early and nobody noticed.",
+            shown(run)
+        ));
+    }
+    (None, notes)
 }
 
 /// What is found of a run that exited 0.
@@ -712,11 +794,13 @@ fn silent<'a>(runs: &'a [Run], told: &[Vec<Sum>; 2], plans: usize) -> Option<&'a
 pub(crate) struct Outcome {
     /// What failed, if anything did, in words for a report.
     pub failed: Option<String>,
-    /// It is not known that anything failed, only that nobody would know.
-    silent: bool,
+    /// It is not known that anything failed, only that nobody would know: what
+    /// to do then.
+    advice: Option<String>,
     /// Tests that failed and then passed.
     pub again: Vec<String>,
-    not_again: Vec<String>,
+    /// What limits the pass.
+    limits: Vec<String>,
 }
 
 /// How the text of a gate begins that is about such a run: whoever reads a
@@ -735,10 +819,8 @@ impl Outcome {
     /// The gate, and what to do.
     pub(crate) fn gate(&self) -> Option<String> {
         self.failed.as_ref().map(|failed| {
-            if self.is_silent() {
-                return format!(
-                    "{GATE}{failed}. Let the command be the runner alone, or end with its exit code (no `|| true`, `;` or pipe behind it), or let the runner print its sum or write a results file (`[project] results`)"
-                );
+            if let Some(advice) = &self.advice {
+                return format!("{GATE}{failed}. {advice}");
             }
             let printed = match failed.starts_with(IN_OUTPUT) {
                 true => ". If a test only printed that line, name the runner itself in `test_command`",
@@ -751,7 +833,7 @@ impl Outcome {
     }
 
     pub(crate) fn is_silent(&self) -> bool {
-        self.silent
+        self.advice.is_some()
     }
 
     pub(crate) fn notes(&self) -> impl Iterator<Item = String> {
@@ -761,7 +843,7 @@ impl Outcome {
                 some_of(&self.again)
             )
         });
-        again.into_iter().chain(self.not_again.iter().cloned())
+        again.into_iter().chain(self.limits.iter().cloned())
     }
 }
 
@@ -849,8 +931,14 @@ pub(crate) fn judge(
         failing.extend(builds.flatten().filter(red));
     }
     let plans = said.sums.iter().filter(|s| s.tap.is_whole()).count();
-    let mut silent = silent(&said.started.runs, &told, plans);
-    // Which of several runs wrote a file is not told by it.
+    let from_files = |f: &String| crate::results_import::is_file_format(f);
+    let has_file = observed
+        .as_ref()
+        .is_some_and(|o| o.complete && o.formats.iter().any(from_files));
+    let (mut silent, mut limits) = silent(&said.started.runs, &told, plans, has_file);
+    // Which of several programs wrote the file is not told by it.
+    silent = silent.filter(|_| !has_file || said.started.programs > 1);
+    limits.extend(said.not_again.iter().cloned());
     let mut twice = false;
 
     let mut again: Vec<String> = Vec::new();
@@ -861,9 +949,6 @@ pub(crate) fn judge(
             again = take_out_reruns(o);
         }
         in_files = &o.hints.failed_in_files;
-        let from_files = |f: &String| crate::results_import::is_file_format(f);
-        let has_file = o.complete && o.formats.iter().any(from_files);
-        silent = silent.filter(|_| !has_file || said.started.programs > 1);
         twice = in_files.iter().any(|f| o.passed.contains(f));
         if has_file && in_files.is_empty() {
             // The runner that is known wrote them, and what it says on the
@@ -879,7 +964,7 @@ pub(crate) fn judge(
         named.sort();
         named.dedup();
     }
-    let mut is_silent = false;
+    let mut advice = None;
     let failed = if !in_files.is_empty() {
         let gradle = |s: &Sum| matches!(s.by, By::Gradle | By::Build);
         let hint = match twice && told.iter().flatten().any(gradle) {
@@ -909,7 +994,7 @@ pub(crate) fn judge(
             None => format!("{IN_OUTPUT}: `{line}`{names}"),
         })
     } else if let Some(run) = silent {
-        is_silent = true;
+        advice = Some(advice_for(run, said.started.programs));
         Some(said_of(run))
     } else if !named.is_empty() && told.iter().all(Vec::is_empty) {
         Some(format!("it reports tests that failed: {}", some_of(&named)))
@@ -921,20 +1006,36 @@ pub(crate) fn judge(
     }
     Outcome {
         failed,
-        silent: is_silent,
+        advice,
         again,
-        not_again: said.not_again.clone(),
+        limits,
+    }
+}
+
+/// The command of a run, for a report.
+fn shown(run: &Run) -> String {
+    crate::term::sanitize(&crate::exec::redact_secrets(&run.text))
+}
+
+fn why_unread(fate: &Fate) -> String {
+    match fate {
+        Fate::Unread(why) => crate::term::sanitize(why),
+        _ => String::new(),
     }
 }
 
 /// What the exit code does not say of a run without a sum.
 fn said_of(run: &Run) -> String {
-    let text = crate::term::sanitize(&crate::exec::redact_secrets(&run.text));
+    let text = shown(run);
     let no_sum = "of which there is no sum in the output";
+    let ended = match run.may_wait {
+        true => "it may not have run, or have crashed before it ran a test",
+        false => "it may have crashed before it ran a test",
+    };
     match &run.fate {
-        Fate::Unread(why) => format!(
-            "it could not be read ({}), so nothing shows that this is the exit code of `{text}`, {no_sum}",
-            crate::term::sanitize(why)
+        Fate::Unread(_) => format!(
+            "it could not be read to its end ({}), so nothing shows that its exit code is that of `{text}`, {no_sum}",
+            why_unread(&run.fate)
         ),
         Fate::Skipped => {
             format!("it can also end so without having started `{text}`, {no_sum}")
@@ -942,10 +1043,42 @@ fn said_of(run: &Run) -> String {
         Fate::Converted => format!(
             "its exit code is that of a program that reads the output of `{text}`, {no_sum}, and no complete results file of this run is there"
         ),
-        Fate::Hidden | Fate::Own => format!(
-            "it hides the exit code of `{text}`, {no_sum}: it may have crashed before it ran a test"
-        ),
+        Fate::Hidden | Fate::Piped | Fate::Own => {
+            format!("it hides the exit code of `{text}`, {no_sum}: {ended}")
+        }
     }
+}
+
+/// What to do of it. Each of these, done as it says, makes the exit code that
+/// of the runner.
+fn advice_for(run: &Run, programs: usize) -> String {
+    let what = match &run.fate {
+        Fate::Unread(why) if why.contains("`&>`") => {
+            "Write `> log 2>&1` in place of `&> log`: `sh` can be `dash`, which does not wait for the command then"
+        }
+        Fate::Unread(_) => {
+            "Let `test_command` be the runner alone, or simple commands that are joined by `&&`"
+        }
+        Fate::Piped => {
+            "Let the runner write to a file (`> log 2>&1`) and not to a pipe, or start the command by `bash -o pipefail -c '…'`"
+        }
+        Fate::Skipped => {
+            "Let nothing before the runner end the command with 0 (`exit 1` in place of `exit 0`), and put no `||` before the runner"
+        }
+        Fate::Converted => {
+            "Let that program write its file (`> report.xml`) and name the file in `[project] results`"
+        }
+        Fate::Hidden | Fate::Own => {
+            "Put nothing behind the runner but `&& …`, `|| exit 1`, or `rc=$?` with `exit $rc` as the last command (and set no `trap` that ends with 0)"
+        }
+    };
+    // Which of several programs wrote it would not be known.
+    let has_file = programs <= 1 || matches!(run.fate, Fate::Unread(_));
+    let file = match has_file && run.fate != Fate::Converted {
+        true => " or write a results file (`[project] results`)",
+        false => "",
+    };
+    format!("{what}; or let the runner print its sum{file}")
 }
 
 /// Takes the failures out of the results that a later result of the same name

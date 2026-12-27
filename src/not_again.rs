@@ -20,6 +20,8 @@ pub(crate) enum Tool {
     QuietGradle,
     Turbo,
     Nx,
+    /// Runs no test that is disabled, or that says so when it begins.
+    Ctest,
 }
 
 /// The tasks that did not run again, by what the output says.
@@ -28,28 +30,67 @@ pub(crate) type Tasks = BTreeSet<(Tool, String)>;
 /// How many are kept.
 pub(crate) const MAX_TASKS: usize = 1000;
 
+/// Whether a word of a call of Gradle is no task that may run tests.
+pub(crate) fn is_other_task(word: &str) -> bool {
+    const OTHER: &[&str] = &[
+        "clean",
+        "assemble",
+        "classes",
+        "testClasses",
+        "jar",
+        "tasks",
+        "help",
+        "dependencies",
+        "projects",
+        "properties",
+        "wrapper",
+        "init",
+        "publish",
+    ];
+    let name = word.rsplit(':').next().unwrap_or(word);
+    word.starts_with(['-', '>', '2']) || OTHER.contains(&name) || name.starts_with("compile")
+}
+
 /// What Gradle is asked to run without saying what it does of it.
 pub(crate) fn asked_quietly(runs: &[crate::exit_path::Run]) -> Tasks {
-    let of_gradle = runs.iter().filter(|r| r.by == By::Gradle);
-    let words = of_gradle.flat_map(|r| r.text.split_whitespace());
-    let tests = words.filter(|w| {
-        let name = w.rsplit(':').next().unwrap_or(w);
-        !w.starts_with('-') && (name == "test" || name.ends_with("Test") || name.ends_with("Tests"))
-    });
-    let tests = tests.map(|w| (Tool::QuietGradle, w.to_string()));
-    tests.collect()
+    let mut tasks = Tasks::new();
+    for run in runs.iter().filter(|r| r.by == By::Gradle) {
+        let mut before = "";
+        for word in run.text.split_whitespace().skip(1) {
+            // `-x test`, `--tests Pay`
+            let is_value = matches!(before, "-x" | "-p" | "-b" | "-c" | "-I" | "-g" | "--tests");
+            let is_name = |c: char| c.is_alphanumeric() || ":-_.".contains(c);
+            if !is_value && !is_other_task(word) && word.chars().all(is_name) {
+                tasks.insert((Tool::QuietGradle, word.to_string()));
+            }
+            before = word;
+        }
+    }
+    tasks
 }
 
 /// What to say of the tasks, by tool.
 pub(crate) fn notes(tasks: &Tasks, without_results: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::new();
-    for tool in [Tool::Gradle, Tool::QuietGradle, Tool::Turbo, Tool::Nx] {
+    for tool in [
+        Tool::Gradle,
+        Tool::QuietGradle,
+        Tool::Turbo,
+        Tool::Nx,
+        Tool::Ctest,
+    ] {
         let of = tasks.iter().filter(|(t, _)| *t == tool).map(|(_, n)| n);
         let of: Vec<&String> = of.collect();
         if of.is_empty() {
             continue;
         }
         let names = crate::run_outcome::some_of(&of);
+        if tool == Tool::Ctest {
+            out.push(format!(
+                "{names}: CTest skipped it or has it disabled, so the pass says nothing of it."
+            ));
+            continue;
+        }
         let (what, option) = match tool {
             Tool::Gradle => (
                 "Gradle did not run it again (UP-TO-DATE or FROM-CACHE)",
@@ -60,7 +101,7 @@ pub(crate) fn notes(tasks: &Tasks, without_results: &BTreeSet<String>) -> Vec<St
                 "--rerun-tasks",
             ),
             Tool::Turbo => ("Turborepo did not run it again (cache hit)", "--force"),
-            Tool::Nx => ("Nx did not run it again (cache)", "--skip-nx-cache"),
+            Tool::Nx | Tool::Ctest => ("Nx did not run it again (cache)", "--skip-nx-cache"),
         };
         let lost = of.iter().filter(|n| without_results.contains(**n)).count();
         let lost = match lost {
@@ -83,15 +124,30 @@ pub(crate) fn results(
     started: SystemTime,
 ) -> (Option<ObservedTests>, Vec<String>) {
     let (mut patterns, mut quiet) = (Vec::new(), Vec::new());
-    let mut lost = BTreeSet::new();
+    let (mut lost, mut others) = (BTreeSet::new(), Tasks::new());
     for (tool, path) in &tasks {
         if !matches!(tool, Tool::Gradle | Tool::QuietGradle) {
             continue;
         }
         let mut dir: Vec<&str> = path.split(':').filter(|p| !p.is_empty()).collect();
         let task = dir.pop().unwrap_or_default();
-        dir.extend(["build", "test-results", task]);
+        dir.extend(["build", "test-results"]);
+        let all = dir.join("/");
+        dir.push(task);
         let dir = dir.join("/");
+        // `check` and `build` run others, and so may any that has no results.
+        let is_test = task == "test" || task.ends_with("Test") || task.ends_with("Tests");
+        let is_test = is_test || root.join(&dir).is_dir();
+        if !is_test && *tool == Tool::Gradle {
+            others.insert((*tool, path.clone()));
+            continue;
+        }
+        if !is_test {
+            let pattern = format!("**/{}/*/*.xml", globset::escape(&all));
+            quiet.push(pattern.clone());
+            patterns.push(pattern);
+            continue;
+        }
         // The build may be below the root, and a bare `test` is of each module.
         let exact = root.join(&dir).is_dir() && (path.starts_with(':') || *tool == Tool::Gradle);
         let pattern = format!("{}/*.xml", globset::escape(&dir));
@@ -106,6 +162,7 @@ pub(crate) fn results(
         }
         patterns.push(pattern);
     }
+    tasks.retain(|t| !others.contains(t));
     // What was written now is of this run.
     if !quiet.is_empty() && read(root, &quiet, Some(started)).is_some() {
         tasks.retain(|(tool, _)| *tool != Tool::QuietGradle);

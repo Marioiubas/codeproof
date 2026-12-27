@@ -1,12 +1,11 @@
-//! The grammar of a shell command, as `sh` and `bash` read it: words with
-//! what stands for something else in them, and the commands that they form.
+//! The words and operators of a shell command, as `sh` and `bash` read them.
 //! What the commands do is in `exit_path`, and for the listing of tests in
 //! `listing`.
 //!
-//! Quotes, escapes, comments and here-documents are read as a shell does. What
-//! is substituted (`$(…)`, a variable) is a part of its word that has a name
-//! and no text. What cannot be read is an error that says what it was, never a
-//! guess.
+//! Quotes, escapes, comments and here-documents are skipped as a shell does.
+//! What is substituted (`$(…)`, a variable) stands in its word as it is
+//! written, with a mark. What cannot be read is an error that says what it
+//! was, never a guess.
 
 use std::cell::Cell;
 
@@ -17,21 +16,11 @@ pub(crate) struct Word {
     /// As it stands, without its quotes.
     pub text: String,
     pub quoted: bool,
-    pub parts: Vec<Piece>,
-    /// `>log`, `2>&1`. The parts are of what it names.
+    /// `>log`, `2>&1`
     pub redirects: bool,
-    /// The text of a here-document.
-    pub document: Vec<Piece>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Piece {
-    Text(String),
-    /// What stands in `${…}`, and whether it is in quotes.
-    Var(String, bool),
-    /// The command in `$(…)`, or in `<(…)`.
-    Command(String),
-    Arith(String),
+    /// Something is put into it, and the commands that run for that.
+    pub expands: bool,
+    pub runs: Vec<String>,
 }
 
 impl AsRef<str> for Word {
@@ -44,7 +33,6 @@ impl Word {
     pub(crate) fn new(text: &str) -> Self {
         Self {
             text: text.to_string(),
-            parts: vec![Piece::Text(text.to_string())],
             ..Self::default()
         }
     }
@@ -59,16 +47,14 @@ impl Word {
         }
     }
 
-    /// Whether it is this word of the grammar.
-    fn is(&self, of: &[&str]) -> bool {
-        !self.quoted && !self.redirects && of.contains(&self.text.as_str())
-    }
-
-    fn push(&mut self, c: char) {
-        self.text.push(c);
-        match self.parts.last_mut() {
-            Some(Piece::Text(t)) => t.push(c),
-            _ => self.parts.push(Piece::Text(c.to_string())),
+    /// Notes what a part of it, as written, stands for.
+    fn put_in(&mut self, part: &str) {
+        self.expands = true;
+        self.text.push_str(part);
+        if let Some(run) = part.strip_prefix("$(").and_then(|p| p.strip_suffix(')')) {
+            self.runs.push(run.to_string());
+        } else if part.contains("$(") || part.contains('`') {
+            self.runs.push(part.trim_matches('`').to_string());
         }
     }
 }
@@ -95,7 +81,7 @@ pub(crate) enum Token {
 }
 
 impl Token {
-    pub(crate) fn word(self) -> Option<Word> {
+    pub(crate) fn as_word(&self) -> Option<&Word> {
         match self {
             Self::Word(w) => Some(w),
             Self::Op(_) => None,
@@ -109,7 +95,7 @@ type Read<T> = Result<T, String>;
 const MAX_DEPTH: usize = 40;
 
 /// How many characters are looked at in search of the ends of brackets.
-const MAX_LOOKED_AT: usize = 5_000_000;
+const MAX_LOOKED_AT: usize = 500_000;
 
 struct Lexer<'a> {
     text: &'a [char],
@@ -147,25 +133,20 @@ impl Lexer<'_> {
         // The here-documents that begin with the next line: which word, what
         // ends it, and whether tabs and variables are to be seen to.
         let mut documents: Vec<(usize, String, bool, bool)> = Vec::new();
-        let mut in_test = false;
         while let Some(c) = self.peek(0) {
             if c == '\n' {
                 self.at += 1;
-                if !in_test {
-                    out.push(Token::Op(Op::Next));
-                }
+                out.push(Token::Op(Op::Next));
                 for (i, end, tabs, plain) in documents.drain(..) {
                     let body = self.document(&end, tabs);
-                    if let Token::Word(w) = &mut out[i] {
-                        w.document = match plain {
-                            true => vec![Piece::Text(body)],
-                            false => in_quotes(&body, self.depth)?,
-                        };
+                    let runs = !plain && (body.contains("$(") || body.contains('`'));
+                    if let (true, Token::Word(w)) = (runs, &mut out[i]) {
+                        w.runs.push(body);
                     }
                 }
                 continue;
             }
-            if c.is_whitespace() {
+            if c == ' ' || c == '\t' {
                 self.at += 1;
                 continue;
             }
@@ -177,31 +158,6 @@ impl Lexer<'_> {
                 while self.peek(0).is_some_and(|c| c != '\n') {
                     self.at += 1;
                 }
-                continue;
-            }
-            // A command can begin here.
-            let begins = match out.last() {
-                Some(Token::Word(w)) => w.is(&[
-                    "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "for",
-                ]),
-                _ => true,
-            };
-            if in_test && matches!(c, '&' | '|' | '(' | ')' | '<' | '>') {
-                self.at += 1;
-                out.push(Token::Word(Word::new(&c.to_string())));
-                continue;
-            }
-            if begins
-                && self.starts("((")
-                && let Some(end) = self.arithmetic()
-            {
-                let inner: String = self.text[self.at + 2..end - 2].iter().collect();
-                self.at = end;
-                out.push(Token::Word(Word {
-                    text: format!("(({inner}))"),
-                    parts: vec![Piece::Arith(inner)],
-                    ..Word::default()
-                }));
                 continue;
             }
             let of_file = self.starts("<(") || self.starts(">(");
@@ -231,10 +187,6 @@ impl Lexer<'_> {
                 self.redirection(word.text, &mut out, &mut documents)?;
                 continue;
             }
-            in_test = match in_test {
-                true => !word.is(&["]]"]),
-                false => begins && word.is(&["[["]),
-            };
             out.push(Token::Word(word));
         }
         Ok(out)
@@ -261,10 +213,6 @@ impl Lexer<'_> {
         out.push(Token::Word(Word {
             text: format!("{number}{op}{}", to.text),
             redirects: true,
-            document: match *op {
-                "<<<" => to.parts.clone(),
-                _ => Vec::new(),
-            },
             ..to
         }));
         Ok(())
@@ -297,50 +245,53 @@ impl Lexer<'_> {
         while let Some(c) = self.peek(0) {
             match c {
                 '<' | '>' if w.text.is_empty() && self.peek(1) == Some('(') => {
-                    let (end, _) = self.closing(self.at + 1, ')')?;
-                    w.text.extend(&self.text[self.at..=end]);
-                    let inner = self.text[self.at + 2..end].iter().collect();
-                    w.parts.push(Piece::Command(inner));
+                    let end = self.closing(self.at + 1, ')')?;
+                    let inner: String = self.text[self.at + 2..end].iter().collect();
+                    w.put_in(&format!("$({inner})"));
                     self.at = end + 1;
                 }
                 // `all=(a b)`: what is in it is not looked at.
                 '(' if !w.quoted && w.text.ends_with('=') => {
-                    self.at = self.closing(self.at, ')')?.0 + 1;
-                    w.push(UNKNOWN);
+                    self.at = self.closing(self.at, ')')? + 1;
+                    w.expands = true;
                 }
-                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
+                ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
                 '\'' => {
                     w.quoted = true;
-                    self.single(&mut w, false)?;
+                    self.single(&mut w)?;
                 }
                 '"' => {
                     self.at += 1;
-                    self.double(&mut w, true)?;
+                    self.double(&mut w)?;
                 }
                 '\\' => match self.peek(1) {
                     Some('\n') => self.at += 2,
                     Some(next) => {
                         // `node_modules\.bin\jest`: on Windows this is a path.
                         if next.is_ascii_alphanumeric() || next == '.' {
-                            w.push('\\');
+                            w.text.push('\\');
                         }
-                        w.push(next);
+                        w.text.push(next);
                         self.at += 2;
                     }
                     None => {
-                        w.push('\\');
+                        w.text.push('\\');
                         self.at += 1;
                     }
                 },
-                '$' if matches!(self.peek(1), Some('\'')) => {
-                    self.at += 1;
-                    w.quoted = true;
-                    self.single(&mut w, true)?;
+                // To `dash`, `$'…'` is a `$` and a quote.
+                '$' if self.peek(1) == Some('\'') => return Err("`$'…'`".into()),
+                // Only those three part words, whatever looks like a space.
+                _ if c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}') =>
+                {
+                    return Err("a character that looks like a space and is none".into());
                 }
                 '$' if matches!(self.peek(1), Some('"')) => self.at += 1,
-                '$' | '`' => self.substitution(&mut w, false)?,
+                '$' | '`' => self.substitution(&mut w)?,
                 _ => {
-                    w.push(c);
+                    w.text.push(c);
                     self.at += 1;
                 }
             }
@@ -348,18 +299,14 @@ impl Lexer<'_> {
         Ok(w)
     }
 
-    fn single(&mut self, w: &mut Word, escapes: bool) -> Read<()> {
+    fn single(&mut self, w: &mut Word) -> Read<()> {
         self.at += 1;
         loop {
             match self.peek(0) {
                 None => return Err("a quote in it does not end".into()),
                 Some('\'') => break,
-                Some('\\') if escapes => {
-                    w.push(self.peek(1).unwrap_or('\\'));
-                    self.at += 2;
-                }
                 Some(c) => {
-                    w.push(c);
+                    w.text.push(c);
                     self.at += 1;
                 }
             }
@@ -368,29 +315,27 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    /// What stands in `"…"`, or in a here-document, which has no end.
-    fn double(&mut self, w: &mut Word, ends: bool) -> Read<()> {
+    fn double(&mut self, w: &mut Word) -> Read<()> {
         w.quoted = true;
         loop {
             match self.peek(0) {
-                None if ends => return Err("a quote in it does not end".into()),
-                None => return Ok(()),
-                Some('"') if ends => break,
+                None => return Err("a quote in it does not end".into()),
+                Some('"') => break,
                 Some('\\') => {
                     match self.peek(1) {
                         Some('\n') => {}
-                        Some(c) if matches!(c, '$' | '`' | '"' | '\\') => w.push(c),
+                        Some(c) if matches!(c, '$' | '`' | '"' | '\\') => w.text.push(c),
                         Some(c) => {
-                            w.push('\\');
-                            w.push(c);
+                            w.text.push('\\');
+                            w.text.push(c);
                         }
-                        None => w.push('\\'),
+                        None => w.text.push('\\'),
                     }
                     self.at += 2;
                 }
-                Some('$' | '`') => self.substitution(w, true)?,
+                Some('$' | '`') => self.substitution(w)?,
                 Some(c) => {
-                    w.push(c);
+                    w.text.push(c);
                     self.at += 1;
                 }
             }
@@ -400,73 +345,37 @@ impl Lexer<'_> {
     }
 
     /// What begins with `$` or a backtick.
-    fn substitution(&mut self, w: &mut Word, quoted: bool) -> Read<()> {
+    fn substitution(&mut self, w: &mut Word) -> Read<()> {
         let from = self.at;
-        let piece = if self.peek(0) == Some('`') {
-            let mut inner = String::new();
-            self.at += 1;
-            loop {
-                match self.peek(0) {
-                    None => return Err("a backtick in it does not end".into()),
-                    Some('`') => break,
-                    Some('\\') if matches!(self.peek(1), Some('`' | '\\' | '$')) => {
-                        inner.extend(self.peek(1));
-                        self.at += 2;
-                    }
-                    Some(c) => {
-                        inner.push(c);
-                        self.at += 1;
-                    }
+        self.at += 1;
+        match self.peek(0) {
+            _ if self.text[from] == '`' => {
+                while self.peek(0).is_some_and(|c| c != '`') {
+                    self.at += if self.peek(0) == Some('\\') { 2 } else { 1 };
+                }
+                self.peek(0).ok_or("a backtick in it does not end")?;
+                self.at += 1;
+            }
+            Some('(') => self.at = self.closing(self.at, ')')? + 1,
+            Some('{') => self.at = self.closing(self.at, '}')? + 1,
+            Some(c) if c.is_ascii_digit() || "?!#@*$-".contains(c) => self.at += 1,
+            _ => {
+                let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                while self.peek(0).is_some_and(is_name) {
+                    self.at += 1;
                 }
             }
-            self.at += 1;
-            Piece::Command(inner)
-        } else if self.starts("$(") {
-            let (end, inner) = self.closing(self.at + 1, ')')?;
-            self.at = end + 1;
-            let is_arithmetic = self.text[from + 2] == '(' && inner + 1 == end;
-            let inner = |from: usize, end: usize| self.text[from..end].iter().collect();
-            match is_arithmetic {
-                true => Piece::Arith(inner(from + 3, end - 1)),
-                false => Piece::Command(inner(from + 2, end)),
-            }
-        } else if self.starts("${") {
-            let (end, _) = self.closing(self.at + 1, '}')?;
-            let inner = self.text[self.at + 2..end].iter().collect();
-            self.at = end + 1;
-            Piece::Var(inner, quoted)
-        } else {
-            self.at += 1;
-            let name = &self.text[self.at..];
-            let len = match name.first() {
-                Some(c) if c.is_ascii_digit() || "?!#@*$-".contains(*c) => 1,
-                _ => name
-                    .iter()
-                    .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
-                    .count(),
-            };
-            if len == 0 {
-                w.push('$');
-                return Ok(());
-            }
-            self.at += len;
-            Piece::Var(name[..len].iter().collect(), quoted)
-        };
-        w.text.extend(&self.text[from..self.at]);
-        w.parts.push(piece);
+        }
+        let part: String = self.text[from..self.at].iter().collect();
+        match part.as_str() {
+            "$" => w.text.push('$'),
+            _ => w.put_in(&part),
+        }
         Ok(())
     }
 
-    /// Where the text behind `((` ends, if this is arithmetic and not a
-    /// subshell in another one.
-    fn arithmetic(&self) -> Option<usize> {
-        let (end, inner) = self.closing(self.at, ')').ok()?;
-        (inner + 1 == end).then_some(end + 1)
-    }
-
-    /// Where the bracket at `from` is closed, past those in quotes, and where
-    /// the first one in it is.
-    fn closing(&self, from: usize, close: char) -> Read<(usize, usize)> {
+    /// Where the bracket at `from` is closed, past those in quotes.
+    fn closing(&self, from: usize, close: char) -> Read<usize> {
         let missing = || Err(format!("a `{}` in it does not end", self.text[from]));
         if self.depth >= MAX_DEPTH {
             return Err("it is nested too deeply".into());
@@ -478,25 +387,27 @@ impl Lexer<'_> {
             depth: self.depth + 1,
             left: self.left,
         };
-        let (mut depth, mut first) = (1, None);
+        let mut depth = 1;
         let mut before = ' ';
         while let Some(c) = inner.peek(0) {
             let mut skipped = Word::default();
             let left = self.left.get().checked_sub(1);
             self.left.set(left.ok_or("it is too long")?);
             match c {
-                '\'' if close == ')' || before == '$' => {
-                    inner.single(&mut skipped, before == '$')?
+                // In `${…}` it depends on what is around it.
+                '\'' if close == '}' || before == '$' => {
+                    return Err("a quote in `${…}`, or `$'…'`".into());
                 }
+                '\'' => inner.single(&mut skipped)?,
                 '"' => {
                     inner.at += 1;
-                    inner.double(&mut skipped, true)?;
+                    inner.double(&mut skipped)?;
                 }
                 '\\' => inner.at += 2,
                 '$' if matches!(inner.peek(1), Some('(' | '{')) => {
-                    inner.substitution(&mut skipped, true)?
+                    inner.substitution(&mut skipped)?
                 }
-                '`' => inner.substitution(&mut skipped, true)?,
+                '`' => inner.substitution(&mut skipped)?,
                 '#' if close == ')' && before.is_whitespace() => {
                     while inner.peek(0).is_some_and(|c| c != '\n') {
                         inner.at += 1;
@@ -508,10 +419,7 @@ impl Lexer<'_> {
                     } else if c == close {
                         depth -= 1;
                         if depth == 0 {
-                            return Ok((inner.at, first.unwrap_or(0)));
-                        }
-                        if depth == 1 {
-                            first.get_or_insert(inner.at);
+                            return Ok(inner.at);
                         }
                     }
                     inner.at += 1;
@@ -523,350 +431,193 @@ impl Lexer<'_> {
     }
 }
 
-/// Stands for a text that is not known, in one that another shell reads.
-pub(crate) const UNKNOWN: char = '\u{1}';
+/// Commands one after another.
+pub(crate) type List = Vec<Chain>;
 
-/// The parts of a text that a shell reads as if it was in double quotes.
-fn in_quotes(text: &str, depth: usize) -> Read<Vec<Piece>> {
-    let text: Vec<char> = text.chars().collect();
-    let mut w = Word::default();
-    Lexer {
-        text: &text,
-        at: 0,
-        depth,
-        left: &Cell::new(MAX_LOOKED_AT),
+/// Pipes joined by `&&` and `||`, and whether nobody waits for them (`&`).
+#[derive(Default)]
+pub(crate) struct Chain {
+    pub pipes: Vec<Pipe>,
+    pub beside: bool,
+}
+
+/// The commands of a pipe, and whether it runs only if what is before failed.
+#[derive(Default)]
+pub(crate) struct Pipe {
+    pub or: bool,
+    pub commands: Vec<Command>,
+}
+
+pub(crate) enum Command {
+    Simple(Vec<Word>),
+    /// `(…)`, or `{ …; }`, in which `exit` ends the shell itself.
+    Block(List, bool),
+}
+
+/// The first of the outermost commands that is not read, what it is, and
+/// whether something from there on may pass a failure on.
+pub(crate) struct Lost {
+    pub at: usize,
+    pub why: String,
+    pub may_fail: bool,
+}
+
+/// The commands of a text, and what of it is not read. `&>` is a redirection
+/// for sure only in `bash`.
+pub(crate) fn commands(text: &str, is_bash: bool) -> Read<(List, Option<Lost>)> {
+    let tokens = tokens(text)?;
+    if tokens.len() > MAX_TOKENS {
+        return Err("it is too long".into());
     }
-    .double(&mut w, false)?;
-    Ok(w.parts)
-}
-
-/// A command of a shell. Each simple one has a number of its own.
-#[derive(Debug)]
-pub(crate) enum Node {
-    Simple(usize, Vec<Word>),
-    And(Box<Node>, Box<Node>),
-    Or(Box<Node>, Box<Node>),
-    Not(Box<Node>),
-    Pipe(Vec<Node>),
-    Beside(Box<Node>),
-    /// `(…)`
-    Subshell(List),
-    /// `{ …; }`
-    Group(List),
-    /// Each condition with what follows it, and what is done `else`.
-    If(Vec<(List, List)>, List),
-    /// `while`, or `until`.
-    While(List, List, bool),
-    /// The words are not there in `for ((…))` and `for x; do`.
-    For(String, Option<Vec<Word>>, List),
-    /// The branches with their patterns.
-    Case(Word, Vec<(Vec<Word>, List)>),
-    Function(String, std::rc::Rc<Node>),
-    Arith(String),
-    /// `[[ … ]]`
-    Test(Vec<Word>),
-}
-
-pub(crate) type List = Vec<Node>;
-
-/// Reads a text to its end. `number` is the one of the next simple command.
-pub(crate) fn parse(text: &str, number: &mut usize) -> Read<List> {
     let mut p = Parser {
-        tokens: tokens(text)?,
+        tokens: &tokens,
+        next: 0,
+        is_bash,
         at: 0,
-        depth: 0,
-        number,
+        lost: None,
     };
-    let list = p.list()?;
-    match p.tokens.get(p.at) {
-        None => Ok(list),
-        Some(_) => Err(p.unexpected()),
-    }
+    let list = p.list(None, 0);
+    Ok((list, p.lost))
 }
+
+/// How many words and operators a command may have to be read.
+const MAX_TOKENS: usize = 5000;
 
 struct Parser<'a> {
-    tokens: Vec<Token>,
+    tokens: &'a [Token],
+    next: usize,
+    is_bash: bool,
+    /// Which of the outermost commands this is.
     at: usize,
-    depth: usize,
-    number: &'a mut usize,
+    lost: Option<Lost>,
 }
 
+const GRAMMAR: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "function", "select", "coproc", "!", "{", "}", "[[", "alias", "hash", "return", "break",
+    "continue",
+];
+/// How deep blocks stand in each other.
+const MAX_BLOCKS: usize = 24;
+const FAILS: &[&str] = &["exit", "false", "return", "wait", "eval", "PIPESTATUS"];
+
 impl Parser<'_> {
-    fn op(&self) -> Option<Op> {
-        match self.tokens.get(self.at) {
-            Some(Token::Op(op)) => Some(*op),
-            _ => None,
+    fn lose(&mut self, why: &str) {
+        if self.lost.is_none() {
+            let left = self.tokens[self.next - 1..].iter();
+            let mut left = left.filter_map(Token::as_word);
+            self.lost = Some(Lost {
+                at: self.at,
+                why: format!("`{why}`"),
+                may_fail: left.any(|w| FAILS.iter().any(|f| w.text.contains(f))),
+            });
         }
     }
 
-    fn is_op(&mut self, op: Op) -> bool {
-        let is = self.op() == Some(op);
-        self.at += usize::from(is);
-        is
-    }
-
-    fn is_word(&mut self, of: &[&str]) -> bool {
-        let is = matches!(self.tokens.get(self.at), Some(Token::Word(w)) if w.is(of));
-        self.at += usize::from(is);
-        is
-    }
-
-    fn word(&mut self) -> Option<Word> {
-        let Some(Token::Word(w)) = self.tokens.get(self.at) else {
-            return None;
-        };
-        self.at += 1;
-        Some(w.clone())
-    }
-
-    fn lines(&mut self) {
-        while self.is_op(Op::Next) {}
-    }
-
-    fn unexpected(&self) -> String {
-        match self.tokens.get(self.at) {
-            Some(Token::Word(w)) => format!("`{}` stands where it was not expected", w.text),
-            Some(Token::Op(op)) => format!("an operator ({op:?}) stands where it was not expected"),
-            None => "it ends too early".into(),
-        }
-    }
-
-    fn expect(&mut self, word: &str) -> Read<()> {
-        match self.is_word(&[word]) {
-            true => Ok(()),
-            false => Err(self.unexpected()),
-        }
-    }
-
-    /// The commands up to what closes them.
-    fn list(&mut self) -> Read<List> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return Err("it is nested too deeply".into());
-        }
-        let mut all = Vec::new();
+    /// Up to `end`. What is not read is noted, and what stands in it is still
+    /// taken apart, as it may start a runner.
+    fn list(&mut self, end: Option<char>, depth: usize) -> List {
+        let mut list = List::new();
+        let mut chain = Chain::default();
+        let mut pipe = Pipe::default();
         loop {
-            self.lines();
-            const ENDS: &[&str] = &["then", "else", "elif", "fi", "do", "done", "esac", "}"];
-            match self.tokens.get(self.at) {
-                None | Some(Token::Op(Op::Close | Op::EndCase)) => break,
-                Some(Token::Word(w)) if w.is(ENDS) => break,
+            if depth == 0 {
+                self.at = list.len();
+            }
+            let (command, op) = self.command(end, depth);
+            let is_empty = command.is_none();
+            pipe.commands.extend(command);
+            let goes_on = !(chain.pipes.is_empty() && pipe.commands.is_empty());
+            match op {
+                // The line ends behind an operator.
+                Some(Op::Next) if is_empty && goes_on => continue,
+                Some(Op::Pipe) => continue,
                 _ => {}
             }
-            let node = self.and_or()?;
-            let beside = self.is_op(Op::Beside);
-            all.push(match beside {
-                true => Node::Beside(Box::new(node)),
-                false => node,
+            if !pipe.commands.is_empty() {
+                chain.pipes.push(std::mem::take(&mut pipe));
+            }
+            if matches!(op, Some(Op::And | Op::Or)) {
+                pipe.or = op == Some(Op::Or);
+                continue;
+            }
+            chain.beside = op == Some(Op::Beside);
+            if !chain.pipes.is_empty() {
+                list.push(std::mem::take(&mut chain));
+            }
+            match op {
+                None => return list,
+                Some(Op::Close) if end.is_some() => return list,
+                Some(Op::Close | Op::EndCase) => self.lose(")"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The next command, and what it ends with. `}` is given as a bracket.
+    fn command(&mut self, end: Option<char>, depth: usize) -> (Option<Command>, Option<Op>) {
+        let mut words: Vec<Word> = Vec::new();
+        let mut block = None;
+        let mut op = None;
+        while let Some(token) = self.tokens.get(self.next) {
+            self.next += 1;
+            let begins = words.is_empty() && block.is_none();
+            let w = match token {
+                Token::Op(Op::Open) if begins && depth < MAX_BLOCKS => {
+                    block = Some(Command::Block(self.list(Some(')'), depth + 1), true));
+                    continue;
+                }
+                Token::Op(Op::Open) => {
+                    self.lose("()");
+                    continue;
+                }
+                Token::Op(is) => {
+                    op = Some(*is);
+                    break;
+                }
+                Token::Word(w) => w,
+            };
+            let text = w.text.as_str();
+            let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
+            let both = number.strip_prefix(">&").is_some_and(|to| {
+                !to.starts_with(['-', '$', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
             });
-            if !beside && !matches!(self.op(), Some(Op::Next | Op::Close | Op::EndCase)) {
+            let sets = |o: char| {
+                text.starts_with('-')
+                    && text.contains(o)
+                    && words.first().is_some_and(|w| w.text == "set")
+            };
+            let evals = words.len() == 1 && words[0].text.trim_start_matches('\\') == "eval";
+            if evals && !text.starts_with("$(") {
+                self.lose("eval");
+            } else if text.contains("PIPESTATUS") {
+                self.lose("PIPESTATUS");
+            } else if w.redirects && (text.starts_with("&>") || both) && !self.is_bash {
+                self.lose("&>");
+            } else if sets('n') || text == "noexec" {
+                self.lose("set -n");
+            } else if block.is_some() && !w.redirects {
+                // No shell takes this.
+                self.lose(text);
+                self.next -= 1;
+                op = Some(Op::Next);
                 break;
             }
-        }
-        self.depth -= 1;
-        Ok(all)
-    }
-
-    fn and_or(&mut self) -> Read<Node> {
-        let mut left = self.pipeline()?;
-        loop {
-            let and = self.is_op(Op::And);
-            if !and && !self.is_op(Op::Or) {
-                return Ok(left);
-            }
-            self.lines();
-            let (l, r) = (Box::new(left), Box::new(self.pipeline()?));
-            left = match and {
-                true => Node::And(l, r),
-                false => Node::Or(l, r),
-            };
-        }
-    }
-
-    fn pipeline(&mut self) -> Read<Node> {
-        let mut not = false;
-        while self.is_word(&["!"]) {
-            not = !not;
-        }
-        let mut all = vec![self.command()?];
-        while self.is_op(Op::Pipe) {
-            self.lines();
-            all.push(self.command()?);
-        }
-        let node = match all.len() {
-            1 => all.remove(0),
-            _ => Node::Pipe(all),
-        };
-        Ok(match not {
-            true => Node::Not(Box::new(node)),
-            false => node,
-        })
-    }
-
-    fn command(&mut self) -> Read<Node> {
-        // `time (…)`. Before a program it is one itself.
-        let timed = matches!(self.tokens.get(self.at), Some(Token::Word(w)) if w.is(&["time"]));
-        self.at += usize::from(
-            timed
-                && match self.tokens.get(self.at + 1) {
-                    Some(Token::Op(Op::Open)) => true,
-                    Some(Token::Word(w)) => w.is(&["{", "if", "for", "while", "until", "case"]),
-                    _ => false,
-                },
-        );
-        let node = self.compound()?;
-        if let Some(node) = node {
-            while matches!(self.tokens.get(self.at), Some(Token::Word(w)) if w.redirects) {
-                self.at += 1;
-            }
-            return Ok(node);
-        }
-        let mut words = Vec::new();
-        while let Some(w) = self.word() {
-            words.push(w);
-            // `name() …`
-            if let [name] = &words[..]
-                && !name.quoted
-                && self.op() == Some(Op::Open)
-                && self.tokens.get(self.at + 1) == Some(&Token::Op(Op::Close))
-            {
-                self.at += 2;
-                return self.function(name.text.clone());
+            let is_grammar = begins && !w.quoted && !w.redirects && GRAMMAR.contains(&text);
+            if is_grammar && text == "{" && depth < MAX_BLOCKS {
+                block = Some(Command::Block(self.list(Some('}'), depth + 1), false));
+            } else if is_grammar && text == "}" && end == Some('}') {
+                op = Some(Op::Close);
+                break;
+            } else if is_grammar {
+                self.lose(text);
+            } else if block.is_none() {
+                words.push(w.clone());
             }
         }
-        if words.is_empty() {
-            return Err(self.unexpected());
-        }
-        *self.number += 1;
-        Ok(Node::Simple(*self.number, words))
-    }
-
-    fn function(&mut self, name: String) -> Read<Node> {
-        self.lines();
-        let body = self.compound()?.ok_or_else(|| self.unexpected())?;
-        Ok(Node::Function(name, std::rc::Rc::new(body)))
-    }
-
-    fn body(&mut self) -> Read<List> {
-        self.expect("do")?;
-        let body = self.list()?;
-        self.expect("done")?;
-        Ok(body)
-    }
-
-    fn compound(&mut self) -> Read<Option<Node>> {
-        if self.is_op(Op::Open) {
-            let list = self.list()?;
-            return match self.is_op(Op::Close) {
-                true => Ok(Some(Node::Subshell(list))),
-                false => Err("a `(` in it does not end".into()),
-            };
-        }
-        let Some(Token::Word(w)) = self.tokens.get(self.at) else {
-            return Ok(None);
-        };
-        if w.redirects || w.quoted {
-            return Ok(None);
-        }
-        if w.text.starts_with("((")
-            && let [Piece::Arith(inner)] = &w.parts[..]
-        {
-            let node = Node::Arith(inner.clone());
-            self.at += 1;
-            return Ok(Some(node));
-        }
-        let first = w.text.clone();
-        self.at += 1;
-        Ok(Some(match first.as_str() {
-            "{" => {
-                let list = self.list()?;
-                self.expect("}")?;
-                Node::Group(list)
-            }
-            "if" => {
-                let mut arms = Vec::new();
-                loop {
-                    let cond = self.list()?;
-                    self.expect("then")?;
-                    arms.push((cond, self.list()?));
-                    if !self.is_word(&["elif"]) {
-                        break;
-                    }
-                }
-                let other = match self.is_word(&["else"]) {
-                    true => self.list()?,
-                    false => Vec::new(),
-                };
-                self.expect("fi")?;
-                Node::If(arms, other)
-            }
-            "while" | "until" => {
-                let cond = self.list()?;
-                Node::While(cond, self.body()?, first == "until")
-            }
-            "for" | "select" => {
-                let name = self.word().ok_or_else(|| self.unexpected())?.text;
-                self.lines();
-                let mut words = None;
-                if self.is_word(&["in"]) {
-                    let words = words.insert(Vec::new());
-                    while let Some(w) = self.word() {
-                        words.push(w);
-                    }
-                    self.lines();
-                }
-                Node::For(name, words, self.body()?)
-            }
-            "case" => {
-                let of = self.word().ok_or_else(|| self.unexpected())?;
-                self.lines();
-                self.expect("in")?;
-                let mut all = Vec::new();
-                loop {
-                    self.lines();
-                    if self.is_word(&["esac"]) {
-                        break;
-                    }
-                    self.is_op(Op::Open);
-                    let mut patterns = Vec::new();
-                    while let Some(w) = self.word() {
-                        patterns.push(w);
-                        self.is_op(Op::Pipe);
-                    }
-                    if !self.is_op(Op::Close) {
-                        return Err(self.unexpected());
-                    }
-                    all.push((patterns, self.list()?));
-                    self.is_op(Op::EndCase);
-                }
-                Node::Case(of, all)
-            }
-            "function" => {
-                let name = self.word().ok_or_else(|| self.unexpected())?.text;
-                if self.is_op(Op::Open) {
-                    self.is_op(Op::Close);
-                }
-                return self.function(name).map(Some);
-            }
-            "[[" => {
-                let mut words = Vec::new();
-                loop {
-                    match self.word() {
-                        Some(w) if w.is(&["]]"]) => break,
-                        Some(w) => words.push(w),
-                        None => return Err("a `[[` in it does not end".into()),
-                    }
-                }
-                Node::Test(words)
-            }
-            "then" | "else" | "elif" | "fi" | "do" | "done" | "esac" | "}" => {
-                self.at -= 1;
-                return Err(self.unexpected());
-            }
-            _ => {
-                self.at -= 1;
-                return Ok(None);
-            }
-        }))
+        (
+            block.or((!words.is_empty()).then_some(Command::Simple(words))),
+            op,
+        )
     }
 }

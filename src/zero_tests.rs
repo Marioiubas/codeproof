@@ -194,6 +194,7 @@ impl Said {
             (&GRADLE_CACHED, Tool::Gradle),
             (&TURBO_CACHED, Tool::Turbo),
             (&NX_CACHED, Tool::Nx),
+            (&CTEST_SKIPPED, Tool::Ctest),
         ];
         for (pattern, tool) in FROM {
             if let Some(c) = pattern.captures(line)
@@ -967,14 +968,15 @@ pattern!(
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
 pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
-pattern!(
-    GRADLE_CACHED,
-    r"^> Task (:(?:\S+:)?(?:test|\w+Tests?)) +(?:UP-TO-DATE|FROM-CACHE)$"
-);
+pattern!(GRADLE_CACHED, r"^> Task (:\S+) +(?:UP-TO-DATE|FROM-CACHE)$");
 pattern!(TURBO_CACHED, r"^([\w@/.:#-]+): cache hit,");
 pattern!(
     NX_CACHED,
     r"nx run ([\w@/.-]+:[\w.-]+)\S*(?: .*)? +\[(?:local cache|remote cache|existing outputs match the cache.*)\]"
+);
+pattern!(
+    CTEST_SKIPPED,
+    r"^\d+/\d+ Test +#\d+: (\S+) \.*\*\*\*(?:Skipped|Not Run \(Disabled\)) "
 );
 pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
 // Of any other, a build may well be the one that runs its tests (`smoke`).

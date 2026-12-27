@@ -1,7 +1,8 @@
 //! 1.0.0-rc.11: what the exit code of a command says of its runner (CP-78, the
 //! part on runs of the 1.0.0-rc.10 audit). A run without a sum was credited by
 //! the exit code wherever no known way to hide it was seen. Now it is credited
-//! only if the command was read to its end and that code is the runner's own.
+//! only if the command has a form that is read, a small one, and that code is
+//! the runner's own.
 //! Each refusal is checked beside a control. The output of npm 10, Gradle 8.14,
 //! CTest 3.28, rake 13 with minitest and prove 3.44 is as these printed it.
 //! That of dotnet, bats, ava, mix, swift, nose2, RSpec, Turborepo, Nx and
@@ -142,11 +143,13 @@ enum Code {
     Own,
     /// It says nothing of it.
     Lost,
+    /// It is its own, or not: the command has a form that is not read.
+    NotRead,
     /// That is for the `sh` of this machine to say: `[[` is no command to
     /// `dash`, and bash 3.2 goes on after a `(…)` that failed.
     ByShell,
 }
-use Code::{ByShell, Lost, Own};
+use Code::{ByShell, Lost, NotRead, Own};
 
 /// Runs each command twice, with runners that print nothing: they crash, and
 /// they pass. A crash must never be a pass, whatever is expected here.
@@ -163,7 +166,7 @@ fn check(cases: &[(&str, Code)], more: &[(&str, &str)]) {
         let credited = green["verdict"] == "pass";
         let known = *code == ByShell || credited == (*code == Own);
         let open = green["verdict"] == "inconclusive";
-        let told = !open || gates(&green).contains("Let the command be the runner alone");
+        let told = !open || gates(&green).contains("; or let the runner print its sum");
         if red["verdict"] == "pass" || !known || !told {
             wrong.push(format!(
                 "{command:?} {code:?}: green {} {}, red {}",
@@ -198,8 +201,8 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("pytest -qq; exit $(( $? ))", Own),
             ("N=$(echo 2); pytest -qq", Own),
             ("test -n \"$(pwd)\" || exit 1; pytest -qq", Own),
-            ("out=$(pytest -qq); rc=$?; echo \"$out\"; exit $rc", Own),
-            ("out=$(pytest -qq) || exit 1; echo \"$out\"", Own),
+            ("out=$(pytest -qq); rc=$?; echo \"$out\"; exit $rc", NotRead),
+            ("out=$(pytest -qq) || exit 1; echo \"$out\"", NotRead),
             // What is on is turned off again.
             ("set -e; set +e; pytest -qq; echo done", Lost),
             ("set -e; pytest -qq || echo failed; echo done", Lost),
@@ -233,41 +236,47 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("t() { pytest -qq; echo done; }; t", Lost),
             (
                 "pytest -qq; if [ $? -eq 0 ]; then echo ok; else exit 1; fi",
-                Own,
+                NotRead,
             ),
-            ("if ! pytest -qq; then echo failed; exit 1; fi", Own),
-            ("if pytest -qq; then echo ok; else echo no; false; fi", Own),
+            ("if ! pytest -qq; then echo failed; exit 1; fi", NotRead),
+            (
+                "if pytest -qq; then echo ok; else echo no; false; fi",
+                NotRead,
+            ),
             ("pytest -qq && echo ok || exit 1", Own),
             ("pytest -qq || exit $?", Own),
             ("pytest -qq || { echo failed; false; }", Own),
-            ("pytest -qq; case $? in 0) echo ok;; *) exit 1;; esac", Own),
+            (
+                "pytest -qq; case $? in 0) echo ok;; *) exit 1;; esac",
+                NotRead,
+            ),
             ("pytest -qq > log 2>&1; s=$?; cat log; test $s -eq 0", Own),
             (
                 "for d in a b; do (cd . && pytest -qq $d) || exit 1; done",
-                Own,
+                NotRead,
             ),
             (
                 "bad=0; for d in a b; do pytest -qq $d || bad=1; done; exit $bad",
-                Own,
+                NotRead,
             ),
             (
                 "rc=0; pytest -qq a || rc=$((rc+1)); tool; [ $rc -eq 0 ]",
-                Own,
+                NotRead,
             ),
             (
                 "rc=0; pytest -qq a || rc=$?; pytest -qq b || rc=$?; exit $rc",
                 Own,
             ),
-            ("pytest -qq & p=$!; tool; wait $p", Own),
+            ("pytest -qq & p=$!; tool; wait $p", NotRead),
             ("tool & pytest -qq; rc=$?; wait; exit $rc", Own),
             (
                 "run() { \"$@\" || exit 1; }; run pytest -qq; echo done",
-                Own,
+                NotRead,
             ),
-            ("! ! pytest -qq || exit 1", ByShell),
+            ("! ! pytest -qq || exit 1", NotRead),
             (
                 "n=0; until pytest -qq; do n=$((n+1)); [ $n -gt 2 ] && exit 1; done",
-                Own,
+                NotRead,
             ),
             // It is exchanged at the end.
             ("trap 'exit 00' EXIT; pytest -qq", Lost),
@@ -277,13 +286,13 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("trap 'rm -f x' EXIT INT; pytest -qq", Own),
             // In a text that is run.
             ("eval \"pytest -qq; true\"", Lost),
-            ("eval \"pytest -qq\"", Own),
+            ("eval \"pytest -qq\"", NotRead),
             ("sh -c 'pytest -qq; exit $?'", Own),
             ("sh -c 'pytest -qq; echo done'", Lost),
             // The outer shell puts its own `$rc` in, before pytest ran.
             ("rc=0; sh -c \"pytest -qq; rc=$?; exit $rc\"", Lost),
             ("sh <<'END'\npytest -qq\necho done\nEND", Lost),
-            ("sh <<'END'\npytest -qq\nEND", Own),
+            ("sh <<'END'\npytest -qq\nEND", NotRead),
             // Quotes, escapes and comments.
             ("cat <<END\nit's\nEND\npytest -qq; true", Lost),
             ("cat <<END\nit's\nEND\npytest -qq", Own),
@@ -299,6 +308,25 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("test -f nothing.txt || tool; pytest -qq", Own),
             ("[ ! -f .env ] || . ./.env; pytest -qq", Own),
             ("tool; pytest -qq; rc=$?; tool; exit $rc", Own),
+            // A wrapper has a number or none: `sh` is no `30s`.
+            ("nice sh -c 'pytest -qq || true'", Lost),
+            ("nice -n 5 sh -c 'pytest -qq'", Own),
+            // A runner that is named, and of which no run is seen.
+            ("echo 'pytest -qq; true' | sh", NotRead),
+            ("printf 'pytest\\n' > x.sh; sh x.sh; true", NotRead),
+            ("P=pytest; $P -qq; true", NotRead),
+            ("echo test_a.py | xargs pytest -qq || true", NotRead),
+            // What looks like a space is none, and `$'…'` is not of `sh`.
+            ("pytest -qq \u{a0}# || true", NotRead),
+            ("pytest -qq \u{3000}# || true", NotRead),
+            ("pytest -qq $'\\' || true #'", NotRead),
+            // A file that names others may start more than one.
+            ("for d in */; do pytest -qq $d; done", NotRead),
+            ("{ pytest -qq; } > log; echo done", Lost),
+            ("{ pytest -qq; } && echo done", Own),
+            ("command exit 0; pytest -qq", Lost),
+            ("pytest -qq || rc=$?; rc=0 :; echo; exit $rc", ByShell),
+            ("pytest -qq || rc=$?; : $((rc=0)); exit $rc", Lost),
             // Not every `sh` takes these.
             ("set -o pipefail; pytest -qq | cat", ByShell),
             (
@@ -307,16 +335,16 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ),
             (
                 "pytest -qq; rc=$?; [[ $rc -ne 0 ]] && exit 1; exit 0",
-                ByShell,
+                NotRead,
             ),
             (
                 "pytest -qq; rc=$?; if [[ $rc != 0 ]]; then exit 1; fi",
-                ByShell,
+                NotRead,
             ),
-            ("rc=0; pytest -qq || (( rc += 1 )); exit $rc", ByShell),
-            ("pytest -qq &> log", ByShell),
+            ("rc=0; pytest -qq || (( rc += 1 )); exit $rc", NotRead),
+            ("pytest -qq &> log", NotRead),
             ("set -e; (pytest -qq); echo done", ByShell),
-            ("pytest -qq | cat; exit ${PIPESTATUS[0]}", ByShell),
+            ("pytest -qq | cat; exit ${PIPESTATUS[0]}", NotRead),
         ],
         &[],
     );
@@ -327,8 +355,14 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
 #[test]
 fn a_command_that_cannot_be_read_says_so() {
     for (command, why) in [
-        ("pytest -qq; eval \"$MORE\"", "could not be read (`eval`"),
-        ("eval \"$(tool)\"; pytest -qq", "could not be read (`eval`"),
+        (
+            "if tool; then pytest -qq; fi",
+            "could not be read to its end (`if`",
+        ),
+        (
+            "for d in a b; do pytest -qq $d; done",
+            "could not be read to its end (`for`",
+        ),
         (
             "test -f x || exit 0; pytest -qq",
             "without having started `pytest -qq`",
@@ -343,10 +377,146 @@ fn a_command_that_cannot_be_read_says_so() {
             text.contains("print its sum or write a results file"),
             "{text}"
         );
+        assert!(!text.contains("may have crashed"), "{text}");
         d.write("bin/pytest.out", "1 passed in 0.01s\n");
         d.write("x", "");
         let r = d.report(&[]);
         assert_eq!(r["verdict"], "pass", "{command}: {}", gates(&r));
+        // Nobody would notice a second run in it.
+        let limits = r["limitations"].to_string();
+        let told = limits.contains("could not be read to its end");
+        assert_eq!(told, why.contains("read"), "{limits}");
+    }
+    // What a tool prints for the shell to set is no reason, before the runner.
+    let d = with_programs(RUNNERS, "eval \"$(tool)\"; pytest -qq");
+    assert_eq!(d.report(&[])["verdict"], "pass");
+    d.write("bin/crash", "");
+    assert_ne!(d.report(&[])["verdict"], "pass");
+}
+
+// Each refusal says what to do. Done to the letter, a healthy silent run
+// passes, and a crash does not.
+// @req(CP-78)
+#[test]
+fn what_a_refusal_advises_helps() {
+    for (before, advice, after) in [
+        ("pytest -qq; echo ok", "`&& …`", "pytest -qq && echo ok"),
+        ("pytest -qq || true", "`|| exit 1`", "pytest -qq || exit 1"),
+        (
+            "pytest -qq; echo ok",
+            "`rc=$?` with `exit $rc` as the last command",
+            "pytest -qq; rc=$?; echo ok; exit $rc",
+        ),
+        (
+            "trap 'exit 0' EXIT; pytest -qq",
+            "set no `trap` that ends with 0",
+            "trap 'echo bye' EXIT; pytest -qq",
+        ),
+        (
+            "pytest -qq | tee log",
+            "`> log 2>&1`",
+            "pytest -qq > log 2>&1",
+        ),
+        (
+            "pytest -qq | tee log",
+            "`bash -o pipefail -c '…'`",
+            "bash -o pipefail -c 'pytest -qq | tee log'",
+        ),
+        (
+            "test -f x || exit 0; pytest -qq",
+            "(`exit 1` in place of `exit 0`)",
+            "test -f a.py || exit 1; pytest -qq",
+        ),
+        (
+            "test -f a.py && { pytest -qq || exit 1; }; echo ok",
+            "`|| exit 1`",
+            "test -f a.py && { pytest -qq || exit 1; } || exit 1; echo ok",
+        ),
+        (
+            "tool || pytest -qq",
+            "put no `||` before the runner",
+            "tool; pytest -qq",
+        ),
+        (
+            "pytest -qq &> log",
+            "Write `> log 2>&1` in place of `&> log`",
+            "pytest -qq > log 2>&1",
+        ),
+        (
+            "if tool; then pytest -qq; fi",
+            "simple commands that are joined by `&&`",
+            "tool && pytest -qq",
+        ),
+        (
+            "for d in */; do pytest -qq $d; done",
+            "be the runner alone",
+            "pytest -qq",
+        ),
+    ] {
+        let d = with_programs(RUNNERS, before);
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], "inconclusive", "{before}");
+        assert!(gates(&r).contains(advice), "{before}: {}", gates(&r));
+        let d = with_programs(RUNNERS, after);
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], "pass", "{after}: {}", gates(&r));
+        d.write("bin/crash", "");
+        assert_ne!(d.report(&[])["verdict"], "pass", "{after}");
+        // Or let it print its sum.
+        let d = with_programs(RUNNERS, before);
+        d.write("bin/pytest.out", "1 passed in 0.01s\n");
+        let r = d.report(&[]);
+        let is_due = !before.starts_with("tool ||") && !before.starts_with("test -f x");
+        // That goes to the file, or stays unread.
+        let is_due = is_due && !before.contains("&>");
+        assert_eq!(r["verdict"] == "pass", is_due, "{before}: {}", gates(&r));
+    }
+}
+
+// Where a sum was printed, a run on a way that was not taken was missed all
+// the same: `if [ -n "$CI" ]; then pytest | tee log; else pytest; fi`.
+// @req(CP-78)
+#[test]
+fn a_run_that_was_not_due_is_not_missed() {
+    let sum = "1 passed in 0.01s\n";
+    let unread = "could not be read to its end";
+    for (command, out, verdict, limit) in [
+        (
+            "if [ -n \"$NONE\" ]; then pytest -q | tee log; else pytest -q; fi",
+            sum,
+            "pass",
+            unread,
+        ),
+        ("pytest -n auto || pytest", sum, "pass", ""),
+        (
+            "[ -n \"$NONE\" ] && jest; pytest -q; true",
+            sum,
+            "pass",
+            "`jest` printed no sum",
+        ),
+        ("for d in a b; do pytest -q $d; done", sum, "pass", unread),
+        // One that must have run is.
+        ("jest; pytest -q", sum, "inconclusive", ""),
+        ("pytest -q a; pytest -q b | tail -1", "", "inconclusive", ""),
+        (
+            "jest; for d in a; do pytest -q $d; done",
+            sum,
+            "inconclusive",
+            "",
+        ),
+        (
+            "[ -n \"$NONE\" ] && jest; echo done",
+            "",
+            "inconclusive",
+            "",
+        ),
+    ] {
+        let d = with_programs(RUNNERS, command);
+        d.write("bin/pytest.out", out);
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], verdict, "{command}: {}", gates(&r));
+        let limits = r["limitations"].to_string();
+        assert!(limits.contains(limit), "{command}: {limits}");
     }
 }
 
@@ -358,7 +528,8 @@ fn npm(name: &str, script: &str) -> String {
 // E2: only one echoed script was looked at, so a `pretest`, a second script or
 // `--silent` was enough to lose an `|| true`. Now every script that the call
 // starts is read, from the output or from package.json, and only the one with
-// the runner counts.
+// the runner counts. Of several packages or scripts at once (`-r`, Turborepo,
+// `run-s`) none is opened: those need a sum.
 // @req(CP-78)
 #[test]
 fn each_script_that_npm_starts_is_read() {
@@ -446,6 +617,8 @@ fn each_script_that_npm_starts_is_read() {
             false,
         ),
         ("yarn test", &[("test", "jest || true")], &[], false),
+        ("node --run test", &[("test", "jest || true")], &[], false),
+        ("node --run test", &[("test", "jest")], &[], true),
         ("yarn -s test", &[("test", "jest")], &[], true),
         ("yarn jest || true", &[], &[], false),
         ("pnpm run test", &[("test", "jest || true")], &[], false),
@@ -455,7 +628,7 @@ fn each_script_that_npm_starts_is_read() {
             &[("test", "jest || true")],
             false,
         ),
-        ("npm test --workspaces", &[], &[("test", "jest")], true),
+        ("npm test --workspaces", &[], &[("test", "jest")], false),
         (
             "yarn workspaces run test",
             &[],
@@ -489,7 +662,7 @@ fn each_script_that_npm_starts_is_read() {
                 ("unit", "jest"),
             ],
             &[],
-            true,
+            false,
         ),
         (
             "npm test",
@@ -503,11 +676,26 @@ fn each_script_that_npm_starts_is_read() {
             &[("test", "jest || true")],
             false,
         ),
-        ("npx nx run-many -t test", &[], &[("test", "jest")], true),
+        ("npx nx run-many -t test", &[], &[("test", "jest")], false),
+        // A package that is not started: with a sum, it is not missed.
+        ("pnpm -r test", &[], &[("test", "jest")], false),
+        // Whether npm runs these is a setting, and with which shell.
+        (
+            "npm test",
+            &[("pretest", "jest"), ("test", "echo")],
+            &[],
+            false,
+        ),
+        (
+            "npm test --script-shell=/bin/true",
+            &[("test", "jest")],
+            &[],
+            false,
+        ),
     ];
     let mut wrong = Vec::new();
     for (command, root, below, credited) in cases {
-        let d = with_programs(&["npm", "npx", "yarn", "pnpm", "jest"], command);
+        let d = with_programs(&["npm", "npx", "yarn", "pnpm", "node", "jest"], command);
         for (rel, text) in [one("", root), one("a/", below)] {
             d.write(&rel, &text);
         }
@@ -516,7 +704,7 @@ fn each_script_that_npm_starts_is_read() {
             wrong.push(format!("{command} {root:?} {below:?}: {}", gates(&r)));
         }
         // With a sum, all of them pass.
-        for name in ["npm", "npx", "yarn", "pnpm", "jest"] {
+        for name in ["npm", "npx", "yarn", "pnpm", "node", "jest"] {
             d.write(
                 &format!("bin/{name}.out"),
                 "Tests:       1 passed, 1 total\n",
@@ -629,6 +817,7 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
         )
     };
     let here = "build/test-results/test/TEST-shop.ShopTest.xml";
+    let smoke = "build/test-results/smoke/TEST-shop.ShopTest.xml";
     let core = "app/core/build/test-results/test/TEST-shop.ShopTest.xml";
     let (green, red, grey) = (gradle_xml(""), gradle_xml(FAILED), gradle_xml(SKIPPED));
     let up = || task(":test", " UP-TO-DATE");
@@ -684,6 +873,29 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
         ("gradle -q test", String::new(), here, &red, "fail", true, "--quiet"),
         ("gradle -q test", String::new(), here, &green, "pass", true, "--quiet"),
         ("gradle -q :test", String::new(), here, &green, "pass", true, "--quiet"),
+        ("gradle -q check", String::new(), here, &red, "fail", true, "--quiet"),
+        ("gradle build --quiet", String::new(), here, &green, "pass", true, "--quiet"),
+        ("gradle -q smoke", String::new(), smoke, &red, "fail", true, "smoke"),
+        (
+            "gradle smoke",
+            task(":smoke", " UP-TO-DATE"),
+            smoke,
+            &red,
+            "fail",
+            true,
+            ":smoke",
+        ),
+        (
+            "gradle assemble",
+            task(":smoke", " UP-TO-DATE"),
+            here,
+            &red,
+            "pass",
+            false,
+            "",
+        ),
+        // The results of another task are none of this one.
+        ("gradle -q test", String::new(), smoke, &red, "pass", true, "test"),
         // As Turborepo and Nx document it.
         (
             "turbo run test",
@@ -699,7 +911,7 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
             "web:test: cache hit, suppressing logs 1a2b3c4d5e6f7a8b\n".into(),
             here,
             "",
-            "pass",
+            "inconclusive",
             true,
             "web:test",
         ),
@@ -762,7 +974,8 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
             wrong.push(format!("{command} {file} {out:?}: {} {all}", r["verdict"]));
         }
         // Of a test that passed before, it says nothing.
-        if verdict != "fail" && r["requirements"][1]["status"] != "verified" {
+        let is_silent = gates(&r).contains("there is no sum");
+        if verdict != "fail" && !is_silent && r["requirements"][1]["status"] != "verified" {
             wrong.push(format!(
                 "{command} {file} {out:?}: {}",
                 r["requirements"][1]
@@ -831,6 +1044,7 @@ fn more_runners_are_known_by_name() {
         ("ctest --test-dir build -j4", CTEST),
         ("prove -l t", PROVE),
         ("rake test", MINITEST),
+        ("rake test:models", MINITEST),
         ("bundle exec rake spec", "1 example, 0 failures\n"),
         ("rails test", MINITEST),
         ("dotnet test", DOTNET),
@@ -867,6 +1081,8 @@ fn more_runners_are_known_by_name() {
     // They do something else, too.
     for command in [
         "rake db:migrate | cat",
+        "rake db:test:prepare | cat",
+        "rake RAILS_ENV=test db:seed | cat",
         "rails routes | cat",
         "dotnet build | cat",
     ] {
@@ -877,6 +1093,53 @@ fn more_runners_are_known_by_name() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The sum of the last assembly, or of the tests alone, stood for the whole run
+// although an earlier one failed, or the host of the tests crashed.
+// @req(CP-78)
+#[test]
+fn a_good_sum_does_not_hide_what_failed_beside_it() {
+    let dotnet = |word: &str, failed: usize| {
+        format!(
+            "{word}!  - Failed:     {failed}, Passed:     1, Skipped:     0, Total:     {}, Duration: 4 ms - t.dll (net8.0)\n",
+            failed + 1
+        )
+    };
+    let (good, bad) = (dotnet("Passed", 0), dotnet("Failed", 1));
+    let aborted = "The active test run was aborted. Reason: Test host process crashed\n";
+    let ctest = "1/2 Test #1: t ................................   Passed    0.00 sec\n2/2 Test #2: slow .............................***Not Run (Disabled)   0.00 sec\n\n100% tests passed, 0 tests failed out of 1\n";
+    for (command, out, verdict, limit) in [
+        ("dotnet test || true", good.repeat(2), "pass", ""),
+        (
+            "dotnet test || true",
+            format!("{bad}{good}"),
+            "inconclusive",
+            "",
+        ),
+        (
+            "dotnet test || true",
+            format!("{aborted}{good}"),
+            "inconclusive",
+            "",
+        ),
+        ("ava || true", "1 test passed\n".into(), "pass", ""),
+        (
+            "ava || true",
+            "1 test passed\n1 uncaught exception\n".into(),
+            "inconclusive",
+            "",
+        ),
+        ("ctest", ctest.into(), "pass", "slow: CTest skipped it"),
+    ] {
+        let name = command.split(' ').next().unwrap();
+        let d = with_programs(&[name], command);
+        d.write(&format!("bin/{name}.out"), &out);
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], verdict, "{command} {out}: {}", gates(&r));
+        let limits = r["limitations"].to_string();
+        assert!(limits.contains(limit), "{command}: {limits}");
+    }
 }
 
 // O5: the report of a workspace said INCONCLUSIVE of a member, and not why.
@@ -942,7 +1205,11 @@ fn a_long_command_is_read_in_bounded_time() {
     let many = "pytest -qq || true; ".repeat(1500);
     let ways: String = (0..40).map(|i| format!("tool && v{i}=1; ")).collect();
     let deep = format!("pytest {}", "$(".repeat(3000));
-    for command in [many, format!("pytest -qq; {ways} exit 1"), deep] {
+    let long = format!("pytest{}", " && true".repeat(5000));
+    let runs = format!("{}true", "pytest x && ".repeat(2000));
+    let ticks = format!("pytest {}", "`".repeat(3001));
+    let ways = format!("pytest -qq; {ways} exit 0");
+    for command in [many, ways, deep, long, runs, ticks] {
         let d = with_programs(RUNNERS, "true");
         d.write("run.sh", "#!/bin/sh\n");
         // It is read, and not run: `sh` is ours.

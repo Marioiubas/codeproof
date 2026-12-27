@@ -57,18 +57,6 @@ impl Place {
         }
     }
 
-    /// The directory, if it is known.
-    pub(crate) fn here(&self) -> Option<PathBuf> {
-        self.root.as_ref().map(|_| self.dir.clone())
-    }
-
-    pub(crate) fn at(&self, dir: &Path) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            ..self.clone()
-        }
-    }
-
     /// The text of a file of the project.
     fn read(&self, path: &Path) -> Option<String> {
         let root = self.root.as_ref()?;
@@ -278,17 +266,19 @@ pub(crate) fn script(name: &str, options: &[&str], more: &str, place: &Place) ->
     Some(all.of_a_script())
 }
 
-/// The scripts of a package.
-#[derive(Debug, Clone)]
-pub(crate) struct Package {
-    /// Where they run.
-    pub dir: PathBuf,
-    pub name: String,
-    pub scripts: BTreeMap<String, String>,
+/// Whether another program than `sh` may read the scripts.
+pub(crate) fn has_script_shell(place: &Place) -> bool {
+    let mut files = place
+        .above(&place.dir)
+        .filter_map(|d| place.read(&d.join(".npmrc")));
+    let set = |n: &str| std::env::var_os(n).is_some();
+    files.any(|text| text.contains("script-shell"))
+        || set("npm_config_script_shell")
+        || set("NPM_CONFIG_SCRIPT_SHELL")
 }
 
-/// Those of the package that the place is in.
-pub(crate) fn scripts_at(place: &Place) -> Option<Package> {
+/// The scripts of the package that the place is in.
+pub(crate) fn scripts_at(place: &Place) -> Option<BTreeMap<String, String>> {
     let dir = place
         .above(&place.dir)
         .find(|d| d.join("package.json").is_file())?;
@@ -296,20 +286,5 @@ pub(crate) fn scripts_at(place: &Place) -> Option<Package> {
     let package: serde_json::Value = serde_json::from_str(&package).ok()?;
     let scripts = package.get("scripts")?.as_object()?.iter();
     let scripts = scripts.filter_map(|(name, s)| Some((name.clone(), s.as_str()?.to_string())));
-    Some(Package {
-        dir: dir.to_path_buf(),
-        name: package["name"].as_str().unwrap_or_default().to_string(),
-        scripts: scripts.collect(),
-    })
-}
-
-/// Those of every package of the project.
-pub(crate) fn all_scripts(place: &Place) -> Vec<Package> {
-    let Some(root) = &place.root else {
-        return Vec::new();
-    };
-    let files = crate::artifact::project_files(root).unwrap_or_default();
-    let of = files.iter().filter(|f| f.ends_with("package.json"));
-    of.filter_map(|f| scripts_at(&place.at(&root.join(f.parent()?))))
-        .collect()
+    Some(scripts.collect())
 }
