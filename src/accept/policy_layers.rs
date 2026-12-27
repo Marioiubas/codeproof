@@ -15,6 +15,10 @@
 //!   below 80% unresolved unless a rule says that it is enough (1.0.0-rc.9
 //!   audit). Where a base rule is about the same checks, that rule still asks
 //!   for its own;
+//! - nor may a `min_level` below `tested`, which a strict gate asks of every
+//!   requirement unless a rule says that less is enough (1.0.0-rc.11). The
+//!   verdict of a verification rests on its requirements, so a base that asks
+//!   for that one asks for them;
 //! - `on_inconclusive` may go from `escalate` to `block`, not back;
 //!   `require_all_checks_pass`, `require_signed_evidence` and `strict` may
 //!   be turned on, not off; `multiplicity` may only get stronger (none → by → holm)
@@ -27,9 +31,10 @@
 //! repository cannot swap the organisation's base. The merged policy's
 //! digest is what a decision records.
 
-use super::evidence::EvidenceKind;
+use super::evidence::{EvidenceKind, SubjectKind};
 use super::policy::{
     DEFAULT_MIN_CALIBRATION, LOW_CONFIDENCE, Multiplicity, OnInconclusive, Policy, Rule,
+    SEEN_TO_RUN, VERIFICATION,
 };
 use anyhow::{Result, bail};
 use globset::Glob;
@@ -63,7 +68,7 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
             rule_loosenings(br, or, &mut out);
         }
         if let Some(level) = or.min_confidence.filter(|l| *l < LOW_CONFIDENCE)
-            && base_expects_more(base, or)
+            && base_expects_more(base, or, |r| r.min_confidence.is_none(), false)
         {
             out.push(format!(
                 "rule {}: min_confidence {level} accepts intervals below {}%, which the base does not say it does (state {LOW_CONFIDENCE} or more, or have the base state the level)",
@@ -71,21 +76,44 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
                 LOW_CONFIDENCE * 100.0
             ));
         }
+        let software = |r: &Rule| r.subject.is_none_or(|s| s == SubjectKind::Software);
+        let whole = |r: &Rule| software(r) && all_match(&r.checks, VERIFICATION);
+        if let Some(level) = or.min_level.filter(|l| *l < SEEN_TO_RUN && software(or))
+            && base_expects_more(
+                base,
+                or,
+                |r| r.min_level.is_none(),
+                base.rules.iter().any(whole),
+            )
+        {
+            out.push(format!(
+                "rule {}: min_level {} accepts requirements whose tests were not seen to run, which the base does not say it does (state {} or more, or have the base state the level)",
+                or.id,
+                level.label(),
+                SEEN_TO_RUN.label()
+            ));
+        }
     }
     out
 }
 
-/// Whether `rule` of a layer, with a low `min_confidence` of `level`, gives up
-/// what `base` asks of the same checks by saying nothing.
-fn base_expects_more(base: &Policy, rule: &Rule) -> bool {
+/// Whether `rule` of a layer, which states less than a strict gate asks for by
+/// itself, gives up what `base` asks of the same checks by saying nothing: a
+/// rule is `silent`, or, where no rule is about them, they are `asked` for.
+fn base_expects_more(
+    base: &Policy,
+    rule: &Rule,
+    silent: impl Fn(&Rule) -> bool,
+    asked: bool,
+) -> bool {
     match base.rules.iter().find(|b| b.id == rule.id) {
         // A stated one is compared with the rest of the rule.
-        Some(b) => b.min_confidence.is_none(),
+        Some(b) => silent(b),
         // The rules of the base stay, and one about the same checks still
-        // asks for what it states, or for 80%. Without one, the checks are
-        // looked at if all are.
+        // asks for what it states, or for what a strict gate does. Without
+        // one, the checks are looked at if all are.
         None => {
-            base.policy.require_all_checks_pass
+            (base.policy.require_all_checks_pass || asked)
                 && !base.rules.iter().any(|b| {
                     all_match(&b.checks, &rule.checks)
                         && b.subject.is_none_or(|s| Some(s) == rule.subject)

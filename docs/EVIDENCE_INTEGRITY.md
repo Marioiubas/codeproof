@@ -65,6 +65,7 @@ By default the gate only warns when it was not given the means to protect itself
 | The symbolic links of the repository, where `[protect]` has paths (1.0.0-rc.11, [below](#links)) | warning | unresolved: the policy's `on_inconclusive` decides. Where there is no checkout at all, a warning |
 | A current report, not a stale one (above) | inconclusive | block, as with `require_signed_evidence` |
 | An interval with a confidence of 80% or more, or a rule about it that sets `min_confidence` (1.0.0-rc.9) | warning | unresolved: the policy's `on_inconclusive` decides |
+| Requirements whose mapped tests were seen to run (evidence level `tested`), or a rule about them that sets `min_level` (1.0.0-rc.11, [below](#requirements-that-count)) | counts without comment | unresolved: the policy's `on_inconclusive` decides |
 | A version 2 approval, where one is needed | version 1 if the policy accepts it | version 2 only |
 
 Switch it on in either place:
@@ -74,6 +75,10 @@ Switch it on in either place:
 name = "release"
 schema_version = "2"   # required with `strict`, so an older CodeProof refuses the file
 strict = true
+
+[[rules]]
+id = "verified"
+checks = "{software.verification,requirement.*}"
 ```
 
 ```bash
@@ -104,6 +109,29 @@ Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc
 So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
 
 *Limits.* The commit is the word of whoever ran the import. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+
+### Requirements that count
+
+Where the output of a test runner names no test, a requirement is `traced`: tests are mapped to it, and the suite exited with 0. That says nothing of a test that was never collected. Since 1.0.0-rc.11 a strict gate counts a requirement of a verification report, raw or converted, only from the level `tested` on: each mapped test was seen to run and to pass. Below that, or without a level, it is unresolved, and the reason says what to do:
+
+- use a reporter that names each test (`pytest -v`, `go test -v`, `cargo test`, `node --test`), or give a JUnit file in `[project] results`;
+- or say in the policy that less is enough:
+
+```toml
+[[rules]]
+id = "requirements"
+checks = "requirement.*"
+min_level = "traced"
+```
+
+A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take requirements out of a wide pattern such as `*` then. `min_level` holds for every check that its rule covers, and only requirements have a level: give them a rule of their own.
+
+What else rests on requirements goes by the same rule:
+
+- `software.verification` is the verdict that all requirements are met. A rule about it relies on each requirement that no rule is about, and so does `require_all_checks_pass`. They are unresolved until those tests were seen to run, or a rule about `requirement.*` states the level that is enough.
+- `tests.suite` says that the suite passed and nothing of requirements. It counts, and where no rule asks for the requirements, the decision has a warning that names those whose tests were not seen to run.
+
+A requirement is not refused when one of its behavioural contracts held in the run (`--run-contracts`), when it is `confirmed`, or when the evidence is formal or statistical. The default gate and `verify` do not change: to have `verify` ask for a level, set `[thresholds] min_evidence_level`. A policy layer cannot state a level below `tested` where the layers above it are silent ([OPERATIONS.md](OPERATIONS.md#which-layer-wins)).
 
 ### AegisQ reports
 

@@ -753,3 +753,257 @@ fn marks_in_a_submodule_and_a_sparse_checkout() {
     d.write("repo/docs/a.txt", "2\n");
     assert!(dirty(), "written there all the same");
 }
+
+// ------------------------------- requirements whose tests nobody saw run
+
+/// The project, with a runner that names each test or only exits with 0.
+fn seen_to_run(named: bool) -> Dir {
+    let d = Dir::project("");
+    if !named {
+        d.write("repo/run.sh", "echo fine\n").commit();
+    }
+    d
+}
+
+fn rule(id: &str, checks: &str, more: &str) -> String {
+    format!("[[rules]]\nid = \"{id}\"\nchecks = \"{checks}\"\n{more}\n")
+}
+
+const TRACED: &str = "min_level = \"traced\"";
+
+/// Where the output of the runner names no test, a requirement is met by the
+/// exit code of the suite, and a test that was never collected is no failure.
+/// A strict gate took it, and only `evidence_level` told.
+// @req(CP-78)
+#[test]
+fn a_strict_gate_asks_that_the_tests_of_a_requirement_were_seen_to_run() {
+    let all = |more: &str| rule("all", "requirement.*", more);
+    let whole = rule("whole", "software.verification", "");
+    let suite = rule("suite", "tests.suite", "");
+    let every = "require_all_checks_pass = true\n".to_string();
+    let blocks = "on_inconclusive = \"block\"\n".to_string();
+    let by_policy = "schema_version = \"2\"\nstrict = true\n".to_string();
+    // (case, the policy, traced under strict, traced by default)
+    let cases = [
+        ("silent", all(""), 3, 0),
+        ("silent, and it blocks", blocks + &all(""), 1, 0),
+        ("the policy is strict", by_policy + &all(""), 3, 3),
+        ("this requirement", rule("r", "requirement.R1", ""), 3, 0),
+        ("among others", RULES.to_string(), 3, 0),
+        ("of software", all("subject = \"software\""), 3, 0),
+        (
+            "another figure",
+            all("metric = \"assertions\"\nmin = 1"),
+            3,
+            0,
+        ),
+        ("all checks are asked for", every.clone() + &suite, 3, 0),
+        ("the verdict rests on it", whole.clone(), 3, 0),
+        ("it asks for more", all("min_level = \"tested\""), 3, 3),
+        (
+            "one is silent",
+            all("") + &rule("r", "requirement.R1", TRACED),
+            3,
+            0,
+        ),
+        ("CONTROL it says so", all(TRACED), 0, 0),
+        ("CONTROL or for less", all("min_level = \"none\""), 0, 0),
+        ("CONTROL beside the verdict", all(TRACED) + &whole, 0, 0),
+        ("CONTROL beside all", every + &all(TRACED), 0, 0),
+        ("CONTROL not asked for", suite.clone(), 0, 0),
+        (
+            "CONTROL of a model",
+            suite.clone() + &all("subject = \"model\"\nmin_checks = 0"),
+            0,
+            0,
+        ),
+    ];
+    for named in [false, true] {
+        let d = seen_to_run(named);
+        d.verify(true, "", "raw.json", &[]);
+        d.converted("raw.json", "converted.json");
+        let level = d.json("raw.json")["requirements"][0]["evidence_level"].clone();
+        assert_eq!(level, if named { "tested" } else { "traced" });
+        for (case, policy, strict, default) in &cases {
+            for report in ["raw.json", "converted.json"] {
+                for (is_strict, want) in [(true, *strict), (false, *default)] {
+                    let said = d.gate(policy, report, is_strict, &[]);
+                    let want = if named { 0 } else { want };
+                    let what = format!("{case}, {report}, {named}, {is_strict}: {}", said.out);
+                    assert_eq!(said.code, want, "{what}");
+                    let unseen = "nothing shows that the tests mapped to them ran";
+                    let told = said.reasons.contains(unseen);
+                    let own = policy.contains("\"tested\"");
+                    assert_eq!(told, want != 0 && !own, "{what}");
+                    if told {
+                        for word in ["pytest -v", "[project] results", TRACED] {
+                            assert!(said.out.contains(word), "{what}");
+                        }
+                    }
+                    // A policy that asks for no requirement says nothing of
+                    // them, and is told so.
+                    let bare = policy == &suite || case.ends_with("of a model");
+                    let warned = said.warnings.contains(unseen);
+                    assert_eq!(warned, bare && is_strict && !named, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// What the requirement was met by is not always a test that a runner names.
+// @req(CP-78)
+#[test]
+fn a_requirement_that_no_test_was_needed_for_is_not_refused() {
+    let d = seen_to_run(false);
+    let contract = "[[contracts]]\nname = \"c\"\nrequirement_id = \"r1\"\nkind = \"cli\"\ncommand = \"sh run.sh\"\n";
+    d.write("repo/codeproof.toml", format!("{CONFIG}\n{contract}"));
+    d.commit();
+    let all = rule("all", "requirement.*", "");
+    // A contract that was not run shows nothing.
+    d.verify(true, "", "without.json", &[]);
+    d.verify(true, "", "with.json", &["--run-contracts"]);
+    d.converted("with.json", "converted.json");
+    for (report, want) in [("without.json", 3), ("with.json", 0), ("converted.json", 0)] {
+        let said = d.gate(&all, report, true, &[]);
+        assert_eq!(said.code, want, "{report}: {}", said.out);
+    }
+    // Evidence of other tools, or of an earlier release.
+    let head = d.git(&["rev-parse", "HEAD"]);
+    let cases = [
+        ("observed", json!({"evidence_level": "tested"}), 0),
+        ("observed", json!({"evidence_level": "confirmed"}), 0),
+        ("formal", json!({}), 0),
+        ("observed", json!({"evidence_level": "traced"}), 3),
+        ("static", json!({"evidence_level": "none"}), 3),
+        ("observed", json!({}), 3),
+        ("observed", json!({"evidence_level": "certain"}), 3),
+    ];
+    for (kind, attributes, want) in cases {
+        let what = format!("{kind} {attributes}");
+        let report = json!({"schema_version": "1.0.0", "tool_version": "1.0.0",
+            "generated_at": "2026-12-27T00:00:00Z", "verdict": "pass",
+            "subject": {"kind": "software", "name": "p", "version": head},
+            "checks": [{"id": "requirement.R1", "title": "t", "kind": kind, "verdict": "pass",
+                "measurements": {}, "attributes": attributes, "evidence": [], "reasons": []}]});
+        d.write("other.json", report.to_string());
+        d.ok(&["seal", "other.json", "--sign-key", KEY]);
+        let said = d.gate(&all, "other.json", true, &[]);
+        assert_eq!(said.code, want, "{what}: {}", said.out);
+        assert_eq!(d.gate(&all, "other.json", false, &[]).code, 0, "{what}");
+    }
+}
+
+/// A layer that states a level below `tested` where its base is silent takes
+/// away what a strict gate asks for.
+// @req(CP-78)
+#[test]
+fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
+    let same = |more: &str| rule("r", "requirement.*", more);
+    let mine = |more: &str| rule("mine", "requirement.*", more);
+    let one = |more: &str| rule("mine", "requirement.R1", more);
+    let whole = || rule("whole", "software.*", "");
+    let (none, tested) = ("min_level = \"none\"", "min_level = \"tested\"");
+    let every = "require_all_checks_pass = true\n";
+    // (case, the base's settings, its rules, the repository's, refused)
+    let cases = [
+        ("the same rule", "", same(""), same(TRACED), true),
+        ("nothing at all", "", same(""), same(none), true),
+        ("lower than stated", "", same(tested), same(TRACED), true),
+        (
+            "a new rule, all looked at",
+            every,
+            String::new(),
+            mine(TRACED),
+            true,
+        ),
+        (
+            "a new rule, the verdict asked for",
+            "",
+            whole(),
+            mine(TRACED),
+            true,
+        ),
+        ("about one", "", whole(), one(TRACED), true),
+        ("CONTROL at the floor", "", same(""), same(tested), false),
+        ("CONTROL silent", "", same(""), same(""), false),
+        (
+            "CONTROL the base says so",
+            "",
+            same(TRACED),
+            same(TRACED),
+            false,
+        ),
+        (
+            "CONTROL beside the verdict",
+            "",
+            whole() + &same(TRACED),
+            one(TRACED),
+            false,
+        ),
+        (
+            "CONTROL the base still asks",
+            every,
+            same(""),
+            mine(TRACED),
+            false,
+        ),
+        (
+            "CONTROL not looked at before",
+            "",
+            rule("s", "tests.suite", ""),
+            mine(TRACED),
+            false,
+        ),
+        (
+            "CONTROL of a model",
+            every,
+            String::new(),
+            mine("subject = \"model\"\nmin_level = \"traced\""),
+            false,
+        ),
+    ];
+    let d = Dir::new();
+    d.ok(&["keygen", "--out-dir", "org"]);
+    let layer = |name: &str, settings: &str, rules: &str| {
+        let text = format!("[policy]\nname = \"{name}\"\n{settings}{rules}");
+        d.write(&format!("{name}.toml"), text);
+        let sign = ["attest", "sign", "--purpose", "policy-layer", "--key"];
+        let what = ["org/codeproof-ed25519.pem", &format!("{name}.toml")];
+        d.ok(&[&sign[..], &what].concat());
+    };
+    for (case, settings, base, repo, refused) in &cases {
+        layer("base", settings, base);
+        layer("repo", "", repo);
+        let key = "org/codeproof-ed25519.pub.pem";
+        let args = [
+            "policy",
+            "resolve",
+            "base.toml",
+            "repo.toml",
+            "--layer-key",
+            key,
+        ];
+        let (code, out) = d.run(&args);
+        assert_eq!(code != 0, *refused, "{case}: {out}");
+        assert!(!refused || out.contains("min_level"), "{case}: {out}");
+    }
+}
+
+/// The policy that the documentation shows for strict acceptance passes a
+/// report of tests that were seen to run, and no other.
+// @req(CP-78)
+#[test]
+fn the_documented_strict_policy_works() {
+    let text = include_str!("../docs/EVIDENCE_INTEGRITY.md");
+    let after = text.split("Switch it on in either place:").nth(1).unwrap();
+    let block = after.split("```toml\n").nth(1).unwrap().split("```").next();
+    let policy = block.unwrap().replace("[policy]\nname = \"release\"\n", "");
+    assert!(policy.contains("strict = true"), "{policy}");
+    for (named, want) in [(true, 0), (false, 3)] {
+        let d = seen_to_run(named);
+        d.verify(true, "", "r.json", &[]);
+        let said = d.gate(&policy, "r.json", true, &[]);
+        assert_eq!(said.code, want, "{}", said.out);
+    }
+}

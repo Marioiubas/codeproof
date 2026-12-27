@@ -1517,6 +1517,15 @@ fn decide_inner(
     } else {
         warnings.extend(low);
     }
+    // A requirement that nobody saw a test of is met by an exit code alone.
+    let mut any_unseen = false;
+    if strict {
+        let unseen = super::policy::unseen_requirements(&policy.policy, reports);
+        any_unseen = !unseen.relied_on.is_empty();
+        let relied_on = unseen.relied_on.iter();
+        reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
+        warnings.extend(unseen.not_asked);
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -1532,6 +1541,7 @@ fn decide_inner(
         || protection.outcome == RuleOutcome::Unresolved
         || any_unbound
         || any_low
+        || any_unseen
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
