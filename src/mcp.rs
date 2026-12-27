@@ -12,7 +12,9 @@ use crate::language::Language;
 use crate::model::ExecutionMode;
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::paths::PathExt as _;
-use crate::verifier::{VerifyOptions, scan_only, suggest_remediations, verify_project};
+use crate::verifier::{
+    VerifyOptions, scan_only, suggest_remediations, unanalyzed_files, verify_project,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -236,6 +238,13 @@ const KNOWN_TOOLS: &[&str] = &[
     "check_dataflow",
     "run_contracts",
 ];
+
+/// The files that were not analysed, and why: no findings in them say nothing.
+fn unanalyzed_json(files: &[(String, String)]) -> Value {
+    let all = files.iter();
+    all.map(|(f, why)| json!({"file": f, "reason": why}))
+        .collect()
+}
 
 /// Adds MCP tool annotations so clients can tell read-only tools from ones
 /// that run repository code. In read-only mode every tool is read-only.
@@ -522,7 +531,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     "test_cases_found": scan.tests.len(),
                     "suppressed_findings": scan.suppressed_findings,
                     "findings_count": scan.findings.len(),
-                    "unanalyzed": scan.unanalyzed.iter().map(|(f, why)| json!({"file": f, "reason": why})).collect::<Vec<_>>(),
+                    "unanalyzed": unanalyzed_json(&scan.unanalyzed),
                     "findings": scan.findings
                 })
             }),
@@ -606,9 +615,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
             "verify_proof" => {
                 let artifact_path = match args.get("artifact_path").and_then(|v| v.as_str()) {
                     Some(p) => resolve_allowed_path(&cfg.allow_root, p)?,
-                    None => {
-                        resolve_allowed(&cfg.allow_root, &root.join(".codeproof/report.json"))?
-                    }
+                    None => resolve_allowed(&cfg.allow_root, &root.join(".codeproof/report.json"))?,
                 };
                 let verify_key = match args.get("verify_key").and_then(|v| v.as_str()) {
                     Some(p) => Some(resolve_allowed_path(&cfg.allow_root, p)?),
@@ -671,12 +678,14 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                         Ok(json!({
                             "project": scan.config.project.name,
                             "requirements_count": items.len(),
+                            "unanalyzed": unanalyzed_json(&scan.unanalyzed),
                             "toml": toml_text
                         }))
                     } else {
                         Ok(json!({
                             "project": scan.config.project.name,
                             "requirements_count": items.len(),
+                            "unanalyzed": unanalyzed_json(&scan.unanalyzed),
                             "requirements": items
                         }))
                     }
@@ -698,6 +707,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     "file": analysis.path,
                     "language": analysis.language.display_name(),
                     "tests_found": analysis.tests.len(),
+                    "unanalyzed": unanalyzed_json(&unanalyzed_files(std::slice::from_ref(&analysis))),
                     "findings": analysis.findings
                 }))
             }

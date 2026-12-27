@@ -1055,6 +1055,12 @@ fn who_changes_a_value_is_read_once() {
         });
         one(go(&body, ""))
     });
+    grows("Go branches after many locals", 100, 6, false, |n| {
+        let body = all(n, |i| {
+            format!("a{i} := {i}\nif Refund({i}, 1) == 3 {{ a{i} = 1 }} else {{ a{i} = 2 }}\n")
+        });
+        one(go(&format!("{body}if a0 != 2 {{ t.Fatal() }}"), ""))
+    });
     grows("Rust counters", 100, 6, false, |n| {
         let body = all(n, |i| {
             format!("let mut n{i} = 0; for _ in items(3) {{ n{i} += 1; }} assert_eq!(n{i}, 3);\n")

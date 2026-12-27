@@ -418,17 +418,7 @@ impl<'t> Idle<'t> {
                 closures(&mut found);
                 &[".join", ".await", "joinAll"]
             }
-            (Family::Java, "submit" | "execute")
-                if statement && {
-                    let r = receiver.to_ascii_lowercase();
-                    ["exec", "pool", "service", "thread"]
-                        .iter()
-                        .any(|w| r.contains(w))
-                } =>
-            {
-                closures(&mut found);
-                &[".get(", "join(", "invokeAll", "ncaughtExceptionHandler"]
-            }
+            // An executor's `submit` and `execute`: [`super::chains_jvm`].
             (Family::Java, "runAsync" | "supplyAsync") if statement => {
                 closures(&mut found);
                 &[".get(", "join("]

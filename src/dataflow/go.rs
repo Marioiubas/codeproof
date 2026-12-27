@@ -230,6 +230,8 @@ pub(super) struct GoTestState<'a> {
     /// constant as what it was.
     own: std::ops::Range<usize>,
     env: BTreeMap<String, ValueOrigin>,
+    /// What each name that was set held before, in order.
+    held: Vec<(String, Option<ValueOrigin>)>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -241,6 +243,29 @@ pub(super) struct GoTestState<'a> {
     decided_in_loop: Option<ValueOrigin>,
     in_loop: bool,
     budget: Budget,
+}
+
+impl GoTestState<'_> {
+    fn set(&mut self, name: String, origin: ValueOrigin) {
+        let before = self.env.insert(name.clone(), origin);
+        self.held.push((name, before));
+    }
+
+    /// Takes back what was set since `mark`, and gives what that was last.
+    fn take_back(&mut self, mark: usize) -> BTreeMap<String, ValueOrigin> {
+        let mut out = BTreeMap::new();
+        crate::walk::count(self.held.len() - mark);
+        for (name, before) in self.held.split_off(mark).into_iter().rev() {
+            let last = match before {
+                Some(before) => self.env.insert(name.clone(), before),
+                None => self.env.remove(&name),
+            };
+            if let Some(last) = last {
+                out.entry(name).or_insert(last);
+            }
+        }
+        out
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +428,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                         true => origin,
                         false => origin.join(ValueOrigin::Unknown),
                     };
-                    state.env.insert(name.to_string(), origin);
+                    state.set(name.to_string(), origin);
                 } else {
                     // `seen[key] = true` and `sum += n` keep what was there.
                     let origin = match place.child_by_field_name("index") {
@@ -427,7 +452,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     let mut names = Vec::new();
                     collect_go_lhs_names(name_node, source, &mut names);
                     for n in names {
-                        state.env.insert(n, origin);
+                        state.set(n, origin);
                     }
                 }
             }
@@ -459,7 +484,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
         }
         "if_statement" => {
             state.is_own(stmt, source);
-            let before = state.env.clone();
+            let before = state.held.len();
             if let Some(init) = stmt.child_by_field_name("initializer") {
                 analyze_go_stmt(init, source, state);
             }
@@ -468,9 +493,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
             {
                 let around = state.decided_by;
                 let origin = eval_go_expr(cond, source, state);
-                let otherwise = stmt
-                    .child_by_field_name("alternative")
-                    .map(|alt| (alt, state.env.clone()));
+                let mark = state.held.len();
                 if block_contains_go_t_failure(conseq, source, &state.names) {
                     let mut ids = Vec::new();
                     collect_go_identifiers(cond, source, &mut ids);
@@ -493,20 +516,20 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     state.decide(origin);
                     analyze_go_block(conseq, source, state);
                 }
-                if let Some((alt, env)) = otherwise {
-                    let after = std::mem::replace(&mut state.env, env);
+                if let Some(alt) = stmt.child_by_field_name("alternative") {
+                    let after = state.take_back(mark);
                     state.decide(origin);
                     // A round before may have been in the other branch.
                     if state.in_loop && !state.is_in_own(stmt) {
                         for (_, name) in state.changed.clone().flow.written(conseq.byte_range()) {
-                            let other = after.get(*name).copied();
+                            let other = after.get(*name).or(state.env.get(*name)).copied();
                             state.join(name, other.map_or(origin, |o| o.join(origin)));
                         }
                     }
                     analyze_go_stmt(alt, source, state);
                     for (name, origin) in after {
                         let other = state.env.get(&name).map_or(origin, |o| o.join(origin));
-                        state.env.insert(name, other);
+                        state.set(name, other);
                     }
                 }
                 // `if err != nil { return }` decides about what follows, and
@@ -520,11 +543,16 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     state.decided_in_loop = Some(so_far.map_or(origin, |o| o.join(origin)));
                 }
             }
-            for (k, prev) in before {
-                if let Some(cur) = state.env.get_mut(&k)
-                    && *cur != prev
+            // What it set may be as it was: only that, however much there is.
+            let mut seen = BTreeSet::new();
+            crate::walk::count(state.held.len() - before);
+            for i in before..state.held.len() {
+                let (name, prev) = state.held[i].clone();
+                if seen.insert(name.clone())
+                    && let (Some(prev), Some(cur)) = (prev, state.env.get(&name).copied())
+                    && cur != prev
                 {
-                    *cur = prev.join(*cur);
+                    state.set(name, prev.join(cur));
                 }
             }
             // `if refund() == 3 { found = true }`
@@ -578,6 +606,7 @@ impl<'a> GoTestState<'a> {
             changed,
             own: 0..0,
             env: BTreeMap::new(),
+            held: Vec::new(),
             asserted_identifiers: BTreeSet::new(),
             assertions: Vec::new(),
             ignored_calls: Vec::new(),
@@ -597,7 +626,7 @@ impl<'a> GoTestState<'a> {
     fn join(&mut self, name: &str, origin: ValueOrigin) {
         let before = self.env.get(name).copied();
         let origin = before.unwrap_or(ValueOrigin::Unknown).join(origin);
-        self.env.insert(name.to_string(), origin);
+        self.set(name.to_string(), origin);
     }
 
     fn is_in_own(&self, node: Node<'_>) -> bool {
@@ -681,7 +710,7 @@ fn go_loop_origin<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'
                 collect_go_lhs_names(left, source, &mut names);
             }
             for name in names {
-                state.env.insert(name, origin.join(ValueOrigin::Unknown));
+                state.set(name, origin.join(ValueOrigin::Unknown));
             }
             Some(origin)
         }

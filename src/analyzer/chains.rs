@@ -25,7 +25,7 @@
 use super::inert::{Span, is_function, named};
 use super::node_text;
 use crate::walk::{Links, Visit, fact, preorder, preorder_with};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -133,6 +133,8 @@ struct Chains<'t, 's> {
     flushed: super::flushed::Flushed<'s>,
     /// How many variables and functions deep [`Chains::value`] is.
     depth: usize,
+    /// The same for the questions that [`Chains::deeper`] asks.
+    followed: Cell<usize>,
     /// What a subscriber throws is lost, unless something waits: up to where
     /// it is not.
     uncaught: bool,
@@ -172,6 +174,7 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         factories: RefCell::default(),
         ends: HashMap::new(),
         depth: 0,
+        followed: Cell::new(0),
         uncaught,
         waits: 0,
     };
@@ -751,6 +754,21 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// What the chain that ends with `n` starts from.
     fn start(&self, n: Node<'t>) -> Start<'t> {
+        self.deeper(|| self.start_of(n)).unwrap_or(Start::Other)
+    }
+
+    /// What `ask` says, unless that many variables were followed to it.
+    fn deeper<T>(&self, ask: impl FnOnce() -> T) -> Option<T> {
+        let depth = self.followed.get();
+        (depth < DEPTH).then(|| {
+            self.followed.set(depth + 1);
+            let v = ask();
+            self.followed.set(depth);
+            v
+        })
+    }
+
+    fn start_of(&self, n: Node<'t>) -> Start<'t> {
         let mut path = Vec::new();
         let mut n = n;
         let v = loop {
@@ -830,8 +848,11 @@ impl<'t, 's> Chains<'t, 's> {
             return *known;
         }
         self.factories.borrow_mut().insert(n.id(), false);
-        let v = self.is_given(n, |v| v.kind() != "object" && self.is_factory(v))
-            || self.made_by(n, |g| self.is_factory(g));
+        let v = self.deeper(|| {
+            self.is_given(n, |v| v.kind() != "object" && self.is_factory(v))
+                || self.made_by(n, |g| self.is_factory(g))
+        });
+        let v = v.unwrap_or(false);
         self.factories.borrow_mut().insert(n.id(), v);
         v
     }

@@ -616,6 +616,15 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
         .collect()
 }
 
+/// The same of a report, whose gates name them.
+pub fn unanalyzed_of(report: &VerificationReport) -> Vec<(String, String)> {
+    let gates = report.inconclusive_gates.iter();
+    gates
+        .filter_map(|g| g.split_once(": not analysed: "))
+        .map(|(file, why)| (file.to_string(), why.to_string()))
+        .collect()
+}
+
 /// The files and lines that the analyses note as `which` tells.
 fn lines_of(
     analyses: &[crate::model::FileAnalysis],
@@ -692,6 +701,18 @@ pub fn suggest_remediations(report: &VerificationReport) -> Vec<RemediationItem>
                     .to_string(),
             });
         }
+    }
+
+    for (file, why) in unanalyzed_of(report) {
+        items.push(RemediationItem {
+            priority: 1,
+            category: "unanalyzed".to_string(),
+            title: format!("{file} is not analysed"),
+            action: format!("Nothing is known of its tests and code: {why}"),
+            file: Some(file),
+            line: None,
+            requirement_id: None,
+        });
     }
 
     for f in &report.findings {

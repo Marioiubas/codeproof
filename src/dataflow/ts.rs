@@ -270,9 +270,12 @@ pub(super) fn visit_tests(
     let js = crate::analyzer::decl::JsFile::new(root, source);
     let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
     let mut unclear = BTreeSet::new();
+    // A possible hook of tape is a test where the analyzer took it for one.
+    let tests: BTreeSet<usize> = out.tests.iter().map(|t| t.line).collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
             && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
+            && (!test_info.may_be_hook || tests.contains(&(node.start_position().row + 1)))
         {
             let is_unclear = analyze_test_body(
                 test_info.callback,
@@ -296,6 +299,7 @@ pub(super) fn visit_tests(
 pub(super) struct TestBlock<'a> {
     name: String,
     callback: Node<'a>,
+    may_be_hook: bool,
 }
 
 /// The test `node` declares, if it runs. `js` and `inactive` are the
@@ -317,6 +321,7 @@ pub(super) fn extract_active_test_callback<'a>(
     }
     let callback = decl.body?;
     Some(TestBlock {
+        may_be_hook: js.may_be_hook(&decl),
         name: decl.name,
         callback,
     })
@@ -507,7 +512,8 @@ pub(super) fn analyze_test_body<'a>(
             let (data, dead) = (BTreeSet::new(), dead.is_some());
             let defines = |name: &str| super::shapes::defines(shapes, "js", name);
             let all = all.clone();
-            super::unclear::says_nothing(body, source, data, all, stand_ins, &defines, dead)
+            let names = super::js_stand_ins::Known::new(stand_ins, &defines);
+            super::unclear::says_nothing(body, source, data, all, &names, &defines, dead)
         }
     };
     // Nothing but the stand-ins is called, and one is asked how often.
@@ -1266,7 +1272,7 @@ fn record_assertion_call<'a>(
             if (fn_text.contains("equal") || fn_text.contains("Equal")) && named.len() >= 3 {
                 named.pop();
             }
-            if fn_text == "assert.fail" {
+            if fn_text == "assert.fail" || super::helpers::js_only_runs(&fn_text) {
                 return true;
             }
             let origins = named.iter().map(|arg| {
@@ -1288,6 +1294,8 @@ fn record_assertion_call<'a>(
                 })
                 .map(|(_, o)| *o)
                 .reduce(join_strict)
+                // What was handed to `assert.step(…)` until then.
+                .filter(|_| fn_text != "assert.verifySteps")
                 .unwrap_or(ValueOrigin::Unknown);
             state.assertions.push(AssertionRecord {
                 node,
@@ -1979,17 +1987,24 @@ pub fn resolve_ts_helper_exports(files: &[ScannedFile]) -> BTreeMap<(String, Str
             let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {
                 continue;
             };
-            let root = tree.root_node();
-            let stand_ins = FileStandIns::new(root, &file.source);
-            let symbols = collect_file_symbols(root, &file.source, &stand_ins);
-            collect_exported_helper_origins(
-                root,
-                &file.source,
-                &file.rel_path,
-                &symbols,
-                &prev,
-                &mut exports,
-            );
+            // One that takes more is not analysed for itself either.
+            let mut found = BTreeMap::new();
+            let whole = crate::walk::bounded(&file.source, || {
+                let root = tree.root_node();
+                let stand_ins = FileStandIns::new(root, &file.source);
+                let symbols = collect_file_symbols(root, &file.source, &stand_ins);
+                collect_exported_helper_origins(
+                    root,
+                    &file.source,
+                    &file.rel_path,
+                    &symbols,
+                    &prev,
+                    &mut found,
+                );
+            });
+            if whole.is_some() {
+                exports.extend(found);
+            }
         }
     }
     exports

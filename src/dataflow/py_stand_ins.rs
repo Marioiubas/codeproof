@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
+mod made;
 mod own;
+
+pub(super) use made::{Known, fixtures};
 
 /// How many steps a name is followed.
 const DEEP: usize = 6;
@@ -96,6 +99,8 @@ pub(super) struct FileStandIns<'t, 's> {
     functions: BTreeMap<&'s str, Node<'t>>,
     classes: BTreeMap<&'s str, Node<'t>>,
     /// By the start of the class.
+    bodies: BTreeMap<usize, Node<'t>>,
+    values: super::py_names::Given<'t>,
     methods: BTreeMap<(usize, &'s str), Node<'t>>,
     /// `self.limiter = RateLimiter(3)`
     attributes: BTreeMap<(usize, &'s str), Node<'t>>,
@@ -110,6 +115,9 @@ pub(super) struct FileStandIns<'t, 's> {
     /// Whose set-up runs the code: the classes', by where they begin, or that
     /// of all tests, at 0.
     set_up_runs: BTreeSet<usize>,
+    /// What is run before each test of these, and what is known of that.
+    set_ups: BTreeMap<usize, Vec<Node<'t>>>,
+    makes: made::Makes<'s>,
     /// The classes that a `@patch` decorates, and what it gives.
     gives: BTreeMap<usize, Vec<(Kind, String)>>,
     /// The names that a set-up knows a stand-in by, by where what it is for
@@ -119,6 +127,8 @@ pub(super) struct FileStandIns<'t, 's> {
     /// that is not known.
     changed: RefCell<BTreeMap<usize, Option<Rc<Vec<String>>>>>,
     helping: Cell<usize>,
+    /// How many mocks in one another are being read.
+    within: Cell<usize>,
     /// The fixtures that are being read, each asked for by the one before.
     reading: RefCell<Vec<String>>,
     /// `svc` of `from shop.core import Svc, svc`: an object, as `shop.core`
@@ -292,6 +302,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
             vars: BTreeMap::new(),
             functions: BTreeMap::new(),
             classes: BTreeMap::new(),
+            bodies: BTreeMap::new(),
+            values: Default::default(),
             methods: BTreeMap::new(),
             attributes: BTreeMap::new(),
             bases: BTreeMap::new(),
@@ -299,10 +311,13 @@ impl<'t, 's> FileStandIns<'t, 's> {
             top: Index::new(source.len()),
             everywhere: Index::new(source.len()),
             set_up_runs: BTreeSet::new(),
+            set_ups: BTreeMap::new(),
+            makes: Default::default(),
             gives: BTreeMap::new(),
             links: BTreeMap::new(),
             changed: RefCell::default(),
             helping: Cell::new(0),
+            within: Cell::new(0),
             reading: RefCell::default(),
             objects: BTreeSet::new(),
             returns: RefCell::default(),
@@ -337,6 +352,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
                     if let Some(name) = n.child_by_field_name("name") {
                         out.classes.insert(text(name), n);
                     }
+                    let body = n.child_by_field_name("body");
+                    out.bodies.extend(body.map(|b| (n.start_byte(), b)));
                     if !above.is_empty() {
                         does_more.insert(n.start_byte());
                         of_classes.push((n, above.to_vec()));
@@ -431,6 +448,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 }
             }
         }
+        for (hook, _, range) in &hooks {
+            out.set_ups.entry(range.0).or_default().push(*hook);
+        }
         let runs = hooks.iter().filter(|(h, ..)| out.runs_code(*h));
         out.set_up_runs = runs.map(|(_, _, range)| range.0).collect();
         top.index.close();
@@ -438,6 +458,21 @@ impl<'t, 's> FileStandIns<'t, 's> {
         // By what it is for: what is replaced, and by which hook.
         let mut by_range: BTreeMap<(usize, usize), BTreeMap<String, (usize, Kind)>> =
             BTreeMap::new();
+        // `repo = Mock()` in the body of a class is `self.repo` of its tests.
+        for (class, body) in &out.bodies {
+            let mut own = Scope {
+                index: Index::new(source.len()),
+                top: true,
+                ..Scope::default()
+            };
+            out.read(*body, &mut own);
+            own.index.close();
+            let of = by_range.entry((*class, body.end_byte())).or_default();
+            for (path, kind) in own.index.active(body.end_byte() - 1) {
+                let of_self = path.strip_prefix(LOCAL).map(|p| format!("{OF_SELF}{p}"));
+                of.extend(of_self.map(|p| (p, (usize::MAX, kind))));
+            }
+        }
         for (i, (hook, class, range)) in hooks.into_iter().enumerate() {
             let done = out.leaves_in_place(hook, class).0;
             if done.has_links() {
@@ -701,10 +736,10 @@ impl<'t, 's> FileStandIns<'t, 's> {
         function: Node<'t>,
         body: Node<'t>,
         above: &[Node<'t>],
-        class: Option<Node<'t>>,
+        // Where the class it is in begins.
+        class: Option<usize>,
     ) -> TestStandIns<'_, 't, 's> {
         let params = parameters(function, self.source);
-        let class = class.map(|c| c.start_byte());
         let end = body.end_byte();
         let mut scope = Scope {
             index: Index::new(end),
@@ -1308,19 +1343,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
     }
 
     fn assigns(&self, n: Node<'t>, scope: &mut Scope<'t, 's>) {
-        let (Some(left), Some(mut right)) = (
-            n.child_by_field_name("left"),
-            n.child_by_field_name("right"),
-        ) else {
+        let (Some(left), Some(right)) = (n.child_by_field_name("left"), self.values.by(n)) else {
             return;
         };
-        // `a = b = Mock()`
-        while right.kind() == "assignment" {
-            match right.child_by_field_name("right") {
-                Some(r) => right = r,
-                None => return,
-            }
-        }
         let at = n.end_byte();
         let text = |n: Node<'_>| node_text(n, self.source).trim();
         match left.kind() {
@@ -2004,7 +2029,15 @@ impl<'t, 's> FileStandIns<'t, 's> {
             _ if MOCKS.contains(&name) => Kind::Whole,
             _ => return None,
         };
-        self.of_options(n, scope, at).map(|k| k.max(kind))
+        // `Mock(run=Mock(run=…))`: each asks for what is in it.
+        let within = self.within.get();
+        if within > DEEP {
+            return None;
+        }
+        self.within.set(within + 1);
+        let of = self.of_options(n, scope, at);
+        self.within.set(within);
+        of.map(|k| k.max(kind))
     }
 
     /// What a value stands for in the place of a member of the code, `None`
@@ -2156,7 +2189,9 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 None => Place::of(own),
             });
         }
-        let own = format!("{LOCAL}{name}");
+        // What `setUpClass` puts on `cls` is what a test finds on `self`.
+        let of_class = name == "cls" && scope.class.is_some();
+        let own = format!("{LOCAL}{}", if of_class { "self" } else { name });
         if scope.params.contains(name) {
             let class = self.fixture(name).and_then(|f| f.class.clone());
             return Some(Place {
@@ -2372,20 +2407,21 @@ impl<'t> TestStandIns<'_, 't, '_> {
             && self.scope.fixtures.is_empty()
     }
 
-    fn any(&self, place: &Place, at: usize, ask: Ask) -> Option<Says> {
+    /// `ran`: whether the code ran before the test begins.
+    fn any(&self, place: &Place, at: usize, ask: Ask, ran: &dyn Fn() -> bool) -> Option<Says> {
         // What the test itself does is the last word.
         let here = ask(&self.scope.index, place, at);
         let restored = self.scope.restored.is_some_and(|r| r <= at);
         match here {
             None if restored => None,
-            None => self.outside(place, at, ask),
+            None => self.outside(place, at, ask, ran),
             Some(Says::Lost) if restored => None,
             // It is another object, but of a class that may be patched.
             Some(Says::Lost) => {
                 let class = place.class.clone();
                 let class = class.filter(|_| self.scope.index.is_new(place, at));
-                let class = class.and_then(|c| self.outside(&Place::of(c), at, ask));
-                class.or_else(|| self.outside(place, at, ask).map(|_| Says::No))
+                let class = class.and_then(|c| self.outside(&Place::of(c), at, ask, ran));
+                class.or_else(|| self.outside(place, at, ask, ran).map(|_| Says::No))
             }
             here => here,
         }
@@ -2401,7 +2437,7 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 
     /// The same by what was in place before the test.
-    fn outside(&self, place: &Place, at: usize, ask: Ask) -> Option<Says> {
+    fn outside(&self, place: &Place, at: usize, ask: Ask, ran: &dyn Fn() -> bool) -> Option<Says> {
         // A set-up comes after the imports of the file.
         let mut later = place.clone();
         for b in later.bound.iter_mut().filter(|b| b.early) {
@@ -2419,7 +2455,7 @@ impl<'t> TestStandIns<'_, 't, '_> {
         });
         let all = of_fixtures.chain([ask(&self.file.everywhere, &later, at)]);
         let set_up = match stand_in::together(all) {
-            Some(Says::Since(_)) if self.set_up_runs() => Some(Says::No),
+            Some(Says::Since(_)) if ran() => Some(Says::No),
             Some(Says::Since(_)) => Some(Says::Since(0)),
             says => says,
         };
@@ -2471,20 +2507,20 @@ impl<'t> TestStandIns<'_, 't, '_> {
     /// Whether a call of `callee` gives back what the test itself put there;
     /// `None` where nothing is known to be replaced.
     pub(super) fn answers(&self, callee: Node<'t>) -> Option<Says> {
-        self.asks(callee, Index::answers)
+        self.asks(callee, Index::answers, &|| self.set_up_runs())
     }
 
     /// Whether `n` reads a member that the test itself set.
     pub(super) fn holds(&self, n: Node<'t>) -> Option<Says> {
-        self.asks(n, Index::holds)
+        self.asks(n, Index::holds, &|| self.set_up_runs())
     }
 
-    fn asks(&self, n: Node<'t>, ask: Ask) -> Option<Says> {
+    fn asks(&self, n: Node<'t>, ask: Ask, ran: &dyn Fn() -> bool) -> Option<Says> {
         if self.is_empty() {
             return None;
         }
         let at = n.start_byte();
-        self.any(&self.file.place(n, &self.scope, at, 0)?, at, ask)
+        self.any(&self.file.place(n, &self.scope, at, 0)?, at, ask, ran)
     }
 }
 
@@ -2494,6 +2530,11 @@ impl<'t> TestStandIns<'_, 't, '_> {
     pub(super) fn path(&self, n: Node<'t>) -> Option<String> {
         let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
         (!place.own.starts_with(LOCAL)).then_some(place.own)
+    }
+
+    /// Whether a call of `callee` runs a stand-in, there and then.
+    pub(super) fn is_replaced(&self, callee: Node<'t>) -> bool {
+        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
     }
 
     /// Whether `name` is imported, and nothing else.
@@ -2517,47 +2558,6 @@ impl<'t> TestStandIns<'_, 't, '_> {
     /// What a variable of the file holds.
     pub(super) fn global(&self, name: &str) -> Option<Node<'t>> {
         self.file.vars.get(name).copied()
-    }
-}
-
-/// What pytest and its plugins give a test to work with.
-const TOOLS: &[&str] = &["caplog", "capsys", "mocker", "monkeypatch", "tmp_path"];
-
-impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
-    fn is_replaced(&self, callee: Node<'t>) -> bool {
-        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
-    }
-
-    fn is_own(&self, n: Node<'t>) -> bool {
-        self.is_replaced(n) || matches!(self.holds(n), Some(Says::Yes | Says::Since(_)))
-    }
-
-    fn is_code(&self, name: &str) -> bool {
-        match self.scope.params.contains(name) {
-            true => !TOOLS.contains(&name),
-            false => self.file.code.contains(name) || self.file.of_tests.contains(name),
-        }
-    }
-
-    fn is_tool(&self, callee: Node<'t>) -> bool {
-        let root = self.file.roots.of(callee, self.file.source);
-        if self.scope.params.contains(root) {
-            let name = callee.child_by_field_name("attribute");
-            let name = name.map_or("", |n| node_text(n, self.file.source).trim());
-            let of_case = name.starts_with("assert") || matches!(name, "addCleanup" | "subTest");
-            return TOOLS.contains(&root) || (root == "self" && of_case);
-        }
-        match self.file.imports.contains_key(root) {
-            true => !self.is_code(root),
-            false => {
-                let reads = own::BUILTINS.contains(&root) || matches!(root, "getattr" | "hasattr");
-                reads && self.is_builtin(root)
-            }
-        }
-    }
-
-    fn of_text(&self) -> &'static [&'static str] {
-        own::OF_TEXT
     }
 }
 
