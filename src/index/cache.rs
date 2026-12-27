@@ -67,6 +67,7 @@ pub struct KeyPart<'a> {
     pub language: Language,
     /// A requirement is about it.
     pub product: bool,
+    pub placed: bool,
     /// Digest of what the file contributes (its helpers and symbols).
     pub contribution: &'a str,
 }
@@ -95,7 +96,7 @@ pub fn index_key(parts: &[KeyPart<'_>]) -> String {
         put(p.rel_path.as_bytes());
         put(p.abs_path.as_os_str().as_encoded_bytes());
         put(p.language.display_name().as_bytes());
-        put(&[u8::from(p.product)]);
+        put(&[u8::from(p.product) | u8::from(p.placed) << 1]);
         put(p.contribution.as_bytes());
     }
     hex::encode(h.finalize())

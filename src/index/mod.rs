@@ -1087,6 +1087,8 @@ pub struct IndexInput<'a> {
     pub language: Language,
     /// A requirement is about it.
     pub product: bool,
+    /// Its place in the project around the scanned directory is one for tests.
+    pub placed: bool,
     pub helpers: &'a FileHelpers,
     pub symbols: &'a FileSymbols,
 }
@@ -2046,7 +2048,7 @@ fn is_script(input: &IndexInput<'_>) -> bool {
 /// none is one for a file that a requirement is about;
 /// [`Language::is_test_file`] knows where else each language keeps its tests.
 fn is_test_path(input: &IndexInput<'_>, any: bool) -> bool {
-    if Language::is_test_file(Path::new(input.rel_path)) {
+    if input.placed || Language::is_test_file(Path::new(input.rel_path)) {
         return true;
     }
     if input.product && !any {

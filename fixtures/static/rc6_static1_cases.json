@@ -3502,7 +3502,7 @@
     "test/price.test.tsx": "import tape from \"tape\";\nimport { price, load } from \"../src/price\";\ntape(\"x\", (assert) => { assert.deepEqual(price(), 100); assert.end(); });\n"
    },
    "exit": 0,
-   "tests": 0,
+   "tests": 1,
    "findings": []
   },
   "ok_tape_deeploose": {
@@ -3592,7 +3592,7 @@
     "test/price.test.tsx": "import * as v from \"vitest\";\nimport { price, load } from \"../src/price\";\nv.test(\"x\", () => { v.expect(price()).toBe(100); });\n"
    },
    "exit": 0,
-   "tests": 0,
+   "tests": 1,
    "findings": []
   },
   "bad_vitest_ctx": {

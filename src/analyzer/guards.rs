@@ -778,15 +778,18 @@ pub(crate) fn is_stub(body: Node<'_>, source: &str) -> bool {
             let t = node_text(n, source);
             let callee = t.split(['(', '{']).next().unwrap_or("").trim();
             let failing = matches!(callee.rsplit('.').next().unwrap_or(callee), "fail" | "Fail");
+            // Before what follows, which may read the file up to here.
+            if !failing {
+                return false;
+            }
             // What stands before the body: `@Override public boolean add(E e)`.
             let from = source[..body.start_byte()]
                 .rfind([';', '}', '{'])
                 .map_or(0, |i| i + 1);
             let head = &source[from..body.start_byte()];
-            return failing
-                && head
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .any(|w| matches!(w, "Override" | "override"));
+            return head
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|w| matches!(w, "Override" | "override"));
         }
         if !matches!(
             n.kind(),
