@@ -597,7 +597,7 @@ impl Tail {
             self.failures.extend(new);
         }
         self.ended = match name {
-            "" => Some(true).filter(|_| all.iter().all(|w| w.runs.is_empty())),
+            "" => all.iter().all(|w| w.runs.is_empty()).then_some(true),
             "exit" => {
                 let failed = match given.first() {
                     Some(value) => self.is_failure(value),
@@ -605,7 +605,7 @@ impl Tail {
                 };
                 self.can_be_0 |= !failed;
                 self.left = true;
-                Some(false).filter(|_| failed)
+                failed.then_some(false)
             }
             // What it runs may end all.
             "exec" if !given.is_empty() => {
