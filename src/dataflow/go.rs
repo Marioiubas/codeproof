@@ -1,6 +1,6 @@
 //! Go `_test.go` data-flow (CP009, CP012).
 
-use super::changed::{GoChanged, GoFile, Read, go_root};
+use super::changed::{GoChanged, GoFile, go_root};
 use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
@@ -98,7 +98,7 @@ fn go_fuzzed<'t>(func: Node<'t>, source: &str) -> Option<Node<'t>> {
 /// Whether an example prints to its output what the code gives, or leaves the
 /// printing to the code; `Some(false)` where that is not certain. `None` when
 /// nothing of the code is in it: `fmt.Println("2")`, or a result that goes to
-/// `os.Stderr` or nowhere.
+/// `os.Stderr` or nowhere. The code is what [`leads_to_code`] says.
 pub(crate) fn prints_what_code_gives<'a>(
     body: Node<'a>,
     source: &'a str,
@@ -107,19 +107,36 @@ pub(crate) fn prints_what_code_gives<'a>(
     names: crate::analyzer::decl::GoTestNames,
 ) -> Option<bool> {
     let mut state = GoTestState::new(body, source, helpers, go_file, names);
+    state.is_example = true;
     analyze_go_block(body, source, &mut state);
-    let mut printed = ValueOrigin::LocalPure;
-    // `w := os.Stdout`, `log.SetOutput(os.Stdout)`, a helper of the tests:
-    // what these print is not followed.
-    let (mut prints, mut of_code, mut other) = (false, false, false);
-    let (mut elsewhere, mut known) = (false, 0);
-    crate::walk::preorder(body, |n, _| {
+    // What is printed here, by the code alone, by what may be of it, and what
+    // goes to something else that may print.
+    let (mut prints, mut of_code, mut unsure) = (false, false, false);
+    let (mut by_code, mut by_other, mut elsewhere) = (false, false, false);
+    let mut known = 0;
+    let mut alone = BTreeSet::new();
+    // `decided`: it only runs as the code says, `if Pay(5) != nil`.
+    crate::walk::preorder_with(body, false, |n, decided| {
+        let asks = match n.kind() {
+            "if_statement" => n.child_by_field_name("condition"),
+            "expression_switch_statement" => n.child_by_field_name("value"),
+            _ => None,
+        };
+        let is_of_code =
+            |a: Node<'_>| eval_go_expr(a, source, &state) == ValueOrigin::ProductionDerived;
+        let decided = *decided || asks.is_some_and(is_of_code);
+        if matches!(
+            n.kind(),
+            "expression_statement" | "defer_statement" | "go_statement"
+        ) {
+            alone.extend(n.named_child(0).map(|c| c.id()));
+        }
         let (func, args) = (
             n.child_by_field_name("function"),
             n.child_by_field_name("arguments"),
         );
         let (Some(f), Some(args), "call_expression") = (func, args, n.kind()) else {
-            return Visit::Descend;
+            return Some(decided);
         };
         let callee = node_text(f, source).trim();
         let to_writer = callee.starts_with("fmt.Fprint");
@@ -127,36 +144,76 @@ pub(crate) fn prints_what_code_gives<'a>(
         let given: Vec<Node<'_>> = args.named_children(&mut w).collect();
         let to = given.first().map_or("", |a| node_text(*a, source));
         let mut what = given.iter().skip(usize::from(to_writer));
+        let origin = |a: &Node<'_>| match state.changed.has_parts(*a, source) {
+            // It may have a `String()`.
+            true => eval_go_expr(*a, source, &state).join(ValueOrigin::Unknown),
+            false => eval_go_expr(*a, source, &state),
+        };
         if callee.starts_with("fmt.Print")
             || callee.starts_with("os.Stdout.Write")
             || to_writer && to == "os.Stdout"
         {
             prints = true;
+            unsure |= decided;
             known += usize::from(!callee.starts_with("fmt.Print"));
-            for a in what {
-                let origin = eval_go_expr(*a, source, &state);
+            for origin in what.map(origin) {
                 of_code |= origin == ValueOrigin::ProductionDerived;
-                printed = printed.join(origin);
+                unsure |= origin != ValueOrigin::LocalPure;
             }
-        } else if to_writer {
-            elsewhere |= what.any(|a| eval_go_expr(*a, source, &state) != ValueOrigin::LocalPure);
-        } else {
-            other |= f.kind() == "identifier"
-                && !super::changed::BUILTINS.contains(&callee)
-                && go_ignored_prod_symbol(n, source, helpers).is_none();
+            return Some(decided);
         }
-        Visit::Descend
+        let is_of_code = state.leads_to_code(f, source);
+        let is_of_tests = f.kind() == "identifier" && is_of_code != Some(true);
+        let has = what.any(|a| origin(a) != ValueOrigin::LocalPure);
+        elsewhere |= has;
+        if is_of_tests && !super::changed::BUILTINS.contains(&callee) {
+            // `show(Refund(5, 3))`
+            unsure |= has;
+            by_other = true;
+        }
+        if to_writer && !matches!(to, "os.Stderr" | "io.Discard") {
+            // `fmt.Fprintln(out, …)`, where `out` is not of this function.
+            let writer = given.first().and_then(|a| super::changed::go_root(*a));
+            let is_own = |w: Node<'_>| state.changed.declared.contains(node_text(w, source));
+            by_other |= !writer.is_some_and(is_own);
+        }
+        if alone.contains(&n.id()) {
+            // `Show()` prints by itself, if anything does.
+            let gives = is_of_code == Some(true) && !helpers.nothing_at(callee, n);
+            by_code |= gives;
+            unsure |= !gives && is_of_code != Some(false);
+        }
+        Some(decided)
     });
     if state.budget.exceeded() {
         return None;
     }
-    other |= node_text(body, source).matches("os.Stdout").count() > known;
-    // `Show()`, and not `_ = Refund(5, 3)`.
-    let is_alone = |(n, ..): &(Node<'_>, String, Vec<String>)| n.kind() != "assignment_statement";
-    let calls = state.ignored_calls.iter().any(is_alone);
-    let sure = of_code || calls && !prints && !other;
-    let unsure = printed != ValueOrigin::LocalPure || other && (elsewhere || calls);
-    (sure || unsure).then_some(sure)
+    by_other |= node_text(body, source).matches("os.Stdout").count() > known;
+    let sure = of_code || by_code && !prints && !by_other;
+    (sure || unsure || by_other && (elsewhere || by_code)).then_some(sure)
+}
+
+/// Whether what an example calls leads to a function of the project outside
+/// of its tests, with what the index knows of those: `production` has the
+/// imported packages and the own package's functions. `None` where that is
+/// not certain: a method, a package that was not found, a function of the
+/// tests that calls something of these.
+fn leads_to_code(file: &GoFile, callee: &str, h: &helpers::FileHelpers) -> Option<bool> {
+    let of = |callee: &str| match callee.split_once('.') {
+        _ if super::changed::BUILTINS.contains(&callee) => Some(false),
+        _ if !h.indexed => None,
+        Some((package, _)) if h.production.contains(package) => Some(true),
+        Some((package, name)) => {
+            let is_known = file.imports.contains(package) && !name.contains('.');
+            let is_open = h.production.contains(&format!("?{package}"));
+            (is_known && !is_open).then_some(false)
+        }
+        None => h.production.contains(callee).then_some(true),
+    };
+    match file.calls.get(callee) {
+        Some(all) => all.iter().all(|c| of(c) == Some(false)).then_some(false),
+        None => of(callee),
+    }
 }
 
 pub(super) struct GoTestState<'a> {
@@ -164,6 +221,8 @@ pub(super) struct GoTestState<'a> {
     /// Testing parameters and `assert.New(t)` objects.
     names: crate::analyzer::decl::GoTestNames,
     go_file: &'a GoFile,
+    /// Only what leads to the project's code gives something of it.
+    is_example: bool,
     /// What code other than the test's own statements may have set: a
     /// literal initialiser says nothing about its final value.
     changed: std::rc::Rc<GoChanged<'a>>,
@@ -439,7 +498,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     state.decide(origin);
                     // A round before may have been in the other branch.
                     if state.in_loop && !state.is_in_own(stmt) {
-                        for (_, name) in state.changed.clone().written(conseq.byte_range()) {
+                        for (_, name) in state.changed.clone().flow.written(conseq.byte_range()) {
                             let other = after.get(*name).copied();
                             state.join(name, other.map_or(origin, |o| o.join(origin)));
                         }
@@ -515,6 +574,7 @@ impl<'a> GoTestState<'a> {
             helpers,
             names,
             go_file,
+            is_example: false,
             changed,
             own: 0..0,
             env: BTreeMap::new(),
@@ -546,11 +606,11 @@ impl<'a> GoTestState<'a> {
 
     /// Notes whether a statement that writes is decided by the test alone.
     fn is_own(&mut self, stmt: Node<'_>, source: &str) {
-        if !self.is_in_own(stmt) && !self.changed.written(stmt.byte_range()).is_empty() {
+        if !self.is_in_own(stmt) && !self.changed.flow.written(stmt.byte_range()).is_empty() {
             let at = stmt.start_byte();
             let own = |name: &str| {
                 self.env.get(name) == Some(&ValueOrigin::LocalPure)
-                    && !self.changed.is_changed(name, at, Read::Whole)
+                    && !self.changed.is_changed(name, at, false)
             };
             if self.go_file.decides_itself(stmt, source, own) {
                 self.own = stmt.byte_range();
@@ -558,12 +618,30 @@ impl<'a> GoTestState<'a> {
         }
     }
 
-    /// The local `node`, read as `read`.
-    fn local(&self, node: Node<'_>, read: Read<'_>, source: &str) -> ValueOrigin {
+    /// [`leads_to_code`], and of a method what it is called on.
+    fn leads_to_code(&self, func: Node<'_>, source: &str) -> Option<bool> {
+        let callee = node_text(func, source).trim();
+        let first = callee.split('.').next().unwrap_or(callee);
+        if let Some(origin) = self.env.get(first) {
+            return (*origin == ValueOrigin::ProductionDerived).then_some(true);
+        }
+        match func.child_by_field_name("operand") {
+            // `time.Unix(0, 0).Year()`, `Of(3).String()`
+            Some(of) if of.kind() == "call_expression" => match eval_go_expr(of, source, self) {
+                ValueOrigin::ProductionDerived => Some(true),
+                ValueOrigin::LocalPure => Some(false),
+                _ => None,
+            },
+            _ => leads_to_code(self.go_file, callee, self.helpers),
+        }
+    }
+
+    /// The local `node`, or only its length.
+    fn local(&self, node: Node<'_>, is_length: bool, source: &str) -> ValueOrigin {
         let name = node_text(node, source).trim();
         match self.env.get(name).copied() {
             Some(ValueOrigin::LocalPure)
-                if self.changed.is_changed(name, node.start_byte(), read) =>
+                if self.changed.is_changed(name, node.start_byte(), is_length) =>
             {
                 ValueOrigin::Unknown
             }
@@ -579,7 +657,7 @@ impl<'a> GoTestState<'a> {
             return;
         }
         let changed = self.changed.clone();
-        for (_, name) in changed.written(node.byte_range()) {
+        for (_, name) in changed.flow.written(node.byte_range()) {
             if self.env.contains_key(*name) {
                 self.join(name, origin);
             }
@@ -618,7 +696,7 @@ fn go_loop_origin<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'
                 .child_by_field_name("condition")
                 .map(|c| eval_go_expr(c, source, state));
             // Another number in each round, as with a range.
-            for (_, name) in state.changed.clone().written(clause.byte_range()) {
+            for (_, name) in state.changed.clone().flow.written(clause.byte_range()) {
                 state.join(name, ValueOrigin::Unknown);
             }
             origin
@@ -628,7 +706,7 @@ fn go_loop_origin<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'
     };
     // One without end, or that is left before it, runs as its body says.
     condition
-        .filter(|_| !state.changed.is_left_early(stmt.byte_range()))
+        .filter(|_| !state.changed.flow.is_left_early(stmt.byte_range()))
         .unwrap_or(ValueOrigin::Unknown)
 }
 
@@ -769,7 +847,7 @@ pub(super) fn record_go_call_assertion<'a>(
     } else {
         for (i, arg) in value_args.iter().enumerate() {
             let o = match arg.kind() {
-                "identifier" if asks_length => state.local(*arg, Read::Length, source),
+                "identifier" if asks_length => state.local(*arg, true, source),
                 _ => eval_go_expr(*arg, source, state),
             };
             combined = if i == 0 { o } else { combined.join(o) };
@@ -831,13 +909,9 @@ fn eval_go_step<'t>(
             }));
             ValueOrigin::LocalPure
         }
-        "identifier" => state.local(node, Read::Whole, source),
+        "identifier" => state.local(node, false, source),
         "selector_expression" | "index_expression" => match node.child_by_field_name("operand") {
-            Some(op) if op.kind() == "identifier" => {
-                let field = node.child_by_field_name("field");
-                let read = field.map_or(Read::Item, |f| Read::Field(node_text(f, source)));
-                state.local(op, read, source)
-            }
+            Some(op) if op.kind() == "identifier" => state.local(op, false, source),
             Some(op) => {
                 work.push(op);
                 ValueOrigin::LocalPure
@@ -861,7 +935,7 @@ fn eval_go_step<'t>(
                 && let Some(of) = node.child_by_field_name("arguments")
                 && let Some(of) = of.named_child(0).filter(|o| o.kind() == "identifier")
             {
-                return state.local(of, Read::Length, source);
+                return state.local(of, true, source);
             }
             if matches!(
                 fn_txt,
@@ -893,17 +967,27 @@ fn eval_go_step<'t>(
             }
             if state.go_file.is_pure(fn_txt) {
                 join_args(work);
-                // `fmt.Sprint(Money{1, 2})` runs its `String()`.
+                // `fmt.Sprint(Money{1, 2})` may run its `String()`.
                 let asks = fn_txt.starts_with("fmt.") || fn_txt.starts_with("errors.");
-                let is_of_project = |a: Node<'_>| state.changed.is_of_project(a, source);
+                let has_parts = |a: Node<'_>| state.changed.has_parts(a, source);
                 let args = node.child_by_field_name("arguments").filter(|_| asks);
                 let mut w = node.walk();
-                return match args.is_some_and(|a| a.named_children(&mut w).any(is_of_project)) {
+                return match args.is_some_and(|a| a.named_children(&mut w).any(has_parts)) {
                     true => ValueOrigin::Unknown,
                     false => ValueOrigin::LocalPure,
                 };
             }
-            ValueOrigin::ProductionDerived
+            if !state.is_example {
+                return ValueOrigin::ProductionDerived;
+            }
+            match state.leads_to_code(func, source) {
+                Some(true) => ValueOrigin::ProductionDerived,
+                Some(false) => join_args(work),
+                None => {
+                    join_args(work);
+                    ValueOrigin::Unknown
+                }
+            }
         }
         _ => ValueOrigin::Unknown,
     }

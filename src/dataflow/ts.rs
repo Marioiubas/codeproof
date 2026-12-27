@@ -356,6 +356,9 @@ pub(super) struct DataflowState<'a> {
     assertions: Vec<AssertionRecord<'a>>,
     ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
     budget: Budget,
+    /// While one expression is read, the bytes of a chain of calls in it, and
+    /// [`asks_own`] of that: each call of the chain asks.
+    chain: std::cell::Cell<Option<(usize, usize, bool)>>,
 }
 
 /// Whether it cannot be told if the test says anything of the code (see
@@ -389,6 +392,7 @@ pub(super) fn analyze_test_body<'a>(
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
         budget: Budget::default(),
+        chain: Default::default(),
     };
 
     // A local written inside a nested callback (`server.on('x', () => { got = v })`,
@@ -715,13 +719,13 @@ fn runs_as<'a>(
     symbols: &FileSymbolTable,
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
-    if state.is_in_own(stmt) || state.changed.written(stmt.byte_range()).is_empty() {
+    if state.is_in_own(stmt) || state.changed.flow.written(stmt.byte_range()).is_empty() {
         return ValueOrigin::LocalPure;
     }
     let decides = match stmt.kind() {
         "if_statement" => stmt.child_by_field_name("condition"),
         "for_statement" | "while_statement" | "do_statement" | "for_in_statement"
-            if state.changed.is_left_early(stmt.byte_range()) =>
+            if state.changed.flow.is_left_early(stmt.byte_range()) =>
         {
             return ValueOrigin::Unknown;
         }
@@ -762,7 +766,7 @@ impl DataflowState<'_> {
     /// `finally { done = true; }`.
     fn is_own(&mut self, stmt: Node<'_>, source: &str, symbols: &FileSymbolTable) {
         if !self.is_in_own(stmt)
-            && !self.changed.written(stmt.byte_range()).is_empty()
+            && !self.changed.flow.written(stmt.byte_range()).is_empty()
             && decides_itself(stmt, source, |id| self.is_pure(id, stmt, symbols))
         {
             self.own = stmt.byte_range();
@@ -776,7 +780,7 @@ impl DataflowState<'_> {
             return;
         }
         let changed = self.changed.clone();
-        for (_, name) in changed.written(node.byte_range()) {
+        for (_, name) in changed.flow.written(node.byte_range()) {
             if let Some(cur) = self.env.get_mut(*name) {
                 *cur = cur.join(origin);
             }
@@ -1334,6 +1338,7 @@ pub(super) fn eval_expr<'a>(
     symbols: &FileSymbolTable,
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
+    state.chain.set(None);
     eval_joined(&state.budget, node, join_strict, |n, work| {
         eval_step(n, source, symbols, state, work)
     })
@@ -1454,6 +1459,7 @@ pub(super) fn eval_call_expr<'a>(
     state: &DataflowState<'a>,
 ) -> ValueOrigin {
     let mut first = true;
+    state.chain.set(None);
     eval_joined(&state.budget, node, join_strict, |n, work| {
         if std::mem::take(&mut first) {
             call_step(n, source, symbols, state, work)
@@ -1600,8 +1606,23 @@ fn call_step<'t>(
 /// Whether what a chain of calls starts with is a literal or a constant of
 /// the test, so that only what it is given can bring something else in.
 fn asks_own(chain: Node<'_>, source: &str, state: &DataflowState<'_>) -> bool {
+    // The calls of one chain begin where it begins.
+    let (start, end) = (chain.start_byte(), chain.end_byte());
+    if let Some((from, to, own)) = state.chain.get()
+        && from == start
+        && end <= to
+    {
+        return own;
+    }
+    let own = starts_with_own(chain, source, state);
+    state.chain.set(Some((start, end, own)));
+    own
+}
+
+fn starts_with_own(chain: Node<'_>, source: &str, state: &DataflowState<'_>) -> bool {
     let mut cur = chain;
     loop {
+        crate::walk::count(1);
         cur = unwrap_await_parens(cur);
         let next = cur
             .child_by_field_name("function")
@@ -2058,6 +2079,7 @@ pub(super) fn classify_ts_exported_helper_fn<'a>(
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
         budget: Budget::default(),
+        chain: Default::default(),
     };
 
     let verdict = classify_helper_body(body, source, symbols, &mut state);

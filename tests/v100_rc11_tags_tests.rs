@@ -103,6 +103,8 @@ const NOTHING: &str = "failed assertionless_test";
 const SKIPPED: &str = "failed skipped_test";
 
 const GO_SHOP: &str = "package pay\n\ntype Mailer interface{ Send(to string) error }\ntype Service struct{ M Mailer }\n\nfunc NewService(m Mailer) *Service { return &Service{M: m} }\nfunc (s *Service) Refund(a, b int) error { return s.M.Send(\"a\") }\nfunc Notify(m Mailer) { _ = m.Send(\"a\") }\nfunc Fill(n []int) { n[0] = 1 }\nfunc Set(n *int) { *n = 3 }\nfunc Same(n int) int { return n }\nfunc Sum(n []int) int { return len(n) }\nfunc Put(m map[string]int) { m[\"a\"] = 1 }\nfunc Tell(f func(string) error) { _ = f(\"a\") }\n\nvar Count int\n\ntype Order struct{ Total int }\n\nfunc (o Order) String() string { return \"order\" }\nfunc Place(o Order) int { return o.Total }\nfunc Fix(o *Order) { o.Total = 3 }\nfunc Refund(a, b int) int { return a - b }\n\ntype Iter struct{ i, n int }\n\nfunc NewIter(n int) *Iter { return &Iter{n: n} }\nfunc (i *Iter) Next() bool { i.i++; return i.i <= i.n }\nfunc (i *Iter) Value() int { return i.i }\nfunc Items(n int) []int { return make([]int, n) }\nfunc Chan(n int) chan int { c := make(chan int, n); for i := 0; i < n; i++ { c <- i }; close(c); return c }\nfunc Walk(n int, f func(int)) { for i := 0; i < n; i++ { f(i) } }\n";
+/// Of the project, but printing or giving nothing of its own.
+const GO_PRINTS: &str = "package pay\n\nimport \"fmt\"\n\nfunc Show() { fmt.Println(2) }\nfunc Tidy() error { return nil }\n";
 const GO_RAN: &str =
     "=== RUN   TestRefund\n--- PASS: TestRefund (0.00s)\nPASS\nok  \tx/src\t0.002s\n";
 
@@ -151,6 +153,20 @@ fn in_go_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         counted("it := NewIter(3)\nfor { if !it.Next() { break }; n++ }"),
         handed("Tell(m.Send)"),
         handed("send := m.Send\nTell(send)"),
+        // What a call does with a value that has parts is not looked at.
+        handed("_ = m.Send(\"a\")"),
+        go(
+            "o := Order{3}\n_ = Place(o)\nif o.Total != 3 { t.Fatal(o) }",
+            "verified",
+        ),
+        go(
+            "o := Order{3}\n_ = Same(o.Total)\nif o.Total != 3 { t.Fatal(o) }",
+            "verified",
+        ),
+        go(
+            "n := []int{0}\nk := append(n[:0], n...)\nFill(n)\nif n[0] != 1 { t.Fatal(k) }",
+            "verified",
+        ),
         // In a loop what comes after the assertion comes before it too.
         go(
             "n := []int{0}\nfor i := 0; i < 1; i++ {\nif n[0] != 0 { t.Fatal(n) }\nFill(n)\n}",
@@ -178,12 +194,11 @@ fn in_go_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         // Only the test itself can have changed these.
         own("n := 0\nfor i := 0; i < 3; i++ { n++ }\nif n != 3 { t.Fatal(n) }"),
         own("n := 0\nfor range []int{1, 2, 3} { n++ }\nif n != 3 { t.Fatal(n) }"),
-        own("m := &fake{}\n_ = m.Send(\"a\")\nif len(m.sent) != 1 { t.Fatal(m.sent) }"),
         own("n := 5\n_ = Same(n)\nif n != 5 { t.Fatal(n) }"),
         own("m := &fake{}\nif len(m.sent) != 0 { t.Fatal(m.sent) }\nNotify(m)"),
         own("n := []int{1, 2}\n_ = Sum(n)\nif len(n) != 2 { t.Fatal(n) }"),
-        own("o := Order{3}\n_ = Place(o)\nif o.Total != 3 { t.Fatal(o) }"),
-        own("o := Order{3}\n_ = Same(o.Total)\nif o.Total != 3 { t.Fatal(o) }"),
+        own("o := Order{3}\nif o.Total != 3 { t.Fatal(o) }\n_ = Place(o)"),
+        own("n := []int{1, 2}\nk := append([]int{}, n...)\nFill(k)\nif n[0] != 1 { t.Fatal(n) }"),
         own("if got := fmt.Sprint(3); got != \"3\" { t.Fatal(got) }"),
         own(
             "found := false\nfor _, i := range []int{1, 2, 3} { if i == 2 { found = true; break } }\nif !found { t.Fatal() }",
@@ -309,6 +324,22 @@ fn in_typescript_a_value_is_the_tests_own_if_only_the_test_can_change_it() {
         one("expect(/^2$/.test('2')).toBe(true);", OWN),
         one("const n = 5; look(n); expect(n).toBe(5);", OWN),
         one("const s = 'ab'; look(s); expect(s.length).toBe(2);", OWN),
+        // A number or a text is one after its own methods too.
+        one(
+            "const s = ' ab '.trim(); look(s); expect(s).toBe('ab');",
+            OWN,
+        ),
+        one(
+            "const s = (5).toFixed(2); look(s); expect(s).toBe('5.00');",
+            OWN,
+        ),
+        one("const n = Number('5'); look(n); expect(n).toBe(5);", OWN),
+        one("const s = String(5); look(s); expect(s).toBe('5');", OWN),
+        one("const n = 'ab'.length; look(n); expect(n).toBe(2);", OWN),
+        one("const s = `a${1}`; look(s); expect(s).toBe('a1');", OWN),
+        one("const n = 1 < 2 ? 5 : 6; look(n); expect(n).toBe(5);", OWN),
+        valid("const l = 'a,b'.split(','); look(l); expect(l.length).toBe(2);"),
+        valid("const l = 1 < 2 ? ['a'] : []; look(l); expect(l.length).toBe(1);"),
         one(
             "const m = { sent: [] }; expect(m.sent.length).toBe(0); new Service(m as any).refund(5, 3);",
             OWN,
@@ -450,6 +481,15 @@ fn the_function_of_a_row_is_judged_for_that_row() {
             &over("() => { if (!c.off) c.run(); }"),
             "unknown",
         ),
+        // What runs too much to be read has the outcome of what cannot be.
+        node(
+            &format!(
+                "{{ name: 'full', run: () => {{ {} }} }}, {{ name: 'other', run: () => assert.equal(refund(5, 3), 2) }}",
+                "look(1); ".repeat(4100)
+            ),
+            &call,
+            "unknown",
+        ),
         // The subtest checks it itself, whatever the row has.
         node(
             "{ name: 'full', b: 5, want: 0, run: (b) => refund(5, b) },\n    { name: 'other', b: 3, want: 2, run: (b) => refund(5, b) }",
@@ -542,12 +582,35 @@ fn the_function_of_a_row_in_other_languages() {
         "src/main/kotlin/pay/Pay.kt",
         "package pay\nfun refund(a: Int, b: Int): Int = a - b\n",
     );
+    let kt = |body: &str| {
+        let test = format!(
+            "package pay\nimport org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assertions.assertEquals\ndata class C(val name: String, val run: () -> Unit)\nclass PayTest {{\n  @TestFactory\n  {body}\n}}\n"
+        );
+        jvm(
+            "src/test/kotlin/pay/PayTest.kt",
+            kotlin_shop,
+            test,
+            "unknown",
+        )
+    };
+    let new = "listOf(\n      // @req(PAY-02)\n      C(\"full\") { refund(5, 5); Unit },\n      C(\"other\", { assertEquals(2, refund(5, 3)) }),\n    )";
+    let each_c = ".map { c -> DynamicTest.dynamicTest(c.name) { c.run() } }";
     each(&[
         table("func(t *testing.T, v int) { _ = v }", "unchecked"),
         table(
             "func(t *testing.T, v int) { if v != 2 { t.Fatal(v) } }",
             "verified",
         ),
+        kt(&format!("fun refunds() = {new}{each_c}")),
+        kt(&format!(
+            "fun refunds(): List<DynamicTest> {{\n    val cs = {new}\n    return cs{each_c}\n  }}"
+        )),
+        kt(&format!(
+            "fun refunds(): List<DynamicTest> {{\n    val cs = {new}\n    val out = mutableListOf<DynamicTest>()\n    for (c in cs) out.add(DynamicTest.dynamicTest(c.name) {{ c.run() }})\n    return out\n  }}"
+        )),
+        kt(&format!(
+            "fun refunds(): List<DynamicTest> {{\n    val cs = {new}\n    return cs.map {{ DynamicTest.dynamicTest(displayName = it.name) {{ it.run() }} }}\n  }}"
+        )),
         java(&format!(
             "Stream<DynamicTest> refunds() {{\n    return Stream.of(\n      {rows}\n    ).map(c -> dynamicTest(c.name(), () -> c.run().run()));\n  }}"
         )),
@@ -648,8 +711,10 @@ fn go_fuzz_targets_and_examples_are_tests() {
     let file = |name: &str, ran: &str, body: &str, want| {
         let (_, mut files, want) = go("", want);
         files[2].1 = format!(
-            "package pay\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n// @req(PAY-02)\nfunc {name} {{\n{body}\n}}\n"
+            "package pay\n\nimport (\n\t\"fmt\"\n\t\"io\"\n\t\"math/big\"\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nvar out io.Writer = os.Stdout\n\n// @req(PAY-02)\nfunc {name} {{\n{body}\n}}\n"
         );
+        files[2].1.push_str("\nfunc own() int { return 2 }\nfunc runOut(f *testing.F) { f.Helper(); f.SkipNow() }\nfunc seed(f *testing.F) { f.Add(5, 3) }\n");
+        files.push(("src/show.go", GO_PRINTS.into()));
         let of = name.split('(').next().unwrap();
         files[3].1 = match ran {
             "quiet" => "ok  \tx/src\t0.002s\n".to_string(),
@@ -687,6 +752,10 @@ fn go_fuzz_targets_and_examples_are_tests() {
         fuzz("quiet", &seeded, "verified"),
         fuzz("quiet", &perhaps, "inconclusive"),
         fuzz("quiet", CHECK, "inconclusive"),
+        fuzz("quiet", &format!("seed(f)\n{seeded}"), "verified"),
+        // The helper always skips: as for a test.
+        fuzz("quiet", &format!("runOut(f)\n{seeded}"), SKIPPED),
+        fuzz("no input", &format!("runOut(f)\n{seeded}"), SKIPPED),
         example("fmt.Println(Refund(5, 3))\n// Output: 2", "verified"),
         example(
             "fmt.Println(Refund(5, 3))\n// Unordered output: 2",
@@ -704,6 +773,17 @@ fn go_fuzz_targets_and_examples_are_tests() {
             "fmt.Fprintln(os.Stderr, Refund(5, 3))\nfmt.Println(2)\n// Output: 2",
             NONE,
         ),
+        // Only what leads to the project's code outside its tests counts.
+        example("fmt.Println(own())\n// Output: 2", NONE),
+        example("fmt.Println(strings.Repeat(\"a\", 2))\n// Output: aa", NONE),
+        example("fmt.Println(big.NewInt(2))\n// Output: 2", NONE),
+        example(
+            "if err := Tidy(); err == nil { fmt.Println(\"ok\") }\n// Output: ok",
+            "unknown",
+        ),
+        // It may print by itself.
+        example("Show()\n// Output: 2", "unknown"),
+        example("fmt.Fprintln(out, Refund(5, 3))\n// Output: 2", "unknown"),
         file("Fuzzy(f *testing.F)", "seed#0", &seeded, NONE),
     ]);
 }
@@ -980,6 +1060,14 @@ fn who_changes_a_value_is_read_once() {
             format!("let mut n{i} = 0; for _ in items(3) {{ n{i} += 1; }} assert_eq!(n{i}, 3);\n")
         });
         one(rust(&body, ""))
+    });
+    grows("a chain of calls", 100, 6, false, |n| {
+        let chain = ".trim()".repeat(n);
+        let maps = ".map((x) => x)".repeat(n);
+        let body = format!(
+            "expect(' 2 '{chain}).toBe('2'); expect([1]{maps}).toEqual([1]); expect(items(3){maps}.length).toBe(3);"
+        );
+        one(vitest("", &format!("test('r', () => {{ {body} }});"), ""))
     });
     grows("TypeScript counters", 100, 6, false, |n| {
         let body = all(n, |i| {

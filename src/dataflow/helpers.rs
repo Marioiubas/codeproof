@@ -157,7 +157,8 @@ pub struct FileHelpers {
     pub pack_focus: BTreeSet<String>,
     /// Names (classes, objects, functions, Ruby constants) that the symbol
     /// index resolved, for this file, to definitions in the repository's
-    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    /// production code (Kotlin, C#, Ruby; Go for examples alone). Per file,
+    /// like `foreign`.
     #[serde(default)]
     pub production: BTreeSet<String>,
     /// The symbol index ran for this file: `production` is then the whole

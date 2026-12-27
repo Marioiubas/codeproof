@@ -352,13 +352,29 @@ fn is_go_test_name(name: &str, kind: &str) -> bool {
 
 /// The fuzz targets of a file by their lines, and whether `go test` surely
 /// runs what each checks: `f.Add` is one of its own statements, with nothing
-/// before `f.Fuzz` that may leave it or skip it. What is in `testdata/fuzz`,
-/// and what a loop adds, only the results show.
+/// before `f.Fuzz` that may leave it or skip it, a function that is given `f`
+/// included unless the file has it and it skips nothing. What is in
+/// `testdata/fuzz`, and what a loop adds, only the results show.
 pub(super) fn fuzz_targets(source: &str) -> std::collections::BTreeMap<usize, bool> {
     let mut out = std::collections::BTreeMap::new();
     let Ok(tree) = super::parse_guarded(crate::language::Language::Go, source) else {
         return out;
     };
+    // The functions that skip nothing.
+    let mut harmless = std::collections::BTreeSet::new();
+    preorder(tree.root_node(), |n, depth| {
+        let name = n.child_by_field_name("name");
+        if n.kind() == "function_declaration"
+            && let Some((name, body)) = name.zip(n.child_by_field_name("body"))
+            && !super::subtests::can_skip(node_text(body, source))
+        {
+            harmless.insert(node_text(name, source).trim());
+        }
+        match depth {
+            0 => Visit::Descend,
+            _ => Visit::Skip,
+        }
+    });
     preorder(tree.root_node(), |n, depth| {
         let name = n.child_by_field_name("name");
         if n.kind() == "function_declaration"
@@ -372,13 +388,29 @@ pub(super) fn fuzz_targets(source: &str) -> std::collections::BTreeMap<usize, bo
                 let rest = given.iter().find_map(of);
                 rest.is_some_and(|r| r.starts_with(method))
             };
+            let is_given = |args: Node<'_>| {
+                let mut w = args.walk();
+                let mut all = args.named_children(&mut w);
+                all.any(|a| given.iter().any(|g| g == node_text(a, source).trim()))
+            };
             let (mut seeded, mut runs) = (false, false);
             let mut left = super::subtests::can_skip(node_text(body, source));
             for s in go_statements(body) {
                 seeded |= !runs && is(s, ".Add(");
                 runs |= is(s, ".Fuzz(");
                 preorder(s, |n, _| {
-                    left |= !runs && matches!(n.kind(), "return_statement" | "goto_statement");
+                    left |= !runs
+                        && match n.kind() {
+                            "return_statement" | "goto_statement" => true,
+                            "call_expression" => {
+                                let part = |name| n.child_by_field_name(name);
+                                let is_harmless = part("function").is_some_and(|f| {
+                                    harmless.contains(node_text(f, source).trim())
+                                });
+                                !is_harmless && part("arguments").is_some_and(|a| is_given(a))
+                            }
+                            _ => false,
+                        };
                     Visit::Descend
                 });
             }

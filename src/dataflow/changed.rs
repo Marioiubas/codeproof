@@ -1,18 +1,15 @@
 //! Which locals of a test something else than the test can have changed.
 //!
 //! The rule for CP009, for Go, JavaScript and TypeScript: a local with parts
-//! (a pointer, a struct, a list) is no constant of the test any more once its
-//! bare name is an argument, an element of a literal, a right-hand side, what
-//! a closure returns, or what a method is called on. That it is handed over
-//! after the assertion does not count, unless both are in one loop or
-//! closure. A number or a string that is handed on stays what it was, and:
+//! (a pointer, a struct, a list) is no constant of the test any more once it
+//! is an argument, an element of a literal, a right-hand side, what a closure
+//! returns, or what a method is called on. What the call does is not looked
+//! at. That it is handed over after the assertion does not count, unless both
+//! are in one loop or closure. A number or a string that is handed on stays
+//! what it was, and:
 //!
 //! - assertions, printing and a short list of functions only look;
-//! - in Go a struct is copied: `o.Total` of `o := Order{Total: 100}` stays,
-//!   if what the test put there has no parts, and so does the length of a
-//!   slice;
-//! - a stand-in of the test file whose method calls nothing, called by the
-//!   test itself, is the test's own.
+//! - in Go the length of a slice stays.
 //!
 //! What a loop or a branch writes depends on what decides how often it runs:
 //! see `join_writes` and `is_own` in the languages' modules.
@@ -56,10 +53,9 @@ pub(crate) struct GoFile {
     /// Packages of the project that are named like one of Go's own
     /// (`errors` in `errors_test`, or imported from the project).
     named_alike: BTreeSet<String>,
-    /// (type, method) declared in the file whose body calls nothing.
-    plain: BTreeSet<(String, String)>,
-    /// The structs of the file, with the names of their fields.
-    structs: BTreeMap<String, BTreeSet<String>>,
+    pub(super) imports: BTreeSet<String>,
+    /// What each function of the file calls, for its examples.
+    pub(super) calls: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl GoFile {
@@ -67,9 +63,10 @@ impl GoFile {
         let text = |n: Node<'_>| node_text(n, source).trim();
         let mut out = GoFile {
             named_alike: BTreeSet::new(),
-            plain: BTreeSet::new(),
-            structs: BTreeMap::new(),
+            imports: BTreeSet::new(),
+            calls: BTreeMap::new(),
         };
+        let has_examples = source.contains("func Example");
         crate::walk::preorder(root, |n, depth| {
             let name = n.child_by_field_name("name");
             match n.kind() {
@@ -86,34 +83,19 @@ impl GoFile {
                     if name != path {
                         out.named_alike.insert(name.to_string());
                     }
+                    out.imports.insert(name.to_string());
                 }
-                "type_spec" => {
-                    let of = n.child_by_field_name("type");
-                    if let Some((of, name)) = of.filter(|t| t.kind() == "struct_type").zip(name) {
-                        let mut fields = BTreeSet::new();
-                        crate::walk::preorder(of, |n, _| {
-                            if n.kind() == "field_identifier" {
-                                fields.insert(text(n).to_string());
-                            }
+                "function_declaration" | "method_declaration" => {
+                    if let Some(name) = name.filter(|_| has_examples) {
+                        let of = out.calls.entry(text(name).to_string()).or_default();
+                        crate::walk::preorder(n, |c, _| {
+                            let f = c.child_by_field_name("function");
+                            of.extend(f.map(|f| text(f).to_string()));
                             Visit::Descend
                         });
-                        out.structs.insert(text(name).to_string(), fields);
-                    }
-                }
-                "method_declaration" => {
-                    let of = n
-                        .child_by_field_name("receiver")
-                        .and_then(|r| find_first_kind(r, "type_identifier"));
-                    let body = n.child_by_field_name("body");
-                    if let (Some(of), Some(name)) = (of, name)
-                        && body.is_some_and(|b| calls_nothing(b, source))
-                    {
-                        let plain = (text(of).to_string(), text(name).to_string());
-                        out.plain.insert(plain);
                     }
                     return Visit::Skip;
                 }
-                "function_declaration" => return Visit::Skip,
                 _ => {}
             }
             Visit::Descend
@@ -129,65 +111,87 @@ impl GoFile {
             .is_some_and(|(pkg, _)| PURE.contains(&pkg) && !self.named_alike.contains(pkg))
     }
 
-    /// Whether a statement calls nothing of the project and names nothing
-    /// but what is declared in it, or is the test's own as `own` says: it is
-    /// decided by the test alone. A long one is not read.
+    /// See [`decides_itself`].
     pub(super) fn decides_itself(
         &self,
         stmt: Node<'_>,
         source: &str,
         own: impl Fn(&str) -> bool,
     ) -> bool {
-        let (mut is, mut left) = (true, MOST_NODES);
-        let mut declared = BTreeSet::new();
-        crate::walk::preorder(stmt, |n, _| {
-            left = left.saturating_sub(1);
-            let text = node_text(n, source).trim();
-            match n.kind() {
-                "short_var_declaration" | "range_clause" => {
-                    let names = n.child_by_field_name("left").map(items);
-                    let names = names.unwrap_or_default().into_iter();
-                    declared.extend(names.map(|n| node_text(n, source).trim()));
-                }
-                "call_expression" => {
-                    let callee = n.child_by_field_name("function");
-                    let callee = callee.map_or("", |f| node_text(f, source).trim());
-                    is = BUILTINS.contains(&callee) || self.is_pure(callee);
-                }
-                "identifier" => {
-                    is = declared.contains(text)
-                        || BUILTINS.contains(&text)
-                        || PURE.contains(&text)
-                        || text == "_"
-                        || own(text);
-                }
-                "func_literal" | "goto_statement" | "go_statement" | "select_statement" => {
-                    is = false;
-                }
-                _ => {}
-            }
-            is &= left > 0;
-            if is { Visit::Descend } else { Visit::Stop }
-        });
-        is
+        let is_go = |name: &str| BUILTINS.contains(&name) || self.is_pure(name);
+        let own = |name: &str| is_go(name) || PURE.contains(&name) || name == "_" || own(name);
+        decides(stmt, source, own, is_go)
     }
 }
 
-/// Nothing but builtins and locks: `f.sent = append(f.sent, to)`.
-fn calls_nothing(body: Node<'_>, source: &str) -> bool {
-    let mut nothing = true;
-    crate::walk::preorder(body, |n, _| {
-        if n.kind() == "call_expression" {
-            let callee = n.child_by_field_name("function");
-            let callee = callee.map_or("", |f| node_text(f, source).trim());
-            let last = callee.rsplit('.').next().unwrap_or(callee);
-            nothing = BUILTINS.contains(&callee)
-                || (callee.contains('.')
-                    && matches!(last, "Lock" | "Unlock" | "RLock" | "RUnlock"));
+/// Whether a statement calls nothing and names nothing but what is declared
+/// in it, or is the test's own as `own` says: it is decided by the test
+/// alone. A long one is not read.
+pub(super) fn decides_itself(stmt: Node<'_>, source: &str, own: impl Fn(&str) -> bool) -> bool {
+    decides(stmt, source, own, |_| false)
+}
+
+/// `calls` are functions that may be called.
+fn decides(
+    stmt: Node<'_>,
+    source: &str,
+    own: impl Fn(&str) -> bool,
+    calls: impl Fn(&str) -> bool,
+) -> bool {
+    let (mut is, mut left) = (true, MOST_NODES);
+    let mut declared = BTreeSet::new();
+    let text = |n: Node<'_>| source.get(n.byte_range()).unwrap_or_default().trim();
+    crate::walk::preorder(stmt, |n, _| {
+        left = left.saturating_sub(1);
+        match n.kind() {
+            "variable_declarator"
+            | "for_in_statement"
+            | "let_declaration"
+            | "for_expression"
+            | "short_var_declaration"
+            | "range_clause" => {
+                let mut names = ["name", "left", "pattern"].into_iter();
+                let names = names.find_map(|f| n.child_by_field_name(f)).map(items);
+                declared.extend(names.unwrap_or_default().into_iter().map(text));
+            }
+            "identifier" => is = declared.contains(text(n)) || own(text(n)),
+            "call_expression" => {
+                let f = n.child_by_field_name("function");
+                is = f.map(text).is_some_and(&calls);
+            }
+            "new_expression" | "await_expression" | "yield_expression" | "macro_invocation"
+            | "closure_expression" | "async_block" | "func_literal" | "goto_statement"
+            | "go_statement" | "select_statement" => is = false,
+            _ => is = !is_js_function(n),
         }
-        if nothing { Visit::Descend } else { Visit::Stop }
+        is &= left > 0;
+        if is { Visit::Descend } else { Visit::Stop }
     });
-    nothing
+    is
+}
+
+/// Where a test writes its locals and leaves its loops, in order.
+#[derive(Default)]
+pub(super) struct Flow<'a> {
+    /// (position, local) of each write outside closures.
+    writes: Vec<(usize, &'a str)>,
+    /// Where a loop, or a round of it, is left before its end.
+    leaves: Vec<usize>,
+}
+
+impl<'a> Flow<'a> {
+    /// The locals written within `range`.
+    pub(super) fn written(&self, range: std::ops::Range<usize>) -> &[(usize, &'a str)] {
+        let from = self.writes.partition_point(|(p, _)| *p < range.start);
+        let to = self.writes.partition_point(|(p, _)| *p < range.end);
+        crate::walk::count(to - from);
+        &self.writes[from..to]
+    }
+
+    pub(super) fn is_left_early(&self, range: std::ops::Range<usize>) -> bool {
+        let from = self.leaves.partition_point(|p| *p < range.start);
+        self.leaves.get(from).is_some_and(|p| *p < range.end)
+    }
 }
 
 /// What a local of a Go test is, as it was made.
@@ -196,44 +200,25 @@ enum Is {
     /// A number, a string, a boolean.
     Scalar,
     Slice,
-    /// `T{…}`, which is copied when it is passed.
-    Value,
-    /// A pointer, a map, or not known.
+    /// A pointer, a struct, a map, or not known.
     #[default]
     Other,
 }
 
-#[derive(Clone, Default)]
-struct Made<'a> {
+#[derive(Clone, Copy, Default)]
+struct Made {
     is: Is,
-    of: Option<Node<'a>>,
-    /// Nothing in it has parts.
+    /// Its items are numbers or strings.
     flat: bool,
-    /// It is a struct for certain, whose fields are named.
-    keyed: bool,
-    /// Its fields that are known, and whether they have parts.
-    fields: BTreeMap<&'a str, bool>,
 }
 
 /// From where on a local may have been changed: the first place where it is
 /// handed over, or the start of the outermost loop or closure around that.
-#[derive(Clone)]
-struct Handed<'a> {
-    /// Copied or pointed to.
-    given: usize,
-    /// As a whole, whatever it is: a method was called on it.
-    changed: usize,
-    /// `f(o.Total)`, or a method of it: all but what is read of that name.
-    field: Option<(&'a str, usize)>,
-}
-
-/// How a local is read.
 #[derive(Clone, Copy)]
-pub(super) enum Read<'s> {
-    Whole,
-    Length,
-    Field(&'s str),
-    Item,
+struct Handed {
+    given: usize,
+    /// The variable itself: a method was called on it, or it was written.
+    changed: usize,
 }
 
 /// What may have changed the locals of one Go test.
@@ -244,12 +229,9 @@ pub(super) struct GoChanged<'a> {
     pub(super) escaped: BTreeSet<&'a str>,
     /// All names that the test declares.
     pub(super) declared: BTreeSet<&'a str>,
-    /// (position, local) of each write outside closures, in order.
-    writes: Vec<(usize, &'a str)>,
-    /// Where a loop is left before its end.
-    leaves: Vec<usize>,
-    made: BTreeMap<&'a str, Made<'a>>,
-    handed: BTreeMap<&'a str, Handed<'a>>,
+    pub(super) flow: Flow<'a>,
+    made: BTreeMap<&'a str, Made>,
+    handed: BTreeMap<&'a str, Handed>,
 }
 
 impl<'a> GoChanged<'a> {
@@ -273,66 +255,41 @@ impl<'a> GoChanged<'a> {
             walk.node(n);
             Some(walk.at)
         });
-        walk.out.writes.sort_unstable();
-        walk.out.leaves.sort_unstable();
+        walk.out.flow.writes.sort_unstable();
         walk.out
     }
 
-    /// The locals written within `range`.
-    pub(super) fn written(&self, range: std::ops::Range<usize>) -> &[(usize, &'a str)] {
-        written(&self.writes, range)
-    }
-
-    /// Whether something within `range` leaves a loop before its end.
-    pub(super) fn is_left_early(&self, range: std::ops::Range<usize>) -> bool {
-        holds_one(&self.leaves, range)
-    }
-
-    /// Whether what is read of `name` at `at` may have been changed by
-    /// something else than the test.
-    pub(super) fn is_changed(&self, name: &str, at: usize, read: Read<'_>) -> bool {
-        if self.escaped.contains(name) {
-            return true;
-        }
-        let Some(handed) = self.handed.get(name) else {
-            return false;
-        };
-        let of_field = |f: &str| matches!(read, Read::Field(r) if r == f);
-        if handed.changed < at || handed.field.is_some_and(|(f, p)| p < at && !of_field(f)) {
-            return true;
-        }
-        handed.given < at
-            && !self.made.get(name).is_some_and(|m| match read {
-                Read::Length => m.is == Is::Slice,
-                Read::Field(f) => {
-                    m.is == Is::Value && (m.flat || m.keyed && m.fields.get(f) != Some(&true))
-                }
-                Read::Whole => m.is == Is::Value && m.keyed && m.flat,
-                Read::Item => false,
+    /// Whether `name`, or only its length, may have been changed before `at`
+    /// by something else than the test.
+    pub(super) fn is_changed(&self, name: &str, at: usize, is_length: bool) -> bool {
+        self.escaped.contains(name)
+            || self.handed.get(name).is_some_and(|h| {
+                let stays = is_length && self.is(name, |m| m.is == Is::Slice);
+                h.changed < at || h.given < at && !stays
             })
     }
 
-    /// Whether `n` is of a type of the project, whose `String()`, `Error()`
-    /// or `Is()` runs when it is printed or compared.
-    pub(super) fn is_of_project(&self, n: Node<'_>, source: &str) -> bool {
-        let of = match n.kind() {
-            "identifier" => self
-                .made
-                .get(node_text(n, source).trim())
-                .and_then(|m| m.of),
-            _ => made_type(n),
-        };
-        let mut is = false;
-        if let Some(of) = of {
-            crate::walk::preorder(of, |n, _| {
-                let text = node_text(n, source);
-                is |= n.kind() == "type_identifier"
-                    && !SCALARS.contains(&text)
-                    && !matches!(text, "error" | "any");
-                if is { Visit::Stop } else { Visit::Descend }
-            });
+    fn is(&self, name: &str, what: impl Fn(&Made) -> bool) -> bool {
+        self.made.get(name).is_some_and(what)
+    }
+
+    /// Whether `n` is more than numbers and strings: its `String()`,
+    /// `Error()` or `Is()` can run when it is printed or compared.
+    pub(super) fn has_parts(&self, n: Node<'_>, source: &str) -> bool {
+        match n.kind() {
+            "identifier" => {
+                let name = node_text(n, source).trim();
+                self.is(name, |m| m.is != Is::Scalar && !m.flat)
+            }
+            "composite_literal" => !n
+                .child_by_field_name("type")
+                .and_then(|t| t.child_by_field_name("element"))
+                .is_some_and(|e| SCALARS.contains(&node_text(e, source).trim())),
+            "unary_expression" => n
+                .child_by_field_name("operand")
+                .is_some_and(|o| o.kind() == "composite_literal"),
+            _ => false,
         }
-        is
     }
 }
 
@@ -364,26 +321,21 @@ impl<'a> GoWalk<'a, '_> {
         go_root(n).map(|r| self.text(r))
     }
 
-    fn made(&self, name: &str) -> Option<&Made<'a>> {
-        self.out.made.get(name)
-    }
-
-    fn handed(&mut self, name: &'a str, by: impl FnOnce(&mut Handed<'a>, usize), at: usize) {
-        if self.made(name).is_some_and(|m| m.is == Is::Scalar) {
+    fn handed(&mut self, name: &'a str, by: impl FnOnce(&mut Handed) -> &mut usize, at: usize) {
+        if self.out.is(name, |m| m.is == Is::Scalar) {
             return;
         }
         let nowhere = Handed {
             given: usize::MAX,
             changed: usize::MAX,
-            field: None,
         };
-        let handed = self.out.handed.entry(name).or_insert(nowhere);
-        by(handed, self.at.from.unwrap_or(at));
+        let first = by(self.out.handed.entry(name).or_insert(nowhere));
+        *first = self.at.from.unwrap_or(at).min(*first);
     }
 
     fn change(&mut self, name: Option<&'a str>, at: usize) {
         if let Some(name) = name {
-            self.handed(name, |h, at| h.changed = h.changed.min(at), at);
+            self.handed(name, |h| &mut h.changed, at);
         }
     }
 
@@ -392,45 +344,17 @@ impl<'a> GoWalk<'a, '_> {
         if self.at.looks {
             return;
         }
-        let at = n.start_byte();
-        let n = bare(n);
-        match n.kind() {
-            "identifier" => {
-                let name = self.text(n);
-                self.handed(name, |h, at| h.given = h.given.min(at), at);
-            }
-            "selector_expression"
-            | "index_expression"
-            | "slice_expression"
-            | "type_assertion_expression" => {
-                let of = n.child_by_field_name("operand");
-                let Some(name) = of.filter(|o| o.kind() == "identifier") else {
-                    self.change(self.root(n), at);
-                    return;
-                };
-                let name = self.text(name);
-                let field = n.child_by_field_name("field").map(|f| self.text(f));
-                let made = self.made(name);
-                match field {
-                    // A copy of a number.
-                    _ if made.is_some_and(|m| m.of_scalar(field)) => {}
-                    Some(f) if !made.is_some_and(|m| m.fields.contains_key(f)) => {
-                        self.handed(
-                            name,
-                            |h, at| match h.field {
-                                Some((before, p)) if before != f => {
-                                    h.changed = h.changed.min(at).min(p);
-                                }
-                                Some(_) => {}
-                                None => h.field = Some((f, at)),
-                            },
-                            at,
-                        );
-                    }
-                    _ => self.handed(name, |h, at| h.given = h.given.min(at), at),
-                }
-            }
-            _ => {}
+        let (at, n) = (n.start_byte(), bare(n));
+        let is_part = matches!(
+            n.kind(),
+            "selector_expression" | "index_expression" | "type_assertion_expression"
+        );
+        // `f(items[0])` has a copy of a number.
+        if (is_part || n.kind() == "identifier")
+            && !self.is_scalar(n)
+            && let Some(name) = self.root(n)
+        {
+            self.handed(name, |h| &mut h.given, at);
         }
     }
 
@@ -465,11 +389,9 @@ impl<'a> GoWalk<'a, '_> {
             "range_clause" => {
                 self.declared(field("left"));
                 // `for _, m := range all { pay.Save(m) }`
-                if let Some(of) = field("right") {
-                    let name = self.text(of);
-                    if !self.made(name).is_some_and(|m| m.flat) {
-                        self.hand(of);
-                    }
+                let is_flat = |o: &Node<'_>| self.out.is(self.text(*o), |m| m.flat);
+                if let Some(of) = field("right").filter(|o| !is_flat(o)) {
+                    self.hand(of);
                 }
             }
             "parameter_declaration" => {
@@ -480,16 +402,14 @@ impl<'a> GoWalk<'a, '_> {
             }
             "var_spec" | "const_spec" => self.declare(n),
             "literal_value" => {
-                let mut w = n.walk();
-                let all: Vec<Node<'_>> = n.named_children(&mut w).collect();
-                all.into_iter().for_each(|e| self.hand(element(e).1));
+                named(n).into_iter().for_each(|e| self.hand(element(e)));
             }
             "return_statement" if self.at.in_closure => {
                 let given = n.named_child(0).map(items).unwrap_or_default();
                 given.into_iter().for_each(|v| self.hand(v));
             }
             "break_statement" | "return_statement" | "goto_statement" => {
-                self.out.leaves.push(n.start_byte());
+                self.out.flow.leaves.push(n.start_byte());
             }
             "call_expression" => self.call(n),
             _ => {}
@@ -507,7 +427,7 @@ impl<'a> GoWalk<'a, '_> {
         if self.at.in_closure {
             self.out.escaped.insert(name);
         } else {
-            self.out.writes.push((place.start_byte(), name));
+            self.out.flow.writes.push((place.start_byte(), name));
         }
     }
 
@@ -535,26 +455,25 @@ impl<'a> GoWalk<'a, '_> {
             self.out.declared.insert(self.text(name));
             match (&values, of) {
                 (Some(v), _) => self.give(name, v.get(i).or(v.first()).copied()),
-                (None, Some(of)) => self.is_made(self.text(name), self.zero(of)),
+                (None, Some(of)) => {
+                    let made = self.zero(of);
+                    self.out.made.insert(self.text(name), made);
+                }
                 _ => {}
             }
         }
     }
 
     /// What a type is without a value.
-    fn zero(&self, of: Node<'a>) -> Made<'a> {
-        let is = match of.kind() {
-            "type_identifier" if SCALARS.contains(&self.text(of)) => Is::Scalar,
-            "slice_type" => Is::Slice,
-            "type_identifier" | "qualified_type" | "generic_type" | "struct_type" => Is::Value,
-            _ => Is::Other,
-        };
+    fn zero(&self, of: Node<'_>) -> Made {
         let item = of.child_by_field_name("element");
         Made {
-            is,
-            of: Some(of),
-            flat: is == Is::Value || item.is_some_and(|i| SCALARS.contains(&self.text(i))),
-            ..Made::default()
+            is: match of.kind() {
+                "type_identifier" if SCALARS.contains(&self.text(of)) => Is::Scalar,
+                "slice_type" => Is::Slice,
+                _ => Is::Other,
+            },
+            flat: item.is_some_and(|i| SCALARS.contains(&self.text(i))),
         }
     }
 
@@ -564,83 +483,56 @@ impl<'a> GoWalk<'a, '_> {
         };
         let value = bare(value);
         let made = self.value(value);
-        let is_shared = value.kind() == "identifier" && made.is != Is::Value;
+        let is_scalar = made.is == Is::Scalar;
         // `f := m.Send` too.
-        if made.is != Is::Scalar {
+        if !is_scalar {
             self.hand(value);
         }
         if place.kind() == "identifier" {
-            self.is_made(name, made);
+            // A name that is given different things is none of them.
+            let before = self.out.made.entry(name).or_insert(made);
+            before.flat &= made.flat;
+            if before.is != made.is {
+                before.is = Is::Other;
+            }
             // Two names for one thing: who changes one changes the other.
-            if is_shared {
+            if value.kind() == "identifier" && !is_scalar {
                 self.hand(place);
             }
-        } else if made.is != Is::Scalar
-            && let Some(m) = self.out.made.get_mut(name)
-        {
-            // `o.Items = items`
-            m.flat = false;
-            m.keyed = false;
+        } else if let Some(m) = self.out.made.get_mut(name) {
+            m.flat &= is_scalar;
         }
     }
 
-    /// A name that is given different things is none of them.
-    fn is_made(&mut self, name: &'a str, made: Made<'a>) {
-        use std::collections::btree_map::Entry;
-        match self.out.made.entry(name) {
-            Entry::Vacant(e) => {
-                e.insert(made);
-            }
-            Entry::Occupied(mut e) => {
-                let before = e.get_mut();
-                before.flat &= made.flat;
-                before.keyed &= made.keyed;
-                for (name, parts) in made.fields {
-                    *before.fields.entry(name).or_default() |= parts;
-                }
-                before.of = before.of.or(made.of);
-                if before.is != made.is {
-                    before.is = Is::Other;
-                }
-            }
-        }
-    }
-
-    fn value(&self, value: Node<'a>) -> Made<'a> {
-        let made = |t: Option<Node<'a>>| t.map_or_else(Made::default, |t| self.zero(t));
-        let of_name = |n: Node<'_>| self.made(self.text(n)).cloned().unwrap_or_default();
-        if self.is_scalar(value) {
-            return Made {
+    fn value(&self, value: Node<'_>) -> Made {
+        let of_name = |n: Node<'_>| {
+            let made = self.out.made.get(self.text(n));
+            made.copied().unwrap_or_default()
+        };
+        let field = |name: &str| value.child_by_field_name(name);
+        let made = |of: Option<Node<'_>>| of.map_or_else(Made::default, |t| self.zero(t));
+        match value.kind() {
+            _ if self.is_scalar(value) => Made {
                 is: Is::Scalar,
                 flat: true,
-                ..Made::default()
-            };
-        }
-        match value.kind() {
-            "identifier" => of_name(value),
-            "composite_literal" => self.literal(value),
-            "unary_expression" => match value.child_by_field_name("operand") {
-                Some(of) if of.kind() == "composite_literal" => Made {
-                    is: Is::Other,
-                    ..self.literal(of)
-                },
-                _ => Made::default(),
             },
-            "type_conversion_expression" => made(value.child_by_field_name("type")),
+            "identifier" => of_name(value),
+            "composite_literal" => {
+                let made = made(field("type"));
+                let mut all = field("body").map(named).unwrap_or_default().into_iter();
+                Made {
+                    flat: made.flat && all.all(|e| self.is_scalar(element(e))),
+                    ..made
+                }
+            }
+            "type_conversion_expression" => made(field("type")),
             "call_expression" => {
-                let callee = value.child_by_field_name("function");
-                let first = value.child_by_field_name("arguments");
-                let first = first.and_then(|a| a.named_child(0));
-                match callee.map_or("", |f| self.text(f)) {
+                let first = field("arguments").and_then(|a| a.named_child(0));
+                match field("function").map_or("", |f| self.text(f)) {
                     "make" => made(first),
-                    "new" => Made {
-                        of: first,
-                        ..Made::default()
-                    },
                     "append" => Made {
                         is: Is::Slice,
                         flat: false,
-                        ..first.map_or_else(Made::default, of_name)
                     },
                     _ => Made::default(),
                 }
@@ -653,13 +545,9 @@ impl<'a> GoWalk<'a, '_> {
     fn is_scalar(&self, value: Node<'_>) -> bool {
         let field = |name: &str| value.child_by_field_name(name);
         match value.kind() {
-            "identifier" => self
-                .made(self.text(value))
-                .is_some_and(|m| m.is == Is::Scalar),
-            "selector_expression" | "index_expression" => {
-                let of = field("operand").and_then(|o| self.made(self.text(o)));
-                let name = field("field").map(|f| self.text(f));
-                of.is_some_and(|m| m.of_scalar(name))
+            "identifier" => self.out.is(self.text(value), |m| m.is == Is::Scalar),
+            "index_expression" => {
+                field("operand").is_some_and(|o| self.out.is(self.text(o), |m| m.flat))
             }
             "unary_expression" => {
                 let sign = field("operator").map_or("", |o| self.text(o));
@@ -682,61 +570,6 @@ impl<'a> GoWalk<'a, '_> {
         }
     }
 
-    fn literal(&self, literal: Node<'a>) -> Made<'a> {
-        let Some(of) = literal.child_by_field_name("type") else {
-            return Made::default();
-        };
-        let is = match of.kind() {
-            "slice_type" => Is::Slice,
-            "type_identifier" | "qualified_type" | "generic_type" | "struct_type" => Is::Value,
-            _ => Is::Other,
-        };
-        let mut made = Made {
-            is,
-            of: Some(of),
-            flat: true,
-            keyed: is == Is::Value,
-            fields: BTreeMap::new(),
-        };
-        let points = of
-            .child_by_field_name("element")
-            .is_some_and(|e| e.kind() == "pointer_type");
-        let Some(body) = literal.child_by_field_name("body") else {
-            return made;
-        };
-        let mut w = body.walk();
-        for e in body
-            .named_children(&mut w)
-            .filter(|e| e.kind() != "comment")
-        {
-            let (key, value) = element(e);
-            let is_flat = match value.kind() {
-                // `[]Point{{1, 2}}`
-                "literal_value" => {
-                    let mut w = value.walk();
-                    !points
-                        && value
-                            .named_children(&mut w)
-                            .all(|e| self.is_scalar(element(e).1))
-                }
-                _ => self.is_scalar(value),
-            };
-            made.flat &= is_flat;
-            match key.filter(|k| k.kind() == "identifier") {
-                Some(key) => drop(made.fields.insert(self.text(key), !is_flat)),
-                None => made.keyed = false,
-            }
-        }
-        // What is not named is empty.
-        if let Some(fields) = self.file.structs.get(self.text(of)) {
-            made.keyed |= made.flat;
-            for name in fields.iter().filter(|_| made.keyed) {
-                made.fields.entry(name).or_default();
-            }
-        }
-        made
-    }
-
     fn call(&mut self, call: Node<'a>) {
         let looks = std::mem::take(&mut self.at.looks);
         let (Some(func), Some(args)) = (
@@ -754,7 +587,13 @@ impl<'a> GoWalk<'a, '_> {
             // What is copied into it is not followed.
             "copy" => self.change(first.and_then(|a| self.root(a)), call.start_byte()),
             // Another goroutine says when: `close(done)`.
-            "append" => given.iter().skip(1).for_each(|a| self.hand(*a)),
+            "append" => {
+                // `append([]int{}, items...)` has copies of numbers.
+                let is_flat = |n: Node<'_>| self.out.is(self.text(bare(n)), |m| m.flat);
+                let is_copy = |a: &&Node<'_>| a.kind() == "variadic_argument" && is_flat(**a);
+                let all: Vec<_> = given.iter().skip(1).filter(|a| !is_copy(a)).collect();
+                all.into_iter().for_each(|a| self.hand(*a));
+            }
             "delete" | "clear" | "close" => first.into_iter().for_each(|a| self.write(a)),
             _ if BUILTINS.contains(&callee) => self.at.looks = looks,
             _ if self.file.is_pure(callee) => {
@@ -762,7 +601,9 @@ impl<'a> GoWalk<'a, '_> {
                 // `slices.SortFunc(got, pay.Compare)` calls what it is given.
                 let name = callee.rsplit('.').next().unwrap_or_default();
                 let sorts = name.ends_with("Func") || name.starts_with("Slice");
-                let is_own = |f: &Node<'_>| f.kind() == "func_literal" && !contains_go_call(*f);
+                let is_own = |f: &Node<'_>| {
+                    f.kind() == "func_literal" && find_first_kind(*f, "call_expression").is_none()
+                };
                 if matches!(name, "Sort" | "Stable") || sorts && !given.iter().skip(1).all(is_own) {
                     self.change(first.and_then(|a| self.root(a)), call.start_byte());
                 }
@@ -776,87 +617,43 @@ impl<'a> GoWalk<'a, '_> {
             }
             _ => {
                 given.iter().for_each(|a| self.hand(*a));
-                if func.kind() == "selector_expression" {
-                    self.asked(call, func, &given);
-                } else {
-                    self.hand(func);
+                match func.child_by_field_name("operand") {
+                    // `m.Send("a")`
+                    Some(of) => self.change(self.root(of), call.start_byte()),
+                    None => self.hand(func),
                 }
             }
-        }
-    }
-
-    /// A method is called on something.
-    fn asked(&mut self, call: Node<'_>, func: Node<'a>, given: &[Node<'_>]) {
-        let Some(of) = func.child_by_field_name("operand") else {
-            return;
-        };
-        let name = self.root(of);
-        let method = func.child_by_field_name("field").map(|f| self.text(f));
-        let made = name.and_then(|n| self.made(n)).and_then(|m| m.of);
-        let own = made.zip(method).is_some_and(|(t, m)| {
-            let own = (self.text(t).to_string(), m.to_string());
-            of.kind() == "identifier" && self.file.plain.contains(&own)
-        });
-        let is_literal = |a: &Node<'_>| {
-            a.kind().ends_with("_literal")
-                && !matches!(a.kind(), "composite_literal" | "func_literal")
-                || matches!(a.kind(), "true" | "false" | "nil")
-        };
-        if own && given.iter().all(is_literal) {
-            self.write(of);
-        } else {
-            self.change(name, call.start_byte());
-        }
-    }
-}
-
-impl Made<'_> {
-    /// Whether what is read of it by that name, or at an index, is known to
-    /// have no parts.
-    fn of_scalar(&self, field: Option<&str>) -> bool {
-        match field {
-            Some(f) => self.fields.get(f) == Some(&false),
-            None => self.flat,
         }
     }
 }
 
 /// `m` of `(m)`, `m...` and `m[1:]`.
-fn bare(n: Node<'_>) -> Node<'_> {
-    let mut cur = n;
-    while matches!(
-        cur.kind(),
-        "parenthesized_expression" | "variadic_argument" | "literal_element" | "slice_expression"
-    ) {
-        let Some(within) = cur.named_child(0) else {
-            break;
-        };
-        cur = within;
+fn bare(mut n: Node<'_>) -> Node<'_> {
+    while let "parenthesized_expression"
+    | "variadic_argument"
+    | "literal_element"
+    | "slice_expression" = n.kind()
+        && let Some(within) = n.named_child(0)
+    {
+        n = within;
     }
-    cur
+    n
 }
 
-/// The key and the value of an element of a literal.
-fn element(e: Node<'_>) -> (Option<Node<'_>>, Node<'_>) {
-    match e.kind() {
-        "keyed_element" => {
-            let key = e.child_by_field_name("key").or_else(|| e.named_child(0));
-            let value = e.child_by_field_name("value").or_else(|| e.named_child(1));
-            (key.map(within), within(value.unwrap_or(e)))
-        }
-        _ => (None, within(e)),
-    }
+/// The value of an element of a literal.
+fn element(e: Node<'_>) -> Node<'_> {
+    let value = match e.kind() {
+        "keyed_element" => e.child_by_field_name("value").or_else(|| e.named_child(1)),
+        _ => None,
+    };
+    bare(value.unwrap_or(e))
 }
 
-fn within(n: Node<'_>) -> Node<'_> {
-    match n.kind() {
-        "literal_element" => n.named_child(0).unwrap_or(n),
-        _ => n,
-    }
-}
-
-fn contains_go_call(n: Node<'_>) -> bool {
-    find_first_kind(n, "call_expression").is_some()
+fn named(n: Node<'_>) -> Vec<Node<'_>> {
+    let mut w = n.walk();
+    n.named_children(&mut w)
+        .filter(|c| c.kind() != "comment")
+        .collect()
 }
 
 /// The items of an expression list, or the one there is.
@@ -865,18 +662,6 @@ fn items(n: Node<'_>) -> Vec<Node<'_>> {
     match n.kind() {
         "expression_list" => n.named_children(&mut w).collect(),
         _ => vec![n],
-    }
-}
-
-/// The type a value is made of: `&fakeMailer{}`, `new(fakeMailer)`.
-fn made_type(value: Node<'_>) -> Option<Node<'_>> {
-    let value = match value.kind() {
-        "unary_expression" => value.child_by_field_name("operand")?,
-        _ => value,
-    };
-    match value.kind() {
-        "composite_literal" => value.child_by_field_name("type"),
-        _ => None,
     }
 }
 
@@ -901,30 +686,10 @@ pub(super) fn go_root(n: Node<'_>) -> Option<Node<'_>> {
 
 /// JavaScript's methods that read a list, a map or a string and change
 /// neither it nor, if there are only numbers and strings in it, what they
-/// give a function.
+/// give a function; and `find…`.
 const JS_READS: &[&str] = &[
-    "at",
-    "concat",
-    "entries",
-    "every",
-    "filter",
-    "find",
-    "findIndex",
-    "flat",
-    "flatMap",
-    "forEach",
-    "get",
-    "has",
-    "includes",
-    "indexOf",
-    "join",
-    "keys",
-    "map",
-    "reduce",
-    "slice",
-    "some",
-    "toString",
-    "values",
+    "at", "concat", "entries", "every", "filter", "flat", "flatMap", "forEach", "get", "has",
+    "includes", "indexOf", "join", "keys", "map", "reduce", "slice", "some", "toString", "values",
 ];
 
 /// What may have changed the locals of one JavaScript or TypeScript test,
@@ -933,8 +698,7 @@ const JS_READS: &[&str] = &[
 pub(super) struct JsChanged<'a> {
     /// Lists and objects that are handed over, and from where on.
     handed: BTreeMap<&'a str, usize>,
-    writes: Vec<(usize, &'a str)>,
-    leaves: Vec<usize>,
+    pub(super) flow: Flow<'a>,
 }
 
 impl<'a> JsChanged<'a> {
@@ -954,19 +718,8 @@ impl<'a> JsChanged<'a> {
             walk.node(n);
             Some(walk.at)
         });
-        walk.out.writes.sort_unstable();
-        walk.out.leaves.sort_unstable();
+        walk.out.flow.writes.sort_unstable();
         walk.out
-    }
-
-    /// Whether something within `range` ends a loop, or a round of it.
-    pub(super) fn is_left_early(&self, range: std::ops::Range<usize>) -> bool {
-        holds_one(&self.leaves, range)
-    }
-
-    /// The locals written within `range`, outside callbacks.
-    pub(super) fn written(&self, range: std::ops::Range<usize>) -> &[(usize, &'a str)] {
-        written(&self.writes, range)
     }
 
     /// Whether something else than the test may have changed `name` at `at`.
@@ -975,34 +728,12 @@ impl<'a> JsChanged<'a> {
     }
 }
 
-/// The same as [`GoFile::decides_itself`] for JavaScript and Rust, without
-/// any call.
-pub(super) fn decides_itself(stmt: Node<'_>, source: &str, own: impl Fn(&str) -> bool) -> bool {
-    let (mut is, mut left) = (true, MOST_NODES);
-    let mut declared = BTreeSet::new();
-    crate::walk::preorder(stmt, |n, _| {
-        left = left.saturating_sub(1);
-        match n.kind() {
-            "variable_declarator" | "for_in_statement" | "let_declaration" | "for_expression" => {
-                let name = n.child_by_field_name("name");
-                let name = name.or_else(|| n.child_by_field_name("left"));
-                let name = name.or_else(|| n.child_by_field_name("pattern"));
-                declared.extend(name.map(|n| node_text(n, source).trim()));
-            }
-            "identifier" => {
-                let name = node_text(n, source).trim();
-                is = declared.contains(name) || own(name);
-            }
-            "call_expression" | "new_expression" | "await_expression" | "yield_expression"
-            | "macro_invocation" | "closure_expression" | "async_block" => {
-                is = false;
-            }
-            _ => is &= !is_js_function(n),
-        }
-        is &= left > 0;
-        if is { Visit::Descend } else { Visit::Stop }
-    });
-    is
+/// `String(5)`
+fn makes_scalar(callee: &str) -> bool {
+    matches!(
+        callee,
+        "BigInt" | "Boolean" | "Number" | "String" | "parseFloat" | "parseInt"
+    )
 }
 
 fn is_js_function(n: Node<'_>) -> bool {
@@ -1013,23 +744,18 @@ fn is_js_function(n: Node<'_>) -> bool {
 }
 
 /// `n` without brackets, types and `...`.
-fn js_bare(n: Node<'_>) -> Node<'_> {
-    let mut cur = n;
-    while matches!(
-        cur.kind(),
-        "parenthesized_expression"
-            | "as_expression"
-            | "satisfies_expression"
-            | "non_null_expression"
-            | "await_expression"
-            | "spread_element"
-    ) {
-        let Some(within) = cur.named_child(0) else {
-            break;
-        };
-        cur = within;
+fn js_bare(mut n: Node<'_>) -> Node<'_> {
+    while let "parenthesized_expression"
+    | "as_expression"
+    | "satisfies_expression"
+    | "non_null_expression"
+    | "await_expression"
+    | "spread_element" = n.kind()
+        && let Some(within) = n.named_child(0)
+    {
+        n = within;
     }
-    cur
+    n
 }
 
 struct JsWalk<'a, 'c> {
@@ -1067,8 +793,7 @@ impl<'a> JsWalk<'a, '_> {
     /// `n` is given to something: an argument, an element, a value.
     fn hand(&mut self, n: Node<'_>) {
         let (at, is_copy) = (n.start_byte(), n.kind() == "spread_element");
-        let n = js_bare(n);
-        let name = self.root(n);
+        let (n, name) = (js_bare(n), self.root(n));
         let is_part = matches!(n.kind(), "member_expression" | "subscript_expression");
         let is_flat = name.is_some_and(|n| self.flat.contains(n));
         if !self.at.looks && !((is_copy || is_part) && is_flat) {
@@ -1094,20 +819,51 @@ impl<'a> JsWalk<'a, '_> {
         if let Some((place, name)) = place.and_then(|p| Some((p, self.root(p)?)))
             && !self.at.in_closure
         {
-            self.out.writes.push((place.start_byte(), name));
+            self.out.flow.writes.push((place.start_byte(), name));
         }
     }
 
+    /// Whether a value is a number, a string or a boolean: also what one of
+    /// these gives by a method of its own, as `" a ".trim()`.
     fn is_scalar(&self, value: Node<'_>) -> bool {
-        match js_bare(value).kind() {
-            "number" | "string" | "template_string" | "true" | "false" | "null" | "undefined"
-            | "unary_expression" | "binary_expression" => true,
-            "identifier" => self.scalars.contains(self.text(js_bare(value))),
-            "member_expression" | "subscript_expression" => {
-                self.root(value).is_some_and(|n| self.flat.contains(n))
+        let mut open = vec![value];
+        while let Some(n) = open.pop().map(js_bare) {
+            let part = |name: &str| n.child_by_field_name(name);
+            let is_flat = |n: Node<'_>| self.root(n).is_some_and(|n| self.flat.contains(n));
+            let is = match n.kind() {
+                "number" | "string" | "template_string" | "true" | "false" | "null"
+                | "undefined" | "unary_expression" | "binary_expression" => true,
+                "identifier" => self.scalars.contains(self.text(n)),
+                "ternary_expression" => {
+                    open.extend(part("consequence").into_iter().chain(part("alternative")));
+                    true
+                }
+                "member_expression" | "subscript_expression" => {
+                    part("property").is_some_and(|p| self.text(p) == "length") || is_flat(n)
+                }
+                "call_expression" => {
+                    let of = part("function");
+                    let on = of.and_then(|f| f.child_by_field_name("object"));
+                    let method = of.and_then(|f| f.child_by_field_name("property"));
+                    match (on, method.map(|m| self.text(m))) {
+                        (Some(on), Some("join")) => is_flat(on),
+                        (Some(on), _) if self.text(on) == "Math" => true,
+                        // The others of a string give no list.
+                        (Some(on), Some(m)) if !["split", "match", "matchAll"].contains(&m) => {
+                            open.push(on);
+                            true
+                        }
+                        (Some(_), _) => false,
+                        _ => of.is_some_and(|f| makes_scalar(self.text(f))),
+                    }
+                }
+                _ => false,
+            };
+            if !is {
+                return false;
             }
-            _ => false,
         }
+        true
     }
 
     fn give(&mut self, place: Node<'_>, value: Node<'_>) {
@@ -1168,11 +924,9 @@ impl<'a> JsWalk<'a, '_> {
             "augmented_assignment_expression" => self.write(field("left")),
             "update_expression" => self.write(field("argument")),
             "for_in_statement" => {
-                let of = field("right");
-                let is_flat = of.is_some_and(|o| self.flat.contains(self.text(o)));
-                of.filter(|_| !is_flat)
-                    .into_iter()
-                    .for_each(|o| self.hand(o));
+                if let Some(of) = field("right").filter(|o| !self.flat.contains(self.text(*o))) {
+                    self.hand(of);
+                }
             }
             "array" | "object" => {
                 let mut w = n.walk();
@@ -1184,7 +938,7 @@ impl<'a> JsWalk<'a, '_> {
                 n.named_child(0).into_iter().for_each(|v| self.hand(v));
             }
             "return_statement" | "break_statement" | "continue_statement" => {
-                self.out.leaves.push(n.start_byte());
+                self.out.flow.leaves.push(n.start_byte());
             }
             // `() => rates`
             "arrow_function" => field("body").into_iter().for_each(|b| self.hand(b)),
@@ -1220,10 +974,10 @@ impl<'a> JsWalk<'a, '_> {
             return;
         }
         let mut w = args.walk();
-        let given: Vec<Node<'_>> = args.named_children(&mut w).collect();
         // `["paid"].forEach(seen.push.bind(seen))`: see `mark_callback_captures`.
-        let is_bound = |a: &&Node<'_>| a.kind() == "call_expression" && self.bound(**a).is_some();
-        let given: Vec<Node<'_>> = given.iter().filter(|a| !is_bound(a)).copied().collect();
+        let is_bound = |a: &Node<'_>| a.kind() == "call_expression" && self.bound(*a).is_some();
+        let all = args.named_children(&mut w);
+        let given: Vec<Node<'_>> = all.filter(|a| !is_bound(a)).collect();
         given.iter().for_each(|a| self.hand(*a));
         let Some(name) = of.filter(|_| !is_of_js).and_then(|o| self.root(o)) else {
             return;
@@ -1237,24 +991,9 @@ impl<'a> JsWalk<'a, '_> {
             matches!(a.kind(), "identifier" | "member_expression")
                 || is_js_function(*a) && contains_any_call(*a)
         };
-        let reads = JS_READS.contains(&method);
+        let reads = JS_READS.contains(&method) || method.starts_with("find");
         if !reads || !self.flat.contains(name) && given.iter().any(calls) {
             self.change(Some(name), call.start_byte());
         }
     }
-}
-
-fn written<'s, 'a>(
-    all: &'s [(usize, &'a str)],
-    range: std::ops::Range<usize>,
-) -> &'s [(usize, &'a str)] {
-    let from = all.partition_point(|(p, _)| *p < range.start);
-    let to = all.partition_point(|(p, _)| *p < range.end);
-    crate::walk::count(to - from);
-    &all[from..to]
-}
-
-fn holds_one(all: &[usize], range: std::ops::Range<usize>) -> bool {
-    let from = all.partition_point(|p| *p < range.start);
-    all.get(from).is_some_and(|p| *p < range.end)
 }
