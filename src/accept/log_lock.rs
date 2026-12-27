@@ -4,6 +4,9 @@
 //! when the writer ends, however it ends. The file also names its writer
 //! and is removed afterwards, because that is all that releases up to
 //! 1.0.0-rc.7 look at: for them the lock is held while the file is there.
+//!
+//! A file that says nothing, and that nobody holds, is free after a wait
+//! ([`unsaid`]). Any other text is somebody's, and stays.
 
 use crate::output::same_file;
 use anyhow::{Context, Result, bail};
@@ -105,17 +108,19 @@ impl Name {
         let mut denied: Option<Instant> = None;
         let mut again = 0;
         loop {
-            let empty_since = std::fs::symlink_metadata(&path)
+            let unsaid_since = std::fs::symlink_metadata(&path)
                 .ok()
-                .filter(|m| m.len() == 0)
+                .filter(|m| {
+                    m.is_file() && (m.len() == 0 || m.len() <= 4096 && unsaid_at(&path, me))
+                })
                 .and_then(|m| m.modified().ok());
-            unnamed = match (empty_since, unnamed) {
+            unnamed = match (unsaid_since, unnamed) {
                 (Some(now), Some((then, since))) if now == then => Some((then, since)),
                 (Some(now), _) => Some((now, Instant::now())),
                 (None, _) => None,
             };
             let settled = unnamed.is_some_and(|(_, since)| since.elapsed() > SETTLE);
-            let holder = match try_open(&path, me) {
+            let holder = match try_open(&path, me, settled) {
                 Ok(Some(file)) => match judge(&path, file, me, settled)? {
                     Found::Free(file) => return Ok(Self { path, file }),
                     Found::Again if again < 100 => {
@@ -146,10 +151,25 @@ impl Name {
                 Err(e) => return Err(e).with_context(|| format!("cannot lock {}", log.display())),
             };
             if patience.left().is_zero() {
+                let says = crate::term::sanitize(holder.trim_matches(['\0', ' ', '\n', '\r']));
+                if says.split_whitespace().nth(1).is_none() || unsaid(&holder, me) {
+                    bail!(
+                        "{} is locked by another writer: {} is there and does not name it ({}). If no writer is at work, wait longer (CODEPROOF_LOG_LOCK_WAIT_SECS, more than {}) or remove that file by hand",
+                        log.display(),
+                        path.display(),
+                        if !says.is_empty() {
+                            says
+                        } else if holder.contains('\0') {
+                            "it holds NUL bytes only".into()
+                        } else {
+                            "it is empty".into()
+                        },
+                        SETTLE.as_secs()
+                    );
+                }
                 bail!(
-                    "{} is locked by another writer ({}); if that writer is gone and was on another host, remove {} by hand",
+                    "{} is locked by another writer ({says}); if that writer is gone and was on another host, remove {} by hand",
                     log.display(),
-                    crate::term::sanitize(holder.trim()),
                     path.display()
                 );
             }
@@ -362,7 +382,7 @@ enum Found {
 
 /// Opens the lock file, or makes it, and locks it. `None` if another writer
 /// holds it.
-fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
+fn try_open(path: &Path, me: &Me, settled: bool) -> std::io::Result<Option<LockFile>> {
     let mut made = false;
     let (file, writable) = match options().write(true).create_new(true).open(path) {
         Ok(mut f) => {
@@ -384,6 +404,7 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
             // An older writer reads its file before it removes it, and leaves
             // it for good when it cannot: do not open that for this one alone.
             if cfg!(windows)
+                && !settled
                 && std::fs::read_to_string(path)
                     .is_ok_and(|text| !text.is_empty() && !text.contains(BY_SYSTEM))
             {
@@ -424,9 +445,9 @@ fn try_open(path: &Path, me: &Me) -> std::io::Result<Option<LockFile>> {
     }
 }
 
-/// Whether the lock file that this process has just locked is free. One that
-/// is empty is once that has `settled`: a release up to 1.0.0-rc.7 is about
-/// to write its name, or a writer died before it had.
+/// Whether the lock file that this process has just locked is free. One
+/// that says nothing ([`unsaid`]) is once that has `settled`: a release up to
+/// 1.0.0-rc.7 is about to write its name, or a writer died before it had.
 fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Found> {
     let file = &mut lock.file;
     if !is_at(path, file) {
@@ -443,14 +464,14 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
     if text == me.line || lock.made && me.line.starts_with(&text) {
         return Ok(Found::Free(lock));
     }
-    if text.is_empty() {
+    if unsaid(&text, me) {
         return Ok(if settled {
-            claim(path, lock, me, text)
+            claim(path, lock, me, String::new())
         } else {
             Found::Held(text)
         });
     }
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<&str> = text.trim_end_matches('\0').split_whitespace().collect();
     let [pid, host, _, namespace, rest @ ..] = &words[..] else {
         return Ok(Found::Held(text));
     };
@@ -475,6 +496,53 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
         );
     }
     Ok(claim(path, lock, me, text))
+}
+
+/// Whether the text of a lock file says nothing about who holds it: there is
+/// none, or only what a crash of the machine leaves of the name of a writer on
+/// this host. A file system may keep the length of a file and lose its
+/// contents, which then are NUL bytes, or keep the first part (1.0.0-rc.10
+/// audit). The host must be there in full, and the rest be what a writer
+/// writes: a file of another host or with words by hand does say something.
+fn unsaid(text: &str, me: &Me) -> bool {
+    let text = text.trim_end_matches('\0');
+    if text.is_empty() {
+        return true;
+    }
+    // Every release ends the name with the line.
+    let name = text.split_once(' ').and_then(|(pid, rest)| {
+        pid.parse::<u32>().ok()?;
+        rest.strip_prefix(me.host.as_str())?.strip_prefix(' ')
+    });
+    let Some(rest) = name.filter(|_| !text.ends_with('\n')) else {
+        return false;
+    };
+    let mut words = rest.splitn(3, ' ');
+    let at = words.next().unwrap_or_default();
+    let namespace = words.next().unwrap_or_default();
+    let by = words.next();
+    let time = |b: u8| b.is_ascii_digit() || b"-:.TZ".contains(&b);
+    let number = namespace.strip_prefix("pid:[").unwrap_or("0");
+    let number = number.strip_suffix(']').unwrap_or(number);
+    let whole = namespace == "-" || namespace.ends_with(']');
+    at.bytes().all(time)
+        && ("pid:[".starts_with(namespace) || namespace.starts_with("pid:[") || namespace == "-")
+        && number.bytes().all(|b| b.is_ascii_digit())
+        // The whole name of a release up to 1.0.0-rc.7 is judged by its
+        // process, and one of a later release is free.
+        && match by {
+            Some(by) => by != BY_SYSTEM && BY_SYSTEM.starts_with(by),
+            None => !whole,
+        }
+}
+
+/// [`unsaid`] of the file at `path`.
+fn unsaid_at(path: &Path, me: &Me) -> bool {
+    let mut text = Vec::new();
+    let read = options()
+        .open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut text));
+    read.is_ok() && unsaid(&String::from_utf8_lossy(&text), me)
 }
 
 /// Puts this writer's name into a lock file that it has locked and that says
