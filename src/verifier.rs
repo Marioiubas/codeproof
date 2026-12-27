@@ -1569,7 +1569,15 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 }
             }
-            None => unlisted.extend(active_tests.iter().copied()),
+            None => {
+                let shown = |t: &TestCase| {
+                    let can = &beside.can_skip;
+                    beside.outcome.failed.is_none()
+                        && crate::observed_match::is_shown(can, &beside.focuses, tests, t, spec)
+                };
+                unlisted.extend(active_tests.iter().copied().filter(|t| !shown(t)));
+                per_test_confirmed = unlisted.is_empty();
+            }
         }
         // Any of those that failed can be the one that is mapped.
         if !unlisted.is_empty() && beside.outcome.failed.is_some() {
@@ -1580,7 +1588,7 @@ fn evaluate_single_requirement(
                     "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
-                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) or results files"
+                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use a verbose reporter (cargo test, pytest -v, python -m unittest -v, minitest -v, go test -v, node --test with TAP) or results files"
                 ),
             });
             force_inconclusive = true;
@@ -1588,7 +1596,7 @@ fn evaluate_single_requirement(
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
             limitations.push(
-                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
+                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, python -m unittest -v, minitest -v, go test -v, node --test with TAP) for per-test evidence."
                         .to_string(),
                 );
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
@@ -1667,7 +1675,7 @@ fn evaluate_single_requirement(
             }
             if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
                 limitations.push(format!(
-                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test (pytest -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX).",
+                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test (pytest -v, python -m unittest -v, minitest -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX).",
                         filtered.join(", ")
                     ));
             }

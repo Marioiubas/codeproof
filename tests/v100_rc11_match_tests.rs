@@ -556,3 +556,11 @@ fn rows_and_findings_are_read_in_linear_time() {
         }
     });
 }
+
+// The levels: `unittest -v` and `minitest -v` name each test that passed, and
+// were read for skips only, so their tests never got beyond `traced`.
+// @req(CP-78)
+#[test]
+fn a_pass_that_unittest_or_minitest_names_is_seen() {
+    check(include_str!("data/rc11_match/lines.txt"), 19);
+}

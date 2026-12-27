@@ -251,6 +251,18 @@ impl Matches {
     }
 }
 
+/// Whether a line of `unittest -v` or `minitest -v` shows that `test` passed
+/// for `spec`. It says nothing of the subtest that a tag is about.
+pub(crate) fn is_shown(
+    can: &CanSkip,
+    focuses: &[Focus],
+    tests: &[TestCase],
+    test: &TestCase,
+    spec: &RequirementSpec,
+) -> bool {
+    can.shown(test) && of_requirement(focuses, tests, test, spec).next().is_none()
+}
+
 /// The requirements that a tag gives to subtests that check nothing, for an
 /// output that names no tests: by test and id, and why.
 pub(crate) fn unchecked_subtests(

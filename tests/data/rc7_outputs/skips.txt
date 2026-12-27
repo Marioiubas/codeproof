@@ -1,5 +1,5 @@
 === python: unittest -v names a test that setUp skipped
-traced @PAY-1
+ran @PAY-1
 no @PAY-2
 @@@ file conftest.py
 import os
@@ -43,7 +43,7 @@ Ran 2 tests in 0.00s
 
 OK (skipped=1)
 === python: unittest -v names a class that was skipped
-traced @PAY-1
+ran @PAY-1
 no @PAY-2
 @@@ file conftest.py
 import os
@@ -88,7 +88,7 @@ Ran 1 test in 0.00s
 
 OK (skipped=1)
 === python: unittest -v with a docstring
-traced @PAY-1
+ran @PAY-1
 no @PAY-2
 @@@ file conftest.py
 import os
@@ -134,8 +134,8 @@ Ran 2 tests in 0.00s
 
 OK (skipped=1)
 === python: control: unittest -v, all ran
-traced @PAY-1
-traced @PAY-2
+ran @PAY-1
+ran @PAY-2
 @@@ file conftest.py
 import os
 import sys
@@ -688,7 +688,7 @@ end
 
 You have skipped tests. Run with --verbose for details.
 === ruby: Minitest --verbose names it
-traced @PAY-1
+ran @PAY-1
 no @PAY-2
 @@@ file lib/pay.rb
 def charge(n) = n
@@ -727,8 +727,8 @@ no db
 
 2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
 === ruby: control: Minitest --verbose, all ran
-traced @PAY-1
-traced @PAY-2
+ran @PAY-1
+ran @PAY-2
 @@@ file lib/pay.rb
 def charge(n) = n
 def refund(n) = n

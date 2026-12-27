@@ -461,7 +461,7 @@ Ran 1 test in 0.00s
 
 OK (skipped=1)
 === python: control: subTest by unittest -v
-traced @PAY-1
+ran @PAY-1
 traced @PAY-2
 @@@ file conftest.py
 import os

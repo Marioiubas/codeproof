@@ -661,6 +661,9 @@ pub struct RunSkips {
     /// The tests that it says passed, where it does: the class as it names
     /// it, `pkg.mod.TestA`, and the test's name.
     pub passed: std::collections::BTreeSet<(String, String)>,
+    /// Those of them whose own line says so in full, which is evidence. The
+    /// others can have passed: something stands between the name and `ok`.
+    pub shown: std::collections::BTreeSet<(String, String)>,
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,

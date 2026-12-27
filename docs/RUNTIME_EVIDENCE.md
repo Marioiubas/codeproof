@@ -84,6 +84,8 @@ A skip that is named in every run of a test stays a skip. When a pass of the sam
 
 A test of pytest with rows, by `parametrize` or by a fixture with `params`, can have passed in another row, so a skip that `-rs` gives for it is taken as one that is only counted.
 
+**A test that `unittest -v` or `minitest -v` names as passed is credited** (1.0.0-rc.11), at the level `tested`, when nothing else in the project can have made the line: its class and module have to fit, by the rules above. The line may have the name, a docstring (of unittest) and `ok` or `.`, and nothing more. So a test that prints something while it runs stays at `traced`, and so does a tag on a subtest, which these lines do not name. `expected failure`, `unexpected success` and `skipped` are no pass, also when the test printed `ok` before. A mapped test that no line names is not refused; it stays at `traced`.
+
 **A skip that is only counted,** or that is named by a title that no known test has, can be of any test. Each test that is not listed as passed gets the remark, for Maven only those of the class where its line counts it. There is one exception: when as many tests were skipped as the source marks to be skipped always (`it.skip`, `@Disabled`, `Skip = "…"`, `#[ignore]`), it was those, and the others get none. The sums are those of pytest, unittest, Minitest, Jest, Vitest, Mocha, Bun, Playwright, Deno, `cargo nextest`, gotestsum, `dotnet test` (VSTest, the terminal logger, Microsoft.Testing.Platform, xUnit's own runner), Maven and `cargo test -q`. A runner that is not in this list (AVA, Jasmine, Karma) is read by one general rule: when none of its lines is a known sum, a line that counts tests that passed and beside them some that were skipped, pending, ignored or left out (`1 passed, 1 skipped`), or that is nothing but such a count (`Skipped: 1`), is taken for the sum (1.0.0-rc.11).
 
 **Tests that a filter left out** (1.0.0-rc.11) are counted by pytest (`2 deselected`), libtest, Bun and Deno (`2 filtered out`). The count is read like that of skipped tests, only from the runner's own sum, and never from a line that a test printed. Where the output names the tests that ran (`pytest -v`, `cargo test` without `-q`, a results file), a mapped test that is not among them was never observed running. Where it names none, each mapped test in that language gets the remark. Use an output that names the tests in a command that filters.
@@ -175,7 +177,8 @@ What is not seen, so that a test or subtest which did not run can still be credi
 Valid tests that are not credited, or not matched:
 
 - in a JUnit file of Node, every test with subtests;
-- node's tests beside another runner that names its own, unless Node writes TAP or a results file;
+- node's tests beside another runner that names its own, unless Node writes TAP or a results file; the same goes for those of unittest and Minitest, which need a results file there;
+- with `unittest -v` and `minitest -v`, a test that prints something: it stays at the level `traced`;
 - a test whose innermost subtests were all skipped, when only a subtest around them asserts something;
 - a test that only an heir of its class ran, when the source does not lead from one to the other: a base that is a value, or an import of a name that several directories of `sys.path` can have;
 - the tests of a Rust file whose `mod` a macro writes, or stands behind a `cfg` that CodeProof does not know, when another file can be the module;

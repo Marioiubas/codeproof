@@ -9,6 +9,11 @@
 //! listed as passed, unless marks in the source that always skip are as many.
 //! For Python and Ruby, whose skips are looked for in the source, those that
 //! can skip did not run when the count covers all of them.
+//!
+//! What `unittest -v` and `minitest -v` name as passed is credited under the
+//! rules for a result with that class and name ([`CanSkip::shown`]), when the
+//! line has nothing but the name, a docstring and `ok` or `.`, and the runner
+//! writes no other result behind it.
 
 use super::places::{self, has_subtests};
 use super::{Matches, is_module, squeeze};
@@ -77,22 +82,39 @@ fn read_into(text: &str, out: &mut RunSkips) {
     // The test that unittest has begun a line for. One whose end is not
     // found may have passed.
     let mut open: Option<(String, String)> = None;
+    // Its line has the name alone, so a docstring comes next.
+    let mut bare = false;
+    // The last one with a result: a test that prints `ok` has another behind.
+    let mut last: Option<(String, String)> = None;
+    static ANOTHER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^(?:skipped .*|expected failure|unexpected success|FAIL|ERROR)$"));
     let mut pending = false;
     // unittest has written how many tests ran, and not yet how.
     let mut ran = false;
     for line in text.lines() {
         let line = line.trim_end();
+        let after_name = std::mem::take(&mut bare);
         if let Some(c) = UNITTEST.captures(line) {
             out.passed.extend(open.take().map(of_class));
+            last = None;
             let at = (c[2].to_string(), c[1].to_string());
             let title = c.get(3).or(c.get(4)).map(|m| m.as_str().to_string());
             match c.get(5).map(|m| m.as_str()) {
                 Some(said) if said.starts_with("skipped") => {
                     out.named.push(SkipNote::unittest(&at.0, &at.1, title));
                 }
-                Some("ok") => drop(out.passed.insert(of_class(at))),
+                Some("ok") => {
+                    let at = of_class(at);
+                    if title.is_none() && out.shown.insert(at.clone()) {
+                        last = Some(at.clone());
+                    }
+                    out.passed.insert(at);
+                }
                 // Its docstring comes next, or what it prints.
-                _ => open = Some(at),
+                said => {
+                    bare = said.is_none() && title.is_none();
+                    open = Some(at);
+                }
             }
         } else if let Some(c) = MINITEST.captures(line) {
             match &c[3] {
@@ -101,7 +123,11 @@ fn read_into(text: &str, out: &mut RunSkips) {
                     name: c[2].to_string(),
                     ..SkipNote::default()
                 }),
-                "." => drop(out.passed.insert((c[1].to_string(), c[2].to_string()))),
+                "." => {
+                    let at = (c[1].to_string(), c[2].to_string());
+                    out.shown.insert(at.clone());
+                    out.passed.insert(at);
+                }
                 _ => {}
             }
         } else if let Some((said, (class, name))) =
@@ -110,9 +136,16 @@ fn read_into(text: &str, out: &mut RunSkips) {
             if said.starts_with("skipped") {
                 out.named.push(SkipNote::unittest(&class, &name, None));
             } else if said == "ok" {
-                out.passed.insert(of_class((class, name)));
+                let at = of_class((class, name));
+                let whole = after_name && line.matches(" ... ").count() == 1;
+                if whole && out.shown.insert(at.clone()) {
+                    last = Some(at.clone());
+                }
+                out.passed.insert(at);
             }
             open = None;
+        } else if let Some(at) = last.take_if(|_| ANOTHER.is_match(line)) {
+            out.shown.remove(&at);
         } else if let Some(c) = [&MINITEST_SUM, &UNITTEST_SUM, &PYTEST_SUM]
             .iter()
             .find_map(|r| r.captures(line))
@@ -294,6 +327,8 @@ pub(crate) struct CanSkip {
     /// The tests that a pass is of, by the class that it names: another class
     /// with a test of that name says nothing.
     passed: BTreeSet<Test>,
+    /// Those that a line says passed, and that nothing says were skipped.
+    shown: BTreeSet<Test>,
     /// The notes of a run that can be about each.
     notes: BTreeMap<Test, Vec<usize>>,
     /// What node lists, and then what others printed.
@@ -539,24 +574,24 @@ impl CanSkip {
         for r in &skips.reported {
             out.read_counts(r, files, tests);
         }
-        if !skips.named.is_empty() {
-            let of = |said: Vec<LocatedResult>, is: Observation| -> BTreeSet<Test> {
-                if said.is_empty() {
-                    return BTreeSet::new();
-                }
-                let obs = ObservedTests {
-                    formats: Vec::new(),
-                    complete: true,
-                    passed: Vec::new(),
-                    failed: Vec::new(),
-                    ignored: Vec::new(),
-                    located: said,
-                    hints: ResultHints::default(),
-                };
-                let matches = super::match_results_of(Some(root), command, &obs, tests);
-                let of = tests.iter().filter(|t| matches.of(t) == is);
-                of.map(|t| (t.file.clone(), t.line)).collect()
+        let of = |said: Vec<LocatedResult>, is: Observation| -> BTreeSet<Test> {
+            if said.is_empty() {
+                return BTreeSet::new();
+            }
+            let obs = ObservedTests {
+                formats: Vec::new(),
+                complete: true,
+                passed: Vec::new(),
+                failed: Vec::new(),
+                ignored: Vec::new(),
+                located: said,
+                hints: ResultHints::default(),
             };
+            let matches = super::match_results_of(Some(root), command, &obs, tests);
+            let of = tests.iter().filter(|t| matches.of(t) == is);
+            of.map(|t| (t.file.clone(), t.line)).collect()
+        };
+        if !skips.named.is_empty() {
             let passed = skips.passed.iter();
             let passed = passed.map(|(class, name)| result(class.clone(), name, "passed"));
             out.passed = of(passed.collect(), Observation::Passed);
@@ -606,6 +641,10 @@ impl CanSkip {
                 out.leave(&of, skips.counted);
             }
         }
+        let shown = skips.shown.iter();
+        let shown = shown.map(|(class, name)| result(class.clone(), name, "passed"));
+        out.shown = of(shown.collect(), Observation::Passed);
+        out.shown.retain(|t| !out.notes.contains_key(t));
         out
     }
 
@@ -819,6 +858,11 @@ impl CanSkip {
     /// class that has it from this one.
     fn passed_elsewhere(&self, test: &TestCase) -> bool {
         self.passed.contains(&(test.file.clone(), test.line))
+    }
+
+    /// Whether a line of the output says that the test passed.
+    pub fn shown(&self, test: &TestCase) -> bool {
+        self.shown.contains(&(test.file.clone(), test.line))
     }
 
     /// How many tests a run left out of which `test` can be one: those of its
