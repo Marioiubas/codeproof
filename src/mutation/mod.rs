@@ -542,6 +542,15 @@ fn run_worker_bucket(
             );
         }
     }
+    // Exits 0, and its runner counts failures.
+    let says_failed = |command: &str, e: &crate::runner::CommandExecution| {
+        e.passed.then(|| e.says_failed(command)).flatten()
+    };
+    if let Some(failed) = says_failed(test_command, &baseline) {
+        anyhow::bail!(
+            "The test command exited 0 inside the mutation workspace, but {failed}. A mutant cannot be told from that: let the command end with the exit code of its runner"
+        );
+    }
     if !baseline.passed || baseline.zero_tests_detected {
         let out_tail: String = baseline
             .stdout
@@ -584,7 +593,7 @@ fn run_worker_bucket(
         let status = |e: &crate::runner::CommandExecution| {
             classify_execution(
                 e.timed_out,
-                e.passed,
+                e.passed && says_failed(command, e).is_none(),
                 e.zero_tests_detected,
                 e.exit_code,
                 &e.stdout,

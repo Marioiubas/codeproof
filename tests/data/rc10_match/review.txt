@@ -1,0 +1,1408 @@
+=== pwdot: control: Playwright, two browsers in one sum
+command playwright test
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file e2e/pay.spec.ts
+import { test, expect } from "@playwright/test";
+import { add } from "../src/pay.js";
+test("adds", async ({ page, browserName }) => {
+  test.skip(browserName === "webkit", "not on webkit");
+  expect(add(1,2)).toBe(3);
+});
+test("subs", async ({ page }) => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+Running 6 tests using 3 workers
+
+·····°
+
+  1 skipped
+  5 passed (3.2s)
+
+=== pwlist: control: Playwright, two browsers, list
+command playwright test --reporter list
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file e2e/pay.spec.ts
+import { test, expect } from "@playwright/test";
+import { add } from "../src/pay.js";
+test("adds", async ({ page, browserName }) => {
+  test.skip(browserName === "webkit", "not on webkit");
+  expect(add(1,2)).toBe(3);
+});
+test("subs", async ({ page }) => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+Running 6 tests using 3 workers
+
+  ✓  1 [chromium] › e2e/pay.spec.ts:3:1 › adds (1.2s)
+  ✓  2 [chromium] › e2e/pay.spec.ts:7:1 › subs (1.2s)
+  -  3 [webkit] › e2e/pay.spec.ts:3:1 › adds
+  ✓  4 [webkit] › e2e/pay.spec.ts:7:1 › subs (1.2s)
+
+  1 skipped
+  3 passed (3.2s)
+
+=== pwline: control: Playwright, two browsers, line
+command playwright test
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file e2e/pay.spec.ts
+import { test, expect } from "@playwright/test";
+import { add } from "../src/pay.js";
+test("adds", async ({ page, browserName }) => {
+  test.skip(browserName === "webkit", "not on webkit");
+  expect(add(1,2)).toBe(3);
+});
+test("subs", async ({ page }) => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+Running 4 tests using 3 workers
+[1/4] [chromium] › e2e/pay.spec.ts:3:1 › adds
+[2/4] [chromium] › e2e/pay.spec.ts:7:1 › subs
+[3/4] [webkit] › e2e/pay.spec.ts:3:1 › adds
+  1 skipped
+  3 passed (3.2s)
+
+=== jestproj: control: Jest, two projects
+command jest
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+const onNode = typeof window === "undefined";
+(onNode ? it : it.skip)("adds", () => { expect(add(1,2)).toBe(3); });
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+PASS node test/pay.test.js
+PASS jsdom test/pay.test.js
+
+Test Suites: 2 passed, 2 total
+Tests:       1 skipped, 3 passed, 4 total
+Snapshots:   0 total
+Time:        1.2 s
+Ran all test suites in 2 projects.
+
+=== jestprojverb: control: Jest names the skip of one of two projects
+command jest --verbose
+traced subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+const onNode = typeof window === "undefined";
+(onNode ? it : it.skip)("adds", () => { expect(add(1,2)).toBe(3); });
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+PASS node test/pay.test.js
+  ✓ adds (1 ms)
+  ✓ subs
+
+PASS jsdom test/pay.test.js
+  ○ skipped adds
+  ✓ subs
+
+Test Suites: 2 passed, 2 total
+Tests:       1 skipped, 3 passed, 4 total
+
+=== vitestws: control: Vitest, two projects
+command vitest run
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+import { it, describe, expect } from "vitest";
+describe("pay", () => {
+  it.skipIf(process.env.CI)("adds", () => { expect(add(1,2)).toBe(3); });
+  it("subs", () => { expect(add(1,-2)).toBe(-1); });
+});
+@@@ console
+ RUN  v3.0.0 /x
+
+ ✓ |node| test/pay.test.js (2 tests) 2ms
+ ✓ |jsdom| test/pay.test.js (2 tests | 1 skipped) 2ms
+
+ Test Files  2 passed (2)
+      Tests  3 passed | 1 skipped (4)
+
+=== vitestws_dot: control: Vitest, two projects, dot
+command vitest run --reporter dot
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+import { it, describe, expect } from "vitest";
+describe("pay", () => {
+  it.skipIf(process.env.CI)("adds", () => { expect(add(1,2)).toBe(3); });
+  it("subs", () => { expect(add(1,-2)).toBe(-1); });
+});
+@@@ console
+ RUN  v3.0.0 /x
+
+···-
+
+ Test Files  2 passed (2)
+      Tests  3 passed | 1 skipped (4)
+
+=== toxrs: control: pytest -rs, two runs
+command pytest -q -rs && pytest -q -rs
+noted test_adds
+traced test_subs
+
+@@@ file pay.py
+def add(a,b):
+    return a+b
+@@@ file tests/test_pay.py
+import os, pytest
+from pay import add
+
+@pytest.mark.skipif(os.environ.get("PYV") == "311", reason="needs 3.12")
+def test_adds():
+    assert add(1, 2) == 3
+
+def test_subs():
+    assert add(1, -2) == -1
+@@@ console
+s.                                                                       [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_pay.py:4: needs 3.12
+1 passed, 1 skipped in 0.01s
+..                                                                       [100%]
+2 passed in 0.01s
+
+=== toxq: control: pytest -q, two runs
+command pytest -q && pytest -q
+noted test_adds
+noted test_subs
+
+@@@ file pay.py
+def add(a,b):
+    return a+b
+@@@ file tests/test_pay.py
+import os, pytest
+from pay import add
+
+@pytest.mark.skipif(os.environ.get("PYV") == "311", reason="needs 3.12")
+def test_adds():
+    assert add(1, 2) == 3
+
+def test_subs():
+    assert add(1, -2) == -1
+@@@ console
+s.                                                                       [100%]
+1 passed, 1 skipped in 0.00s
+..                                                                       [100%]
+2 passed in 0.01s
+
+=== nettfm: control: .NET, two frameworks, skipped in one
+command dotnet test
+noted Adds
+traced Subs
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [SkippableFact] public void Adds() { Skip.If(System.Environment.Version.Major < 8); Assert.Equal(3, Calc.Add(1,2)); }
+  [Fact] public void Subs() { Assert.Equal(-1, Calc.Add(1,-2)); }
+}
+@@@ console
+  Skipped Pay.Tests.PayTests.Adds [1 ms]
+
+Passed!  - Failed:     0, Passed:     1, Skipped:     1, Total:     2, Duration: 5 ms - p.dll (net6.0)
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 5 ms - p.dll (net8.0)
+
+=== vit2: control: Vitest, two runs
+command vitest run && DB=1 vitest run
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+exports.add=(a,b)=>a+b;
+@@@ file test/a.test.js
+const { add } = require("../src/pay.js");
+const { it, expect } = require("vitest");
+it.skipIf(!process.env.DB)("adds", () => { expect(add(1,2)).toBe(3); });
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+ ✓ test/a.test.js (2 tests | 1 skipped) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+
+ ✓ test/a.test.js (2 tests) 2ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+
+=== vit2dot: control: Vitest, two runs, dot
+command vitest run --reporter dot && DB=1 vitest run --reporter dot
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+exports.add=(a,b)=>a+b;
+@@@ file test/a.test.js
+const { add } = require("../src/pay.js");
+const { it, expect } = require("vitest");
+it.skipIf(!process.env.DB)("adds", () => { expect(add(1,2)).toBe(3); });
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+@@@ console
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+
+=== winonly: control: an alias of `it` that skips, and tests that nothing skips
+command vitest run
+noted joins
+noted splits
+noted other
+
+@@@ file package.json
+{"name":"p"}
+@@@ file src/pay.js
+exports.add=(a,b)=>a+b;
+@@@ file test/a.test.js
+const { add } = require("../src/pay.js");
+const { it, expect } = require("vitest");
+const onWindows = process.platform === "win32" ? it : it.skip;
+it("joins", () => { expect(add(1,2)).toBe(3); });
+it("splits", () => { expect(add(1,-2)).toBe(-1); });
+onWindows("drives", () => { expect(add(2,-2)).toBe(0); });
+onWindows("unc", () => { expect(add(3,-2)).toBe(1); });
+@@@ file test/b.test.js
+const { add } = require("../src/pay.js");
+const { it, expect } = require("vitest");
+it("other", () => { expect(add(1,5)).toBe(6); });
+@@@ console
+ ✓ test/b.test.js (1 test) 1ms
+ ✓ test/a.test.js (4 tests | 2 skipped) 2ms
+
+ Test Files  2 passed (2)
+      Tests  3 passed | 2 skipped (5)
+
+=== todo1: control: a test that is to be written
+command jest
+traced subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+it.todo("refunds");
+@@@ console
+PASS test/pay.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       1 todo, 1 passed, 2 total
+Snapshots:   0 total
+Time:        1.2 s
+
+=== alias: control: an alias that skips another test
+command jest
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+const itWin = process.platform === "win32" ? it : it.skip;
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+itWin("drives", () => { expect(add(2,2)).toBe(4); });
+@@@ console
+PASS test/pay.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        1.2 s
+
+=== descif: control: a suite that is skipped by an alias
+command jest
+noted subs
+noted adds
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+const d = process.env.DB ? describe : describe.skip;
+d("db", () => {
+ it("a", () => { expect(add(2,2)).toBe(4); });
+ it("b", () => { expect(add(2,3)).toBe(5); });
+});
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+it("adds", () => { expect(add(1,2)).toBe(3); });
+@@@ console
+PASS test/pay.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       2 skipped, 2 passed, 4 total
+Snapshots:   0 total
+Time:        1.2 s
+
+=== elsewhere: control: the skip is in another file, and `skip` is a word here
+command jest
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+it("subs", () => { const q={ skip: 10, take: 5 }; expect(add(1,-2)).toBe(-1); });
+@@@ file test/o.test.js
+import { add } from "../src/pay.js";
+const w = process.platform==="win32"?it:it.skip;
+w("z",()=>{expect(add(1,1)).toBe(2)});
+@@@ console
+PASS test/pay.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        1.2 s
+
+=== helperonly: control: the skip is in another file
+command jest
+noted subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+@@@ file test/o.test.js
+import { add } from "../src/pay.js";
+const w = process.platform==="win32"?it:it.skip;
+w("z",()=>{expect(add(1,1)).toBe(2)});
+@@@ console
+PASS test/pay.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        1.2 s
+
+=== vtodo: control: Vitest, a test that is to be written
+command vitest run
+traced subs
+
+@@@ file package.json
+{"name":"p","type":"module"}
+@@@ file src/pay.js
+export const add=(a,b)=>a+b;
+@@@ file test/pay.test.js
+import { add } from "../src/pay.js";
+it("subs", () => { expect(add(1,-2)).toBe(-1); });
+it.todo("refunds");
+@@@ console
+ RUN  v3.0.0 /x
+
+ ✓ test/pay.test.js (2 tests | 1 skipped) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 todo (2)
+
+=== gm1: control: go test -json -v, a test prints no line end
+command go test -json -v ./...
+ran TestAdd
+ran TestShow
+
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+import "fmt"
+func Add(a,b int) int { return a+b }
+func Show(a int) int { fmt.Printf("total: %d", a); return a }
+@@@ file pay_test.go
+package pay
+import "testing"
+func TestAdd(t *testing.T) { if Add(1,2)!=3 { t.Fatal() } }
+func TestShow(t *testing.T) { if Show(2)!=2 { t.Fatal() } }
+@@@ console
+{"Time":"2026-12-26T13:51:13.884144788Z","Action":"start","Package":"ex.com/pay"}
+{"Time":"2026-12-26T13:51:13.884247485Z","Action":"run","Package":"ex.com/pay","Test":"TestAdd"}
+{"Time":"2026-12-26T13:51:13.884255493Z","Action":"output","Package":"ex.com/pay","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T13:51:13.884264959Z","Action":"output","Package":"ex.com/pay","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T13:51:13.88427028Z","Action":"pass","Package":"ex.com/pay","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T13:51:13.884277446Z","Action":"run","Package":"ex.com/pay","Test":"TestShow"}
+{"Time":"2026-12-26T13:51:13.884281322Z","Action":"output","Package":"ex.com/pay","Test":"TestShow","Output":"=== RUN   TestShow\n"}
+{"Time":"2026-12-26T13:51:13.884286149Z","Action":"output","Package":"ex.com/pay","Test":"TestShow","Output":"total: 2--- PASS: TestShow (0.00s)\n"}
+{"Time":"2026-12-26T13:51:13.884290859Z","Action":"output","Package":"ex.com/pay","Output":"PASS\n"}
+{"Time":"2026-12-26T13:51:13.884295101Z","Action":"output","Package":"ex.com/pay","Output":"ok  \tex.com/pay\t(cached)\n"}
+{"Time":"2026-12-26T13:51:13.884299879Z","Action":"pass","Package":"ex.com/pay","Elapsed":0}
+
+=== gs1: go test -json -v, a skipped test prints no line end
+why never observed running
+command go test -json -v ./...
+no TestShow
+
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+import "fmt"
+func Add(a,b int) int { return a+b }
+func Show(a int) int { fmt.Printf("total: %d", a); return a }
+@@@ file pay_test.go
+package pay
+import ("testing";"os")
+func TestShow(t *testing.T) { Show(2); if os.Getenv("DB")=="" { t.Skip("no db") }; if Show(2)!=2 { t.Fatal() } }
+@@@ console
+{"Time":"2026-12-26T13:51:14.800110014Z","Action":"start","Package":"ex.com/pay"}
+{"Time":"2026-12-26T13:51:14.800200656Z","Action":"run","Package":"ex.com/pay","Test":"TestShow"}
+{"Time":"2026-12-26T13:51:14.800204246Z","Action":"output","Package":"ex.com/pay","Test":"TestShow","Output":"=== RUN   TestShow\n"}
+{"Time":"2026-12-26T13:51:14.800208668Z","Action":"output","Package":"ex.com/pay","Test":"TestShow","Output":"total: 2    pay_test.go:3: no db\n"}
+{"Time":"2026-12-26T13:51:14.800215277Z","Action":"output","Package":"ex.com/pay","Test":"TestShow","Output":"--- SKIP: TestShow (0.00s)\n"}
+{"Time":"2026-12-26T13:51:14.800217046Z","Action":"skip","Package":"ex.com/pay","Test":"TestShow","Elapsed":0}
+{"Time":"2026-12-26T13:51:14.80022173Z","Action":"output","Package":"ex.com/pay","Output":"PASS\n"}
+{"Time":"2026-12-26T13:51:14.800223763Z","Action":"output","Package":"ex.com/pay","Output":"ok  \tex.com/pay\t(cached)\n"}
+{"Time":"2026-12-26T13:51:14.800227717Z","Action":"pass","Package":"ex.com/pay","Elapsed":0}
+
+=== gforge: go test -v, an event is what a test printed
+why never observed running
+command go test -v ./...
+ran TestAdd
+no TestNever
+
+@@@ file go.mod
+module ex.com/pay
+
+go 1.24
+@@@ file pay.go
+package pay
+func Add(a,b int) int { return a+b }
+@@@ file pay_test.go
+package pay
+import ("testing";"fmt";"os")
+func TestAdd(t *testing.T) { if Add(1,2)!=3 { t.Fatal() } }
+func TestMain(m *testing.M) { fmt.Println(`{"Action":"pass","Package":"ex.com/pay","Test":"TestNever"}`); os.Exit(m.Run()) }
+@@@ file never_test.go
+//go:build special
+
+package pay
+import "testing"
+func TestNever(t *testing.T) { if Add(1,2)!=3 { t.Fatal() } }
+@@@ console
+{"Action":"pass","Package":"ex.com/pay","Test":"TestNever"}
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok  	ex.com/pay	(cached)
+
+=== r1: pytest -rs, one row of three
+why every test that can be skipped
+command pytest -q -rs
+no test_rows
+
+@@@ file pay.py
+def add(a,b):
+    return a+b
+@@@ file tests/test_pay.py
+import sys, pytest, unittest
+from pay import add
+@pytest.mark.parametrize("a", [1, pytest.param(2, marks=pytest.mark.skip(reason="later")), 3])
+def test_rows(a):
+    assert add(a, 0) == a
+@@@ console
+.s.                                                                      [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_pay.py:3: later
+2 passed, 1 skipped in 0.01s
+
+=== r3: pytest -rs, one of two values of a fixture
+why every test that can be skipped
+command pytest -q -rs
+no test_rows
+
+@@@ file pay.py
+def add(a,b):
+    return a+b
+@@@ file tests/test_pay.py
+import sys, pytest, unittest
+from pay import add
+@pytest.fixture(params=["sqlite","pg"])
+def db(request):
+    if request.param == "pg":
+        pytest.skip("no pg")
+    return request.param
+
+def test_rows(db):
+    assert add(1, 0) == 1
+@@@ console
+.s                                                                       [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_pay.py:9: no pg
+1 passed, 1 skipped in 0.01s
+
+=== enum_ok: control: a row with a constant
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(Currency.USD, Skip = "later")]
+  // @req(R-1)
+  [InlineData(Currency.EUR)]
+  public void Doubles(Currency c) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(c: USD)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(c: EUR)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(c: USD)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(c: EUR)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== enum_bad: a row with a constant
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(Currency.USD)]
+  // @req(R-1)
+  [InlineData(Currency.EUR)]
+  public void Doubles(Currency c) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(c: USD)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(c: EUR)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(c: USD)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(c: EUR)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== null_ok: control: a row with null
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData("a", Skip = "later")]
+  // @req(R-1)
+  [InlineData(null)]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: null)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: null)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== null_bad: a row with null
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData("a")]
+  // @req(R-1)
+  [InlineData(null)]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: null)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: null)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== dec_ok: control: a row with a decimal
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1.5, Skip = "later")]
+  // @req(R-1)
+  [InlineData(2.50)]
+  public void Doubles(double d) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(d: 1.5)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(d: 2.5)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(d: 1.5)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(d: 2.5)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== dec_bad: a row with a decimal
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1.5)]
+  // @req(R-1)
+  [InlineData(2.50)]
+  public void Doubles(double d) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(d: 1.5)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(d: 2.5)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(d: 1.5)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(d: 2.5)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== long_ok: control: a row with a text that is cut
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData("a", Skip = "later")]
+  // @req(R-1)
+  [InlineData("word word word word word word word word word word word word word word word word word word word word ")]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: &quot;word word word word word word word word word word &quot;···)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;word word word word word word word word word word &quot;···)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== long_bad: a row with a text that is cut
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData("a")]
+  // @req(R-1)
+  [InlineData("word word word word word word word word word word word word word word word word word word word word ")]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: &quot;word word word word word word word word word word &quot;···)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;a&quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;word word word word word word word word word word &quot;···)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== arr_ok: control: a row with an array
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(new[]{1}, Skip = "later")]
+  // @req(R-1)
+  [InlineData(new[]{2, 3})]
+  public void Doubles(int[] a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: [1])" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: [2, 3])" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: [1])" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: [2, 3])" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== arr_bad: a row with an array
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(new[]{1})]
+  // @req(R-1)
+  [InlineData(new[]{2, 3})]
+  public void Doubles(int[] a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: [1])" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: [2, 3])" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: [1])" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: [2, 3])" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== long2_ok: control: a row with a suffix
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1L, Skip = "later")]
+  // @req(R-1)
+  [InlineData(2000L)]
+  public void Doubles(long a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 2000)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 2000)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== long2_bad: a row with a suffix
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1L)]
+  // @req(R-1)
+  [InlineData(2000L)]
+  public void Doubles(long a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 2000)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 2000)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== neg_ok: control: a row with a sign
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(-1, Skip = "later")]
+  // @req(R-1)
+  [InlineData(1)]
+  public void Doubles(int a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: -1)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: -1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== neg_bad: a row with a sign
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(-1)]
+  // @req(R-1)
+  [InlineData(1)]
+  public void Doubles(int a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: -1)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: -1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== empty_ok: control: a row with an empty text
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(" ", Skip = "later")]
+  // @req(R-1)
+  [InlineData("")]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot; &quot;)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: &quot;&quot;)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot; &quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;&quot;)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== empty_bad: a row with an empty text
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(" ")]
+  // @req(R-1)
+  [InlineData("")]
+  public void Doubles(string s) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(s: &quot; &quot;)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(s: &quot;&quot;)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot; &quot;)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(s: &quot;&quot;)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== const_ok: control: a row with a constant of the class
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(Min, Skip = "later")]
+  // @req(R-1)
+  [InlineData(Max)]
+  public void Doubles(int a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 9)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 9)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== const_bad: a row with a constant of the class
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(Min)]
+  // @req(R-1)
+  [InlineData(Max)]
+  public void Doubles(int a) { Assert.Equal(3, Calc.Add(1, 2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(a: 1)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(a: 9)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(a: 1)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(a: 9)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== gopar: control: go test -json -v, a subtest prints no line end before the end of its test
+command go test -json -v ./...
+ran TestPar
+
+@@@ file go.mod
+module example.org/pay
+
+go 1.21
+@@@ file pay.go
+package pay
+
+func Add(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestPar(t *testing.T) {
+	t.Parallel()
+	t.Run("in", func(t *testing.T) {
+		fmt.Print("inner")
+		if Add(1, 2) != 3 {
+			t.Fatal("no")
+		}
+	})
+}
+
+func TestSkip(t *testing.T) {
+	fmt.Print("no db")
+	t.SkipNow()
+	if Add(1, 2) != 3 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+{"Time":"2026-12-26T13:51:21.603931014Z","Action":"start","Package":"example.org/pay"}
+{"Time":"2026-12-26T13:51:21.604081961Z","Action":"run","Package":"example.org/pay","Test":"TestPar"}
+{"Time":"2026-12-26T13:51:21.604085264Z","Action":"output","Package":"example.org/pay","Test":"TestPar","Output":"=== RUN   TestPar\n"}
+{"Time":"2026-12-26T13:51:21.604088945Z","Action":"output","Package":"example.org/pay","Test":"TestPar","Output":"=== PAUSE TestPar\n"}
+{"Time":"2026-12-26T13:51:21.604090732Z","Action":"pause","Package":"example.org/pay","Test":"TestPar"}
+{"Time":"2026-12-26T13:51:21.604092073Z","Action":"run","Package":"example.org/pay","Test":"TestSkip"}
+{"Time":"2026-12-26T13:51:21.604093858Z","Action":"output","Package":"example.org/pay","Test":"TestSkip","Output":"=== RUN   TestSkip\n"}
+{"Time":"2026-12-26T13:51:21.604095709Z","Action":"output","Package":"example.org/pay","Test":"TestSkip","Output":"no db--- SKIP: TestSkip (0.00s)\n"}
+{"Time":"2026-12-26T13:51:21.604098061Z","Action":"cont","Package":"example.org/pay","Test":"TestPar"}
+{"Time":"2026-12-26T13:51:21.604099154Z","Action":"output","Package":"example.org/pay","Test":"TestPar","Output":"=== CONT  TestPar\n"}
+{"Time":"2026-12-26T13:51:21.604100529Z","Action":"run","Package":"example.org/pay","Test":"TestPar/in"}
+{"Time":"2026-12-26T13:51:21.604101679Z","Action":"output","Package":"example.org/pay","Test":"TestPar/in","Output":"=== RUN   TestPar/in\n"}
+{"Time":"2026-12-26T13:51:21.604103003Z","Action":"output","Package":"example.org/pay","Test":"TestPar/in","Output":"inner--- PASS: TestPar (0.00s)\n"}
+{"Time":"2026-12-26T13:51:21.604107007Z","Action":"output","Package":"example.org/pay","Test":"TestPar/in","Output":"    --- PASS: TestPar/in (0.00s)\n"}
+{"Time":"2026-12-26T13:51:21.604108158Z","Action":"output","Package":"example.org/pay","Output":"PASS\n"}
+{"Time":"2026-12-26T13:51:21.604109441Z","Action":"output","Package":"example.org/pay","Output":"ok  \texample.org/pay\t(cached)\n"}
+{"Time":"2026-12-26T13:51:21.604112862Z","Action":"pass","Package":"example.org/pay","Elapsed":0}
+
+=== glued1: control: cargo test -- --nocapture, the outcome is lost and one test is ignored
+command cargo test -- --nocapture
+ran t0
+ran t1
+ran t2
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t0() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t1() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t2() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    #[cfg_attr(not(feature = "db"), ignore)]
+    fn slow() { assert_eq!(add(2, 1), 3); }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-0123456789abcdef)
+
+running 4 tests
+test tests::slow ... ignored
+test tests::t0 ... ok
+working 1test tests::t2 ... working 2
+ok
+working 3
+test tests::t1 ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== glued2: control: cargo test -- --nocapture, a test prints the word test
+command cargo test -- --nocapture
+ran t0
+ran t1
+ran t2
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t0() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t1() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t2() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    #[cfg_attr(not(feature = "db"), ignore)]
+    fn slow() { assert_eq!(add(2, 1), 3); }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-0123456789abcdef)
+
+running 4 tests
+test tests::slow ... ignored
+this is test number 1test tests::t0 ... this is test number 2ok
+test tests::t1 ... ok
+this is a test tests::t2 ... this is test number 3
+ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== glued3: cargo test -- --nocapture, a line more than the sum has
+why never observed running
+command cargo test -- --nocapture
+no t2
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t0() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t1() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    fn t2() { assert_eq!(add(1, 2), 3); }
+    #[test]
+    #[cfg_attr(not(feature = "db"), ignore)]
+    fn slow() { assert_eq!(add(2, 1), 3); }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-0123456789abcdef)
+
+running 4 tests
+test tests::slow ... ignored
+test tests::t0 ... ok
+test tests::t1 ... ok
+said test tests::t2 ... ok or not
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== variants: control: Gradle, a test runs in two tasks and is skipped in one
+command ./gradlew test
+noted refunds
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a, int b) { return a - b; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest {
+  @Test void refunds() { assumeTrue(Pay.class.desiredAssertionStatus()); assertEquals(4, Pay.refund(9, 5)); }
+}
+@@@ console
+> Task :testDebugUnitTest
+
+PayTest > refunds() SKIPPED
+
+> Task :testReleaseUnitTest
+
+BUILD SUCCESSFUL in 2s
+
+=== modules: Gradle, the test tasks of two modules
+why the runner says that it was skipped
+command ./gradlew test
+no refunds
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a, int b) { return a - b; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+class PayTest {
+  @Test void refunds() { assumeTrue(Pay.class.desiredAssertionStatus()); assertEquals(4, Pay.refund(9, 5)); }
+}
+@@@ console
+> Task :fees:test
+
+> Task :pay:test
+
+PayTest > refunds() SKIPPED
+
+BUILD SUCCESSFUL in 2s
+
+=== solution: .NET, two projects of a solution
+why the runner says that it was skipped
+command dotnet test
+no Adds
+traced Subs
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a, int b) => a + b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [SkippableFact] public void Adds() { Skip.If(System.Environment.Version.Major < 8); Assert.Equal(3, Calc.Add(1, 2)); }
+  [Fact] public void Subs() { Assert.Equal(-1, Calc.Add(1, -2)); }
+}
+@@@ console
+  Skipped Pay.Tests.PayTests.Adds [1 ms]
+
+Passed!  - Failed:     0, Passed:     1, Skipped:     1, Total:     2, Duration: 5 ms - p.dll (net8.0)
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 5 ms - fees.dll (net8.0)
+
+=== verbose2: control: Vitest names the skip of one of two projects
+command vitest run --reporter=verbose
+noted adds
+traced subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file pay.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require("../pay.js");
+const { describe, it, expect } = require("vitest");
+describe("pay", () => {
+  it("adds", (ctx) => { if (!process.env.DB) ctx.skip(); expect(add(1, 2)).toBe(3); });
+  it("subs", () => { expect(add(1, -2)).toBe(-1); });
+});
+@@@ console
+ ↓ |node| test/a.test.js > pay > adds
+ ✓ |node| test/a.test.js > pay > subs 1ms
+ ✓ |jsdom| test/a.test.js > pay > adds 1ms
+ ✓ |jsdom| test/a.test.js > pay > subs 1ms
+
+ Test Files  2 passed (2)
+      Tests  3 passed | 1 skipped (4)
+
+=== verbose2all: Vitest names a skip of both projects
+why the runner says that it was skipped
+command vitest run --reporter=verbose
+no adds
+traced subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file pay.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require("../pay.js");
+const { describe, it, expect } = require("vitest");
+describe("pay", () => {
+  it("adds", (ctx) => { if (!process.env.DB) ctx.skip(); expect(add(1, 2)).toBe(3); });
+  it("subs", () => { expect(add(1, -2)).toBe(-1); });
+});
+@@@ console
+ ↓ |node| test/a.test.js > pay > adds
+ ✓ |node| test/a.test.js > pay > subs 1ms
+ ↓ |jsdom| test/a.test.js > pay > adds
+ ✓ |jsdom| test/a.test.js > pay > subs 1ms
+
+ Test Files  2 passed (2)
+      Tests  2 passed | 2 skipped (4)
+
+=== config: control: Playwright has several browsers in its configuration
+command npx playwright test pay
+noted adds
+noted subs
+
+@@@ file package.json
+{"name":"p"}
+@@@ file pay.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require("../pay.js");
+const { describe, it, expect } = require("vitest");
+describe("pay", () => {
+  it("adds", (ctx) => { if (!process.env.DB) ctx.skip(); expect(add(1, 2)).toBe(3); });
+  it("subs", () => { expect(add(1, -2)).toBe(-1); });
+});
+@@@ file playwright.config.js
+module.exports = { projects: [{ name: "chromium" }, { name: "webkit" }] };
+@@@ console
+Running 2 tests using 2 workers
+
+·°
+
+  1 skipped
+  1 passed (1.2s)
+
+=== printsok: unittest, a test prints the word that ends a run
+command python3 -m unittest
+no test_adds
+noted test_subs
+why every test that can be skipped
+
+@@@ file pay.py
+def add(a, b):
+    return a + b
+@@@ file test_pay.py
+import os
+import unittest
+from pay import add
+
+class PayTest(unittest.TestCase):
+    def test_adds(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+        self.assertEqual(add(1, 2), 3)
+
+    def test_subs(self):
+        print("OK")
+        self.assertEqual(add(1, -2), -1)
+@@@ console
+OK
+s.
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK (skipped=1)
+
+=== tworuns: control: unittest runs twice, and once without a skip
+command python3 -m unittest
+noted test_adds
+noted test_subs
+
+@@@ file pay.py
+def add(a, b):
+    return a + b
+@@@ file test_pay.py
+import os
+import unittest
+from pay import add
+
+class PayTest(unittest.TestCase):
+    def test_adds(self):
+        if "DB" not in os.environ:
+            self.skipTest("no db")
+        self.assertEqual(add(1, 2), 3)
+
+    def test_subs(self):
+        print("OK")
+        self.assertEqual(add(1, -2), -1)
+@@@ console
+s.
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK (skipped=1)
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.000s
+
+OK
+
+=== printedend: go test -json, a test prints an end before its own
+command go test -json ./...
+ran TestAdd
+no TestSub
+
+@@@ file go.mod
+module ex.com/pay
+
+go 1.22
+@@@ file pay.go
+package pay
+
+func Add(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal()
+	}
+}
+
+func TestSub(t *testing.T) {
+	print("waiting")
+	if os.Getenv("DB") == "" {
+		t.Skip("no db")
+	}
+	if Add(1, -2) != -1 {
+		t.Fatal()
+	}
+}
+@@@ console
+{"Action":"run","Package":"ex.com/pay","Test":"TestSub"}
+{"Action":"output","Package":"ex.com/pay","Test":"TestSub","Output":"=== RUN   TestSub\n"}
+{"Action":"output","Package":"ex.com/pay","Test":"TestSub","Output":"like --- PASS: TestSub (0.00s)\n"}
+{"Action":"output","Package":"ex.com/pay","Test":"TestSub","Output":"waiting--- SKIP: TestSub (0.00s)\n"}
+{"Action":"run","Package":"ex.com/pay","Test":"TestAdd"}
+{"Action":"pass","Package":"ex.com/pay","Test":"TestAdd","Elapsed":0}
+{"Action":"pass","Package":"ex.com/pay","Elapsed":0}

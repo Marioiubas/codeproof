@@ -52,7 +52,7 @@ pub(super) const BUILTINS: &[&str] = &[
 ];
 
 /// Methods of text, which no class of the code is likely to have.
-const OF_TEXT: &[&str] = &[
+pub(in crate::dataflow) const OF_TEXT: &[&str] = &[
     "casefold",
     "decode",
     "encode",
@@ -238,7 +238,17 @@ impl<'t, 's> FileStandIns<'t, 's> {
                 }
                 "import_statement" | "import_from_statement" => None,
                 "call" => {
-                    called = c.child_by_field_name("function").map_or(called, |f| f.id());
+                    let f = c.child_by_field_name("function").unwrap_or(c);
+                    called = f.id();
+                    let name = f.child_by_field_name("attribute").unwrap_or(f);
+                    let name = node_text(name, source).trim();
+                    if is_class_name(name)
+                        && self.code.contains(self.roots.of(f, source))
+                        && !name.ends_with("Error")
+                        && !name.ends_with("Exception")
+                    {
+                        self.given.borrow_mut().insert(c.start_byte());
+                    }
                     return Visit::Descend;
                 }
                 "keyword_argument" => {

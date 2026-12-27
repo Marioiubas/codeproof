@@ -300,10 +300,9 @@ pub(super) fn says_it_returns(doc: &str) -> bool {
                 .starts_with(['`', '"', '\'', '[', '{', '('])
         };
         let mut from = 0;
-        let lower = sentence.to_lowercase();
-        if lower.len() != sentence.len() {
-            return false;
-        }
+        // Its places are asked for in the sentence too: `to_lowercase` gives
+        // other lengths (`İ`), also ones that add up to the same.
+        let lower = sentence.to_ascii_lowercase();
         let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
         while let Some(at) = ["return", "yield"]
             .iter()

@@ -418,7 +418,7 @@ fn parse_python(text: &str) -> Option<Check> {
 }
 
 fn parse_js(text: &str) -> Option<Check> {
-    let text = text.strip_prefix("await ").unwrap_or(text).trim();
+    let text = &*super::helpers::without_types(text);
     if text.starts_with("expect(") || text.starts_with("expect.soft(") {
         let (_, actual, rest) = split_call(text)?;
         return parse_js_chain(actual.trim(), rest);
@@ -511,7 +511,7 @@ fn parse_js_chain(actual: &str, rest: &str) -> Option<Check> {
     }
     let negated = segments.contains(&"not");
     let actual = actual.to_string();
-    let check = match *segments.last()? {
+    let check = match &*super::helpers::without_types(segments.last()?) {
         "toBe" | "toEqual" | "toStrictEqual" | "equal" | "equals" | "eql" | "eq" => {
             Check::Equal(actual, arg.filter(|a| !a.is_empty())?.to_string())
         }

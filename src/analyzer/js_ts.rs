@@ -1,7 +1,7 @@
 use super::decl::{JsDeclaration, JsFile, js_declaration};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
-use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
+use crate::dataflow::helpers::{FileHelpers, js_callee, js_callee_asserts, without_types};
 use crate::model::{FileAnalysis, Finding, FindingKind, Severity, TestCase, TestKind};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::collections::BTreeSet;
@@ -171,6 +171,7 @@ fn walk<'t>(
                         .to_ascii_lowercase()
                         .contains("intentionally empty")
                     && !declares_parameter_properties(node)
+                    && !(name == "constructor" && is_closed(node, source))
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -405,6 +406,7 @@ fn extract_js_test<'t>(
     }
 
     TestCase {
+        only_stand_ins: false,
         reported_as: Vec::new(),
         scope: Vec::new(),
         titles: Vec::new(),
@@ -605,9 +607,12 @@ fn js_assertions_at<'t>(
         return (1, false);
     }
     if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
+        && let Some(func) = js_callee(node)
     {
-        let raw_fn_text = node_text(func, source).trim();
+        let raw_fn_text = &*without_types(node_text(func, source));
+        // `await same<number>(a, b)`: the call is what is awaited.
+        let awaited = (node_text(node, source).strip_prefix("await"))
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace));
         if (raw_fn_text.starts_with("assert") || raw_fn_text.starts_with("expect"))
             && ctx.helpers.emptied(node)
         {
@@ -675,11 +680,14 @@ fn js_assertions_at<'t>(
 
         if is_expect_chain {
             let full: &str = &full_owned;
-            let dropped = is_dropped(node, &ctx.links)
+            let dropped = !awaited
+                && is_dropped(node, &ctx.links)
                 && fn_text.contains("eventually")
                 && !fn_text.ends_with(".notify");
             if dropped
-                || (settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links))
+                || (settles_later(fn_text)
+                    && !awaited
+                    && !is_awaited_or_returned(node, callback, &ctx.links))
             {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
@@ -718,6 +726,7 @@ fn js_assertions_at<'t>(
             let full: &str = &full_owned;
             // Node's `assert.rejects(p)` gives a promise as well.
             if matches!(fn_text, "assert.rejects" | "assert.doesNotReject")
+                && !awaited
                 && is_dropped(node, &ctx.links)
             {
                 out.findings.push(make_finding(
@@ -1050,6 +1059,16 @@ fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
         Visit::Descend
     });
     count
+}
+
+/// `private constructor() {}`: written to keep others from making one, and
+/// whole without a body.
+fn is_closed(func: tree_sitter::Node, source: &str) -> bool {
+    let mut w = func.walk();
+    func.children(&mut w).any(|m| {
+        m.kind() == "accessibility_modifier"
+            && matches!(node_text(m, source), "private" | "protected")
+    })
 }
 
 /// A TypeScript constructor whose parameters carry `private`, `public`,

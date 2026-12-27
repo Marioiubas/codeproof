@@ -324,8 +324,21 @@ pub(super) fn is_harmless(language: Language, c: &Call<'_>) -> bool {
         language,
         Language::JavaScript | Language::TypeScript | Language::Tsx
     );
+    // `import("./shop")`, whose word is no name.
+    if script && matches!(c.name, "require" | "import") && (bare || c.root.is_empty()) {
+        return true;
+    }
+    // `importlib.import_module("shop")`, and `partial(check, 4)`, which runs
+    // nothing yet.
+    let loads = ["import_module", "__import__", "partial"].contains(&c.name);
+    if language == Language::Python
+        && loads
+        && (bare || ["importlib", "functools"].contains(&c.root))
+    {
+        return true;
+    }
     if bare {
-        return BUILT_IN.contains(&c.name) || script && c.name == "require";
+        return BUILT_IN.contains(&c.name);
     }
     c.root == "subtests"
         || c.root == "self" && NO_CHECKS.contains(&c.name)

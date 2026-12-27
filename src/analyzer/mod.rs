@@ -33,7 +33,9 @@ mod subtest_held;
 mod subtest_judge;
 mod subtest_names;
 pub(crate) mod subtests;
+pub(crate) mod table_rows;
 mod tags;
+mod unwaited;
 pub(crate) mod unwritten;
 
 pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
@@ -1820,7 +1822,8 @@ fn analyze_files(
     with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         crate::deadline::check()?;
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
-        let setup = setup::Setup::read(files, config.project.test_command.as_deref());
+        let command = config.project.test_command.as_deref();
+        let setup = setup::Setup::read(files, command).about(files, config);
         let mut packages = PackageIndex::build_for(files, jobs, cache.as_ref(), setup);
         crate::deadline::check()?;
         packages.set_packs(
@@ -1897,6 +1900,7 @@ fn analyze_files(
                     tests: Vec::new(),
                     suppressed_findings: 0,
                     suppressing_lines: Vec::new(),
+                    unwaited: Vec::new(),
                     unanalyzed: Some(u.reason.clone()),
                 });
             }
@@ -1931,7 +1935,10 @@ impl Again {
             .cache_dir
             .as_deref()
             .and_then(crate::analysis_cache::AnalysisCache::new);
-        let mut packages = PackageIndex::build_cached(files, options.jobs, cache.as_ref());
+        let mut packages = {
+            let setup = setup::Setup::read(files, None).about(files, config);
+            PackageIndex::build_for(files, options.jobs, cache.as_ref(), setup)
+        };
         if let Ok(v) = crate::packs::vocabulary(&config.framework_packs) {
             packages.set_packs(v);
         }
@@ -2032,6 +2039,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2087,6 +2095,7 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     py_plain_cases: std::collections::BTreeSet<String>,
+    py_test_mixins: std::collections::BTreeSet<String>,
     /// See [`collected::bare_classes`].
     py_bare: std::collections::BTreeSet<String>,
     /// See [`collected::refused_classes`].
@@ -2109,6 +2118,8 @@ pub struct PackageIndex {
     /// The project's own framework-pack skip and focus names per family.
     markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
     setup: setup::Setup,
+    /// The classes of the Python, JavaScript and TypeScript files.
+    shapes: crate::dataflow::shapes::Shapes,
     /// Kotlin: whether all functions of a name return a flow.
     flows: std::collections::BTreeMap<String, bool>,
 }
@@ -2267,6 +2278,7 @@ impl PackageIndex {
                             rel_path: &f.rel_path,
                             abs_path: &f.abs_path,
                             language: f.language,
+                            product: setup.is_product(f),
                             contribution: c,
                         }),
                         _ => keyed = false,
@@ -2275,6 +2287,7 @@ impl PackageIndex {
                         rel_path: &f.rel_path,
                         abs_path: &f.abs_path,
                         language: f.language,
+                        product: setup.is_product(f),
                         helpers: h,
                         symbols: sym,
                     })
@@ -2309,11 +2322,16 @@ impl PackageIndex {
         };
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
+        let mut shapes = Vec::new();
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
             let defs = std::mem::take(&mut h.defs);
+            let own = std::mem::take(&mut h.shapes);
+            if !own.is_empty() {
+                shapes.push((f.rel_path.clone(), own));
+            }
             if !reused {
                 let symbols = file_syms.as_mut();
                 calls.push(Calls {
@@ -2454,6 +2472,7 @@ impl PackageIndex {
             py_coroutines,
             py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
+            py_test_mixins: helpers::python_test_mixins(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
@@ -2464,6 +2483,7 @@ impl PackageIndex {
             packs: Default::default(),
             markers: Default::default(),
             setup,
+            shapes: crate::dataflow::shapes::settle(shapes),
             flows,
         }
     }
@@ -2537,6 +2557,12 @@ impl PackageIndex {
                 }
             }
         }
+        if file.language == Language::Python && !self.py_test_mixins.is_empty() {
+            let used = idents()
+                .iter()
+                .filter(|i| self.py_test_mixins.contains(**i));
+            out.test_mixins.extend(used.map(|i| i.to_string()));
+        }
         if file.language == Language::Python && !self.py_bare.is_empty() {
             let idents = idents();
             out.collection = collected::Collection {
@@ -2597,6 +2623,21 @@ impl PackageIndex {
                 .iter()
                 .filter(|i| self.flows.get(**i) == Some(&true));
             out.flows.extend(used.map(|i| i.to_string()));
+        }
+        let of = match file.language {
+            Language::Python => "py",
+            Language::JavaScript | Language::TypeScript | Language::Tsx => "js",
+            _ => "",
+        };
+        // Only a test is judged by them.
+        if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
+            for i in idents() {
+                for key in [format!("{of}:{i}"), format!("{of}:.{i}")] {
+                    let found = self.shapes.get_key_value(&key);
+                    out.shapes
+                        .extend(found.map(|(k, s)| (k.clone(), s.clone())));
+                }
+            }
         }
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
             out.calls_to = v.clone();
@@ -2860,6 +2901,7 @@ fn analyze_source_with_helpers(
                 tests: Vec::new(),
                 suppressed_findings: 0,
                 suppressing_lines: Vec::new(),
+                unwaited: Vec::new(),
                 unanalyzed: Some(reason),
             });
         }
@@ -2873,6 +2915,7 @@ fn analyze_source_with_helpers(
         tests: Vec::new(),
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
+        unwaited: Vec::new(),
         unanalyzed: None,
     };
 
@@ -2894,17 +2937,15 @@ fn analyze_source_with_helpers(
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file {
-                if let Some(helpers) = ts_helpers {
-                    crate::dataflow::analyze_ts_dataflow_with_helpers(
-                        root,
-                        source,
-                        rel_path,
-                        &mut analysis,
-                        helpers,
-                    );
-                } else {
-                    crate::dataflow::analyze_ts_dataflow(root, source, rel_path, &mut analysis);
-                }
+                let none = std::collections::BTreeMap::new();
+                crate::dataflow::analyze_ts_dataflow_with_helpers(
+                    root,
+                    source,
+                    rel_path,
+                    &mut analysis,
+                    ts_helpers.unwrap_or(&none),
+                    package,
+                );
             }
         }
         Language::Python => {
@@ -2967,7 +3008,8 @@ fn analyze_source_with_helpers(
             (!is_test_file)
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
-        });
+        })
+        .or(analysis.unanalyzed.take());
     let tags = tags::Tags::new(language, root, source);
     tags.bind(&mut analysis.tests);
     if language != Language::JavaScript

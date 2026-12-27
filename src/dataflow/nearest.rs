@@ -16,8 +16,8 @@
 
 use super::assertion::Family;
 use super::defs::{
-    ANY, ASSERTER, Call, DEEPEST, Def, Defs, FIXTURE, Given, Kind, LAMBDA, OBJECT, PARAM, Scope,
-    UNREAD, Verdict, go_on_some,
+    ANY, ASSERTER, Call, DEEPEST, Def, Defs, EXPORTS, FIXTURE, Given, Kind, LAMBDA, OBJECT, PARAM,
+    Scope, UNREAD, Verdict, go_on_some,
 };
 use super::helpers::{BY_ITSELF, way_to_fail};
 use super::owners::{LONGEST, links};
@@ -386,6 +386,15 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
+            // `exports.price = (n) => n * 2` has no name in the file itself.
+            for (name, ids) in &f.defs.exports {
+                for d in ids {
+                    let own = &mut called[*d as usize];
+                    if own.is_empty() {
+                        *own = name;
+                    }
+                }
+            }
             e.called.push(called);
             e.some
                 .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
@@ -627,6 +636,14 @@ impl<'a> Engine<'a> {
             out.extend(own.iter().map(|t| (file, *t)));
             return;
         }
+        // `module.exports = Shop`, `module.exports = { Shop: Cart }`
+        let defs = self.files[file as usize].defs;
+        let given = defs.exports.get(name).and_then(|ids| ids.last());
+        let given = given.and_then(|id| defs.defs.get(*id as usize));
+        if let Some(own) = given.and_then(|d| defs.scopes[0].types.get(&d.of)) {
+            out.extend(own.iter().map(|t| (file, *t)));
+            return;
+        }
         if hops == 0 || self.family(file) != Family::JavaScript {
             return;
         }
@@ -691,7 +708,13 @@ impl<'a> Engine<'a> {
             };
             let mut found = Vec::new();
             for f in self.imported_files(at.0, imp) {
-                self.types_through(f, what, 3, &mut found);
+                // `const Shop = require("./shop")`
+                if imp.kind == ImportKind::Module && family == Family::JavaScript {
+                    self.types_through(f, "default", 3, &mut found);
+                }
+                if found.is_empty() {
+                    self.types_through(f, what, 3, &mut found);
+                }
             }
             if let [only] = found[..] {
                 return Some((only, clear && !elsewhere));
@@ -967,7 +990,30 @@ impl<'a> Engine<'a> {
         let Some(top) = defs.scopes.first() else {
             return Set::default();
         };
-        let ids = defs.exports.get(name).or_else(|| top.names.get(name));
+        if self.family(file) == Family::JavaScript
+            && let Some((on, name)) = name.rsplit_once('.')
+        {
+            // `const { cart: { price } } = require("./shop")`
+            let mut at = top;
+            for part in on.split('.') {
+                let found = at.types.get(part).or_else(|| {
+                    let all = at.types.get(EXPORTS)?.last()?;
+                    defs.scopes[*all as usize].types.get(part)
+                });
+                let Some(t) = found.and_then(|t| t.last()) else {
+                    return Set::default();
+                };
+                at = &defs.scopes[*t as usize];
+            }
+            let ids = at.names.get(name);
+            return ids.map_or_else(Set::default, |ids| self.takes(file, ids, ANY));
+        }
+        // `module.exports = { price(n) { … } }`
+        let whole = || {
+            let of = top.types.get(EXPORTS)?.last()?;
+            defs.scopes[*of as usize].names.get(name)
+        };
+        let ids = (defs.exports.get(name).or_else(whole)).or_else(|| top.names.get(name));
         ids.map_or_else(Set::default, |ids| self.takes(file, ids, ANY))
     }
 
@@ -1114,11 +1160,14 @@ impl<'a> Engine<'a> {
                 ImportKind::Module if self.family(file) == Family::Kotlin => {
                     last_segment(&imp.spec)
                 }
+                // `const price = require("./price")`, of `module.exports = …`
+                ImportKind::Module if self.family(file) == Family::JavaScript => "default",
                 _ => continue,
             };
             let mut found = self.through(file, imp, what, 3);
             // Python: one of all from a module may come after it.
-            found.sure &= named.is_some_and(|n| n.len() == 1)
+            let same = |i: &&'a Import| i.spec == imp.spec && i.kind == imp.kind;
+            found.sure &= named.is_some_and(|n| n.iter().all(same))
                 && (self.family(file) != Family::Python || self.stars_known(file));
             return found;
         }
@@ -1815,6 +1864,11 @@ impl<'a> Engine<'a> {
                 sure: all.len() == 1,
             };
         }
+        if family == Family::JavaScript
+            && let Some(found) = self.of_module(from.at.0, callee)
+        {
+            return found;
+        }
         let dot = callee.rfind('.');
         let colon = callee.rfind("::");
         let split = match (dot, colon) {
@@ -1944,6 +1998,34 @@ impl<'a> Engine<'a> {
             .insert(key, (defs, found.clone()));
         found.sure &= sure;
         found
+    }
+
+    /// What a file says of a module where it uses it: `exports.price(2)`,
+    /// `require("./shop").price(2)`, `(await import("./shop")).price(2)`.
+    fn of_module(&self, file: u32, callee: &'a str) -> Option<Named> {
+        let own = ["module.exports.", "exports."];
+        let found = match own.iter().find_map(|o| callee.strip_prefix(o)) {
+            Some(name) => Named {
+                defs: self.exported(file, name),
+                on: None,
+                sure: true,
+            },
+            None => {
+                let ends = match callee.as_bytes().first()? {
+                    b'(' => "))",
+                    b'r' | b'i' | b'm' | b'j' | b'v' => ")",
+                    _ => return None,
+                };
+                let (module, name) = callee.split_at(callee.find(ends)? + ends.len());
+                self.imports[file as usize].get(module)?;
+                match name.strip_prefix('.') {
+                    Some(name) => self.look_outside(file, Some(module), name),
+                    None if name.is_empty() => self.look_outside(file, None, module),
+                    None => return None,
+                }
+            }
+        };
+        (!found.defs.is_empty()).then_some(found)
     }
 
     /// Those of what was found that extend the type of `on`.
@@ -3013,8 +3095,9 @@ pub(crate) struct Imported<'a> {
     pub files: Vec<&'a str>,
 }
 
-/// A function: the path of its file, and where it is written there.
-pub(crate) type Written<'a> = (&'a str, (u32, u32));
+/// A function: the path of its file, where it is written there, and what it is
+/// declared as.
+pub(crate) type Written<'a> = (&'a str, (u32, u32), &'a str);
 
 impl<'a> Definitions<'a> {
     pub(crate) fn new(files: &'a [File<'a>], mixed: bool) -> Self {
@@ -3044,6 +3127,14 @@ impl<'a> Definitions<'a> {
     pub(crate) fn named(&self, path: &str, span: (u32, u32), name: &'a str) -> Option<Written<'a>> {
         let (file, call) = self.call(path, span)?;
         self.one(file, call.scope, name, ANY)
+    }
+
+    /// The file of the class that `name` stands for where the call at `span`
+    /// is, when it is certain which.
+    pub(crate) fn class(&self, path: &str, span: (u32, u32), name: &'a str) -> Option<&'a str> {
+        let (file, call) = self.call(path, span)?;
+        let t = self.engine.find_type((file, call.scope), name)?;
+        t.sure.then(|| self.engine.files[t.at.0 as usize].path)
     }
 
     /// What a file imports as `local`, and `*` what it has all the names of.
@@ -3082,8 +3173,10 @@ impl<'a> Definitions<'a> {
         let changed =
             (found.on.zip(own)).is_some_and(|(t, own)| !same(t, own) && e.changes(t, own));
         let span = e.def(d).span;
-        (certain && e.certain(&found, last) && !changed && span != (0, 0))
-            .then(|| (e.files[d.0 as usize].path, span))
+        (certain && e.certain(&found, last) && !changed && span != (0, 0)).then(|| {
+            let name = e.called[d.0 as usize][d.1 as usize];
+            (e.files[d.0 as usize].path, span, name)
+        })
     }
 }
 

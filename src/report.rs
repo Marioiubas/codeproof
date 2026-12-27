@@ -2,6 +2,7 @@ use crate::model::{
     ContractOutcome, EvidenceStatus, Finding, MutantStatus, MutationSummary, Severity, Verdict,
     VerificationReport,
 };
+use crate::run_outcome::gate_in;
 use owo_colors::OwoColorize;
 
 /// Renders a rich Unicode terminal verification report.
@@ -38,7 +39,7 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     out.push_str(&format!(
         "║ Exec Mode: {}  |  Scope: {}  |  Suppressed: {}\n",
         report.manifest.environment.execution_mode.label(),
-        report.diff_base.as_deref().unwrap_or("full repo").dimmed(),
+        crate::term::sanitize(report.diff_base.as_deref().unwrap_or("full repo")).dimmed(),
         report.suppressed_findings
     ));
     out.push_str(&format!("╚{header_bar}╝\n\n"));
@@ -58,6 +59,13 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         .bold()
         .to_string(),
         // Else nothing says that what is shown is not all.
+        Some(tr) if tr.passed && gate_in(&report.inconclusive_gates).is_some() => format!(
+            "EXIT 0, FAILURES REPORTED ({} ms, inconclusive)",
+            tr.duration_ms
+        )
+        .yellow()
+        .bold()
+        .to_string(),
         Some(tr) if tr.passed && tr.output_truncated => format!(
             "PASS ({} ms; long output, of which the middle was not kept)",
             tr.duration_ms
@@ -281,6 +289,15 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         out.push('\n');
     }
 
+    let limitations = crate::limitations::of_report(report);
+    if !limitations.is_empty() {
+        out.push_str(&format!("{}\n", "Limitations".bold().underline()));
+        for l in &limitations {
+            out.push_str(&format!("  - {}\n", crate::term::sanitize(l)));
+        }
+        out.push('\n');
+    }
+
     out
 }
 
@@ -401,7 +418,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         evidence_summary(report),
         report.trust_score,
         digest_md,
-        crate::term::short(&report.source_tree_hash, 16),
+        crate::term::md_inline(crate::term::short(&report.source_tree_hash, 16)),
         report.manifest.environment.execution_mode.label()
     ));
     if let Some(ref tr) = report.test_run {
@@ -412,6 +429,8 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 "TIMEOUT"
             } else if tr.zero_tests_detected {
                 "ZERO TESTS"
+            } else if tr.passed && gate_in(&report.inconclusive_gates).is_some() {
+                "EXIT 0, FAILURES REPORTED"
             } else if tr.passed {
                 "PASS"
             } else {
@@ -505,6 +524,14 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         }
         out.push('\n');
     }
+    let limitations = crate::limitations::of_report(report);
+    if !limitations.is_empty() {
+        out.push_str("### Limitations\n\n");
+        for l in &limitations {
+            out.push_str(&format!("- {}\n", crate::term::md_text(l)));
+        }
+        out.push('\n');
+    }
 
     if !report.findings.is_empty() {
         out.push_str("### Integrity Findings\n\n");
@@ -582,7 +609,7 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
         Some(tr) => match &tr.observed_tests {
             Some(obs) => parts.push(format!(
                 "per-test results ({}, {} passed)",
-                obs.formats.join("+"),
+                crate::term::md_text(&obs.formats.join("+")),
                 obs.passed_count()
             )),
             None => parts.push("test suite exit code only".to_string()),

@@ -33,6 +33,10 @@ use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// The attribute of the check `remediation.outcome` with the commit that the
+/// fresh decision judged (1.0.0-rc.10).
+pub(super) const JUDGED_COMMIT: &str = "judged_commit";
+
 pub struct RemediationInput<'a> {
     pub original: &'a Decision,
     pub original_path: &'a Path,
@@ -675,7 +679,12 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
     }
     checks.push(c);
 
-    let c = check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
+    let mut c =
+        check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
+    // An export of this report is about that commit.
+    if let Some(head) = &f.protection.changed_paths_head {
+        c = c.attr(JUDGED_COMMIT, head.clone());
+    }
     checks.push(match f.outcome {
         Outcome::Accept => c.verdict(CheckVerdict::Pass),
         Outcome::Block => c

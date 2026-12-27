@@ -99,6 +99,9 @@ pub(super) struct FileStandIns<'t, 's> {
     methods: BTreeMap<(usize, &'s str), Node<'t>>,
     /// `self.limiter = RateLimiter(3)`
     attributes: BTreeMap<(usize, &'s str), Node<'t>>,
+    /// The one class of the file that a class extends, where all that its
+    /// set-up does is to set such members.
+    bases: BTreeMap<usize, usize>,
     fixtures: BTreeMap<&'s str, (Node<'t>, Option<usize>, OnceCell<Fixture>)>,
     /// What the module replaces as it is imported.
     top: Index,
@@ -127,6 +130,10 @@ pub(super) struct FileStandIns<'t, 's> {
     restores: RefCell<BTreeMap<usize, bool>>,
     /// What is known to be the test's own (see [`own`]), by node.
     owns: RefCell<BTreeMap<usize, Option<bool>>>,
+    /// Where such a value makes an object of the project.
+    given: RefCell<BTreeSet<usize>>,
+    /// Any name may be the code's: `from shop.math import *`.
+    star: bool,
     roots: super::python::Roots,
 }
 
@@ -287,6 +294,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             classes: BTreeMap::new(),
             methods: BTreeMap::new(),
             attributes: BTreeMap::new(),
+            bases: BTreeMap::new(),
             fixtures: BTreeMap::new(),
             top: Index::new(source.len()),
             everywhere: Index::new(source.len()),
@@ -300,6 +308,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
             returns: RefCell::default(),
             restores: RefCell::default(),
             owns: RefCell::default(),
+            given: RefCell::default(),
+            star: false,
             roots: Default::default(),
         };
         let text = |n: Node<'_>| node_text(n, source).trim();
@@ -307,6 +317,8 @@ impl<'t, 's> FileStandIns<'t, 's> {
         let mut hooks: Vec<(Node<'t>, Option<usize>, (usize, usize))> = Vec::new();
         let mut of_classes: Vec<(Node<'t>, Vec<Node<'t>>)> = Vec::new();
         let whole = (0, source.len());
+        // Classes of which more is to know than what their set-up sets.
+        let mut does_more: BTreeSet<usize> = BTreeSet::new();
         // The class a node is in, the decorators above it, and the function.
         type Range = Option<(usize, usize)>;
         type At<'t> = (Range, std::rc::Rc<Vec<Node<'t>>>, Range);
@@ -326,7 +338,16 @@ impl<'t, 's> FileStandIns<'t, 's> {
                         out.classes.insert(text(name), n);
                     }
                     if !above.is_empty() {
+                        does_more.insert(n.start_byte());
                         of_classes.push((n, above.to_vec()));
+                    }
+                    if let Some(all) = n.child_by_field_name("superclasses") {
+                        let base = all.named_child(0).filter(|_| all.named_child_count() == 1);
+                        let base = base.and_then(|b| out.classes.get(text(b)));
+                        let base = base.map(|b| b.start_byte());
+                        if let Some(b) = base.filter(|b| !does_more.contains(b)) {
+                            out.bases.insert(n.start_byte(), b);
+                        }
                     }
                     let range = (n.start_byte(), n.end_byte());
                     return Some((Some(range), none.clone(), *inside));
@@ -351,6 +372,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
                             out.fixtures.insert(name, (n, start, OnceCell::new()));
                         }
                         if every {
+                            if let (Some(c), Some(b)) = (start, n.child_by_field_name("body")) {
+                                let mut w = b.walk();
+                                let sets = b.named_children(&mut w).all(|s| {
+                                    let s = s.named_child(0).unwrap_or(s);
+                                    s.kind() == "assignment" && text(s).starts_with("self.")
+                                });
+                                does_more.extend((!sets).then_some(c));
+                            }
                             hooks.push((n, start, class.unwrap_or(whole)));
                         }
                     }
@@ -483,6 +512,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
         if let Some(m) = module.filter(|_| has_classes) {
             self.objects.insert(format!("{}{SEP}", path_of(m)));
         }
+        let mut w = n.walk();
+        self.star |= n
+            .named_children(&mut w)
+            .any(|c| c.kind() == "wildcard_import")
+            && !module.is_some_and(super::python::is_python_stdlib_or_test_mod);
         for name in of_module {
             let alias = name.child_by_field_name("alias").map(text);
             let what = name
@@ -1425,7 +1459,11 @@ impl<'t, 's> FileStandIns<'t, 's> {
     fn put_by(&self, value: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Kind {
         let kind = self.stands_in(value, scope, at, 0);
         kind.unwrap_or_else(|| match self.own(value, scope, at, 0) {
-            Some(_) if self.is_made_by_code(value) => Kind::Made,
+            Some(_) if self.is_made_by_code(value) => {
+                // In the place of a member, and not what a stand-in gives.
+                self.given.borrow_mut().remove(&value.start_byte());
+                Kind::Made
+            }
             Some(_) => Kind::Set,
             // Its class may still be known: `Client(core.url())`.
             None if value.kind() == "call" && self.is_made_by_code(value) => Kind::Made,
@@ -1732,10 +1770,14 @@ impl<'t, 's> FileStandIns<'t, 's> {
         }
         // `self.patcher.start()`
         let name = of.child_by_field_name("attribute")?;
-        let made = self
-            .attributes
-            .get(&(scope.class?, node_text(name, self.source).trim()))?;
+        let made = self.attribute(scope.class?, node_text(name, self.source).trim())?;
         Some(self.patch(*made, scope, at)?.targets)
+    }
+
+    /// What a set-up of a class sets a member to, or that of its base.
+    fn attribute(&self, class: usize, name: &'s str) -> Option<&Node<'t>> {
+        let of = |c: usize| self.attributes.get(&(c, name));
+        of(class).or_else(|| of(*self.bases.get(&class)?))
     }
 
     /// What a call to `patch` or one of its relatives replaces.
@@ -2083,7 +2125,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
         while let Some(m) = members.pop() {
             // `self.limiter`, made by a set-up.
             let made = match (&*place.own, scope.class) {
-                ("$self" | "$cls", Some(c)) => self.attributes.get(&(c, m)),
+                ("$self" | "$cls", Some(c)) => self.attribute(c, m),
                 _ => None,
             };
             place = place.member(m);
@@ -2306,7 +2348,7 @@ fn plain(text: &str) -> Option<&str> {
     (!inner.contains(['\\', '"', '\''])).then_some(inner)
 }
 
-fn parameters<'s>(function: Node<'_>, source: &'s str) -> Vec<&'s str> {
+pub(super) fn parameters<'s>(function: Node<'_>, source: &'s str) -> Vec<&'s str> {
     let Some(all) = function.child_by_field_name("parameters") else {
         return Vec::new();
     };
@@ -2351,7 +2393,9 @@ impl<'t> TestStandIns<'_, 't, '_> {
 
     fn set_up_runs(&self) -> bool {
         let mut fixtures = self.scope.fixtures.iter();
-        let mut of = self.scope.class.into_iter().chain([0]);
+        let class = self.scope.class;
+        let base = class.and_then(|c| self.file.bases.get(&c).copied());
+        let mut of = class.into_iter().chain(base).chain([0]);
         of.any(|c| self.file.set_up_runs.contains(&c))
             || fixtures.any(|f| self.file.fixture(f).is_some_and(|f| f.runs))
     }
@@ -2390,6 +2434,29 @@ impl<'t> TestStandIns<'_, 't, '_> {
         }
     }
 
+    /// Where the objects of the project that stand-ins are given in `range`
+    /// are made: they may work out what is asked of them. An error is thrown
+    /// as it is.
+    pub(super) fn made(&self, range: std::ops::Range<usize>) -> BTreeSet<usize> {
+        self.file.given.borrow().range(range).copied().collect()
+    }
+
+    /// The object of the project that the file has by `name`, if a stand-in
+    /// is given it.
+    pub(super) fn made_before(&self, name: &str) -> Option<Node<'t>> {
+        let made = self.file.vars.get(name).copied()?;
+        let given = self.file.given.borrow();
+        given.contains(&made.start_byte()).then_some(made)
+    }
+
+    /// Whether nothing is in place, or was run, before the test begins.
+    pub(super) fn is_alone(&self) -> bool {
+        self.file.everywhere.is_empty()
+            && self.file.top.is_empty()
+            && self.scope.fixtures.is_empty()
+            && !self.set_up_runs()
+    }
+
     /// Whether the test is given `name` by a fixture of the file.
     pub(super) fn of_a_fixture(&self, name: &str) -> bool {
         self.scope.fixtures.contains(&name)
@@ -2418,6 +2485,79 @@ impl<'t> TestStandIns<'_, 't, '_> {
         }
         let at = n.start_byte();
         self.any(&self.file.place(n, &self.scope, at, 0)?, at, ask)
+    }
+}
+
+/// For [`super::plain`].
+impl<'t> TestStandIns<'_, 't, '_> {
+    /// Where a name comes from that the file imports.
+    pub(super) fn path(&self, n: Node<'t>) -> Option<String> {
+        let place = self.file.place(n, &self.scope, n.start_byte(), 0)?;
+        (!place.own.starts_with(LOCAL)).then_some(place.own)
+    }
+
+    /// Whether `name` is imported, and nothing else.
+    pub(super) fn is_import(&self, name: &str) -> bool {
+        self.file.imports.contains_key(name)
+            && !self.file.vars.contains_key(name)
+            && !self.scope.locals.contains_key(name)
+            && !self.scope.params.contains(name)
+    }
+
+    /// Whether `name` is what Python has by that name.
+    pub(super) fn is_builtin(&self, name: &str) -> bool {
+        !self.file.star
+            && !self.file.imports.contains_key(name)
+            && !self.file.vars.contains_key(name)
+            && !self.file.functions.contains_key(name)
+            && !self.file.classes.contains_key(name)
+            && !self.scope.params.contains(name)
+    }
+
+    /// What a variable of the file holds.
+    pub(super) fn global(&self, name: &str) -> Option<Node<'t>> {
+        self.file.vars.get(name).copied()
+    }
+}
+
+/// What pytest and its plugins give a test to work with.
+const TOOLS: &[&str] = &["caplog", "capsys", "mocker", "monkeypatch", "tmp_path"];
+
+impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
+    fn is_replaced(&self, callee: Node<'t>) -> bool {
+        matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn is_own(&self, n: Node<'t>) -> bool {
+        self.is_replaced(n) || matches!(self.holds(n), Some(Says::Yes | Says::Since(_)))
+    }
+
+    fn is_code(&self, name: &str) -> bool {
+        match self.scope.params.contains(name) {
+            true => !TOOLS.contains(&name),
+            false => self.file.code.contains(name) || self.file.of_tests.contains(name),
+        }
+    }
+
+    fn is_tool(&self, callee: Node<'t>) -> bool {
+        let root = self.file.roots.of(callee, self.file.source);
+        if self.scope.params.contains(root) {
+            let name = callee.child_by_field_name("attribute");
+            let name = name.map_or("", |n| node_text(n, self.file.source).trim());
+            let of_case = name.starts_with("assert") || matches!(name, "addCleanup" | "subTest");
+            return TOOLS.contains(&root) || (root == "self" && of_case);
+        }
+        match self.file.imports.contains_key(root) {
+            true => !self.is_code(root),
+            false => {
+                let reads = own::BUILTINS.contains(&root) || matches!(root, "getattr" | "hasattr");
+                reads && self.is_builtin(root)
+            }
+        }
+    }
+
+    fn of_text(&self) -> &'static [&'static str] {
+        own::OF_TEXT
     }
 }
 

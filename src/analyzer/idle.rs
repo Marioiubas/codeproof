@@ -274,7 +274,13 @@ impl<'t> Idle<'t> {
             self.fluent.push(span(n));
         } else if n.kind() == "local_declaration_statement" {
             let text = said(n, source).unwrap_or_default();
-            if text.contains("new AssertionScope(")
+            // `new FluentAssertions.Execution.AssertionScope()`
+            let made = |(at, _): (usize, &str)| {
+                let path = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | ':');
+                let own = text[..at].ends_with([' ', '.', ':']);
+                own && text[..at].trim_end_matches(path).ends_with("new ")
+            };
+            if text.match_indices("AssertionScope(").any(made)
                 && !text.trim_start_matches("await ").starts_with("using")
             {
                 let made = named(n)
@@ -1394,9 +1400,15 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "collection_literal"
         | "collection_expression" => named(n).is_empty(),
         "composite_literal" => {
-            let table = n
-                .child_by_field_name("type")
-                .is_some_and(|t| matches!(t.kind(), "slice_type" | "map_type" | "array_type"));
+            let table = n.child_by_field_name("type").is_some_and(|t| {
+                // `[2]int{}` has two; so may one of a length that is named.
+                let length = t.child_by_field_name("length");
+                match t.kind() {
+                    "slice_type" | "map_type" | "implicit_length_array_type" => true,
+                    "array_type" => length.is_some_and(|l| node_text(l, source) == "0"),
+                    _ => false,
+                }
+            });
             table
                 && n.child_by_field_name("body")
                     .is_some_and(|b| named(b).is_empty())

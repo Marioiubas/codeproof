@@ -27,11 +27,13 @@ pub fn render_sarif(report: &VerificationReport) -> Result<String> {
         &prefix,
         &unanalyzed,
     )?;
+    let limitations = crate::limitations::of_report(report);
     let notifications: Vec<Value> = report
         .threshold_failures
         .iter()
         .map(|t| (t, "error"))
         .chain(report.inconclusive_gates.iter().map(|g| (g, "warning")))
+        .chain(limitations.iter().map(|l| (l, "note")))
         .map(|(t, level)| json!({"level": level, "message": {"text": t}}))
         .collect();
     if notifications.is_empty() {

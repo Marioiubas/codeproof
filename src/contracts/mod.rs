@@ -140,6 +140,47 @@ pub fn run_requirement_contracts(
         .collect()
 }
 
+/// What a reader of the report would take a contract for that it is not: one
+/// that counts for a requirement, or one that asked the server named with
+/// `--contract-base-url` (1.0.0-rc.9 audit).
+pub(crate) fn notes(
+    config: &crate::config::CodeProofConfig,
+    cfg: &ContractRunConfig,
+) -> Vec<String> {
+    let mut out: Vec<String> = of_no_requirement(config)
+        .map(|s| {
+            format!(
+                "Contract `{}` is for requirement `{}`, which is not configured, so it counts for none: correct its `requirement_id`.",
+                s.name, s.requirement_id
+            )
+        })
+        .collect();
+    if let (true, Some(base)) = (cfg.enabled, &cfg.base_url) {
+        let own = config.contracts.iter().filter(|s| {
+            s.kind.eq_ignore_ascii_case("http")
+                && http::has_own_address(s)
+                && !s.path.trim().starts_with(base.trim_end_matches('/'))
+        });
+        out.extend(own.map(|s| {
+            format!(
+                "Contract `{}` asked its own address `{}`, not the base URL `{base}`: give only the path in `path` to have the base URL used.",
+                s.name, s.path.trim()
+            )
+        }));
+    }
+    out
+}
+
+/// The contracts whose `requirement_id` no requirement has.
+pub(crate) fn of_no_requirement(
+    config: &crate::config::CodeProofConfig,
+) -> impl Iterator<Item = &ContractSpec> {
+    config.contracts.iter().filter(|s| {
+        let is = |r: &crate::config::RequirementSpec| r.id.eq_ignore_ascii_case(&s.requirement_id);
+        !config.requirements.iter().any(is)
+    })
+}
+
 /// Says so if the contract has an expectation that a contract of its kind does
 /// not look at: it would pass whatever was found, and read as if it had been
 /// checked (1.0.0-rc.8 audit).

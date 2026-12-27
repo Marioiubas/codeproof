@@ -6,6 +6,7 @@
 //! judgment evidence is an assessment with measured agreement, and only
 //! formal evidence may claim a property holds for all inputs.
 
+use crate::limitations;
 use crate::model::{
     ContractOutcome, EvidenceLevel, EvidenceStatus, RuntimeEvidenceStatus, VerificationReport,
 };
@@ -707,17 +708,25 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
     overall
         .reasons
         .extend(report.inconclusive_gates.iter().cloned());
+    let limitation = |l: &String| format!("{}{l}", limitations::MARK);
+    overall
+        .reasons
+        .extend(limitations::of_whole(report).map(limitation));
     checks.push(overall);
 
     if let Some(run) = &report.test_run {
+        // It exited 0, and its runner counts failures.
+        let failed = crate::run_outcome::gate_in(&report.inconclusive_gates);
         let mut c = Check::new("tests.suite", "Test suite run", EvidenceKind::Observed)
-            .verdict(if run.timed_out || run.zero_tests_detected {
-                CheckVerdict::Inconclusive
-            } else if run.passed {
-                CheckVerdict::Pass
-            } else {
-                CheckVerdict::Fail
-            })
+            .verdict(
+                if run.timed_out || run.zero_tests_detected || failed.is_some() {
+                    CheckVerdict::Inconclusive
+                } else if run.passed {
+                    CheckVerdict::Pass
+                } else {
+                    CheckVerdict::Fail
+                },
+            )
             .measure("exit_code", run.exit_code as f64)
             .measure("duration_ms", run.duration_ms as f64)
             .attr("command", run.command.clone());
@@ -726,6 +735,7 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
                 .measure("observed_passed", obs.passed_count() as f64)
                 .measure("observed_failed", obs.failed_count() as f64);
         }
+        c.reasons.extend(failed.cloned());
         checks.push(c);
     }
 
@@ -758,6 +768,8 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
         .attr("criticality", format!("{:?}", r.criticality).to_lowercase())
         .attr("status", format!("{:?}", r.status));
         c.reasons.extend(r.reasons.iter().cloned());
+        c.reasons
+            .extend(limitations::of_requirement(report, r).map(limitation));
         c.evidence.extend(r.matched_tests.iter().cloned());
         checks.push(c);
     }

@@ -309,6 +309,14 @@ fn by_name(r: &Seen<'_>, tree: &Tree<'_>, family: &Family, group: Group) -> Said
     out
 }
 
+/// A class that another has its tests from.
+pub(super) struct Extended<'a> {
+    pub file: &'a str,
+    pub scope: &'a [String],
+    /// It runs again for each of its arguments.
+    pub again: bool,
+}
+
 /// The classes that `said` can be when the class around the last one has it
 /// from another.
 fn member_of(said: &[&str], tree: &Tree<'_>, family: &Family) -> Vec<Parts> {
@@ -472,26 +480,39 @@ impl Tree<'_> {
         out
     }
 
-    /// Whether a run of the class that `r` names has the test `t` from a class
-    /// that it extends.
-    pub(super) fn is_heir(&self, r: &Seen<'_>, t: &TestCase, lang: Option<Language>) -> bool {
+    /// The classes that the one of a result has its tests from, itself among
+    /// them.
+    pub(super) fn extended_by(
+        &self,
+        file: &str,
+        within: &[String],
+        lang: Option<Language>,
+    ) -> Vec<Extended<'_>> {
         let Some(((group, lang), root)) = group_of(lang).zip(self.root) else {
-            return false;
+            return Vec::new();
         };
         let Some(family) = self.classes.of(lang, root, self.files()) else {
-            return false;
+            return Vec::new();
         };
-        let Some(file) = self.file(&t.file) else {
-            return false;
+        let r = Seen {
+            name: "",
+            file,
+            within,
+            suites: &[],
+            line: None,
+            outcome: super::Outcome::Passed,
+            times: 1,
+            of: None,
+            as_suite: false,
+            both: false,
         };
-        let said = by_name(r, self, family, group);
-        let at = family.at(file, &t.scope);
-        said.classes.iter().any(|c| {
-            !c.iter().any(|c| at.contains(c))
-                && family
-                    .definers(c, &squeeze(&t.name))
-                    .iter()
-                    .any(|c| at.contains(c))
+        let named = by_name(&r, self, family, group).classes;
+        let all = named.iter().flatten().flat_map(|&c| family.with_bases(c));
+        all.map(|c| Extended {
+            file: &self.files()[family.all[c].file],
+            scope: family.all[c].scope(),
+            again: family.all[c].again,
         })
+        .collect()
     }
 }

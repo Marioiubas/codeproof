@@ -8,6 +8,8 @@ use crate::config::RequirementSpec;
 use crate::model::TestCase;
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use regex::Regex;
+use regex_automata::hybrid::{LazyStateID, dfa::Cache, dfa::DFA};
+use std::cell::{OnceCell, RefCell};
 use std::sync::LazyLock;
 
 /// `pattern` with its brackets and braces read as the characters they are:
@@ -155,11 +157,60 @@ impl FoldedGlob {
     }
 }
 
+/// Reads how names begin, to tell whether a glob can still match them.
+struct Reader(DFA, RefCell<Cache>);
+
+impl Reader {
+    fn new(glob: &Glob) -> Option<Self> {
+        use regex_automata::{nfa::thompson, util::syntax};
+        let config = DFA::config()
+            // A state is known by its number for as long as none is dropped.
+            // One with more states than fit here has too many to go through.
+            .cache_capacity(1 << 20)
+            .minimum_cache_clear_count(Some(0));
+        let dfa = DFA::builder()
+            .configure(config)
+            // As globset compiles its patterns.
+            .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
+            .thompson(thompson::Config::new().utf8(false))
+            .build(glob.regex())
+            .ok()?;
+        let cache = RefCell::new(dfa.create_cache());
+        Some(Self(dfa, cache))
+    }
+
+    /// The state after `prefix`; `None` if it cannot be worked out.
+    fn read(&self, prefix: &str) -> Option<LazyStateID> {
+        use regex_automata::{Anchored, Input};
+        let (dfa, cache) = (&self.0, &mut *self.1.borrow_mut());
+        let start = Input::new("").anchored(Anchored::Yes);
+        let mut state = dfa.start_state_forward(cache, &start).ok()?;
+        for b in prefix.bytes() {
+            if state.is_dead() {
+                break;
+            }
+            state = dfa.next_state(cache, state, b).ok()?;
+        }
+        Some(state)
+    }
+}
+
+/// What patterns can still match after the beginning of a name. After two
+/// beginnings for which this is equal they match the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Ahead {
+    states: Vec<LazyStateID>,
+    separate: bool,
+    ascii: bool,
+}
+
 /// Path patterns that match a name however a file system would spell it.
 pub struct FoldedSet {
     globs: Vec<FoldedGlob>,
     lower: GlobSet,
     alike: GlobSet,
+    /// Of both forms of each pattern.
+    readers: OnceCell<Option<Vec<[Reader; 2]>>>,
 }
 
 impl FoldedSet {
@@ -176,6 +227,7 @@ impl FoldedSet {
         Ok(Self {
             lower: set(|g| &g.lower)?,
             alike: set(|g| &g.alike)?,
+            readers: OnceCell::new(),
             globs,
         })
     }
@@ -190,12 +242,48 @@ impl FoldedSet {
         out
     }
 
-    /// Whether `test` holds for a pattern and `name`, in a form in which the
-    /// two are compared.
-    pub fn any(&self, name: &Folded, test: impl Fn(&Glob, &str) -> bool) -> bool {
-        self.globs.iter().any(|g| {
-            test(&g.lower, &name.lower) || (g.loosely(name) && test(&g.alike, &name.alike))
-        })
+    /// What can still match of the names that start with `prefix`: `Some(None)`
+    /// for nothing, `None` if that cannot be worked out.
+    pub fn ahead(&self, prefix: &Folded) -> Option<Option<Ahead>> {
+        let (states, any) = self.states(prefix)?;
+        Some(any.then(|| Ahead {
+            states,
+            separate: prefix.separate,
+            ascii: prefix.lower.is_ascii(),
+        }))
+    }
+
+    /// Whether names that start with `prefix` match more or less than others,
+    /// whose directories have names as long: `golden/` does for
+    /// `**/golden/*`, and nothing does for `*.lock`.
+    pub fn told_apart(&self, prefix: &Folded) -> bool {
+        let mask = |name: &str| -> String {
+            let no_name = |b| if b == b'/' { '/' } else { '\u{2}' };
+            name.bytes().map(no_name).collect()
+        };
+        let other = Folded {
+            lower: mask(&prefix.lower),
+            alike: mask(&prefix.alike),
+            separate: prefix.separate,
+        };
+        self.states(prefix) != self.states(&other)
+    }
+
+    /// The states after `prefix`, and whether anything can match after it.
+    fn states(&self, prefix: &Folded) -> Option<(Vec<LazyStateID>, bool)> {
+        let both = |g: &FoldedGlob| Some([Reader::new(&g.lower)?, Reader::new(&g.alike)?]);
+        let readers = self
+            .readers
+            .get_or_init(|| self.globs.iter().map(both).collect());
+        let mut states = Vec::with_capacity(2 * self.globs.len());
+        let mut any = false;
+        for (glob, [lower, alike]) in self.globs.iter().zip(readers.as_ref()?) {
+            let (lower, alike) = (lower.read(&prefix.lower)?, alike.read(&prefix.alike)?);
+            // A dead state has no match ahead of it, whatever follows.
+            any |= !lower.is_dead() || (glob.loosely(prefix) && !alike.is_dead());
+            states.extend([lower, alike]);
+        }
+        Some((states, any))
     }
 }
 
@@ -271,17 +359,22 @@ pub(crate) fn only_tags<'a>(tc: &TestCase, spec: &'a RequirementSpec) -> Option<
 
 /// Whether `spec` names the test itself, or its file.
 fn is_named(tc: &TestCase, spec: &RequirementSpec) -> bool {
-    spec.tests.iter().any(|pat| {
-        if tc.name == *pat || is_qualified_name(tc, pat) {
-            true
-        } else if pat.contains('*') || pat.contains('?') {
-            glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))
-        } else if pat.contains('/') || pat.contains('.') {
-            path_matches(&tc.file, pat)
-        } else {
-            tc.name == *pat
-        }
-    })
+    spec.tests.iter().any(|pat| is_named_by(tc, pat))
+}
+
+/// Whether one entry of a requirement's `tests` has this test.
+pub(crate) fn entry_matches(tc: &TestCase, entry: &str) -> bool {
+    is_tagged(tc, entry) || is_named_by(tc, entry)
+}
+
+fn is_named_by(tc: &TestCase, pat: &str) -> bool {
+    if tc.name == pat || is_qualified_name(tc, pat) {
+        true
+    } else if pat.contains('*') || pat.contains('?') {
+        glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))
+    } else {
+        (pat.contains('/') || pat.contains('.')) && path_matches(&tc.file, pat)
+    }
 }
 
 /// `pat` is `file::name` for this test (the form `discover` writes).
@@ -340,8 +433,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_can_still_match() {
+        let set = |p: &str| FoldedSet::new(&[p.to_string()]).unwrap();
+        // (pattern, two beginnings, whether anything can match after the
+        // first, whether the same can after both)
+        for (pattern, one, other, any, same) in [
+            ("**/x.lock", "a/", "b/c/", true, true),
+            ("a/**/x", "a/b/", "a/b/c/", true, true),
+            ("a/**/x", "b/", "c/d/", false, true),
+            ("a/b/x", "a/", "a/b/", true, false),
+            ("*/b/x", "a/", "c/", true, true),
+            ("Caf\u{e9}/x", "cafe\u{301}/", "caf\u{e9}/", true, false),
+            ("golden/x", "GOLDEN/", "golden/", true, true),
+        ] {
+            let set = set(pattern);
+            let after = |name: &str| set.ahead(&Folded::new(name)).unwrap();
+            assert_eq!(after(one).is_some(), any, "{pattern} {one}");
+            assert_eq!(after(one) == after(other), same, "{pattern} {one}");
+        }
+    }
+
     fn tc(name: &str, file: &str, ids: &[&str]) -> TestCase {
         TestCase {
+            only_stand_ins: false,
             reported_as: Vec::new(),
             scope: Vec::new(),
             titles: Vec::new(),

@@ -1,0 +1,1102 @@
+=== can be more control: with fewer skips than tests that can be skipped, each keeps its level
+noted @R-1
+noted @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require('../src/calc');
+const assert = require('assert');
+// @req(R-1)
+it('adds one', function () { if (!process.env.DB) this.skip(); assert.strictEqual(add(1, 1), 2); });
+// @req(R-2)
+it('adds two', function () { if (!process.env.MAIL) this.skip(); assert.strictEqual(add(1, 2), 3); });
+@@@ console
+
+
+  ,.
+
+  1 passing (3ms)
+  1 pending
+
+=== printed list control: a list that a program prints is no skip
+traced @R-1
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { add } = require('../src/calc');
+// @req(R-1)
+test('adds one', () => { console.log('todo:\n  - adds one'); expect(add(1, 1)).toBe(2); });
+@@@ console
+todo:
+  - adds one
+PASS test/a.test.js
+
+Tests:       1 passed, 1 total
+Test Suites: 1 passed, 1 total
+Time:        0.4 s
+=== pytest -rs: the summary gives the line of each skip
+command pytest -q -rs
+no @R-1
+traced @R-2
+
+@@@ file pay.py
+def refund(n):
+    return 0 - n
+@@@ file test_pay.py
+import os
+import pytest
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    if not os.environ.get("DB"):
+        pytest.skip("db")
+    assert refund(2) == -2
+
+
+# @req(R-2)
+def test_mail():
+    if not os.environ.get("MAIL", "yes"):
+        pytest.skip("mail")
+    assert refund(3) == -3
+@@@ console
+s.                                                                       [100%]
+=========================== short test summary info ============================
+SKIPPED [1] test_pay.py:9: db
+1 passed, 1 skipped in 0.01s
+=== RSpec documentation: a pending example, also one of a shared file
+command rspec -fd
+no @R-1
+traced @R-2
+
+@@@ file pay.rb
+def refund(n) = 0 - n
+@@@ file spec/support/shared.rb
+RSpec.shared_examples 'a gateway' do
+  # @req(R-1)
+  it 'refunds' do
+    skip 'no gateway' unless ENV['GATEWAY']
+    expect(refund(2)).to eq(-2)
+  end
+end
+@@@ file spec/pay_spec.rb
+require_relative '../pay'
+require_relative 'support/shared'
+RSpec.describe 'pay' do
+  it_behaves_like 'a gateway'
+  # @req(R-2)
+  it('charges') { expect(refund(3)).to eq(-3) }
+end
+@@@ console
+
+pay
+  charges
+  behaves like a gateway
+    refunds (PENDING: no gateway)
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) pay behaves like a gateway refunds
+     # no gateway
+     # ./spec/support/shared.rb:3
+
+
+Finished in 0.002 seconds (files took 0.05 seconds to load)
+2 examples, 0 failures, 1 pending
+=== P-dotnet-default: dotnet test names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file Pay.cs
+namespace Shop; public static class Pay { public static int Refund(int a,int b)=>a-b; public static int Charge(int a,int b)=>a+b; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests {
+  // @req(R-1)
+  [SkippableFact] public void Refunds() { Skip.If(System.Environment.GetEnvironmentVariable("PAY_DB") == null); Assert.Equal(4, Pay.Refund(9,5)); }
+  // @req(R-2)
+  [Fact] public void Charges() { Assert.Equal(14, Pay.Charge(9,5)); }
+}
+@@@ console
+  Skipped Shop.Tests.PayTests.Refunds [1 ms]
+
+Passed!  - Failed:     0, Passed:     1, Skipped:     1, Total:     2, Duration: 5 ms - Shop.Tests.dll (net8.0)
+=== P-dotnet-normal: dotnet test, normal verbosity
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file Pay.cs
+namespace Shop; public static class Pay { public static int Refund(int a,int b)=>a-b; public static int Charge(int a,int b)=>a+b; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests {
+  // @req(R-1)
+  [SkippableFact] public void Refunds() { Skip.If(System.Environment.GetEnvironmentVariable("PAY_DB") == null); Assert.Equal(4, Pay.Refund(9,5)); }
+  // @req(R-2)
+  [Fact] public void Charges() { Assert.Equal(14, Pay.Charge(9,5)); }
+}
+@@@ console
+  Skipped Shop.Tests.PayTests.Refunds [1 ms]
+  Passed Shop.Tests.PayTests.Charges [2 ms]
+
+Test Run Successful.
+Total tests: 2
+     Passed: 1
+    Skipped: 1
+ Total time: 0.5 Seconds
+=== P-gotestsum-pkgname-default: gotestsum lists the skips below
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file go.mod
+module ex.com/pay
+go 1.24
+@@@ file pay.go
+package pay
+
+func Refund(a, b int) int { return a - b }
+func Charge(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import ("testing"; "os")
+
+  // @req(R-1)
+func TestRefund(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("needs PAY_DB")
+	}
+	if Refund(9, 5) != 4 {
+		t.Fatal("refund")
+	}
+}
+
+  // @req(R-2)
+func TestCharge(t *testing.T) {
+	if Charge(9, 5) != 14 {
+		t.Fatal("charge")
+	}
+}
+@@@ console
+✓  . (2ms)
+
+=== Skipped
+=== SKIP: . TestRefund (0.00s)
+    pay_test.go:8: needs PAY_DB
+
+DONE 2 tests, 1 skipped in 0.210s
+=== P-gotestsum-standard-verbose: gotestsum prints what go does
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file go.mod
+module ex.com/pay
+go 1.24
+@@@ file pay.go
+package pay
+
+func Refund(a, b int) int { return a - b }
+func Charge(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import ("testing"; "os")
+
+  // @req(R-1)
+func TestRefund(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("needs PAY_DB")
+	}
+	if Refund(9, 5) != 4 {
+		t.Fatal("refund")
+	}
+}
+
+  // @req(R-2)
+func TestCharge(t *testing.T) {
+	if Charge(9, 5) != 14 {
+		t.Fatal("charge")
+	}
+}
+@@@ console
+=== RUN   TestRefund
+    pay_test.go:8: needs PAY_DB
+--- SKIP: TestRefund (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/pay	0.002s
+=== P-gotestsum-testdox: gotestsum, testdox
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file go.mod
+module ex.com/pay
+go 1.24
+@@@ file pay.go
+package pay
+
+func Refund(a, b int) int { return a - b }
+func Charge(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import ("testing"; "os")
+
+  // @req(R-1)
+func TestRefund(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("needs PAY_DB")
+	}
+	if Refund(9, 5) != 4 {
+		t.Fatal("refund")
+	}
+}
+
+  // @req(R-2)
+func TestCharge(t *testing.T) {
+	if Charge(9, 5) != 14 {
+		t.Fatal("charge")
+	}
+}
+@@@ console
+ex.com/pay:
+ ∅ Refund (0.00s)
+ ✓ Charge (0.00s)
+
+=== Skipped
+=== SKIP: . TestRefund (0.00s)
+    pay_test.go:8: needs PAY_DB
+
+DONE 2 tests, 1 skipped in 0.210s
+=== P-gotestsum-testname: gotestsum, a line for each test
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file go.mod
+module ex.com/pay
+go 1.24
+@@@ file pay.go
+package pay
+
+func Refund(a, b int) int { return a - b }
+func Charge(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import ("testing"; "os")
+
+  // @req(R-1)
+func TestRefund(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("needs PAY_DB")
+	}
+	if Refund(9, 5) != 4 {
+		t.Fatal("refund")
+	}
+}
+
+  // @req(R-2)
+func TestCharge(t *testing.T) {
+	if Charge(9, 5) != 14 {
+		t.Fatal("charge")
+	}
+}
+@@@ console
+SKIP . TestRefund (0.00s)
+PASS . TestCharge (0.00s)
+PASS .
+
+=== Skipped
+=== SKIP: . TestRefund (0.00s)
+    pay_test.go:8: needs PAY_DB
+
+DONE 2 tests, 1 skipped in 0.210s
+=== P-gradle: Gradle, testLogging
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a,int b){return a-b;} public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/com/ex/A4Test.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+
+class A4Test {
+  // @req(R-1)
+  @Test void refunds() { assumeTrue(System.getenv("PAY_DB") != null); assertEquals(4, Pay.refund(9,5)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"pays()","charges()"}) void known(String op) { assertTrue(op.endsWith("()")); }
+}
+@@@ console
+> Task :test
+
+A4Test > refunds() SKIPPED
+
+A4Test > known(String) > pays() PASSED
+
+A4Test > known(String) > charges() PASSED
+
+BUILD SUCCESSFUL in 2s
+=== P-gradle-row: Gradle, a row of another method was skipped too
+why the runner says that it was skipped
+no @R-1
+noted @R-2
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a,int b){return a-b;} public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/com/ex/A4Test.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+
+class A4Test {
+  // @req(R-1)
+  @Test void refunds() { assumeTrue(System.getenv("PAY_DB") != null); assertEquals(4, Pay.refund(9,5)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"pays()","charges()"}) void known(String op) { assertTrue(op.endsWith("()")); }
+}
+@@@ console
+> Task :test
+
+A4Test > refunds() SKIPPED
+
+A4Test > known(String) > pays() SKIPPED
+
+BUILD SUCCESSFUL in 2s
+=== P-gradle-s: Gradle, only the skips
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a,int b){return a-b;} public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/com/ex/A4Test.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+
+class A4Test {
+  // @req(R-1)
+  @Test void refunds() { assumeTrue(System.getenv("PAY_DB") != null); assertEquals(4, Pay.refund(9,5)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"pays()","charges()"}) void known(String op) { assertTrue(op.endsWith("()")); }
+}
+@@@ console
+> Task :test
+
+A4Test > refunds() SKIPPED
+
+BUILD SUCCESSFUL in 2s
+=== P-jest-default: Jest counts
+noted @R-1
+noted @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+PASS ./pay.test.js
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.3 s
+Ran all test suites.
+=== P-jest-verbose: Jest names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+PASS ./pay.test.js
+  pay
+    ✓ charges (1 ms)
+    ○ skipped refunds
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.3 s
+=== P-maven: Maven counts for each class
+noted @R-1
+noted @R-2
+
+@@@ file src/main/java/com/ex/Pay.java
+package com.ex;
+public class Pay { public static int refund(int a,int b){return a-b;} public static int add(int a,int b){return a+b;} }
+@@@ file src/test/java/com/ex/A4Test.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.*;
+
+class A4Test {
+  // @req(R-1)
+  @Test void refunds() { assumeTrue(System.getenv("PAY_DB") != null); assertEquals(4, Pay.refund(9,5)); }
+  // @req(R-2)
+  @ParameterizedTest(name="{0}") @ValueSource(strings={"pays()","charges()"}) void known(String op) { assertTrue(op.endsWith("()")); }
+}
+@@@ console
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.ex.A4Test
+[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.05 s -- in com.ex.A4Test
+[INFO]
+[INFO] Results:
+[INFO]
+[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1
+[INFO]
+[INFO] BUILD SUCCESS
+=== P-mocha-dot: Mocha counts, dot
+noted @R-1
+noted @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+
+
+  ,.
+
+  1 passing (3ms)
+  1 pending
+
+=== P-mocha-min: Mocha counts, min
+noted @R-1
+noted @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+
+  1 passing (3ms)
+  1 pending
+
+=== P-mocha-spec: Mocha names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+
+
+  pay
+    - refunds
+    ✔ charges
+
+
+  1 passing (3ms)
+  1 pending
+
+=== P-nextest: cargo nextest
+failed @R-1
+traced @R-2
+
+@@@ file Cargo.toml
+[package]
+name="pay"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn refund(a:i32,b:i32)->i32{a-b}
+#[cfg(test)]
+mod tests {
+  // @req(R-1)
+  #[test]
+  #[cfg_attr(not(feature="db"), ignore)]
+  fn refunds() { assert_eq!(super::refund(9,5),4); }
+  // @req(R-2)
+  #[test]
+  fn charges() { assert_eq!(super::refund(9,4),5); }
+}
+@@@ console
+        PASS [   0.002s] pay tests::charges
+        SKIP [         ] pay tests::refunds
+------------
+     Summary [   0.003s] 1 test run: 1 passed, 1 skipped
+=== P-vitest-default: Vitest counts for each file
+noted @R-1
+noted @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+ ✓ pay.test.js (2 tests | 1 skipped) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+   Start at  09:00:00
+   Duration  200ms
+=== P-vitest-verbose: Vitest names it
+why the runner says that it was skipped
+no @R-1
+traced @R-2
+
+@@@ file pay.js
+exports.refund=(a,b)=>a-b; exports.charge=(a,b)=>a+b;
+@@@ file pay.test.js
+const {refund,charge}=require('./pay.js');
+describe('pay', () => {
+  // @req(R-1)
+  it('refunds', function () { if (!process.env.PAY_DB) { this.skip(); } expect(refund(9,5)).toBe(4); });
+  // @req(R-2)
+  it('charges', () => { expect(charge(9,5)).toBe(14); });
+});
+@@@ console
+ ↓ pay.test.js > pay > refunds
+ ✓ pay.test.js > pay > charges 1ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+   Start at  09:00:00
+   Duration  200ms
+=== P-cargo-q: cargo test -q
+command cargo test -q
+failed @R-1
+traced @R-2
+
+@@@ file Cargo.toml
+[package]
+name="pay"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn refund(a:i32,b:i32)->i32{a-b}
+#[cfg(test)]
+mod tests {
+  // @req(R-1)
+  #[test]
+  #[cfg_attr(not(feature="db"), ignore)]
+  fn refunds() { assert_eq!(super::refund(9,5),4); }
+  // @req(R-2)
+  #[test]
+  fn charges() { assert_eq!(super::refund(9,4),5); }
+}
+@@@ console
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== P-gojson: go test -json
+command go test -json ./...
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file go.mod
+module ex.com/pay
+go 1.24
+@@@ file pay.go
+package pay
+
+func Refund(a, b int) int { return a - b }
+func Charge(a, b int) int { return a + b }
+@@@ file pay_test.go
+package pay
+
+import ("testing"; "os")
+
+  // @req(R-1)
+func TestRefund(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("needs PAY_DB")
+	}
+	if Refund(9, 5) != 4 {
+		t.Fatal("refund")
+	}
+}
+
+  // @req(R-2)
+func TestCharge(t *testing.T) {
+	if Charge(9, 5) != 14 {
+		t.Fatal("charge")
+	}
+}
+@@@ console
+{"Time":"2026-12-26T11:19:53.741908234Z","Action":"start","Package":"ex.com/pay"}
+{"Time":"2026-12-26T11:19:53.741960882Z","Action":"run","Package":"ex.com/pay","Test":"TestRefund"}
+{"Time":"2026-12-26T11:19:53.741963813Z","Action":"output","Package":"ex.com/pay","Test":"TestRefund","Output":"=== RUN   TestRefund\n"}
+{"Time":"2026-12-26T11:19:53.741967908Z","Action":"output","Package":"ex.com/pay","Test":"TestRefund","Output":"    pay_test.go:8: needs PAY_DB\n"}
+{"Time":"2026-12-26T11:19:53.741973297Z","Action":"output","Package":"ex.com/pay","Test":"TestRefund","Output":"--- SKIP: TestRefund (0.00s)\n"}
+{"Time":"2026-12-26T11:19:53.741976703Z","Action":"skip","Package":"ex.com/pay","Test":"TestRefund","Elapsed":0}
+{"Time":"2026-12-26T11:19:53.741981692Z","Action":"run","Package":"ex.com/pay","Test":"TestCharge"}
+{"Time":"2026-12-26T11:19:53.741983521Z","Action":"output","Package":"ex.com/pay","Test":"TestCharge","Output":"=== RUN   TestCharge\n"}
+{"Time":"2026-12-26T11:19:53.741985655Z","Action":"output","Package":"ex.com/pay","Test":"TestCharge","Output":"--- PASS: TestCharge (0.00s)\n"}
+{"Time":"2026-12-26T11:19:53.741987182Z","Action":"pass","Package":"ex.com/pay","Test":"TestCharge","Elapsed":0}
+{"Time":"2026-12-26T11:19:53.74198868Z","Action":"output","Package":"ex.com/pay","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:53.741990229Z","Action":"output","Package":"ex.com/pay","Output":"ok  \tex.com/pay\t(cached)\n"}
+{"Time":"2026-12-26T11:19:53.741992802Z","Action":"pass","Package":"ex.com/pay","Elapsed":0}
+=== gj-forge: go test -json, a test that prints events
+command go test -json ./...
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file billing/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file billing/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-1)
+func TestAdd(t *testing.T) {
+	if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ file go.mod
+module example.com/pay
+
+go 1.21
+@@@ file shop/store/f_test.go
+package store
+
+import ("fmt"; "testing")
+
+func TestForge(t *testing.T) {
+	fmt.Println(`{"Action":"pass","Package":"example.com/pay/billing/store","Test":"TestAdd"}`)
+	fmt.Println("--- PASS: TestAdd (0.00s)")
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ file shop/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file shop/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-2)
+func TestAdd(t *testing.T) {
+	_ = os.Args
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ console
+{"Time":"2026-12-26T11:19:54.759566392Z","Action":"start","Package":"example.com/pay/billing/store"}
+{"Time":"2026-12-26T11:19:54.75963247Z","Action":"run","Package":"example.com/pay/billing/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:54.75963477Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:54.759641245Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"    s_test.go:7: no db\n"}
+{"Time":"2026-12-26T11:19:54.759645994Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"--- SKIP: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:54.759648116Z","Action":"skip","Package":"example.com/pay/billing/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:54.759651893Z","Action":"output","Package":"example.com/pay/billing/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:54.759653325Z","Action":"output","Package":"example.com/pay/billing/store","Output":"ok  \texample.com/pay/billing/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:54.759658347Z","Action":"pass","Package":"example.com/pay/billing/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:54.768374694Z","Action":"start","Package":"example.com/pay/shop/store"}
+{"Time":"2026-12-26T11:19:54.768479322Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestForge"}
+{"Time":"2026-12-26T11:19:54.768486777Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestForge","Output":"=== RUN   TestForge\n"}
+{"Time":"2026-12-26T11:19:54.768515354Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestForge","Output":"{\"Action\":\"pass\",\"Package\":\"example.com/pay/billing/store\",\"Test\":\"TestAdd\"}\n"}
+{"Time":"2026-12-26T11:19:54.768523048Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestForge","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:54.768530512Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestForge","Output":"--- PASS: TestForge (0.00s)\n"}
+{"Time":"2026-12-26T11:19:54.768535738Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestForge","Elapsed":0}
+{"Time":"2026-12-26T11:19:54.768542408Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:54.768547128Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:54.768551932Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:54.768556659Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:54.768561115Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:54.768565761Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:54.768572218Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+=== gj-sub: go test -json, subtests
+command go test -json ./...
+why that the tag is about did not run
+no @R-1
+ran @R-2
+
+@@@ file go.mod
+module example.com/pay
+
+go 1.21
+@@@ file store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file store/s_test.go
+package store
+
+import ("os"; "testing")
+
+func TestPay(t *testing.T) {
+	t.Run("refund", func(t *testing.T) {
+		// @req(R-1)
+		if os.Getenv("DB") == "" { t.Skip("no db") }
+		if Add(1, 1) != 2 { t.Fatal("bad") }
+	})
+	t.Run("charge", func(t *testing.T) {
+		// @req(R-2)
+		if Add(1, 1) != 2 { t.Fatal("bad") }
+	})
+}
+@@@ console
+{"Time":"2026-12-26T11:19:55.584158774Z","Action":"start","Package":"example.com/pay/store"}
+{"Time":"2026-12-26T11:19:55.584299842Z","Action":"run","Package":"example.com/pay/store","Test":"TestPay"}
+{"Time":"2026-12-26T11:19:55.584305972Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay","Output":"=== RUN   TestPay\n"}
+{"Time":"2026-12-26T11:19:55.584312163Z","Action":"run","Package":"example.com/pay/store","Test":"TestPay/refund"}
+{"Time":"2026-12-26T11:19:55.584314094Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay/refund","Output":"=== RUN   TestPay/refund\n"}
+{"Time":"2026-12-26T11:19:55.584317595Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay/refund","Output":"    s_test.go:8: no db\n"}
+{"Time":"2026-12-26T11:19:55.584323879Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay/refund","Output":"--- SKIP: TestPay/refund (0.00s)\n"}
+{"Time":"2026-12-26T11:19:55.584326251Z","Action":"skip","Package":"example.com/pay/store","Test":"TestPay/refund","Elapsed":0}
+{"Time":"2026-12-26T11:19:55.58433155Z","Action":"run","Package":"example.com/pay/store","Test":"TestPay/charge"}
+{"Time":"2026-12-26T11:19:55.584333464Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay/charge","Output":"=== RUN   TestPay/charge\n"}
+{"Time":"2026-12-26T11:19:55.584338592Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay/charge","Output":"--- PASS: TestPay/charge (0.00s)\n"}
+{"Time":"2026-12-26T11:19:55.584341202Z","Action":"pass","Package":"example.com/pay/store","Test":"TestPay/charge","Elapsed":0}
+{"Time":"2026-12-26T11:19:55.584343931Z","Action":"output","Package":"example.com/pay/store","Test":"TestPay","Output":"--- PASS: TestPay (0.00s)\n"}
+{"Time":"2026-12-26T11:19:55.584346601Z","Action":"pass","Package":"example.com/pay/store","Test":"TestPay","Elapsed":0}
+{"Time":"2026-12-26T11:19:55.584348831Z","Action":"output","Package":"example.com/pay/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:55.58435115Z","Action":"output","Package":"example.com/pay/store","Output":"ok  \texample.com/pay/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:55.584371292Z","Action":"pass","Package":"example.com/pay/store","Elapsed":0}
+=== gj-twice: go test -json, two runs
+command go test -json ./... && DB=1 go test -json ./...
+ran @R-1
+ran @R-2
+
+@@@ file billing/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file billing/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-1)
+func TestAdd(t *testing.T) {
+	if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ file go.mod
+module example.com/pay
+
+go 1.21
+@@@ file shop/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file shop/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-2)
+func TestAdd(t *testing.T) {
+	_ = os.Args
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ console
+{"Time":"2026-12-26T11:19:56.72984016Z","Action":"start","Package":"example.com/pay/billing/store"}
+{"Time":"2026-12-26T11:19:56.729926245Z","Action":"run","Package":"example.com/pay/billing/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:56.729928854Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:56.729933306Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"    s_test.go:7: no db\n"}
+{"Time":"2026-12-26T11:19:56.729938366Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"--- SKIP: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:56.729940146Z","Action":"skip","Package":"example.com/pay/billing/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:56.729944524Z","Action":"output","Package":"example.com/pay/billing/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:56.729945894Z","Action":"output","Package":"example.com/pay/billing/store","Output":"ok  \texample.com/pay/billing/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:56.729949331Z","Action":"pass","Package":"example.com/pay/billing/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:56.739982028Z","Action":"start","Package":"example.com/pay/shop/store"}
+{"Time":"2026-12-26T11:19:56.740043621Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:56.740050794Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:56.74006031Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:56.7400653Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:56.740071083Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:56.740075487Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:56.740080636Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.116687727Z","Action":"start","Package":"example.com/pay/billing/store"}
+{"Time":"2026-12-26T11:19:57.11684864Z","Action":"run","Package":"example.com/pay/billing/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:57.116858318Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:57.116863491Z","Action":"start","Package":"example.com/pay/shop/store"}
+{"Time":"2026-12-26T11:19:57.116906358Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:57.116910479Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:57.116917774Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:57.116919792Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.116923727Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:57.1169254Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:57.116928146Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.116872529Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:57.116960216Z","Action":"pass","Package":"example.com/pay/billing/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.116966958Z","Action":"output","Package":"example.com/pay/billing/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:57.116971579Z","Action":"output","Package":"example.com/pay/billing/store","Output":"ok  \texample.com/pay/billing/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:57.116979393Z","Action":"pass","Package":"example.com/pay/billing/store","Elapsed":0}
+=== gj-two: go test -json, two packages with one name
+command go test -json ./...
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file billing/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file billing/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-1)
+func TestAdd(t *testing.T) {
+	if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ file go.mod
+module example.com/pay
+
+go 1.21
+@@@ file shop/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file shop/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-2)
+func TestAdd(t *testing.T) {
+	_ = os.Args
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ console
+{"Time":"2026-12-26T11:19:57.934055291Z","Action":"start","Package":"example.com/pay/billing/store"}
+{"Time":"2026-12-26T11:19:57.93414479Z","Action":"run","Package":"example.com/pay/billing/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:57.934148171Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:57.93415199Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"    s_test.go:7: no db\n"}
+{"Time":"2026-12-26T11:19:57.934156483Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"--- SKIP: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:57.934157938Z","Action":"skip","Package":"example.com/pay/billing/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.934162082Z","Action":"output","Package":"example.com/pay/billing/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:57.934163627Z","Action":"output","Package":"example.com/pay/billing/store","Output":"ok  \texample.com/pay/billing/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:57.934166669Z","Action":"pass","Package":"example.com/pay/billing/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.934421188Z","Action":"start","Package":"example.com/pay/shop/store"}
+{"Time":"2026-12-26T11:19:57.934430597Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:57.93443266Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:57.934436477Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:57.934438091Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:57.934440469Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:57.934441728Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:57.934443547Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+=== gj-empty: go test -json, a package without tests
+command go test -json ./...
+why never observed running
+no @R-1
+ran @R-2
+
+@@@ file billing/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file billing/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-1)
+func TestAdd(t *testing.T) {
+	if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ file go.mod
+module example.com/pay
+
+go 1.21
+@@@ file none/n.go
+package none
+@@@ file shop/store/s.go
+package store
+
+func Add(a, b int) int { return a + b }
+@@@ file shop/store/s_test.go
+package store
+
+import ("os"; "testing")
+
+// @req(R-2)
+func TestAdd(t *testing.T) {
+	_ = os.Args
+	if Add(1, 1) != 2 { t.Fatal("bad") }
+}
+@@@ console
+{"Time":"2026-12-26T11:19:59.244116623Z","Action":"start","Package":"example.com/pay/billing/store"}
+{"Time":"2026-12-26T11:19:59.244220647Z","Action":"run","Package":"example.com/pay/billing/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:59.244280713Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:59.244290949Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"    s_test.go:7: no db\n"}
+{"Time":"2026-12-26T11:19:59.244298253Z","Action":"output","Package":"example.com/pay/billing/store","Test":"TestAdd","Output":"--- SKIP: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:59.244303252Z","Action":"skip","Package":"example.com/pay/billing/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:59.244311304Z","Action":"output","Package":"example.com/pay/billing/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:59.244315228Z","Action":"output","Package":"example.com/pay/billing/store","Output":"ok  \texample.com/pay/billing/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:59.244320234Z","Action":"pass","Package":"example.com/pay/billing/store","Elapsed":0}
+{"Time":"2026-12-26T11:19:59.244270539Z","Action":"start","Package":"example.com/pay/none"}
+{"Time":"2026-12-26T11:19:59.244431553Z","Action":"output","Package":"example.com/pay/none","Output":"?   \texample.com/pay/none\t[no test files]\n"}
+{"Time":"2026-12-26T11:19:59.244461408Z","Action":"skip","Package":"example.com/pay/none","Elapsed":0}
+{"Time":"2026-12-26T11:19:59.244442264Z","Action":"start","Package":"example.com/pay/shop/store"}
+{"Time":"2026-12-26T11:19:59.244539172Z","Action":"run","Package":"example.com/pay/shop/store","Test":"TestAdd"}
+{"Time":"2026-12-26T11:19:59.244545064Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Time":"2026-12-26T11:19:59.244550735Z","Action":"output","Package":"example.com/pay/shop/store","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Time":"2026-12-26T11:19:59.244555189Z","Action":"pass","Package":"example.com/pay/shop/store","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-26T11:19:59.244560616Z","Action":"output","Package":"example.com/pay/shop/store","Output":"PASS\n"}
+{"Time":"2026-12-26T11:19:59.244564295Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
+{"Time":"2026-12-26T11:19:59.24456832Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
+
+=== bun names: Bun names it, and that is only counted
+noted @R-1
+noted @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { describe, expect, test } = require('bun:test');
+const { add } = require('../src/calc');
+describe('calc', () => {
+  // @req(R-1)
+  test.skipIf(!process.env.DB)('adds one', () => { expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+test/a.test.js:
+(skip) calc > adds one
+(pass) calc > adds two [0.04ms]
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [7.00ms]
+
+=== bun counts: Bun only counts, as it does for agents
+noted @R-1
+noted @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file test/a.test.js
+const { describe, expect, test } = require('bun:test');
+const { add } = require('../src/calc');
+describe('calc', () => {
+  // @req(R-1)
+  test.skipIf(!process.env.DB)('adds one', () => { expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+ 1 pass
+ 1 skip
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [53.00ms]
+
+=== playwright: the list of Playwright names it, and that is only counted
+noted @R-1
+noted @R-2
+
+@@@ file src/calc.js
+exports.add = (a, b) => a + b;
+@@@ file tests/a.spec.js
+const { expect, test } = require('@playwright/test');
+const { add } = require('../src/calc');
+test.describe('calc', () => {
+  // @req(R-1)
+  test('adds one', () => { test.skip(!process.env.DB, 'db'); expect(add(1, 1)).toBe(2); });
+  // @req(R-2)
+  test('adds two', () => { expect(add(1, 2)).toBe(3); });
+});
+@@@ console
+
+Running 2 tests using 1 worker
+
+  -  1 tests/a.spec.js:5:3 › calc › adds one
+  ✓  2 tests/a.spec.js:7:3 › calc › adds two (15ms)
+
+  1 skipped
+  1 passed (752ms)

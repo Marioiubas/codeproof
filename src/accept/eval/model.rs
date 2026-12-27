@@ -19,7 +19,7 @@ use crate::accept::evidence::{
 };
 use crate::accept::stats::{
     bootstrap_mean_interval, mcnemar_exact_p, paired_bootstrap_difference,
-    paired_difference_exact_interval, quantile, wilson_interval,
+    paired_difference_exact_interval, quantile, wilson_interval, wilson_interval_of,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -1094,7 +1094,9 @@ pub fn evaluate_trials(
     };
     let (blo, bhi) =
         bootstrap_mean_interval(&item_means, opts.confidence, opts.iterations, opts.seed);
-    let (wlo, whi) = wilson_interval((score * n as f64).round() as usize, n, opts.confidence);
+    // Not of whole items: 92.5 of 100 rounded to 93 had a lower bound that
+    // the measured share does not have (1.0.0-rc.9 audit).
+    let (wlo, whi) = wilson_interval_of(score, n, opts.confidence);
     let (lo, hi) = (blo.min(wlo), bhi.max(whi));
     let trial_scores: Vec<f64> = per_trial
         .iter()
@@ -1183,8 +1185,31 @@ pub fn evaluate_trials(
         "The interval resamples items: trials of one item are not counted as independent samples"
             .into(),
     ];
+    report.limitations.extend(same_predictions(trials));
     report.refresh_verdict();
     report
+}
+
+/// What to say of predictions that are the same, byte for byte, in several
+/// trials. That is what a model without randomness gives, and what a copy of
+/// one file gives, so it is no error.
+pub fn same_predictions(trials: &[Predictions]) -> Option<String> {
+    let mut files: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for p in trials {
+        let of = files.entry(&p.sha256).or_default();
+        of.push(p.path.display().to_string());
+    }
+    let same: Vec<String> = files
+        .into_values()
+        .filter(|f| f.len() > 1)
+        .map(|f| f.join(" = "))
+        .collect();
+    (!same.is_empty()).then(|| {
+        format!(
+            "predictions files of several trials are the same, byte for byte: {}. If one is a copy, it is no trial of its own: leave it out, or run the model again",
+            same.join("; ")
+        )
+    })
 }
 
 #[cfg(test)]

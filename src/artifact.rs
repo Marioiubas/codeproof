@@ -783,6 +783,16 @@ pub(crate) struct TreeComparison {
     pub inputs_fresh: Option<bool>,
 }
 
+/// The digests of the sources at `root` and of its configuration.
+pub(crate) fn tree_digests(root: &Path, config_path: Option<&Path>) -> Result<(String, String)> {
+    let (config, path) = CodeProofConfig::load(root, config_path)?;
+    let files = collect_source_files(root, &config)?;
+    Ok((
+        compute_source_tree_hash(&files),
+        compute_config_digest(path.as_deref()),
+    ))
+}
+
 pub(crate) fn compare_tree(
     root: &Path,
     config_path: Option<&Path>,
@@ -790,13 +800,11 @@ pub(crate) fn compare_tree(
     config_digest: &str,
     input_digest: Option<&str>,
 ) -> Result<TreeComparison> {
-    let (config, resolved_cfg_path) = CodeProofConfig::load(root, config_path)?;
-    let files = collect_source_files(root, &config)?;
-    let live = compute_source_tree_hash(&files);
+    let (live, live_config) = tree_digests(root, config_path)?;
     Ok(TreeComparison {
         source_fresh: live == source_hash,
         source_hash: live,
-        config_fresh: compute_config_digest(resolved_cfg_path.as_deref()) == config_digest,
+        config_fresh: live_config == config_digest,
         inputs_fresh: match input_digest {
             Some(recorded) => Some(input_tree_digest(root)? == recorded),
             None => None,

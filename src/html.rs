@@ -1,6 +1,7 @@
 use crate::model::{
     ContractOutcome, MutantStatus, RequirementStatus, Severity, Verdict, VerificationReport,
 };
+use crate::run_outcome::gate_in;
 
 /// Renders a self-contained single-file HTML verification dashboard.
 pub fn render_html(report: &VerificationReport) -> String {
@@ -12,6 +13,9 @@ pub fn render_html(report: &VerificationReport) -> String {
     let test_badge = match &report.test_run {
         Some(tr) if tr.timed_out => "TIMEOUT".to_string(),
         Some(tr) if tr.zero_tests_detected => "ZERO TESTS".to_string(),
+        Some(tr) if tr.passed && gate_in(&report.inconclusive_gates).is_some() => {
+            "EXIT 0, FAILURES REPORTED".to_string()
+        }
         Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms),
         Some(tr) => format!("FAIL (exit {})", tr.exit_code),
         None => "NOT EXECUTED".to_string(),
@@ -125,12 +129,14 @@ pub fn render_html(report: &VerificationReport) -> String {
     // Why the verdict is what it is (1.0.0-rc.1 audit: only the terminal
     // said so).
     let mut gates_section = String::new();
+    let limitations = crate::limitations::of_report(report);
     for (title, items) in [
         ("Gate Failures", &report.threshold_failures),
         (
             "Inconclusive / Missing Evidence",
             &report.inconclusive_gates,
         ),
+        ("Limitations", &limitations),
     ] {
         if !items.is_empty() {
             gates_section.push_str(&format!("<h2>{title}</h2>\n<ul>\n"));

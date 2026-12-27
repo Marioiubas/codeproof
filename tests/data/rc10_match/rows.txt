@@ -1,0 +1,498 @@
+=== t5-jv-ctl: control, CsvSource, no row was skipped
+ran @R-1
+ran @R-2
+
+@@@ file src/main/java/a/Pay.java
+package a;
+class Pay { static int price(int n) { return n * 2; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    // @req(R-1)
+    "1, 2",
+    // @req(R-2)
+    "2, 4",
+  })
+  void doubles(int n, int w) { assertEquals(w, Pay.price(n)); }
+}
+@@@ report TEST-a.xml
+<testsuite name="a.PayTest" tests="2"><testcase name="doubles(int, int)[1]" classname="a.PayTest" time="0"/><testcase name="doubles(int, int)[2]" classname="a.PayTest" time="0"/></testsuite>
+=== t5-jv-num: CsvSource, a report with the number of the row alone
+why do not tell whether that is the one on
+no @R-1
+no @R-2
+
+@@@ file src/main/java/a/Pay.java
+package a;
+class Pay { static int price(int n) { return n * 2; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    // @req(R-1)
+    "1, 2",
+    // @req(R-2)
+    "2, 4",
+  })
+  void doubles(int n, int w) { assertEquals(w, Pay.price(n)); }
+}
+@@@ report TEST-a.xml
+<testsuite name="a.PayTest" tests="2"><testcase name="doubles(int, int)[1]" classname="a.PayTest" time="0"/><testcase name="doubles(int, int)[2]" classname="a.PayTest" time="0"><skipped/></testcase></testsuite>
+=== t5-jv-val: CsvSource, a report with the values
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/main/java/a/Pay.java
+package a;
+class Pay { static int price(int n) { return n * 2; } }
+@@@ file src/test/java/a/PayTest.java
+package a;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    // @req(R-1)
+    "1, 2",
+    // @req(R-2)
+    "2, 4",
+  })
+  void doubles(int n, int w) { assertEquals(w, Pay.price(n)); }
+}
+@@@ report TEST-a.xml
+<testsuite name="a.PayTest" tests="2"><testcase name="doubles(int, int) [1] 1, 2" classname="a.PayTest" time="0"/><testcase name="doubles(int, int) [2] 2, 4" classname="a.PayTest" time="0"><skipped/></testcase></testsuite>
+=== t5-nu-ign: NUnit, a row with Ignore
+why that the tag is about is marked as skipped
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using NUnit.Framework;
+namespace P;
+public class ShopTests {
+  [TestCase(1, 2)]
+  [TestCase(2, 4, Ignore = "x")] // @req(R-2)
+  // @req(R-1)
+  [TestCase(3, 6)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(1,2)"/><testcase classname="P.ShopTests" name="Doubles(2,4)"><skipped/></testcase><testcase classname="P.ShopTests" name="Doubles(3,6)"/></testsuite>
+=== t5-nu-res: NUnit, only the results skip the row
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using NUnit.Framework;
+namespace P;
+public class ShopTests {
+  [Test]
+  // @req(R-1)
+  [TestCase(1, 2)]
+  // @req(R-2)
+  [TestCase(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(1,2)"/><testcase classname="P.ShopTests" name="Doubles(2,4)"><skipped/></testcase></testsuite>
+=== t5-rst-ctl: control, rstest
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name="shop"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 { n * 2 }
+@@@ file tests/t.rs
+use shop::price;
+use rstest::rstest;
+#[rstest]
+#[case(1, 2)]
+// @req(R-1)
+#[case(2, 4)]
+fn doubles(#[case] n: u32, #[case] w: u32) { assert_eq!(price(n), w); }
+@@@ console
+     Running tests/t.rs (target/debug/deps/t-0123456789abcdef)
+
+running 2 tests
+test doubles::case_1 ... ok
+test doubles::case_2 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== t5-tc-ctl: control, test_case
+ran @R-1
+ran @R-2
+
+@@@ file Cargo.toml
+[package]
+name="shop"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 { n * 2 }
+@@@ file tests/t.rs
+use shop::price;
+use test_case::test_case;
+#[test_case(0 => 0 ; "zero")]
+// @req(R-1)
+#[test_case(1 => 2 ; "one")]
+// @req(R-2)
+#[test_case(2 => 4 ; "two")]
+fn doubles(n: u32) -> u32 { price(n) }
+@@@ console
+     Running tests/t.rs (target/debug/deps/t-0123456789abcdef)
+
+running 3 tests
+test doubles::zero ... ok
+test doubles::one ... ok
+test doubles::two ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== t5-tc-ign: test_case, a row with ignore
+why that the tag is about is marked as skipped
+ran @R-1
+no @R-2
+
+@@@ file Cargo.toml
+[package]
+name="shop"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 { n * 2 }
+@@@ file tests/t.rs
+use shop::price;
+use test_case::test_case;
+#[test_case(0 => 0 ; "zero")]
+// @req(R-1)
+#[test_case(1 => 2 ; "one")]
+// @req(R-2)
+#[test_case(2 => ignore 4 ; "two of them")]
+fn doubles(n: u32) -> u32 { price(n) }
+@@@ console
+     Running tests/t.rs (target/debug/deps/t-0123456789abcdef)
+
+running 3 tests
+test doubles::zero ... ok
+test doubles::one ... ok
+test doubles::two_of_them ... ignored
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== t5-tc-top: control, a tag above the table is about the test
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name="shop"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 { n * 2 }
+@@@ file tests/t.rs
+use shop::price;
+use test_case::test_case;
+// @req(R-1)
+#[test_case(1 => 2 ; "one")]
+#[test_case(2 => ignore 4 ; "two")]
+fn doubles(n: u32) -> u32 { price(n) }
+@@@ console
+     Running tests/t.rs (target/debug/deps/t-0123456789abcdef)
+
+running 2 tests
+test doubles::one ... ok
+test doubles::two ... ignored
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== t5-tc-traced: test_case, no test is named
+command echo done
+why that the tag is about is marked as skipped
+traced @R-1
+no @R-2
+
+@@@ file Cargo.toml
+[package]
+name="shop"
+version="0.1.0"
+edition="2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 { n * 2 }
+@@@ file tests/t.rs
+use shop::price;
+use test_case::test_case;
+#[test_case(0 => 0 ; "zero")]
+// @req(R-1)
+#[test_case(1 => 2 ; "one")]
+// @req(R-2)
+#[test_case(2 => ignore 4 ; "two of them")]
+fn doubles(n: u32) -> u32 { price(n) }
+@@@ console
+done
+=== t5-trx-disp: TRX with a display name for each row
+why do not tell whether that is the one on
+no @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="shown 1 2" outcome="Passed" /><UnitTestResult testId="1" testName="shown 2 4" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="shown 1 2" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="shown 2 4" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-ms-res: MSTest, only the results skip the row
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace P;
+public class ShopTests {
+  [DataTestMethod]
+  // @req(R-1)
+  [DataRow(1, 2)]
+  // @req(R-2)
+  [DataRow(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Doubles (1,2)" outcome="Passed" /><UnitTestResult testId="1" testName="Doubles (2,4)" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="Doubles (1,2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="Doubles (2,4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-ms-run: control, MSTest, no row was skipped
+ran @R-1
+ran @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace P;
+public class ShopTests {
+  [DataTestMethod]
+  // @req(R-1)
+  [DataRow(1, 2)]
+  // @req(R-2)
+  [DataRow(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Doubles (1,2)" outcome="Passed" /><UnitTestResult testId="1" testName="Doubles (2,4)" outcome="Passed" /></Results><TestDefinitions><UnitTest name="Doubles (1,2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="Doubles (2,4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-ms-skip: MSTest, a row with IgnoreMessage
+why that the tag is about is marked as skipped
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace P;
+public class ShopTests {
+  [DataTestMethod]
+  // @req(R-1)
+  [DataRow(1, 2)]
+  // @req(R-2)
+  [DataRow(2, 4, IgnoreMessage = "x")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="Doubles (1,2)" outcome="Passed" /><UnitTestResult testId="1" testName="Doubles (2,4)" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="Doubles (1,2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="Doubles (2,4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-top: control, TRX, a tag above the table
+ran @R-3
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  // @req(R-3)
+  [InlineData(1, 2)]
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="P.ShopTests.Doubles(n: 1, w: 2)" outcome="Passed" /><UnitTestResult testId="1" testName="P.ShopTests.Doubles(n: 2, w: 4)" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="P.ShopTests.Doubles(n: 1, w: 2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="P.ShopTests.Doubles(n: 2, w: 4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-xu-res: xUnit and TRX, only the results skip the row
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="P.ShopTests.Doubles(n: 1, w: 2)" outcome="Passed" /><UnitTestResult testId="1" testName="P.ShopTests.Doubles(n: 2, w: 4)" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="P.ShopTests.Doubles(n: 1, w: 2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="P.ShopTests.Doubles(n: 2, w: 4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-xu-run: control, xUnit and TRX
+ran @R-1
+ran @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="P.ShopTests.Doubles(n: 1, w: 2)" outcome="Passed" /><UnitTestResult testId="1" testName="P.ShopTests.Doubles(n: 2, w: 4)" outcome="Passed" /></Results><TestDefinitions><UnitTest name="P.ShopTests.Doubles(n: 1, w: 2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="P.ShopTests.Doubles(n: 2, w: 4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" /></ResultSummary></TestRun>
+=== t5-trx-xu-skip: xUnit and TRX, a row with Skip
+why that the tag is about is marked as skipped
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4, Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="0" testName="P.ShopTests.Doubles(n: 1, w: 2)" outcome="Passed" /><UnitTestResult testId="1" testName="P.ShopTests.Doubles(n: 2, w: 4)" outcome="NotExecuted" /></Results><TestDefinitions><UnitTest name="P.ShopTests.Doubles(n: 1, w: 2)" id="0"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest><UnitTest name="P.ShopTests.Doubles(n: 2, w: 4)" id="1"><TestMethod className="P.ShopTests" name="Doubles" /></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" /></ResultSummary></TestRun>
+=== t5-xu-multi: xUnit, two methods with the same rows
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(
+    1,
+    2)]
+  // @req(R-2)
+  [InlineData(
+    2,
+    4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(n: 1, w: 2)"/><testcase classname="P.ShopTests" name="Doubles(n: 2, w: 4)"><skipped/></testcase></testsuite>
+=== t5-xu-res: xUnit, only the results skip the row
+why that the tag is about did not run
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(n: 1, w: 2)"/><testcase classname="P.ShopTests" name="Doubles(n: 2, w: 4)"><skipped/></testcase></testsuite>
+=== t5-xu-run: control, xUnit
+ran @R-1
+ran @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(n: 1, w: 2)"/><testcase classname="P.ShopTests" name="Doubles(n: 2, w: 4)"/></testsuite>
+=== t5-xu-skip: xUnit, a row with Skip
+why that the tag is about is marked as skipped
+ran @R-1
+no @R-2
+
+@@@ file src/Shop.cs
+namespace P;
+public static class Shop { public static int Price(int n) => n * 2; }
+@@@ file tests/ShopTests.cs
+using Xunit;
+namespace P;
+public class ShopTests {
+  [Theory]
+  // @req(R-1)
+  [InlineData(1, 2)]
+  // @req(R-2)
+  [InlineData(2, 4, Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Shop.Price(n)); }
+}
+@@@ report r.xml
+<testsuite name="P.ShopTests"><testcase classname="P.ShopTests" name="Doubles(n: 1, w: 2)"/><testcase classname="P.ShopTests" name="Doubles(n: 2, w: 4)"><skipped/></testcase></testsuite>

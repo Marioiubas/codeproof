@@ -229,6 +229,7 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
         ];
         let tests = vec![
             TestCase {
+                only_stand_ins: false,
                 reported_as: Vec::new(),
                 scope: Vec::new(),
                 titles: Vec::new(),
@@ -242,6 +243,7 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
                 kind: Default::default(),
             },
             TestCase {
+                only_stand_ins: false,
                 reported_as: Vec::new(),
                 scope: Vec::new(),
                 titles: Vec::new(),

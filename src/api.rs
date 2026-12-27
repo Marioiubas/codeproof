@@ -355,6 +355,8 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         reports.push(report);
         evidence.push(integrity);
     }
+    let root = p.repo_root.as_deref();
+    let partial = root.and_then(|r| gate::note_directories(r, &reports, &mut evidence));
     let approval = match &p.approval {
         Some(a) => Some(read_approval(a)?),
         None => None,
@@ -366,6 +368,10 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         }
         _ => None,
     };
+    let (changed_paths_head, changed_paths_parents) = match (&top, &p.changed_paths) {
+        (Some(top), Some(_)) => gate::judged_commit(top)?,
+        _ => (None, vec![]),
+    };
     let mut decision = gate::decide(
         &policy,
         &reports,
@@ -375,8 +381,8 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             changed_paths_from: None,
             changed_paths_base: None,
             checkout_base,
-            changed_paths_head: None,
-            changed_paths_parents: vec![],
+            changed_paths_head,
+            changed_paths_parents,
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,
@@ -387,8 +393,8 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             strict: p.strict,
         },
     )?;
-    if unused.is_some() {
-        decision.warnings.extend(unused);
+    if unused.is_some() || partial.is_some() {
+        decision.warnings.extend(unused.into_iter().chain(partial));
         // The digest covers the warnings too.
         decision.seal()?;
     }

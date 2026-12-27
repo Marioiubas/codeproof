@@ -10,6 +10,7 @@
 //! name of the tests is read in `subtest_held`.
 
 use super::inert::{Span, callee, is_closure, named, span};
+use crate::dataflow::js_names;
 use crate::language::Language;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -247,11 +248,7 @@ impl<'s> Changes<'s> {
             | "for_in_clause" => {
                 let left = field("left").or_else(|| field("name"));
                 // `const mail = require("../src/mail")`: what is tested has it.
-                let value = field("value").map_or("", |v| text(v, source));
-                if ["require(", "await import("]
-                    .iter()
-                    .any(|r| value.starts_with(r))
-                {
+                if js_names::is_import(n, source) {
                     return;
                 }
                 left.into_iter().for_each(|c| self.declare(c, source));

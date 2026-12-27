@@ -409,9 +409,36 @@ pub fn parse_cancelled(text: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The program that `name` is where CodeProof was started. It is run in the
+/// staging directory, from where a relative path, given or an entry of `PATH`,
+/// leads to nothing (1.0.0-rc.9 audit).
+fn from_here(name: &Path) -> PathBuf {
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    if name.components().count() > 1 || name.starts_with(".") {
+        return absolute(name);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| absolute(&Path::new(".").join(dir).join(name)))
+        .find(|p| is_program(p))
+        .unwrap_or_else(|| name.to_path_buf())
+}
+
+fn is_program(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
+}
+
 /// Runs the project's tests on a ComputeMesh worker and returns one
 /// `observed` check, `remote.tests`.
 pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<AcceptanceReport> {
+    let cmesh = from_here(&opts.cmesh);
     let staging = tempfile::Builder::new()
         .prefix("codeproof-remote-")
         .tempdir()
@@ -472,7 +499,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
 
     // Submit (the CLI retries once itself with the same request id).
     let submit = run(
-        Command::new(&opts.cmesh)
+        Command::new(&cmesh)
             .args([
                 "submit",
                 "-n",
@@ -520,7 +547,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         }
     };
     let job_cancel = crate::interrupt::register(crate::interrupt::Cleanup::Command(
-        opts.cmesh.clone(),
+        cmesh.clone(),
         vec!["cancel".to_string(), job.to_string()],
     ));
     let base = base
@@ -536,7 +563,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
             break None;
         }
         let w = run(
-            Command::new(&opts.cmesh).args(["wait", &job.to_string()]),
+            Command::new(&cmesh).args(["wait", &job.to_string()]),
             staging,
             "wait",
             left,
@@ -553,7 +580,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
     drop(job_cancel);
     let Some(wait) = wait else {
         let _ = run(
-            Command::new(&opts.cmesh).args(["cancel", &job.to_string()]),
+            Command::new(&cmesh).args(["cancel", &job.to_string()]),
             staging,
             "cancel",
             Duration::from_secs(60),
@@ -584,7 +611,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
     // Fetch and read the wrapper's result.
     let fetched = staging.join("fetched");
     let fetch = run(
-        Command::new(&opts.cmesh)
+        Command::new(&cmesh)
             .args(["fetch", &job.to_string(), "--out"])
             .arg(&fetched)
             .arg("--force"),
@@ -658,13 +685,20 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
             .unwrap_or_default()
     };
     // As for a run here: by the command too, and what it reads in the bundle.
-    let none_ran = || {
-        let (out, err) = (log("stdout.log"), log("stderr.log"));
-        crate::zero_tests::no_test_ran_by(&opts.command, Some(&staging.join("bundle")), &out, &err)
+    let bundle = staging.join("bundle");
+    let (out, err) = match exit {
+        0 => (log("stdout.log"), log("stderr.log")),
+        _ => Default::default(),
     };
+    let none_ran = || crate::zero_tests::no_test_ran_by(&opts.command, Some(&bundle), &out, &err);
     c = if exit == 0 && none_ran() {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("the test command exited 0 on the worker but ran no tests")
+    } else if exit == 0
+        && let Some(gate) =
+            crate::run_outcome::judge_text(&opts.command, Some(&bundle), &out, &err).gate()
+    {
+        c.verdict(CheckVerdict::Inconclusive).reason(gate)
     } else if exit == 0 {
         c.verdict(CheckVerdict::Pass)
             .reason("the test command exited 0 on the worker")

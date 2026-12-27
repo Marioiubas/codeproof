@@ -19,8 +19,8 @@
 //!   without it (`core.ignorecase`, as on Windows and macOS);
 //! - the attributes files whose name or directory differs from the real one
 //!   only as Windows or macOS do not tell apart (`.GitAttributes`), and those
-//!   that are symbolic links: some systems, and older versions of git, read
-//!   them and others do not, so any change of one counts;
+//!   that are symbolic links, with what they lead to: some systems, and older
+//!   versions of git, read them and others do not, so any change of one counts;
 //! - with a `filter`, `.lfsconfig`, which can tell Git LFS to leave the
 //!   pointer in place of the content (`lfs.fetchexclude`);
 //!
@@ -141,11 +141,13 @@ fn kind(path: &[u8]) -> Option<Decides> {
     decides(&text(path))
 }
 
-/// Whether a list of changed files names one that may decide how others are
-/// checked out.
-pub(super) fn any_input(changed: &[String]) -> bool {
-    changed.iter().any(|c| decides(c).is_some())
+/// Whether the file at `path` may decide how others are checked out.
+pub(super) fn decides_checkout(path: &str) -> bool {
+    decides(path).is_some()
 }
+
+/// For a file that one which decides is a link to: which one that is.
+type Behind<'a> = &'a dyn Fn(&str) -> Option<&'a str>;
 
 /// The directory whose files `path` decides about, when it decides anything;
 /// empty for all of them.
@@ -206,13 +208,13 @@ fn split_at_byte(bytes: &[u8], at: u8) -> Option<(&[u8], &[u8])> {
 }
 
 /// `<mode> … <object>[ <stage>]` TAB `<path>`, of `ls-tree` or `ls-files`.
-struct Entry {
-    mode: String,
-    object: String,
-    path: Name,
+pub(super) struct Entry {
+    pub(super) mode: String,
+    pub(super) object: String,
+    pub(super) path: Name,
 }
 
-fn entries(git: Command, args: &[&str]) -> Result<Vec<Entry>> {
+pub(super) fn entries(git: Command, args: &[&str]) -> Result<Vec<Entry>> {
     let of_tree = args[0] == "ls-tree";
     let entry = |line: &Name| {
         let (meta, path) = split_at_byte(line, b'\t')?;
@@ -250,11 +252,13 @@ impl Input {
     }
 }
 
-fn inputs_of(entries: &[Entry]) -> Inputs {
+/// With those that a link among them leads to: its own content is only where
+/// that is.
+fn inputs_of(entries: &[Entry], behind: Behind) -> Inputs {
     entries
         .iter()
         .filter(|e| e.mode.starts_with("100") || e.mode == "120000")
-        .filter(|e| kind(&e.path).is_some())
+        .filter(|e| kind(&e.path).is_some() || behind(&text(&e.path)).is_some())
         .map(|e| {
             let input = Input {
                 object: e.object.clone(),
@@ -526,6 +530,13 @@ impl Scratch {
         let line = |path: &Name, input: &Input| {
             format!("{}={} {}\0", path.escape_ascii(), input.object, input.link)
         };
+        // What those that are links lead to. Any change of it counts for all
+        // of them.
+        let behind: String = side
+            .iter()
+            .filter(|(path, _)| kind(path).is_none())
+            .map(|(path, input)| line(path, input))
+            .collect();
         let lines = |inputs: Vec<(&Name, &Input)>| {
             let lines = inputs.iter().map(|(path, input)| line(path, input));
             lines.collect::<String>()
@@ -544,7 +555,9 @@ impl Scratch {
             let found = found.filter(|(of, path, input)| {
                 of.same(&folded) && !(directory(path) == dir && input.is_plain(path))
             });
-            let found = lines(found.map(|(_, path, input)| (*path, *input)).collect());
+            let found: Vec<_> = found.map(|(_, path, input)| (*path, *input)).collect();
+            let linked = found.iter().any(|(_, input)| input.link);
+            let found = lines(found) + if linked { &behind } else { "" };
             if found.is_empty() {
                 found
             } else {
@@ -557,6 +570,7 @@ impl Scratch {
         for (path, input) in of(Decides::Lfs) {
             if !input.is_plain(path) {
                 lfs.push_str(&line(path, input));
+                lfs.push_str(if input.link { &behind } else { "" });
                 continue;
             }
             match self.settings(&input.object) {
@@ -599,7 +613,8 @@ impl Scratch {
                 }
             }
         }
-        let others = lines(others);
+        let linked = others.iter().any(|(_, input)| input.link);
+        let others = lines(others) + if linked { &behind } else { "" };
         for path in modules {
             let of = match &settings {
                 Ok(by_path) => by_path.get(*path).cloned().unwrap_or_default(),
@@ -630,7 +645,7 @@ pub(crate) fn tracked_attributes(
     files: &[&[u8]],
 ) -> Result<Vec<Readings>> {
     let staged = entries(git(top), &["ls-files", "-s", "-z", "--full-name"])?;
-    let index = inputs_of(&staged);
+    let index = inputs_of(&staged, &|_| None);
     let mut scratch = Scratch::new(top, git)?;
     scratch.read(&[&index])?;
     scratch.attributes(&index, files)
@@ -639,7 +654,8 @@ pub(crate) fn tracked_attributes(
 /// The protected files of the repository at `top` that are checked out in
 /// another way than at the commit `base`, although the change need not touch
 /// them. `changed` are the paths that it touches; `protected` says of a path,
-/// and whether that is a submodule, if it is protected.
+/// and whether that is a submodule, if it is protected. `behind` knows the
+/// files that those which decide are links to.
 ///
 /// Every step is one git command for each state of the repository, however
 /// many files there are.
@@ -648,14 +664,16 @@ pub fn changes(
     base: Option<&str>,
     changed: &[String],
     protected: &dyn Fn(&str, bool) -> bool,
+    behind: Behind,
 ) -> Result<CheckoutChanges> {
+    let counts = |path: &str| decides(path).is_some() || behind(path).is_some();
     let head = crate::git::resolve_commit(top, "HEAD").ok();
     let index = crate::git::OpenIndex::new(top)?;
     let deciding = |git_args: &[&str]| -> Result<BTreeSet<Name>> {
         let mut git = hardened_git(top);
         index.use_in(&mut git);
         let all = names(git, git_args)?;
-        Ok(all.into_iter().filter(|p| kind(p).is_some()).collect())
+        Ok(all.into_iter().filter(|p| counts(&text(p))).collect())
     };
     let trees = crate::git::IGNORE_SUBMODULE_TREES;
     let differ = |between: &[&str]| {
@@ -669,7 +687,7 @@ pub fn changes(
     let listed: BTreeSet<Name> = changed
         .iter()
         .map(|path| path.trim_start_matches("./"))
-        .filter(|path| decides(path).is_some())
+        .filter(|path| counts(path))
         .map(|path| path.as_bytes().to_vec())
         .collect();
     let mut touched = listed.clone();
@@ -690,6 +708,10 @@ pub fn changes(
         drop(shown);
         touched.append(&mut found);
     }
+    // The link has another content too.
+    let links = touched.iter().filter_map(|path| behind(&text(path)));
+    let links: Vec<Name> = links.map(|link| link.as_bytes().to_vec()).collect();
+    touched.extend(links);
     let base = compared;
     if touched.is_empty() {
         return Ok(CheckoutChanges::default());
@@ -719,9 +741,9 @@ pub fn changes(
     let mut scratch = Scratch::new(top, hardened_git)?;
     let at_commit = |commit: &str| -> Result<Inputs> {
         let args = ["ls-tree", "-r", "-z", "--full-tree", commit];
-        Ok(inputs_of(&entries(hardened_git(top), &args)?))
+        Ok(inputs_of(&entries(hardened_git(top), &args)?, behind))
     };
-    let index = inputs_of(&staged);
+    let index = inputs_of(&staged, behind);
     own.extend(listed.into_iter().filter(|path| !index.contains_key(path)));
     let mut now = vec![in_work_tree(top, &scratch, &index, own)?, index];
     if let Some(head) = &head {

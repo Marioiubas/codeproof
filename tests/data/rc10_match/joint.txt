@@ -1,0 +1,1444 @@
+=== member: xUnit, a tagged source of rows is marked
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [MemberData(nameof(D), Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== memberv3: xUnit v3, a tagged source of rows is marked and names them
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [MemberData(nameof(D), Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/><UnitTestResult executionId="e2" testId="t2" testName="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" id="t2"><Execution id="e2"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="3" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== class: xUnit, a tagged class of rows is marked
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [ClassData(typeof(D), Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== ms: MSTest, a marked row of a TestMethod
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [TestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DataRow(2, 4, IgnoreMessage = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== msrt: MSTest, a row of a TestMethod is skipped when it runs
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [TestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DataRow(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== msd: MSTest, a marked row of a DataTestMethod
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [DataTestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DataRow(2, 4, IgnoreMessage = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== msdrt: MSTest, a row of a DataTestMethod is skipped when it runs
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [DataTestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DataRow(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== swok: control: a row with a condition ran
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = "no", SkipUnless = nameof(On))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== swno: a row with a condition was skipped
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = "no", SkipUnless = nameof(On))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== allsw: control: each row has a condition, and ran
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2, Skip = "no", SkipUnless = nameof(On))]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = "no", SkipUnless = nameof(On))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== allswmap: control: the one row has a condition, and ran
+command dotnet test --logger trx
+ran Doubles
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2, Skip = "no", SkipWhen = nameof(On))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== alluntil: control: the day of each mark is past
+command dotnet test --logger trx
+ran Doubles
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class PayTests {
+
+  [TestCase(1, 2, Ignore = "bug", Until = "2020-01-31")]
+  [TestCase(2, 4, Ignore = "bug", Until = "2020-01-31")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(2,4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== explicit: control: an explicit row ran
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class PayTests {
+
+  [TestCase(1, 2)]
+  // @req(R-1)
+  [TestCase(2, 4, Explicit = true)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(2,4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== null: control: a mark that is null
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = null)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== nullns: a mark that is null, and the row was skipped
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = null)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== skipped-ran: control: a marked row is seen to have run
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== pending: the reason of a mark has the name of a condition
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4, Skip = "until SkipWhen lands")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== gcons: the console of Gradle, the row was skipped
+why that the tag is about did not run
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ console
+> Task :test
+
+PayTest > adds(int, int) > [1] 1, 2 PASSED
+
+PayTest > adds(int, int) > [2] 2, 4 SKIPPED
+
+PayTest > adds(int, int) > [3] 3, 6 PASSED
+
+BUILD SUCCESSFUL in 1s
+
+=== ktgr: Gradle and Kotlin, the row was skipped
+why that the tag is about did not run
+command gradle test
+no @R-1
+
+@@@ file src/main/kotlin/Shop.kt
+package com.ex
+fun price(n: Int) = n * 2
+@@@ file src/test/kotlin/PayTest.kt
+package com.ex
+import org.junit.jupiter.api.*
+import kotlin.test.assertEquals
+class PayTest {
+  @ParameterizedTest
+  @CsvSource(
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+  )
+  fun adds(n: Int, w: Int) { assertEquals(w, price(n)) }
+}
+@@@ report build/test-results/test/T.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-skip2: Gradle, the row was skipped
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-skipnamed: Gradle, the row was skipped, with the names of the parameters
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] n=1, w=2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] n=2, w=4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[3] n=3, w=6" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-dup: Gradle, two rows of the same values, one skipped
+why do not tell whether that is the one
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "2, 4",
+    // @req(R-1)
+    "2, 4"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== neg: Gradle, a row with negative numbers was skipped
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "-1, -2"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] -1, -2" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== quoted: Gradle, a row with a text was skipped
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 'a, b'",
+    // @req(R-1)
+    "2, 'c d'"
+  })
+  void adds(int n, String w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1, a, b" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, c d" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== trail: Gradle, the tag is behind the row
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2", // one
+    "2, 4", // @req(R-1)
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== last: Gradle, the tag is behind the last row
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    "2, 4" // @req(R-1)
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== lastup: Gradle, the tag is above the last row
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== vs: Gradle, a value was skipped
+why that the tag is about did not run
+command mvn test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @ValueSource({
+    1,
+    // @req(R-1)
+    2
+  })
+  void adds(int n) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report target/surefire-reports/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] 1" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-skip3: control: Gradle, another row was skipped
+command gradle test
+ran @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-skip1: Gradle, the first row was skipped, and so no case tells that the test ran
+why the report calls it
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-real: Gradle 9 and JUnit 6, as they came
+why that the tag is about did not run
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ex.PayTest" tests="3" skipped="1" failures="0" errors="0" timestamp="2026-12-26T17:30:44.464Z" hostname="vm" time="0.065">
+  <properties/>
+  <testcase name="[1] &quot;1&quot;, &quot;2&quot;" classname="com.ex.PayTest" time="0.042"/>
+  <testcase name="[2] &quot;2&quot;, &quot;4&quot;" classname="com.ex.PayTest" time="0.015">
+    <skipped message="Assumption failed: assumption is not true" type="org.opentest4j.TestAbortedException">org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:340)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:127)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:74)
+	at com.ex.PayTest.adds(PayTest.java:15)
+</skipped>
+  </testcase>
+  <testcase name="[3] &quot;3&quot;, &quot;6&quot;" classname="com.ex.PayTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
+
+=== gr-own: Gradle, the row has a name of its own
+why do not tell whether that is the one
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] one" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] two" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[3] three" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-ownok: control: Gradle, rows with names of their own, none skipped
+command gradle test
+ran @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="0" failures="0"><testcase name="[1] one" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] two" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] three" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-line: Gradle, two values on the line of the tag
+why do not tell whether that is the one
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @ValueSource({
+    1,
+    // @req(R-1)
+    2, 3
+  })
+  void adds(int n) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-const: Gradle, a constant of an enum was skipped
+why that the tag is about did not run
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @FieldSource({
+    // all
+    Kinds.EUR,
+    // @req(R-1)
+    Kinds.USD
+  })
+  void adds(Kind k) { assertEquals(4, Shop.price(2)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="2" errors="0" skipped="1" failures="0"><testcase name="[1] EUR" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] USD" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-two: Gradle, a row of another method has the same values, and one was skipped
+why do not tell whether that is the one
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+  @ParameterizedTest
+  @CsvSource({
+    "2, 4",
+    "5, 5"
+  })
+  void subs(int n, int w) { assertTrue(Shop.price(n) >= w); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="6" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[1] 2, 4" classname="com.ex.PayTest" time="0.1"><skipped/></testcase><testcase name="[2] 5, 5" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[1] 1, 1" classname="com.ex.PayTest" time="0.1"></testcase></testsuite>
+
+=== gr-twook: control: Gradle, a row of another method was skipped
+command gradle test
+ran @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+  @ParameterizedTest
+  @CsvSource({
+    "2, 4",
+    "5, 5"
+  })
+  void subs(int n, int w) { assertTrue(Shop.price(n) >= w); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="5" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[1] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 5, 5" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== gr-heir: control: Gradle, one of two classes that inherit the test skipped the row
+command gradle test
+ran @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+abstract class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ file src/test/java/com/ex/ATest.java
+package com.ex;
+class ATest extends PayTest {}
+@@@ file src/test/java/com/ex/BTest.java
+package com.ex;
+class BTest extends PayTest {}
+@@@ report build/test-results/test/TEST-a.xml
+<testsuites><testsuite name="com.ex.ATest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.ATest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.ATest" time="0.1"><skipped/></testcase><testcase name="[3] 3, 6" classname="com.ex.ATest" time="0.1"></testcase></testsuite><testsuite name="com.ex.BTest" time="0.1" tests="3" errors="0" skipped="0" failures="0"><testcase name="[1] 1, 2" classname="com.ex.BTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.BTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.BTest" time="0.1"></testcase></testsuite></testsuites>
+
+=== gr-heirs: Gradle, both classes that inherit the test skipped the row
+why that the tag is about did not run
+command gradle test
+no @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+abstract class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+}
+@@@ file src/test/java/com/ex/ATest.java
+package com.ex;
+class ATest extends PayTest {}
+@@@ file src/test/java/com/ex/BTest.java
+package com.ex;
+class BTest extends PayTest {}
+@@@ report build/test-results/test/TEST-a.xml
+<testsuites><testsuite name="com.ex.ATest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.ATest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.ATest" time="0.1"><skipped/></testcase><testcase name="[3] 3, 6" classname="com.ex.ATest" time="0.1"></testcase></testsuite><testsuite name="com.ex.BTest" time="0.1" tests="3" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.BTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.BTest" time="0.1"><skipped/></testcase><testcase name="[3] 3, 6" classname="com.ex.BTest" time="0.1"></testcase></testsuite></testsuites>
+
+=== gr-rep: control: Gradle, a repetition was skipped
+command gradle test
+ran @R-1
+
+@@@ file src/main/java/com/ex/Shop.java
+package com.ex;
+public class Shop { public static int price(int n){ return n*2; } }
+@@@ file src/test/java/com/ex/PayTest.java
+package com.ex;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2",
+    // @req(R-1)
+    "2, 4",
+    "3, 6"
+  })
+  void adds(int n, int w) { Assumptions.assumeTrue(Env.has(n)); assertEquals(w, Shop.price(n)); }
+  @RepeatedTest(2) void again() { assertEquals(2, Shop.price(1)); }
+}
+@@@ report build/test-results/test/TEST-a.xml
+<?xml version="1.0"?><testsuite name="com.ex.PayTest" time="0.1" tests="5" errors="0" skipped="1" failures="0"><testcase name="[1] 1, 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[2] 2, 4" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="[3] 3, 6" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="repetition 1 of 2" classname="com.ex.PayTest" time="0.1"></testcase><testcase name="repetition 2 of 2" classname="com.ex.PayTest" time="0.1"><skipped/></testcase></testsuite>
+
+=== m_other: control: a tagged source of rows, and a row beside it was skipped
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2, Skip = "no", SkipUnless = nameof(On))]
+  // @req(R-1)
+  [MemberData(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/><UnitTestResult executionId="e2" testId="t2" testName="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" id="t2"><Execution id="e2"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="3" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_unclear: a tagged source of rows, and one that is no other row was skipped
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [MemberData(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/><UnitTestResult executionId="e2" testId="t2" testName="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" id="t2"><Execution id="e2"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="3" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_none: control: a tagged source of rows, none skipped
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [MemberData(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_alone: control: the tag on the only source of rows is about the test
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  // @req(R-1)
+  [MemberData(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_all: the only source of rows is marked
+command dotnet test --logger trx
+failed @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  // @req(R-1)
+  [MemberData(nameof(D), Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" executed="0" passed="0" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_beside: a marked source of rows stands beside the row, which has another number
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  [MemberData(nameof(D), Skip = "later")]
+  // @req(R-1)
+  [InlineData(2.50, 5)]
+  public void Doubles(double n, double w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2.5, w: 5)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2.5, w: 5)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== m_generic: a marked class of rows, by its type
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [ClassData<Rows>(Skip = "later")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== ms_dyn: MSTest, a tagged source of rows was skipped
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [TestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DynamicData(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== ms_ok: control: MSTest, another row of a TestMethod was skipped
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+namespace Pay.Tests;
+public class PayTests {
+  [TestMethod]
+  [DataRow(1, 2)]
+  // @req(R-1)
+  [DataRow(2, 4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles (1,2)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles (2,4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles (1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles (2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== nu_src: NUnit, a tagged source of cases, and one was skipped
+why do not tell whether that is the one
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class PayTests {
+
+  [TestCase(1, 2)]
+  // @req(R-1)
+  [TestCaseSource(nameof(D))]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(1,2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(2,4)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(2,4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_block: control: a mark in a comment within the row
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4/*, Skip = "x"*/)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_only: control: marks in comments, and nothing else
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)] // , Skip = "x")
+  // @req(R-1)
+  [InlineData(2, 4 /*, Skip = "x"*/)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_lines: control: a row on two lines with a comment between
+command dotnet test --logger trx
+ran @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, // , Skip = "x"
+    4)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_opens: a comment behind the row opens a bracket
+why that the tag is about did not run
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData(2, 4)] // (see below
+  [InlineData(3, 6)]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" outcome="NotExecuted"/><UnitTestResult executionId="e2" testId="t2" testName="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 2, w: 4)" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Doubles(n: 3, w: 6)" id="t2"><Execution id="e2"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="3" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_text: a text with two strokes stands before the mark
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData("http://a", 4, Skip = "later")]
+  public void Doubles(object n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== c_quote: a quote as a character stands before the mark
+why that the tag is about is marked as skipped
+command dotnet test --logger trx
+no @R-1
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Theory]
+  [InlineData(1, 2)]
+  // @req(R-1)
+  [InlineData('"', 4, Skip = "later")]
+  public void Doubles(object n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(n: 1, w: 2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== u_future: the day of each mark is to come
+command dotnet test --logger trx
+failed Doubles
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using NUnit.Framework;
+namespace Pay.Tests;
+public class PayTests {
+
+  [TestCase(1, 2, Ignore = "bug", Until = "2999-01-31")]
+  public void Doubles(int n, int w) { Assert.Equal(w, Calc.Add(n, n)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Doubles(1,2)" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Doubles(1,2)" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Doubles"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" executed="0" passed="0" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== f_ran: control: a fact with a condition ran
+command dotnet test --logger trx
+ran Adds
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Fact(Skip = "no net", SkipUnless = nameof(On))]
+  public void Adds() { Assert.Equal(4, Calc.Add(2, 2)); }
+  [Fact] public void Subs() { Assert.Equal(0, Calc.Add(2, -2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Adds" outcome="Passed"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Subs" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Adds" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Adds"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Subs" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Subs"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== f_not: a fact with a condition was skipped
+why never observed running
+command dotnet test --logger trx
+no Adds
+
+@@@ file p.csproj
+<Project Sdk="Microsoft.NET.Sdk"/>
+@@@ file Pay.cs
+namespace Pay { public static class Calc { public static int Add(int a,int b)=>a+b; } }
+@@@ file PayTests.cs
+using Xunit;
+namespace Pay.Tests;
+public class PayTests {
+  [Fact(Skip = "no net", SkipUnless = nameof(On))]
+  public void Adds() { Assert.Equal(4, Calc.Add(2, 2)); }
+  [Fact] public void Subs() { Assert.Equal(0, Calc.Add(2, -2)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult executionId="e0" testId="t0" testName="Pay.Tests.PayTests.Adds" outcome="NotExecuted"/><UnitTestResult executionId="e1" testId="t1" testName="Pay.Tests.PayTests.Subs" outcome="Passed"/></Results><TestDefinitions><UnitTest name="Pay.Tests.PayTests.Adds" id="t0"><Execution id="e0"/><TestMethod className="Pay.Tests.PayTests" name="Adds"/></UnitTest><UnitTest name="Pay.Tests.PayTests.Subs" id="t1"><Execution id="e1"/><TestMethod className="Pay.Tests.PayTests" name="Subs"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>
+
+=== rs_comment: control: Rust, `=> ignore` in a comment behind the row
+command cargo test
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "s"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 {
+    n * 2
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+    #[test_case(1, 2; "one")]
+    // @req(R-1)
+    #[test_case(2, 4; "two")] // was => ignore
+    fn doubles(n: u32, w: u32) {
+        assert_eq!(price(n), w);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/s-0123456789abcdef)
+
+running 2 tests
+test tests::doubles::one ... ok
+test tests::doubles::two ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== rs_marked: Rust, `=> ignore` in the row
+why that the tag is about is marked as skipped
+command cargo test
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "s"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn price(n: u32) -> u32 {
+    n * 2
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+    #[test_case(1, 2; "one")]
+    // @req(R-1)
+    #[test_case(2, 4 => ignore; "two")]
+    fn doubles(n: u32, w: u32) {
+        assert_eq!(price(n), w);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/s-0123456789abcdef)
+
+running 2 tests
+test tests::doubles::one ... ok
+test tests::doubles::two ... ignored
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s

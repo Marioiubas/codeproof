@@ -219,7 +219,9 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
         }
         "call_expression" => {
             if let Some((name, None)) = call_parts(n, source)
-                && (is_stdlib_check(name) || (name == "forAll" && forall_checks(source)))
+                && (is_stdlib_check(name)
+                    || (name == "forAll" && forall_checks(source))
+                    || (awaits_an_event(name) && imports(source, "app.cash.turbine.")))
             {
                 return Assertion::Yes;
             }
@@ -252,9 +254,23 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
 /// Whether `forAll { a, b -> a + b == b + a }` is Kotest's, which fails when
 /// its function returns `false`: not the inspector `list.forAll { … }`.
 fn forall_checks(source: &str) -> bool {
+    imports(source, "io.kotest.property.")
+}
+
+fn imports(source: &str, package: &str) -> bool {
     // Imports come before the first class.
     let end = source.find("class ").unwrap_or(source.len());
-    source[..end].contains("import io.kotest.property.")
+    let mut lines = source[..end].lines();
+    lines.any(|l| {
+        let of = l.trim().strip_prefix("import ");
+        of.is_some_and(|l| l.trim_start().starts_with(package))
+    })
+}
+
+/// Turbine's `flow.test { awaitItem() }`: fails where the flow gives none
+/// in time, or something else.
+fn awaits_an_event(name: &str) -> bool {
+    matches!(name, "awaitItem" | "awaitComplete" | "awaitError")
 }
 
 /// Fluent checks that fail the test, by their chain: MockMvc

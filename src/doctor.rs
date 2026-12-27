@@ -87,6 +87,22 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
         }
     }
 
+    if let Some(cfg) = &config_opt {
+        let lost: Vec<String> = crate::contracts::of_no_requirement(cfg)
+            .map(|c| format!("`{}` (`{}`)", c.name, c.requirement_id))
+            .collect();
+        if !lost.is_empty() {
+            checks.push(DoctorCheck {
+                name: "contracts".to_string(),
+                ok: false,
+                detail: format!(
+                    "No requirement has the `requirement_id` of contract {}: it counts for none",
+                    lost.join(", ")
+                ),
+            });
+        }
+    }
+
     // 2. Git check
     checks.push(check_binary("git", &["--version"]));
     let in_repo = crate::git::hardened_git(root)

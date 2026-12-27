@@ -33,7 +33,7 @@
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
-use crate::accept::stats::{sequential_confidence, wilson_interval, z_for_confidence};
+use crate::accept::stats::{sequential_confidence, wilson_interval_of, z_for_confidence};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -80,21 +80,28 @@ pub fn newcombe_difference(
     n2: usize,
     confidence: f64,
 ) -> (f64, f64, f64) {
-    let p1 = s1 as f64 / n1 as f64;
-    let p2 = s2 as f64 / n2 as f64;
-    let (l1, u1) = wilson_interval(s1, n1, confidence);
-    let (l2, u2) = wilson_interval(s2, n2, confidence);
+    let share = |s: usize, n: usize| (s as f64 / n as f64, n);
+    newcombe_difference_of(share(s1, n1), share(s2, n2), confidence)
+}
+
+/// [`newcombe_difference`] of two shares, each with its number of items. They
+/// need not be of whole ones ([`wilson_interval_of`]).
+pub fn newcombe_difference_of(
+    (p1, n1): (f64, usize),
+    (p2, n2): (f64, usize),
+    confidence: f64,
+) -> (f64, f64, f64) {
+    let (l1, u1) = wilson_interval_of(p1, n1, confidence);
+    let (l2, u2) = wilson_interval_of(p2, n2, confidence);
     let d = p1 - p2;
     let lo = d - ((p1 - l1).powi(2) + (u2 - p2).powi(2)).sqrt();
     let hi = d + ((u1 - p1).powi(2) + (p2 - l2).powi(2)).sqrt();
     (d, lo, hi)
 }
 
-fn proportion(e: &Estimate) -> Option<(usize, usize)> {
-    if e.method != "wilson" || e.n == 0 || !(0.0..=1.0).contains(&e.value) {
-        return None;
-    }
-    Some(((e.value * e.n as f64).round() as usize, e.n))
+/// The share as it was reported, and of how many.
+fn proportion(e: &Estimate) -> Option<(f64, usize)> {
+    (e.method == "wilson" && e.n > 0 && (0.0..=1.0).contains(&e.value)).then_some((e.value, e.n))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,8 +207,8 @@ pub fn monitor(
         }
         let stat = match (&b.estimate, &c.estimate) {
             (Some(be), Some(ce)) if be.metric == ce.metric => {
-                if let (Some((bs, bn)), Some((cs, cn))) = (proportion(be), proportion(ce)) {
-                    let (d, lo, hi) = newcombe_difference(cs, cn, bs, bn, confidence);
+                if let (Some(was), Some(is)) = (proportion(be), proportion(ce)) {
+                    let (d, lo, hi) = newcombe_difference_of(is, was, confidence);
                     Some((be, ce, d, lo, hi, "newcombe"))
                 } else if is_rate(be) && is_rate(ce) {
                     let (d, lo, hi) = se_difference(be, ce, confidence);
