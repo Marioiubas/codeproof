@@ -127,6 +127,8 @@ pub(super) struct FileStandIns<'t, 's> {
     /// that is not known.
     changed: RefCell<BTreeMap<usize, Option<Rc<Vec<String>>>>>,
     helping: Cell<usize>,
+    /// How many mocks in one another are being read.
+    within: Cell<usize>,
     /// The fixtures that are being read, each asked for by the one before.
     reading: RefCell<Vec<String>>,
     /// `svc` of `from shop.core import Svc, svc`: an object, as `shop.core`
@@ -315,6 +317,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             links: BTreeMap::new(),
             changed: RefCell::default(),
             helping: Cell::new(0),
+            within: Cell::new(0),
             reading: RefCell::default(),
             objects: BTreeSet::new(),
             returns: RefCell::default(),
@@ -2026,7 +2029,15 @@ impl<'t, 's> FileStandIns<'t, 's> {
             _ if MOCKS.contains(&name) => Kind::Whole,
             _ => return None,
         };
-        self.of_options(n, scope, at).map(|k| k.max(kind))
+        // `Mock(run=Mock(run=…))`: each asks for what is in it.
+        let within = self.within.get();
+        if within > DEEP {
+            return None;
+        }
+        self.within.set(within + 1);
+        let of = self.of_options(n, scope, at);
+        self.within.set(within);
+        of.map(|k| k.max(kind))
     }
 
     /// What a value stands for in the place of a member of the code, `None`

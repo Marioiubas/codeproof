@@ -73,6 +73,8 @@ pub(super) struct FileStandIns<'t, 's> {
     /// Whether one does more with it than to make objects, once that is asked.
     set_up_uses: OnceCell<bool>,
     hooks: Vec<Node<'t>>,
+    /// How many mocks in one another are being read.
+    within: Cell<usize>,
     /// What is known to be the test's own (see [`own`]), by node.
     owns: RefCell<BTreeMap<usize, Option<bool>>>,
     /// Where such a value makes an object of the project.
@@ -1416,6 +1418,18 @@ impl<'t, 's> FileStandIns<'t, 's> {
     /// What a mock made on its own stands for: `jest.fn(() => 1)`,
     /// `mock<RateLimiter>()`.
     fn kind_of_mock(&self, n: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
+        // `jest.fn(jest.fn(…))`: each asks for what is in it.
+        let within = self.within.get();
+        if within > DEEP {
+            return None;
+        }
+        self.within.set(within + 1);
+        let kind = self.kind_of_made(n, scope, at);
+        self.within.set(within);
+        kind
+    }
+
+    fn kind_of_made(&self, n: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
         let source = self.source;
         let (base, links) = chain(n, source);
         let f = base

@@ -399,7 +399,7 @@ fn is_lambda(n: Node<'_>) -> bool {
 /// `repo.Find(1).Name`, `this._repo.Find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
     let mut n = n;
-    loop {
+    while crate::walk::count(1) {
         match n.kind() {
             "identifier" => return Some(text(n, source).to_string()),
             "member_access_expression" => {
@@ -419,6 +419,7 @@ fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
             _ => return None,
         }
     }
+    None
 }
 
 /// `x` or `this.x`: the name, when `n` is exactly a local or field.

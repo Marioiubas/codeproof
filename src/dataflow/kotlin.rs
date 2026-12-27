@@ -517,7 +517,7 @@ fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
 /// `repo.find(1).name`, `this.repo.find(1)`, `repo!!.find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
     let mut n = n;
-    loop {
+    while crate::walk::count(1) {
         match n.kind() {
             "identifier" => return Some(node_text(n, source).trim().trim_matches('`').to_string()),
             "navigation_expression" => {
@@ -536,6 +536,7 @@ fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
             _ => return None,
         }
     }
+    None
 }
 
 /// The expressions of a call's arguments, and its trailing lambda if any.

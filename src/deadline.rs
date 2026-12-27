@@ -5,8 +5,8 @@
 //! [`crate::analyzer::with_large_stack`]) inherit it. Analysis calls
 //! [`check`] between files and between phases; past the deadline it stops
 //! with [`Exceeded`], which callers turn into an INCONCLUSIVE answer,
-//! never a partial PASS. A file that is being analysed when the deadline
-//! passes is finished first: the check is cooperative.
+//! never a partial PASS. Within a file the walks over its tree look at the
+//! clock ([`crate::walk::bounded`]): one that takes long is not finished first.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
