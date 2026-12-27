@@ -2,10 +2,11 @@
 //! part on runs of the 1.0.0-rc.10 audit). A run without a sum was credited by
 //! the exit code wherever no known way to hide it was seen. Now it is credited
 //! only if the command was read to its end and that code is the runner's own.
-//! Each refusal is checked beside a control. What runners print was recorded
-//! from the real ones (npm 10, Gradle 8.14, CTest 3.28, rake 13, prove 3.44,
-//! go 1.24, go-junit-report 2.1), or is written as their documentation has it
-//! where that is said; none is needed here.
+//! Each refusal is checked beside a control. The output of npm 10, Gradle 8.14,
+//! CTest 3.28, rake 13 with minitest and prove 3.44 is as these printed it.
+//! That of dotnet, bats, ava, mix, swift, nose2, RSpec, Turborepo, Nx and
+//! go-junit-report is written as their documentation has it: they were not at
+//! hand. None is needed here.
 #![cfg(unix)]
 
 use serde_json::Value;
