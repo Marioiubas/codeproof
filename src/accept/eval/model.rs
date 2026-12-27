@@ -802,7 +802,8 @@ pub struct CompareOptions {
     pub min_samples: usize,
     /// Below this many discordant pairs the wider interval of
     /// [`paired_difference_exact_interval`] is used, which needs no estimate
-    /// of how often the two models differ.
+    /// of how often the two models differ. Never by default since 1.0.0-rc.11:
+    /// where the interval changes, one more loss can make a PASS.
     pub min_discordant: usize,
 }
 
@@ -816,7 +817,7 @@ impl Default for CompareOptions {
             bootstrap_iterations: 10_000,
             seed: 0x000c_0de9_f00f,
             min_samples: 30,
-            min_discordant: 10,
+            min_discordant: 0,
         }
     }
 }
@@ -826,9 +827,8 @@ impl Default for CompareOptions {
 /// prediction file does not cover at all makes the comparison INCONCLUSIVE:
 /// the two models were not scored on the same items. The check
 /// `model.regression.<metric>` carries the interval of the difference
-/// ([`paired_difference_interval`], or the exact conservative interval when
-/// there are fewer than `min_discordant` discordant pairs) and the exact
-/// McNemar p-value.
+/// ([`paired_difference_interval`], or [`paired_difference_exact_interval`]
+/// where `min_discordant` asks for it) and the exact McNemar p-value.
 pub fn compare_models(
     candidate: &ModelInfo,
     ds: &Dataset,
@@ -943,7 +943,7 @@ pub fn compare_models(
     });
     if exact && n > 0 {
         check = check.reason(format!(
-            "{} discordant pair(s), fewer than {}: too few to estimate how often the models differ, so the exact conservative interval is used",
+            "{} discordant pair(s), fewer than the {} asked for: the wider interval is used, which does not estimate how often the models differ",
             b + c,
             opts.min_discordant
         ));
@@ -990,7 +990,7 @@ pub fn compare_models(
         CheckVerdict::Inconclusive
     } else if let Some(r) = opts.max_regression {
         check = check.measure("max_regression", r).reason(format!(
-            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant)",
+            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant pairs)",
             percent(opts.confidence)
         ));
         if lo >= -r {

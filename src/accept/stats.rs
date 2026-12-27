@@ -193,8 +193,10 @@ pub fn paired_difference_exact_interval(
 /// often the two answers differ is not known, and is taken where the data
 /// are most likely given `delta` (the restricted estimate of Tango 1998). The
 /// normal approximation of that score test says up to five times too much at
-/// high levels, on the side where the difference is skewed; this does not
-/// (`v100_rc11_log_tests` adds up every outcome).
+/// high levels, on the side where the difference is skewed. This keeps the
+/// stated rate for a wrong pass and is up to 8% of it above for a wrong fail
+/// (0.027 for 0.025), where few items differ: `v100_rc11_log_tests` adds up
+/// every outcome.
 pub fn paired_difference_p(b: usize, c: usize, n: usize, delta: f64) -> f64 {
     if n == 0 || b + c > n || !(-1.0..=1.0).contains(&delta) {
         return f64::NAN;
@@ -507,7 +509,8 @@ pub fn bootstrap_mean_interval(
 /// Interval for the mean paired difference `candidate - baseline`, by
 /// resampling pairs. Both slices must have the same length. For answers that
 /// are right or wrong use [`paired_difference_interval`]: this one passed a
-/// drop as large as the margin about twice as often as stated.
+/// drop as large as the margin about twice as often as stated. Nothing here
+/// calls it any more; it stays because it is part of the published API.
 pub fn paired_bootstrap_difference(
     candidate: &[f64],
     baseline: &[f64],

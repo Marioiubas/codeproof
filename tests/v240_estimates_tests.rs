@@ -416,7 +416,7 @@ fn g5_compare_on_one_item_is_inconclusive() {
     assert!(c.reasons.iter().any(|r| r.contains("below the minimum")));
     let e = c.estimate.unwrap();
     assert!(e.upper > e.lower, "the interval must not be zero-width");
-    assert_eq!(e.method, "exact-paired-clopper-pearson");
+    assert_eq!(e.method, "exact-paired-restricted-estimate");
 }
 
 // @req(CP-52)

@@ -1439,8 +1439,8 @@ pub struct EvalCompareArgs {
     #[arg(long, default_value_t = 30)]
     pub min_samples: usize,
     /// Below this many discordant pairs, use the wider interval that does not
-    /// estimate how often the models differ
-    #[arg(long, default_value_t = 10)]
+    /// estimate how often the models differ (0: never)
+    #[arg(long, default_value_t = 0)]
     pub min_discordant: usize,
     /// No effect since 1.0.0-rc.11: the interval is computed, not resampled
     #[arg(long)]
@@ -1546,6 +1546,15 @@ fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> 
         CheckVerdict::Fail => 1,
         CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
     }))
+}
+
+/// Says what only the limitations of the report say: that two files which are
+/// compared are the same.
+fn warn_of_copies(report: &AcceptanceReport) {
+    let same = |l: &&String| l.contains("the same, byte for byte");
+    for l in report.limitations.iter().filter(same) {
+        note!("warning: {l}");
+    }
 }
 
 /// Writes the report, and what each of its checks says.
@@ -1678,6 +1687,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     ..Default::default()
                 },
             );
+            warn_of_copies(&report);
             finish(&report, a.output.as_deref())
         }
         EvalCommand::Agent(a) => {
@@ -1876,6 +1886,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     q.display()
                 );
             }
+            warn_of_copies(&out.report);
             finish(&out.report, a.output.as_deref())
         }
     }

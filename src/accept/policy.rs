@@ -867,6 +867,8 @@ fn correct_for_multiplicity(
     results: &mut [RuleResult],
     details: &mut [Vec<CheckOutcome>],
 ) {
+    // (1 − 0.95) / 2 is a hair above 0.025: that is no larger p-value.
+    let within = |p: f64, level: f64| p <= level * (1.0 + 1e-12);
     // (rule index, check index, hypothesis index, p)
     let mut family: Vec<(usize, usize, usize, f64)> = Vec::new();
     for (ri, checks) in details.iter().enumerate() {
@@ -890,7 +892,7 @@ fn correct_for_multiplicity(
             let mut still = true;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = alpha / (m - rank) as f64;
-                still = still && family[i].3 <= level[i];
+                still = still && within(family[i].3, level[i]);
                 rejected[i] = still;
             }
         }
@@ -899,7 +901,7 @@ fn correct_for_multiplicity(
             let mut k = 0;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = (rank + 1) as f64 * alpha / (m as f64 * c_m);
-                if family[i].3 <= level[i] {
+                if within(family[i].3, level[i]) {
                     k = rank + 1;
                 }
             }
