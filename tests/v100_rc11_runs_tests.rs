@@ -1,0 +1,963 @@
+//! 1.0.0-rc.11: what the exit code of a command says of its runner (CP-78, the
+//! part on runs of the 1.0.0-rc.10 audit). A run without a sum was credited by
+//! the exit code wherever no known way to hide it was seen. Now it is credited
+//! only if the command was read to its end and that code is the runner's own.
+//! Each refusal is checked beside a control. What runners print was recorded
+//! from the real ones (npm 10, Gradle 8.14, CTest 3.28, rake 13, prove 3.44,
+//! go 1.24, go-junit-report 2.1), or is written as their documentation has it
+//! where that is said; none is needed here.
+#![cfg(unix)]
+
+use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Dir(tempfile::TempDir);
+
+impl Dir {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let d = Self(tempfile::tempdir().unwrap());
+        for (rel, text) in files {
+            d.write(rel, text);
+        }
+        d
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.path().join("repo").join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        if text.starts_with("#!") {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+        c.args(["--color", "never"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(self.path(""));
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        let o = self.run(args);
+        let both = [o.stdout, o.stderr].concat();
+        String::from_utf8_lossy(&both).into_owned()
+    }
+
+    fn report(&self, more: &[&str]) -> Value {
+        let mut args = vec!["verify", ".", "--format", "json", "--no-cache"];
+        args.extend(more);
+        let o = self.run(&args);
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"))
+    }
+
+    fn commit(&self) {
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "c"]] {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(self.path(""))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}: {o:?}");
+        }
+    }
+}
+
+const PY: [(&str, &str); 2] = [
+    ("a.py", "def add(a, b):\n    return a + b\n"),
+    (
+        "test_a.py",
+        "from a import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    ),
+];
+
+fn config(command: &str, more: &str) -> String {
+    format!("[project]\nname = \"x\"\ntest_command = '''{command}'''\n{more}\n")
+}
+
+fn requirement(tests: &str) -> String {
+    format!(
+        "[[requirements]]\nid = \"R-1\"\ntitle = \"adds\"\nfiles = [\"a.py\"]\ntests = [{tests}]\n"
+    )
+}
+
+fn gates(r: &Value) -> String {
+    r["inconclusive_gates"].to_string()
+}
+
+const CMESH: &str = r#"#!/bin/sh
+S="$CMESH_STATE"
+case $1 in
+submit) rm -rf "$S"; mkdir -p "$S/0"; cp -r bundle "$S/0/"; echo "submitted job 7";;
+wait) (cd "$S/0" && CMESH_JOB=7 CMESH_TASK_INDEX=0 CMESH_ATTEMPT=1 sh ./bundle/cp-task.sh 0 >/dev/null 2>&1);;
+fetch) for a; do [ "$b" = "-o" ] && o=$a; b=$a; done; mkdir -p "${o:-$4}/0"; cp -r "$S/0/out" "${o:-$4}/0/";;
+esac
+"#;
+
+/// A project in which each of these programs does what `did` says: a file of
+/// this name decides, as the command runs without our variables.
+fn with_programs(names: &[&str], command: &str) -> Dir {
+    let d = Dir::new(&PY);
+    for name in names {
+        d.write(
+            &format!("bin/{name}"),
+            &format!(
+                "#!/bin/sh\nd=${{0%/*}}\n[ -e \"$d/crash\" ] && exit 1\ncat \"$d/{name}.out\" 2>/dev/null\nexit 0\n"
+            ),
+        );
+    }
+    let bin = d.path("bin");
+    let whole = format!("PATH=\"{}:$PATH\"; {command}", bin.to_str().unwrap());
+    d.write(
+        "codeproof.toml",
+        &format!("{}{}", config(&whole, ""), requirement("\"test_add\"")),
+    );
+    d
+}
+
+const RUNNERS: &[&str] = &["pytest", "jest", "tool"];
+
+/// What the exit code of a command is to its runner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Code {
+    /// Its own.
+    Own,
+    /// It says nothing of it.
+    Lost,
+    /// That is for the `sh` of this machine to say: `[[` is no command to
+    /// `dash`, and bash 3.2 goes on after a `(…)` that failed.
+    ByShell,
+}
+use Code::{ByShell, Lost, Own};
+
+/// Runs each command twice, with runners that print nothing: they crash, and
+/// they pass. A crash must never be a pass, whatever is expected here.
+fn check(cases: &[(&str, Code)], more: &[(&str, &str)]) {
+    let mut wrong = Vec::new();
+    for (command, code) in cases {
+        let d = with_programs(RUNNERS, command);
+        for (rel, text) in more {
+            d.write(rel, text);
+        }
+        let green = d.report(&[]);
+        d.write("bin/crash", "");
+        let red = d.report(&[]);
+        let credited = green["verdict"] == "pass";
+        let known = *code == ByShell || credited == (*code == Own);
+        let open = green["verdict"] == "inconclusive";
+        let told = !open || gates(&green).contains("Let the command be the runner alone");
+        if red["verdict"] == "pass" || !known || !told {
+            wrong.push(format!(
+                "{command:?} {code:?}: green {} {}, red {}",
+                green["verdict"],
+                gates(&green),
+                red["verdict"]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// E1 and E3: the reader gave up at `$(…)`, a quote in a here-document or
+// `eval`, and credited; and of `set +e`, `if`, `[ … ]` or `trap` it knew some
+// forms that hide an exit code, and credited every other one.
+// @req(CP-78)
+#[test]
+fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
+    check(
+        &[
+            // With a substitution, which is a word like any other.
+            ("pytest -qq $(echo a) || true", Lost),
+            ("pytest -qq `echo a`; echo done", Lost),
+            ("cd \"$(pwd)\" && pytest -qq | tee log", Lost),
+            ("N=$((1 + 1)); pytest -qq; echo $N", Lost),
+            ("echo $(pytest -qq)", Lost),
+            ("out=$(pytest -qq); echo \"$out\"", Lost),
+            ("pytest -qq $(echo a)", Own),
+            ("pytest -qq `echo a`", Own),
+            ("cd \"$(pwd)\" && pytest -qq", Own),
+            ("pytest -qq; rc=$?; echo \"$(date)\"; exit $rc", Own),
+            ("pytest -qq; exit $(( $? ))", Own),
+            ("N=$(echo 2); pytest -qq", Own),
+            ("test -n \"$(pwd)\" || exit 1; pytest -qq", Own),
+            ("out=$(pytest -qq); rc=$?; echo \"$out\"; exit $rc", Own),
+            ("out=$(pytest -qq) || exit 1; echo \"$out\"", Own),
+            // What is on is turned off again.
+            ("set -e; set +e; pytest -qq; echo done", Lost),
+            ("set -e; pytest -qq || echo failed; echo done", Lost),
+            ("set -eu; tool; pytest -qq; tool", Own),
+            ("set -e; pytest -qq && echo ok; echo done", Lost),
+            // The exit code is looked at, and lost.
+            (
+                "pytest -qq; if [ $? -eq 0 ]; then S=ok; else S=failed; fi; echo done",
+                Lost,
+            ),
+            (
+                "pytest -qq; [ $? -eq 0 ] && echo ok; test -f x || exit 1; echo",
+                Lost,
+            ),
+            ("pytest -qq || false || true", Lost),
+            ("pytest -qq || exit ${X:-0}", Lost),
+            ("pytest -qq; rc=$?; [ $rc -eq 9 ] && exit 1; exit 0", Lost),
+            ("pytest -qq; e=$?; if [ $e -gt 1 ]; then exit $e; fi", Lost),
+            ("! pytest -qq", Lost),
+            ("if pytest -qq; then echo ok; fi", Lost),
+            ("pytest -qq & wait", Lost),
+            ("pytest -qq &", Lost),
+            ("for d in a b; do pytest -qq; done", Lost),
+            (
+                "n=0; until pytest -qq; do n=$((n+1)); [ $n -gt 2 ] && break; done",
+                Lost,
+            ),
+            ("case $(pytest -qq) in *) echo ok;; esac", Lost),
+            ("for f in $(pytest -qq); do echo $f; done", Lost),
+            ("echo ${X:-$(pytest -qq)}", Lost),
+            ("t() { pytest -qq; echo done; }; t", Lost),
+            (
+                "pytest -qq; if [ $? -eq 0 ]; then echo ok; else exit 1; fi",
+                Own,
+            ),
+            ("if ! pytest -qq; then echo failed; exit 1; fi", Own),
+            ("if pytest -qq; then echo ok; else echo no; false; fi", Own),
+            ("pytest -qq && echo ok || exit 1", Own),
+            ("pytest -qq || exit $?", Own),
+            ("pytest -qq || { echo failed; false; }", Own),
+            ("pytest -qq; case $? in 0) echo ok;; *) exit 1;; esac", Own),
+            ("pytest -qq > log 2>&1; s=$?; cat log; test $s -eq 0", Own),
+            (
+                "for d in a b; do (cd . && pytest -qq $d) || exit 1; done",
+                Own,
+            ),
+            (
+                "bad=0; for d in a b; do pytest -qq $d || bad=1; done; exit $bad",
+                Own,
+            ),
+            (
+                "rc=0; pytest -qq a || rc=$((rc+1)); tool; [ $rc -eq 0 ]",
+                Own,
+            ),
+            (
+                "rc=0; pytest -qq a || rc=$?; pytest -qq b || rc=$?; exit $rc",
+                Own,
+            ),
+            ("pytest -qq & p=$!; tool; wait $p", Own),
+            ("tool & pytest -qq; rc=$?; wait; exit $rc", Own),
+            (
+                "run() { \"$@\" || exit 1; }; run pytest -qq; echo done",
+                Own,
+            ),
+            ("! ! pytest -qq || exit 1", ByShell),
+            (
+                "n=0; until pytest -qq; do n=$((n+1)); [ $n -gt 2 ] && exit 1; done",
+                Own,
+            ),
+            // It is exchanged at the end.
+            ("trap 'exit 00' EXIT; pytest -qq", Lost),
+            ("bye() { exit 0; }; trap bye EXIT; pytest -qq", Lost),
+            ("trap 'rm -f x; exit 0' EXIT; pytest -qq", Lost),
+            ("trap 'rc=$?; rm -f x; exit $rc' EXIT; pytest -qq", Own),
+            ("trap 'rm -f x' EXIT INT; pytest -qq", Own),
+            // In a text that is run.
+            ("eval \"pytest -qq; true\"", Lost),
+            ("eval \"pytest -qq\"", Own),
+            ("sh -c 'pytest -qq; exit $?'", Own),
+            ("sh -c 'pytest -qq; echo done'", Lost),
+            // The outer shell puts its own `$rc` in, before pytest ran.
+            ("rc=0; sh -c \"pytest -qq; rc=$?; exit $rc\"", Lost),
+            ("sh <<'END'\npytest -qq\necho done\nEND", Lost),
+            ("sh <<'END'\npytest -qq\nEND", Own),
+            // Quotes, escapes and comments.
+            ("cat <<END\nit's\nEND\npytest -qq; true", Lost),
+            ("cat <<END\nit's\nEND\npytest -qq", Own),
+            ("echo it\\'s; pytest -qq; echo done", Lost),
+            ("echo it\\'s; pytest -qq", Own),
+            ("echo 'a; b' \"c || true\"; pytest -qq", Own),
+            ("pytest -qq # || true", Own),
+            ("pytest -qq -k 'a or b' -m \"not slow; || true\"", Own),
+            ("pytest \\\n  -qq", Own),
+            ("pytest -qq \\\n  || true", Lost),
+            // Nothing shows that it ran.
+            ("test -f nothing.txt || exit 0; pytest -qq", Lost),
+            ("test -f nothing.txt || tool; pytest -qq", Own),
+            ("[ ! -f .env ] || . ./.env; pytest -qq", Own),
+            ("tool; pytest -qq; rc=$?; tool; exit $rc", Own),
+            // Not every `sh` takes these.
+            ("set -o pipefail; pytest -qq | cat", ByShell),
+            (
+                "set -o pipefail; set +o pipefail; pytest -qq | cat",
+                ByShell,
+            ),
+            (
+                "pytest -qq; rc=$?; [[ $rc -ne 0 ]] && exit 1; exit 0",
+                ByShell,
+            ),
+            (
+                "pytest -qq; rc=$?; if [[ $rc != 0 ]]; then exit 1; fi",
+                ByShell,
+            ),
+            ("rc=0; pytest -qq || (( rc += 1 )); exit $rc", ByShell),
+            ("pytest -qq &> log", ByShell),
+            ("set -e; (pytest -qq); echo done", ByShell),
+            ("pytest -qq | cat; exit ${PIPESTATUS[0]}", ByShell),
+        ],
+        &[],
+    );
+}
+
+// What cannot be read is named, with the way out; and a sum still decides.
+// @req(CP-78)
+#[test]
+fn a_command_that_cannot_be_read_says_so() {
+    for (command, why) in [
+        ("pytest -qq; eval \"$MORE\"", "could not be read (`eval`"),
+        ("eval \"$(tool)\"; pytest -qq", "could not be read (`eval`"),
+        (
+            "test -f x || exit 0; pytest -qq",
+            "without having started `pytest -qq`",
+        ),
+    ] {
+        let d = with_programs(RUNNERS, command);
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], "inconclusive", "{command}");
+        let text = gates(&r);
+        assert!(text.contains(why), "{command}: {text}");
+        assert!(
+            text.contains("print its sum or write a results file"),
+            "{text}"
+        );
+        d.write("bin/pytest.out", "1 passed in 0.01s\n");
+        d.write("x", "");
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], "pass", "{command}: {}", gates(&r));
+    }
+}
+
+/// The lines that npm prints before a script.
+fn npm(name: &str, script: &str) -> String {
+    format!("\n> x@1.0.0 {name}\n> {script}\n\n")
+}
+
+// E2: only one echoed script was looked at, so a `pretest`, a second script or
+// `--silent` was enough to lose an `|| true`. Now every script that the call
+// starts is read, from the output or from package.json, and only the one with
+// the runner counts.
+// @req(CP-78)
+#[test]
+fn each_script_that_npm_starts_is_read() {
+    type Scripts = &'static [(&'static str, &'static str)];
+    let one = |dir: &str, scripts: Scripts| {
+        let scripts: serde_json::Map<String, Value> = scripts
+            .iter()
+            .map(|(name, s)| (name.to_string(), Value::from(*s)))
+            .collect();
+        let package = serde_json::json!({ "name": "x", "scripts": scripts });
+        (format!("{dir}package.json"), package.to_string())
+    };
+    let cases: &[(&str, Scripts, Scripts, bool)] = &[
+        // The command, the scripts of the root and of `a/`, whether it counts.
+        ("npm test", &[("test", "jest")], &[], true),
+        ("npm test", &[("test", "jest || true")], &[], false),
+        (
+            "npm test",
+            &[("test", "jest --maxWorkers=$(nproc)")],
+            &[],
+            true,
+        ),
+        (
+            "npm test",
+            &[("test", "jest --maxWorkers=$(nproc) || true")],
+            &[],
+            false,
+        ),
+        (
+            "npm test",
+            &[("pretest", "rm -f x || true"), ("test", "jest")],
+            &[],
+            true,
+        ),
+        (
+            "npm test",
+            &[("pretest", "echo pre"), ("test", "jest || true")],
+            &[],
+            false,
+        ),
+        (
+            "npm test",
+            &[("test", "jest || true"), ("posttest", "echo post")],
+            &[],
+            false,
+        ),
+        (
+            "npm run lint && npm test",
+            &[("lint", "eslint . || true"), ("test", "jest")],
+            &[],
+            true,
+        ),
+        (
+            "npm run lint && npm test",
+            &[("lint", "eslint ."), ("test", "jest; echo done")],
+            &[],
+            false,
+        ),
+        (
+            "npm test",
+            &[("test", "npm run unit"), ("unit", "jest")],
+            &[],
+            true,
+        ),
+        (
+            "npm test",
+            &[("test", "npm run unit"), ("unit", "jest || true")],
+            &[],
+            false,
+        ),
+        (
+            "npm test",
+            &[("test", "npm run unit || true"), ("unit", "jest")],
+            &[],
+            false,
+        ),
+        ("npm test --silent", &[("test", "jest || true")], &[], false),
+        ("npm test --silent", &[("test", "jest")], &[], true),
+        ("npm test -s | tee log", &[("test", "jest")], &[], false),
+        ("npm test -- --ci", &[("test", "jest")], &[], true),
+        (
+            "npm_config_loglevel=silent npm test",
+            &[("test", "jest || true")],
+            &[],
+            false,
+        ),
+        ("yarn test", &[("test", "jest || true")], &[], false),
+        ("yarn -s test", &[("test", "jest")], &[], true),
+        ("yarn jest || true", &[], &[], false),
+        ("pnpm run test", &[("test", "jest || true")], &[], false),
+        (
+            "npm test --workspaces",
+            &[],
+            &[("test", "jest || true")],
+            false,
+        ),
+        ("npm test --workspaces", &[], &[("test", "jest")], true),
+        (
+            "yarn workspaces run test",
+            &[],
+            &[("test", "jest || true")],
+            false,
+        ),
+        ("pnpm -r test", &[], &[("test", "jest || true")], false),
+        (
+            "npm --prefix a test",
+            &[],
+            &[("test", "jest || true")],
+            false,
+        ),
+        (
+            "cd a && npm test",
+            &[("test", "jest")],
+            &[("test", "jest || true")],
+            false,
+        ),
+        (
+            "cd a && npm test",
+            &[("test", "jest || true")],
+            &[("test", "jest")],
+            true,
+        ),
+        (
+            "npm test",
+            &[
+                ("test", "run-s lint unit"),
+                ("lint", "x || true"),
+                ("unit", "jest"),
+            ],
+            &[],
+            true,
+        ),
+        (
+            "npm test",
+            &[("test", "npm-run-all test:*"), ("test:a", "jest || true")],
+            &[],
+            false,
+        ),
+        (
+            "npx turbo run test",
+            &[("test", "turbo run test")],
+            &[("test", "jest || true")],
+            false,
+        ),
+        ("npx nx run-many -t test", &[], &[("test", "jest")], true),
+    ];
+    let mut wrong = Vec::new();
+    for (command, root, below, credited) in cases {
+        let d = with_programs(&["npm", "npx", "yarn", "pnpm", "jest"], command);
+        for (rel, text) in [one("", root), one("a/", below)] {
+            d.write(&rel, &text);
+        }
+        let r = d.report(&[]);
+        if (r["verdict"] == "pass") != *credited {
+            wrong.push(format!("{command} {root:?} {below:?}: {}", gates(&r)));
+        }
+        // With a sum, all of them pass.
+        for name in ["npm", "npx", "yarn", "pnpm", "jest"] {
+            d.write(
+                &format!("bin/{name}.out"),
+                "Tests:       1 passed, 1 total\n",
+            );
+        }
+        let r = d.report(&[]);
+        if r["verdict"] != "pass" {
+            wrong.push(format!("with a sum: {command} {root:?}: {}", gates(&r)));
+        }
+    }
+    // Where there is no package.json to read, what npm printed is.
+    let printed: &[(&str, Scripts, bool)] = &[
+        (
+            "npm test",
+            &[("pretest", "echo pre"), ("test", "jest || true")],
+            false,
+        ),
+        (
+            "npm test",
+            &[("pretest", "x || true"), ("test", "jest")],
+            true,
+        ),
+        (
+            "make test",
+            &[("lint", "x || true"), ("test", "jest")],
+            true,
+        ),
+        (
+            "make test",
+            &[("lint", "eslint ."), ("test", "jest || true")],
+            false,
+        ),
+        ("make test | tee log", &[("test", "jest")], false),
+    ];
+    for (command, scripts, credited) in printed {
+        let d = with_programs(&["npm", "make"], command);
+        let out: String = scripts.iter().map(|(n, s)| npm(n, s)).collect();
+        d.write("bin/npm.out", &out);
+        d.write("bin/make.out", &out);
+        let r = d.report(&[]);
+        if (r["verdict"] == "pass") != *credited {
+            wrong.push(format!("printed: {command} {scripts:?}: {}", gates(&r)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A remote run is judged by the same rule.
+// @req(CP-78)
+#[test]
+fn a_remote_run_without_a_sum_is_judged_by_the_same_rule() {
+    for (command, verdict) in [
+        ("./pytest -qq $(echo a) || true", "inconclusive"),
+        ("./npm test", "inconclusive"),
+        ("./pytest -qq $(echo a)", "pass"),
+    ] {
+        let d = Dir::new(&PY);
+        d.write("tools/cmesh", CMESH);
+        d.write("pytest", "#!/bin/sh\n");
+        d.write("npm", "#!/bin/sh\n");
+        d.write(
+            "package.json",
+            r#"{"scripts":{"pretest":"echo","test":"jest || true"}}"#,
+        );
+        d.write("codeproof.toml", &config(command, ""));
+        d.commit();
+        let o = d
+            .command(&[
+                "remote",
+                ".",
+                "-o",
+                "remote.json",
+                "--cmesh",
+                "./tools/cmesh",
+            ])
+            .env("CMESH_STATE", d.0.path().join("state"))
+            .env("CMESH_COORDINATOR", "127.0.0.1:1")
+            .env("CMESH_FINGERPRINT", "aa".repeat(32))
+            .env("CMESH_ADMIN_TOKEN", "none")
+            .output()
+            .unwrap();
+        let text = std::fs::read_to_string(d.path("remote.json"))
+            .unwrap_or_else(|_| panic!("{command}: {o:?}"));
+        let r: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(r["checks"][0]["verdict"], verdict, "{command}: {r}");
+    }
+}
+
+fn gradle_xml(refund: &str) -> String {
+    let count = |t: &str| usize::from(refund.contains(t));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"shop.ShopTest\" tests=\"2\" skipped=\"{}\" failures=\"{}\" errors=\"0\" timestamp=\"2026-12-27T10:06:11.860Z\" hostname=\"vm\" time=\"0.136\">\n  <properties/>\n  <testcase name=\"refundWorks()\" classname=\"shop.ShopTest\" time=\"0.102\">{refund}</testcase>\n  <testcase name=\"addWorks()\" classname=\"shop.ShopTest\" time=\"0.032\"/>\n  <system-out><![CDATA[]]></system-out>\n  <system-err><![CDATA[]]></system-err>\n</testsuite>\n",
+        count("<skipped"),
+        count("<failure")
+    )
+}
+
+const FAILED: &str = "\n    <failure message=\"org.opentest4j.AssertionFailedError: expected: &lt;4&gt; but was: &lt;5&gt;\" type=\"org.opentest4j.AssertionFailedError\">org.opentest4j.AssertionFailedError: expected: &lt;4&gt; but was: &lt;5&gt;\n</failure>\n  ";
+const SKIPPED: &str = "\n    <skipped message=\"Assumption failed: assumption is not true\" type=\"org.opentest4j.TestAbortedException\">org.opentest4j.TestAbortedException: Assumption failed\n</skipped>\n  ";
+
+// O2: with `ignoreFailures` the first run of Gradle was refused, and a second
+// one, for which it only says UP-TO-DATE, passed. The results that Gradle
+// keeps of a task are read against a test, and never for one.
+// @req(CP-78)
+#[test]
+fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
+    let task = |path: &str, how: &str| {
+        format!(
+            "> Task :compileJava UP-TO-DATE\n> Task :testClasses UP-TO-DATE\n> Task {path}{how}\n\nBUILD SUCCESSFUL in 24s\n3 actionable tasks: 3 up-to-date\n"
+        )
+    };
+    let here = "build/test-results/test/TEST-shop.ShopTest.xml";
+    let core = "app/core/build/test-results/test/TEST-shop.ShopTest.xml";
+    let (green, red, grey) = (gradle_xml(""), gradle_xml(FAILED), gradle_xml(SKIPPED));
+    let up = || task(":test", " UP-TO-DATE");
+    // The command, its output, a file, its text; the verdict, whether it is
+    // told that nothing ran now, and what else is.
+    type Case<'a> = (&'a str, String, &'a str, &'a str, &'a str, bool, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        ("gradle test", up(), here, &green, "pass", true, "--rerun-tasks"),
+        ("gradle test", up(), here, &red, "fail", true, "refundWorks()"),
+        ("gradle test", up(), here, &grey, "inconclusive", true, "--rerun-tasks"),
+        ("gradle test", up(), "x.xml", &red, "pass", true, "no results were found"),
+        (
+            "gradle test",
+            task(":test", " FROM-CACHE"),
+            here,
+            &red,
+            "fail",
+            true,
+            "FROM-CACHE",
+        ),
+        (
+            "gradle test",
+            task(":app:core:test", " UP-TO-DATE"),
+            core,
+            &red,
+            "fail",
+            true,
+            ":app:core:test",
+        ),
+        // The build is below the root.
+        (
+            "cd app && gradle test",
+            task(":core:test", " UP-TO-DATE"),
+            core,
+            &red,
+            "fail",
+            true,
+            ":core:test",
+        ),
+        // Of another task, or of one that ran: as before.
+        (
+            "gradle test",
+            task(":core:test", " UP-TO-DATE"),
+            here,
+            &green,
+            "pass",
+            true,
+            "no results were found",
+        ),
+        ("gradle test", task(":test", ""), here, &red, "pass", false, ""),
+        ("gradle build", up().replace(":test ", ":jar "), here, &red, "pass", false, ""),
+        // With `-q`, it names no task.
+        ("gradle -q test", String::new(), here, &red, "fail", true, "--quiet"),
+        ("gradle -q test", String::new(), here, &green, "pass", true, "--quiet"),
+        ("gradle -q :test", String::new(), here, &green, "pass", true, "--quiet"),
+        // As Turborepo and Nx document it.
+        (
+            "turbo run test",
+            "web:test: cache hit, replaying logs 1a2b3c4d5e6f7a8b\nweb:test: Tests:       1 passed, 1 total\n".into(),
+            here,
+            "",
+            "pass",
+            true,
+            "`--force`",
+        ),
+        (
+            "turbo run test",
+            "web:test: cache hit, suppressing logs 1a2b3c4d5e6f7a8b\n".into(),
+            here,
+            "",
+            "pass",
+            true,
+            "web:test",
+        ),
+        (
+            "turbo run test",
+            "web:build: cache hit, suppressing logs 1a2b3c4d5e6f7a8b\nweb:test: cache miss, executing 1a2b3c4d5e6f7a8b\nweb:test: Tests:       1 passed, 1 total\n".into(),
+            here,
+            "",
+            "pass",
+            false,
+            "",
+        ),
+        (
+            "nx test web",
+            "\n> nx run web:test  [local cache]\n\nTests:       1 passed, 1 total\n".into(),
+            here,
+            "",
+            "pass",
+            true,
+            "`--skip-nx-cache`",
+        ),
+        (
+            "nx test web",
+            "\n> nx run web:test\n\nTests:       1 passed, 1 total\n".into(),
+            here,
+            "",
+            "pass",
+            false,
+            "",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (command, out, file, xml, verdict, noted, text) in cases {
+        let d = with_programs(&["gradle", "turbo", "nx"], command);
+        std::fs::create_dir_all(d.path("app")).unwrap();
+        d.write("src/main/java/shop/Shop.java", "package shop;\npublic class Shop { public static int refund(int n) { return n - 1; } public static int add(int a, int b) { return a + b; } }\n");
+        d.write("src/test/java/shop/ShopTest.java", "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nclass ShopTest {\n  @Test void refundWorks() { assertEquals(4, Shop.refund(5)); }\n  @Test void addWorks() { assertEquals(3, Shop.add(1, 2)); }\n}\n");
+        let toml = std::fs::read_to_string(d.path("codeproof.toml")).unwrap();
+        let toml = toml
+            .replace("a.py", "src/main/java/shop/Shop.java")
+            .replace("test_add", "refundWorks");
+        let of = toml.find("[[requirements]]").unwrap();
+        let other = toml[of..]
+            .replace("R-1", "R-2")
+            .replace("refundWorks", "addWorks");
+        d.write("codeproof.toml", &format!("{toml}{other}"));
+        for name in ["gradle", "turbo", "nx"] {
+            d.write(&format!("bin/{name}.out"), &out);
+        }
+        d.write(file, xml);
+        // A run of before.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let f = std::fs::File::options().append(true).open(d.path(file));
+        f.unwrap().set_modified(old).unwrap();
+        let r = d.report(&[]);
+        let notes = r["limitations"].to_string();
+        let all = format!("{notes} {} {}", gates(&r), r["threshold_failures"]);
+        let is_noted = notes.contains("a pass is that of an earlier run");
+        if r["verdict"] != verdict || is_noted != noted || !all.contains(text) {
+            wrong.push(format!("{command} {file} {out:?}: {} {all}", r["verdict"]));
+        }
+        // Of a test that passed before, it says nothing.
+        if verdict != "fail" && r["requirements"][1]["status"] != "verified" {
+            wrong.push(format!(
+                "{command} {file} {out:?}: {}",
+                r["requirements"][1]
+            ));
+        }
+        assert!(
+            !r["test_run"]["observed_tests"]
+                .to_string()
+                .contains("addWorks"),
+            "a pass of before was taken for one of now"
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// E5: `go test | go-junit-report -set-exit-code` was refused, as two programs
+// could have written the results. The converter is none of them. Without the
+// results a build error is still not known.
+// @req(CP-78)
+#[test]
+fn a_converter_of_the_output_is_no_second_runner() {
+    const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites tests=\"1\">\n\t<testsuite name=\"x/a\" tests=\"1\" failures=\"0\" errors=\"0\" id=\"0\" hostname=\"vm\" time=\"0.002\">\n\t\t<testcase name=\"test_add\" classname=\"test_a\" time=\"0.000\"></testcase>\n\t</testsuite>\n</testsuites>\n";
+    let set = "go test -v ./... 2>&1 | go-junit-report -set-exit-code";
+    let plain = "go test -v ./... 2>&1 | go-junit-report";
+    for (command, results, xml, verdict) in [
+        (format!("{set} > r.xml"), true, XML, "pass"),
+        (format!("{set} > r.xml || exit 1"), true, XML, "pass"),
+        // The converter failed to say anything, or nobody asked it.
+        (format!("{set} > r.xml"), false, XML, "inconclusive"),
+        (format!("{set} > r.xml; true"), true, "", "inconclusive"),
+        (
+            format!("{set} > r.xml || true; pytest"),
+            true,
+            XML,
+            "inconclusive",
+        ),
+        // Without the option its results still name every failure.
+        (format!("{plain} > r.xml"), false, XML, "inconclusive"),
+    ] {
+        let d = with_programs(&["go", "go-junit-report", "pytest"], &command);
+        d.write("bin/go-junit-report.out", xml);
+        if results {
+            let toml = std::fs::read_to_string(d.path("codeproof.toml")).unwrap();
+            let toml = toml.replace(
+                "[[requirements]]",
+                "results = [\"r.xml\"]\n[[requirements]]",
+            );
+            d.write("codeproof.toml", &toml);
+        }
+        let r = d.report(&[]);
+        assert_eq!(r["verdict"], verdict, "{command} {results}: {}", gates(&r));
+    }
+}
+
+// E4: `ctest | tee log` and others were not known as runners at all.
+// @req(CP-78)
+#[test]
+fn more_runners_are_known_by_name() {
+    const CTEST: &str = "1/1 Test #1: t ................................   Passed    0.00 sec\n\n100% tests passed, 0 tests failed out of 1\n\nTotal Test time (real) =   0.01 sec\n";
+    const PROVE: &str = "t/a.t .. ok\nAll tests successful.\nFiles=1, Tests=2,  0 wallclock secs ( 0.02 usr +  0.00 sys =  0.02 CPU)\nResult: PASS\n";
+    const MINITEST: &str = "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n";
+    const DOTNET: &str = "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 4 ms - t.dll (net8.0)\n";
+    let mut wrong = Vec::new();
+    for (run, sum) in [
+        ("ctest", CTEST),
+        ("ctest --test-dir build -j4", CTEST),
+        ("prove -l t", PROVE),
+        ("rake test", MINITEST),
+        ("bundle exec rake spec", "1 example, 0 failures\n"),
+        ("rails test", MINITEST),
+        ("dotnet test", DOTNET),
+        ("nose2", "Ran 1 test in 0.000s\n\nOK\n"),
+        ("bats tests", "1..1\nok 1 adds\n"),
+        (
+            "ava --tap",
+            "TAP version 13\nok 1 - test_add\n1..1\n# tests 1\n# pass 1\n# fail 0\n",
+        ),
+        (
+            "mix test",
+            "Finished in 0.02 seconds (0.00s async, 0.02s sync)\n1 test, 0 failures\n",
+        ),
+        (
+            "swift test",
+            "Test run with 1 test passed after 0.001 seconds.\n",
+        ),
+    ] {
+        let name = run.split(' ').next().unwrap();
+        for (command, out, credited) in [
+            (run.to_string(), "", true),
+            (format!("{run} | tee log"), "", false),
+            (format!("{run} || true"), "", false),
+            (format!("{run} | tee log"), sum, true),
+        ] {
+            let d = with_programs(&[name], &command);
+            d.write(&format!("bin/{name}.out"), out);
+            let r = d.report(&[]);
+            if (r["verdict"] == "pass") != credited {
+                wrong.push(format!("{command} {out:?}: {} {}", r["verdict"], gates(&r)));
+            }
+        }
+    }
+    // They do something else, too.
+    for command in [
+        "rake db:migrate | cat",
+        "rails routes | cat",
+        "dotnet build | cat",
+    ] {
+        let name = command.split(' ').next().unwrap();
+        let r = with_programs(&[name], command).report(&[]);
+        if r["verdict"] != "pass" {
+            wrong.push(format!("{command}: {}", gates(&r)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// O5: the report of a workspace said INCONCLUSIVE of a member, and not why.
+// @req(CP-78)
+#[test]
+fn a_workspace_says_why_a_member_did_not_pass() {
+    let member = |command: &str| {
+        format!(
+            "{}[thresholds]\nrequire_all_requirements = true\n{}",
+            config(command, ""),
+            requirement("\"test_add\"")
+        )
+    };
+    let d = Dir::new(&[(
+        "codeproof.toml",
+        "[project]\nname = \"all\"\n[workspace]\nmembers = [\"good\", \"bad\"]\n",
+    )]);
+    for name in ["good", "bad"] {
+        for (rel, text) in PY {
+            d.write(&format!("{name}/{rel}"), text);
+        }
+    }
+    d.write("bad/pytest", "#!/bin/sh\n");
+    d.write("good/codeproof.toml", &member("echo '1 passed in 0.01s'"));
+    d.write("bad/codeproof.toml", &member("./pytest -qq || true"));
+    let r = d.report(&[]);
+    assert_eq!(r["verdict"], "inconclusive", "{r}");
+    let (good, bad) = (&r["members"][0], &r["members"][1]);
+    assert_eq!(good["verified"], 1, "{good}");
+    assert_eq!(good["requirements"], 1, "{good}");
+    assert_eq!(good["not_passed"], serde_json::json!([]), "{good}");
+    assert!(
+        !good["limitations"].as_array().unwrap().is_empty(),
+        "{good}"
+    );
+    assert_eq!(bad["verified"], 0, "{bad}");
+    let why = bad["not_passed"].to_string();
+    assert!(
+        why.contains("hides the exit code of `./pytest -qq`"),
+        "{why}"
+    );
+    assert!(why.contains("R-1 is "), "{why}");
+    for format in ["terminal", "markdown"] {
+        let text = d.text(&["verify", ".", "--no-cache", "--format", format]);
+        for part in [
+            "| 1 of 1 |",
+            "| 0 of 1 |",
+            "bad, why it did not pass:",
+            "hides the exit code of",
+            "good, limitations:",
+        ] {
+            assert!(text.contains(part), "{format}: no {part:?} in {text}");
+        }
+        assert!(!text.contains("good, why it did not pass"), "{text}");
+    }
+}
+
+// Each runner in a command is followed once: a long one must not take the
+// square of its length, and one with too many ways is given up, and says so.
+// @req(CP-78)
+#[test]
+fn a_long_command_is_read_in_bounded_time() {
+    let many = "pytest -qq || true; ".repeat(1500);
+    let ways: String = (0..40).map(|i| format!("tool && v{i}=1; ")).collect();
+    let deep = format!("pytest {}", "$(".repeat(3000));
+    for command in [many, format!("pytest -qq; {ways} exit 1"), deep] {
+        let d = with_programs(RUNNERS, "true");
+        d.write("run.sh", "#!/bin/sh\n");
+        // It is read, and not run: `sh` is ours.
+        d.write("bin/sh", "#!/bin/sh\nexit 0\n");
+        let toml = format!("{}{}", config(&command, ""), requirement("\"test_add\""));
+        d.write("codeproof.toml", &toml);
+        let path = std::env::var("PATH").unwrap();
+        let from = std::time::Instant::now();
+        let o = d
+            .command(&["verify", ".", "--format", "json", "--no-cache"])
+            .env("PATH", format!("{}:{path}", d.path("bin").display()))
+            .output()
+            .unwrap();
+        let took = from.elapsed();
+        assert!(took.as_secs() < 60, "{took:?} for {}", &command[..40]);
+        let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(r["verdict"], "inconclusive", "{}", gates(&r));
+    }
+}
