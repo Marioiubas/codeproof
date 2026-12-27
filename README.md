@@ -289,7 +289,7 @@ Every Verified requirement also reports how strong its evidence is:
 | `tested` | Every mapped test was observed running and passing |
 | `confirmed` | Tested, and an oracle check showed the tests can fail: mutants in the mapped code were all killed (`--mutate`), or the requirement's behavioural contracts passed (`--run-contracts`) |
 
-Set a floor with `[thresholds] min_evidence_level = "tested"` (or per requirement with `[requirements.evidence] min_level = "confirmed"`). A requirement below its floor is **Inconclusive**, so the verdict cannot be PASS on weaker evidence.
+Set a floor with `[thresholds] min_evidence_level = "tested"` (or per requirement with `[requirements.evidence] min_level = "confirmed"`). A requirement below its floor is **Inconclusive**, so the verdict cannot be PASS on weaker evidence. A gate with strict acceptance counts a requirement only from `tested` on, unless a rule of its policy states a `min_level` ([docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md#requirements-that-count)).
 
 These levels describe empirical evidence from observed runs. None of them, including `confirmed`, is a proof that the code is correct.
 

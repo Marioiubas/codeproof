@@ -1194,8 +1194,12 @@ fn every_path_judges_such_a_run_the_same() {
         assert_eq!(o.status.code(), Some(if passed { 0 } else { 3 }), "{o:?}");
         let shown = d.text(&["verify", ".", "--no-artifact"]);
         assert_eq!(shown.contains("FAILURES REPORTED"), !passed, "{shown}");
-        // What is true of every report is not repeated in each.
-        assert!(!shown.contains("Limitations"), "{shown}");
+        // What is true of every report is not repeated in each. That this
+        // project is in no repository is true of this one.
+        let limits = shown.split("Limitations").nth(1).unwrap_or_default();
+        let limits: Vec<&str> = limits.lines().filter(|l| l.contains("- ")).collect();
+        assert_eq!(limits.len(), 1, "{shown}");
+        assert!(limits[0].contains("No commit was recorded"), "{shown}");
         let e = d.run(&["evidence", "--from", "r.json"]);
         let e: Value = serde_json::from_slice(&e.stdout).unwrap_or_else(|_| panic!("{e:?}"));
         let suite = e["checks"]
