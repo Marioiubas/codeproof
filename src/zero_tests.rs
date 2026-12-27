@@ -326,6 +326,10 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
 /// Reads whole lines of an output that are not kept. Only those are looked
 /// at that hold a word some rule needs. Returns how many that were.
 pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
+    // They have not been cleaned with the rest: see `crate::plain`.
+    let text = String::from_utf8_lossy(lines);
+    let text = crate::plain::plain(&text);
+    let lines = text.as_bytes();
     let mut looked_at = 0;
     let mut from = 0;
     while let Some(m) = WORDS_BYTES.find_at(lines, from) {
@@ -336,12 +340,9 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
         // No runner writes a sum that long.
         let line = &lines[start..end.min(start + MAX_LINE)];
         let line = String::from_utf8_lossy(line);
-        // It has not been cleaned with the rest: see `crate::plain`.
-        for line in crate::plain::plain(&line).lines() {
-            said.read(line, None);
-            // Which of the points is a suite's is not told here: in doubt, none.
-            said.may_have_run |= TAP_POINT.is_match(line) && !TAP_NO_RUN.is_match(line);
-        }
+        said.read(&line, None);
+        // Which of the points is a suite's is not told here: in doubt, none.
+        said.may_have_run |= TAP_POINT.is_match(&line) && !TAP_NO_RUN.is_match(&line);
         looked_at += 1;
         from = end;
     }
@@ -1090,9 +1091,7 @@ fn words_of_rules() -> String {
 
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&words_of_rules()).expect("a pattern"));
 static WORDS_BYTES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    // A code for the terminal can stand in the middle of a word.
-    let codes = r"(?-u:[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r+[^\r\n]|\xc2[\x80-\x9f])";
-    let all = [&words_of_rules(), &crate::run_outcome::in_any_sum(), codes].join("|");
+    let all = [words_of_rules(), crate::run_outcome::in_any_sum()].join("|");
     regex::bytes::Regex::new(&all).expect("a pattern")
 });
 

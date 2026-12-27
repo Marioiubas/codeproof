@@ -356,6 +356,8 @@ impl<'s> Tags<'s> {
         if let Row::Attribute(from) = self.row(at) {
             at = from;
         }
+        // The next one above, once it was looked for.
+        let mut attribute = usize::MAX;
         while at > 0 {
             match self.row(at - 1) {
                 Row::Attribute(from) => at = from.min(at - 1),
@@ -368,15 +370,16 @@ impl<'s> Tags<'s> {
                     block.extend((live..at).rev());
                     at = from;
                 }
-                // An attribute belongs to what follows, however far.
+                // An attribute belongs to what follows, however far, and so
+                // does a comment below one.
                 Row::Blank => {
-                    let Some(above) = (0..at - 1).rev().find(|r| self.row(*r) != Row::Blank) else {
-                        break;
-                    };
-                    match self.row(above) {
-                        Row::Attribute(from) => at = from,
-                        _ => break,
+                    if at <= attribute {
+                        attribute = match self.attribute_above(at) {
+                            Some(row) => row,
+                            None => break,
+                        };
                     }
+                    at -= 1;
                 }
                 Row::Code => break,
             }
@@ -390,6 +393,14 @@ impl<'s> Tags<'s> {
             }
         }
         out
+    }
+
+    /// The last row of the attribute above `row`, if nothing but comments and
+    /// blank lines comes between.
+    fn attribute_above(&self, row: usize) -> Option<usize> {
+        let mut above = (0..row).rev();
+        let row = above.find(|r| !matches!(self.row(*r), Row::Blank | Row::Comment))?;
+        matches!(self.row(row), Row::Attribute(_)).then_some(row)
     }
 
     /// Whether the tag stands for something in the test on rows
@@ -531,16 +542,12 @@ impl<'s> Tags<'s> {
         if self.tags.is_empty() {
             return (first..=first, Vec::new());
         }
-        while first > 0 {
-            let above = match self.row(first - 1) {
-                // An attribute above a comment is one of the test, too.
-                Row::Comment => self.blocks[first - 1].from.checked_sub(1),
-                _ => Some(first - 1),
+        // All attributes above it are its own, however far.
+        while let Some(above) = self.attribute_above(first) {
+            first = match self.row(above) {
+                Row::Attribute(from) => from.min(above),
+                _ => above,
             };
-            match above.map(|a| self.row(a)) {
-                Some(Row::Attribute(from)) => first = from,
-                _ => break,
-            }
         }
         // `@CsvSource({` opens no body.
         let opens = |row: usize| self.blocks.get(row).map_or(row, |b| b.opener);

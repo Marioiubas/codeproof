@@ -251,6 +251,28 @@ impl Matches {
     }
 }
 
+/// What names each of these tests in a run, for people.
+pub(crate) fn names_each(tests: &[&TestCase]) -> String {
+    let of = |t: &&TestCase| match language(t)? {
+        Language::Rust => Some("cargo test without -q"),
+        Language::Python => Some("pytest -v, python -m unittest -v"),
+        Language::Ruby => Some("ruby test_x.rb -v for Minitest"),
+        Language::Go => Some("go test -v"),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            Some("node --test --test-reporter=tap")
+        }
+        // Their consoles are read for skips and failures alone.
+        Language::Java | Language::Kotlin | Language::CSharp => None,
+    };
+    let ways: BTreeSet<&str> = tests.iter().filter_map(of).collect();
+    let ways: Vec<&str> = ways.into_iter().collect();
+    let results = "a results file of the runner in `[project] results` (JUnit XML, TRX)";
+    match ways.is_empty() {
+        true => results.to_string(),
+        false => format!("a verbose reporter ({}) or {results}", ways.join(", ")),
+    }
+}
+
 /// Whether a line of `unittest -v` or `minitest -v` shows that `test` passed
 /// for `spec`. It says nothing of the subtest that a tag is about.
 pub(crate) fn is_shown(

@@ -1,5 +1,5 @@
 //! What other reporters say of skips, on the console: Jest, Vitest, Mocha,
-//! Deno, gotestsum, `dotnet test`, Gradle and Maven, `cargo test -q` and
+//! Bun, Deno, gotestsum, `dotnet test`, Gradle and Maven, `cargo test -q` and
 //! nextest. A runner that is not known here is read in `run_outcome`, for the
 //! numbers in its sum alone.
 //!
@@ -35,6 +35,11 @@ regexes! {
     VITEST_SUITE = r"^(\s*)[✓✔❯↓×] (.+) \(\d+(?: tests?)?(?: \| [^)]*)?\)(?: \d+m?s)?$";
     // `  ○ skipped adds`, `  ✓ subs (2 ms)`, ` ↓ |node| test/a.test.ts > pay > adds`.
     MARKED = r"^(\s*)(✓|√|✔|✕|×|↓|○ skipped|✎ todo|-) +(?:\|([^|]+)\| +)?(.+?)(?: +(?:\(\d[\d.]* ?m?s\)|\d[\d.]*m?s|\[\d[^\]]*\]|\[skipped\]))*$";
+    // `(pass) pay > adds [0.08ms]` of Bun, or in colour `✓ pay > adds`, below
+    // the name of the file, and what a filter left out.
+    BUN = r"^(\((?:pass|fail|skip|todo)\)|[✓✗»✎]) (.+?)(?: \[\d[\d.]*m?s\])?$";
+    BUN_FILE = r"^(\S+\.[cm]?[jt]sx?):$";
+    BUN_FILTERED = r"^ \d+ filtered out$";
     // Jest and Vitest.
     SUM = r"^(?:Tests:\s+(.*\d+) total|\s*Tests\s\s+(.*) \(\d+\))$";
     PART = r"(\d+) (passed|passing|failed|failing|skipped|skip|pending|todo|pass|fail|flaky)\b";
@@ -86,6 +91,8 @@ struct Reader {
     seen: BTreeSet<(String, String, usize)>,
     /// The sums of classes, by their names.
     classes: BTreeMap<String, Vec<(usize, usize)>>,
+    /// A filter left some out, so those that are listed matter without a skip.
+    filtered: bool,
 }
 
 impl Reader {
@@ -180,7 +187,7 @@ impl Reader {
         let in_classes: usize = self.classes.values().flatten().map(|c| c.1).sum();
         let sum = self.sums.iter().map(|s| s.1).sum::<usize>();
         let counted = sum.saturating_sub(lines + in_classes);
-        if counted + lines + in_classes == 0 {
+        if counted + lines + in_classes == 0 && !(self.filtered && lists) {
             return None;
         }
         let results = |ignored: BTreeSet<LocatedResult>, others: BTreeSet<LocatedResult>| {
@@ -251,6 +258,7 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
         .iter()
         .any(|l| l.ends_with(" pending") && PART_LINE.is_match(l));
     let mut file = String::new();
+    let mut by_bun = false;
     let mut open: Vec<(usize, String)> = Vec::new();
     // The numbers of Mocha are on lines of their own, one after the other.
     let mut sum = (0, 0);
@@ -258,6 +266,11 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
         if PART_LINE.is_match(line) {
             let (all, skipped) = parts(line);
             sum = (sum.0 + all, sum.1 + skipped);
+            continue;
+        }
+        // It stands between the numbers.
+        if BUN_FILTERED.is_match(line) {
+            out.filtered = true;
             continue;
         }
         let (all, skipped) = std::mem::take(&mut sum);
@@ -274,6 +287,21 @@ fn scripts(lines: &[&str]) -> Option<ReportedSkips> {
             // say of which project.
             let nth = out.seen.len().to_string();
             out.see(&file, &nth);
+        } else if let Some(c) = BUN_FILE.captures(line) {
+            file = c[1].to_string();
+            by_bun = true;
+            open.clear();
+            let nth = out.seen.len().to_string();
+            out.see(&file, &nth);
+        } else if let Some(c) = BUN.captures(line).filter(|_| by_bun) {
+            let mark = match &c[1] {
+                "(skip)" | "»" | "(todo)" | "✎" => "skipped",
+                "(fail)" | "✗" => "failed",
+                _ => "passed",
+            };
+            let mut titles: Vec<String> = c[2].split(" > ").map(str::to_string).collect();
+            let Some(name) = titles.pop() else { continue };
+            out.result(mark, &name, (&file, "", &file), titles);
         } else if let Some(c) = SUM.captures(line) {
             let (all, skipped) = parts(c.get(1).or(c.get(2)).map_or("", |m| m.as_str()));
             out.sum(all, skipped);

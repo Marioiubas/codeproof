@@ -3,7 +3,8 @@
 //!
 //! The cases are in `tests/data/rc11_match`, in the format of
 //! `tests/v100_rc10_match_tests.rs`. Those that say `recorded` are what
-//! pytest, cargo, go, node, bun, Maven and Gradle printed for the project of
+//! pytest, unittest, Django, Minitest, cargo (also with rstest and test_case),
+//! go, node, bun, Maven and Gradle printed for the project of
 //! the case. All others are written by hand after the formats: Vitest, Jest,
 //! Mocha, AVA, Jasmine, Karma, Deno, nextest, .NET and RSpec were not there to
 //! be run. `␛`, `␏`, `␍` and `␇` stand for the control characters. Those whose
@@ -406,7 +407,7 @@ fn the_report_keeps_the_colours_and_a_long_output_is_read_in_them() {
 // @req(CP-78)
 #[test]
 fn a_test_that_a_filter_can_have_left_out_has_a_remark() {
-    check(include_str!("data/rc11_match/left_out.txt"), 17);
+    check(include_str!("data/rc11_match/left_out.txt"), 18);
 }
 
 // O4: a skip was not seen behind the note that Vitest writes, in Mocha's TAP
@@ -422,7 +423,7 @@ fn a_skip_in_any_format_is_refused_or_has_a_remark() {
 // @req(CP-78)
 #[test]
 fn a_row_that_the_results_do_not_name_is_not_credited_by_the_others() {
-    check(include_str!("data/rc11_match/rows.txt"), 24);
+    check(include_str!("data/rc11_match/rows.txt"), 37);
 }
 
 // O7: `console_output_style = "count"` and `"times"` hid the results of
@@ -562,5 +563,5 @@ fn rows_and_findings_are_read_in_linear_time() {
 // @req(CP-78)
 #[test]
 fn a_pass_that_unittest_or_minitest_names_is_seen() {
-    check(include_str!("data/rc11_match/lines.txt"), 19);
+    check(include_str!("data/rc11_match/lines.txt"), 32);
 }

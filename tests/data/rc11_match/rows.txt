@@ -576,7 +576,8 @@ test refunds::case_2 ... ok
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 === rstest: a case that is missing, by numbers alone
 command cargo test
-open @R-1
+no @R-1
+why did not run
 
 @@@ file Cargo.toml
 [package]
@@ -662,3 +663,486 @@ test refunds::part ... ok
 test refunds::whole ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== rstest: a case that a filter left out, by numbers and names (recorded)
+command cargo test --lib -- --skip case_2
+no @R-1
+ran @R-2
+why the row on line 13
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+rstest = "0.23"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(9, 4)]
+    // @req(R-1)
+    #[case(5, 0)]
+    // @req(R-2)
+    // the small one
+    #[case::small(1, -4)]
+    fn refunds(#[case] paid: i32, #[case] left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 2 tests
+test tests::refunds::case_1 ... ok
+test tests::refunds::case_3_small ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== rstest: control when all cases ran (recorded)
+command cargo test --lib
+ran @R-1
+ran @R-2
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+rstest = "0.23"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(9, 4)]
+    // @req(R-1)
+    #[case(5, 0)]
+    // @req(R-2)
+    // the small one
+    #[case::small(1, -4)]
+    fn refunds(#[case] paid: i32, #[case] left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 3 tests
+test tests::refunds::case_1 ... ok
+test tests::refunds::case_3_small ... ok
+test tests::refunds::case_2 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== rstest: an ignored case, below a blank line, a comment and an attribute of several lines (recorded)
+command cargo test --lib
+no @R-1
+why did not run
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+rstest = "0.23"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(9, 4)]
+    // @req(R-1)
+    // not yet
+
+    #[allow(
+        clippy::zero_prefixed_literal
+    )]
+    #[ignore]
+    #[case(5, 0)]
+    #[case(1, -4)]
+    #[case(7, 2)]
+    fn refunds(#[case] paid: i32, #[case] left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 4 tests
+test tests::refunds::case_2 ... ignored
+test tests::refunds::case_4 ... ok
+test tests::refunds::case_1 ... ok
+test tests::refunds::case_3 ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+=== test_case: a case that a filter left out, by its number (recorded)
+command cargo test --lib -- --skip test_case_2
+no @R-1
+ran @R-2
+why the row on line 13
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.4"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4)]
+    // @req(R-1)
+    // whole
+    #[test_case(5, 0)]
+    // @req(R-2)
+    #[allow(
+        clippy::needless_pass_by_value
+    )]
+
+    #[test_case(1, -4 ; "small")]
+    fn refunds(paid: i32, left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 2 tests
+test tests::refunds::test_case_1_9_4_expects ... ok
+test tests::refunds::test_case_3_small ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== test_case: another case that a filter left out (recorded)
+command cargo test --lib -- --skip small
+ran @R-1
+no @R-2
+why the row on line 19
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.4"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4)]
+    // @req(R-1)
+    // whole
+    #[test_case(5, 0)]
+    // @req(R-2)
+    #[allow(
+        clippy::needless_pass_by_value
+    )]
+
+    #[test_case(1, -4 ; "small")]
+    fn refunds(paid: i32, left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 2 tests
+test tests::refunds::test_case_1_9_4_expects ... ok
+test tests::refunds::test_case_2_5_0_expects ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== test_case: control when all cases ran (recorded)
+command cargo test --lib
+ran @R-1
+ran @R-2
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.4"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4)]
+    // @req(R-1)
+    // whole
+    #[test_case(5, 0)]
+    // @req(R-2)
+    #[allow(
+        clippy::needless_pass_by_value
+    )]
+
+    #[test_case(1, -4 ; "small")]
+    fn refunds(paid: i32, left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 3 tests
+test tests::refunds::test_case_1_9_4_expects ... ok
+test tests::refunds::test_case_2_5_0_expects ... ok
+test tests::refunds::test_case_3_small ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== test_case: names that look like numbers of other cases (recorded)
+command cargo test --lib
+no @R-1
+ran @R-2
+why marked as skipped
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.4"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4 ; "case 2")]
+    // @req(R-1)
+    #[test_case(5, 0 => ignore ; "case 3")]
+    // @req(R-2)
+    #[test_case(1, -4 ; "case 1")]
+    fn refunds(paid: i32, left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 3 tests
+test tests::refunds::test_case_2_case_3 ... ignored
+test tests::refunds::test_case_3_case_1 ... ok
+test tests::refunds::test_case_1_case_2 ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+=== test_case: control for a tag between the cases and the function (recorded)
+command cargo test --lib -- --skip test_case_2
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+test-case = "3.4"
+@@@ file src/lib.rs
+pub fn refund(paid: i32, fee: i32) -> i32 {
+    paid - fee
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refund;
+    use test_case::test_case;
+
+    #[test_case(9, 4)]
+    #[test_case(5, 0)]
+    // @req(R-1)
+    #[allow(clippy::needless_pass_by_value)]
+    fn refunds(paid: i32, left: i32) {
+        assert_eq!(refund(paid, 5), left);
+    }
+}
+@@@ console
+running 1 test
+test tests::refunds::test_case_1_9_4_expects ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s
+=== dotnet: a row that is not compiled, below a comment, `#if` and a blank line
+no @R-1
+ran @R-2
+why the row on line 12
+
+@@@ file Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid) => paid - 5; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+    // @req(R-1)
+    /* only
+       there */
+#if NET9_0
+
+    [InlineData(5, 0)]
+#endif
+    // @req(R-2)
+    [Trait("Category",
+        "Fast")]
+    [InlineData(1, -4)]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid));
+    }
+}
+@@@ report r.xml
+<testsuites><testsuite name="Shop.dll" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01" />
+<testcase classname="Shop.PayTests" name="Refunds(paid: 1, left: -4)" time="0.01" />
+</testsuite></testsuites>
+=== dotnet: control when it is, and the tag stands far above it
+ran @R-1
+ran @R-2
+
+@@@ file Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid) => paid - 5; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+    // @req(R-1)
+    /* only
+       there */
+#if NET9_0
+
+    [InlineData(5, 0)]
+#endif
+    // @req(R-2)
+    [Trait("Category",
+        "Fast")]
+    [InlineData(1, -4)]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid));
+    }
+}
+@@@ report r.xml
+<testsuites><testsuite name="Shop.dll" tests="3" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01" />
+<testcase classname="Shop.PayTests" name="Refunds(paid: 5, left: 0)" time="0.01" />
+<testcase classname="Shop.PayTests" name="Refunds(paid: 1, left: -4)" time="0.01" />
+</testsuite></testsuites>
+=== dotnet: control for a tag above `[Theory]`, below another attribute
+ran @R-1
+
+@@@ file Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid) => paid - 5; }
+@@@ file PayTests.cs
+using Xunit;
+namespace Shop;
+public class PayTests
+{
+    [Trait("Category", "Fast")]
+    // @req(R-1)
+    [Theory]
+    [InlineData(9, 4)]
+    [InlineData(5, 0)]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid));
+    }
+}
+@@@ report r.xml
+<testsuites><testsuite name="Shop.dll" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.PayTests" name="Refunds(paid: 5, left: 0)" time="0.01" />
+</testsuite></testsuites>
+=== vitest: a tag above a row that is not read
+open @R-1
+ran @R-2
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "./pay";
+
+const row = (paid: number, left: number) => [paid, left];
+test.each([
+  [9, 4],
+  // @req(R-1)
+  row(5, 0),
+  // @req(R-2)
+  // the small one
+  [1, -4],
+])("refunds %i to %i", (paid, left) => {
+  expect(refund(paid)).toBe(left);
+});
+@@@ report r.xml
+<testsuites name="vitest tests" tests="2" failures="0" errors="0">
+<testsuite name="pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="pay.test.ts" name="refunds 9 to 4" time="0.001"></testcase>
+<testcase classname="pay.test.ts" name="refunds 1 to -4" time="0.001"></testcase>
+</testsuite></testsuites>
+=== vitest: control for a tag below all rows
+ran @R-1
+
+@@@ file pay.ts
+export const refund = (paid: number) => paid - 5;
+@@@ file pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "./pay";
+
+const row = (paid: number, left: number) => [paid, left];
+test.each([
+  [9, 4],
+  [5, 0],
+  // @req(R-1)
+])("refunds %i to %i", (paid, left) => {
+  expect(refund(paid)).toBe(left);
+});
+@@@ report r.xml
+<testsuites name="vitest tests" tests="2" failures="0" errors="0">
+<testsuite name="pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="pay.test.ts" name="refunds 9 to 4" time="0.001"></testcase>
+<testcase classname="pay.test.ts" name="refunds 5 to 0" time="0.001"></testcase>
+</testsuite></testsuites>

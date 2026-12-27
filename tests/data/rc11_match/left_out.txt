@@ -437,6 +437,41 @@ bun test v1.4.4 (38afee6c8)
  0 fail
  1 expect() calls
 Ran 1 test across 1 file. [18.00ms]
+=== bun: ` N filtered out` where the output lists the test as passed (recorded format)
+command bun test -t database
+noted @R-1
+traced @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+pay.test.ts:
+(pass) pay > refunds in the database [0.08ms]
+
+ 1 pass
+ 2 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [18.00ms]
 === bun: control when nothing was left out
 command bun test
 traced @R-1

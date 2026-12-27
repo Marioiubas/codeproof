@@ -314,7 +314,7 @@ test.describe('pay', () => {
 === bun: FORCE_COLOR=1 (recorded)
 command bun test
 traced @R-1
-noted @S-1
+no @S-1
 
 @@@ file pay.ts
 export const refund = (n: number) => -n;
@@ -350,8 +350,8 @@ Ran 3 tests across 1 file. ␛[0m␛[2m[␛[1m12.00ms␛[0m␛[2m]␛[0m
 ␛[0m␛[1mbun test ␛[0m␛[2mv1.4.4 (38afee6c8)␛[0m
 === bun: control without colour (recorded)
 command bun test
-noted @R-1
-noted @S-1
+traced @R-1
+no @S-1
 
 @@@ file pay.ts
 export const refund = (n: number) => -n;

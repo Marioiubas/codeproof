@@ -1588,17 +1588,18 @@ fn evaluate_single_requirement(
                     "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
-                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use a verbose reporter (cargo test, pytest -v, python -m unittest -v, minitest -v, go test -v, node --test with TAP) or results files"
+                    "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
+                    crate::observed_match::names_each(&unlisted)
                 ),
             });
             force_inconclusive = true;
         }
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
-            limitations.push(
-                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, python -m unittest -v, minitest -v, go test -v, node --test with TAP) for per-test evidence."
-                        .to_string(),
-                );
+            let way_out = crate::observed_match::names_each(&unlisted);
+            limitations.push(format!(
+                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use {way_out} for per-test evidence."
+                ));
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
             let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
@@ -1657,7 +1658,7 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !counted.is_empty() {
                 reasons.push(format!(
-                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use an output that names each test (pytest -v, python -m unittest -v, Minitest --verbose, go test -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX)",
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. To see which ran, use {way_out}",
                         counted.join(", ")
                     ));
                 force_inconclusive = true;
@@ -1669,13 +1670,13 @@ fn evaluate_single_requirement(
                 force_inconclusive = true;
             } else if !perhaps.is_empty() {
                 limitations.push(format!(
-                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test, or a results file of the runner in `[project] results` (JUnit XML, TRX).",
+                        "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
                         perhaps.join(", ")
                     ));
             }
             if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
                 limitations.push(format!(
-                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test (pytest -v, python -m unittest -v, minitest -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX).",
+                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
                         filtered.join(", ")
                     ));
             }

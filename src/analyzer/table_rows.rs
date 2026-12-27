@@ -12,6 +12,7 @@ use crate::language::Language;
 use crate::model::{TestCase, TestKind};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 
 /// The row that a tag stands on.
@@ -23,6 +24,11 @@ pub(crate) struct Case {
     pub words: Vec<String>,
     /// `Skip = "later"`, `=> ignore`: it never runs.
     pub skipped: bool,
+    /// The tag is above something among the rows that is not read as one.
+    pub unread: bool,
+    /// The number of the row, where it is in the names of the results: that of
+    /// rstest (`case_2`) and test_case (`test_case_2_part`).
+    pub number: Option<usize>,
     pub table: Arc<Table>,
 }
 
@@ -39,6 +45,8 @@ pub(crate) struct Table {
     pub known: HashSet<Vec<String>>,
     /// Each row that is written: its line and its words.
     pub rows: Vec<(usize, Vec<String>)>,
+    /// Each of them has the number that its results have.
+    pub by_number: bool,
     /// It has rows that are not in it: `[MemberData]`, `@MethodSource`,
     /// `...more`.
     pub elsewhere: bool,
@@ -56,6 +64,72 @@ struct Read {
     /// `[MemberData(nameof(Rows))]`: one attribute for rows that are written
     /// elsewhere, and no other on its line.
     elsewhere: bool,
+    /// Another one is on its line.
+    shares: bool,
+}
+
+impl Read {
+    /// A line among the rows that is not known to be one.
+    fn unread(row: usize) -> Self {
+        Self {
+            case: Case {
+                line: row + 1,
+                words: Vec::new(),
+                skipped: false,
+                unread: true,
+                number: None,
+                table: Arc::default(),
+            },
+            marks: 0,
+            unsure: false,
+            height: 1,
+            elsewhere: false,
+            shares: false,
+        }
+    }
+}
+
+/// What a tag stands above.
+enum Below {
+    Row(usize),
+    Other(usize),
+    /// What makes the test: `[Theory]`, its function, `@CsvSource`.
+    Test,
+}
+
+/// The next row below a tag, behind blank lines, comments, conditions and
+/// attributes that give no values.
+fn below_tag(language: Language, lines: &[&str], rows: RangeInclusive<usize>) -> Below {
+    static MAKES: LazyLock<Regex> = LazyLock::new(|| {
+        let name =
+            r"(?i)(?:^#?\[|[,:.])\s*\w*(?:test|theory|fact|testmethod)(?:attribute)?\s*[(,\]]";
+        Regex::new(name).expect("a pattern")
+    });
+    let attributes = matches!(language, Language::CSharp | Language::Rust);
+    let mut row = *rows.start();
+    while row <= *rows.end() {
+        let line = lines.get(row).map_or("", |l| l.trim());
+        if case(language, lines, row).is_some() {
+            return Below::Row(row);
+        }
+        row += if line.is_empty() || line.starts_with("//") {
+            1
+        } else if line.starts_with("/*") {
+            let end = lines[row..].iter().position(|l| l.contains("*/"));
+            end.unwrap_or(0) + 1
+        } else if attributes && line.starts_with(['#', '[']) && !MAKES.is_match(line) {
+            // An attribute goes on until its brackets are closed.
+            1 + match line.contains('[') {
+                true => code(lines, row).trim_end().matches('\n').count(),
+                false => 0,
+            }
+        } else if attributes || line.starts_with('@') {
+            return Below::Test;
+        } else {
+            return Below::Other(row);
+        };
+    }
+    Below::Test
 }
 
 /// A character of code, or a text with its quotes.
@@ -202,6 +276,10 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
             unsure: maybe,
             elsewhere: has(ELSEWHERE),
             numbered: has(NUMBERS),
+            // One that is not read, or that shares its line, would have one.
+            by_number: file.language == Language::Rust
+                && !has(&["/*", "cfg_attr("])
+                && cases.values().all(|r| !r.shares),
             ..Table::default()
         };
         for r in cases.values() {
@@ -212,27 +290,30 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
                 table.known.extend([last_parts(words), words.clone()]);
             }
         }
+        let mut numbers: HashMap<usize, usize> = HashMap::new();
         // A line of a row is none of its own.
         let mut below = 0;
         for row in rows.clone() {
             if let Some(read) = cases.get(&row).filter(|_| row >= below) {
                 table.rows.push((read.case.line, read.case.words.clone()));
                 below = row + read.height;
+                if table.by_number {
+                    numbers.insert(read.case.line, table.rows.len());
+                }
             }
         }
         let table = Arc::new(table);
         let alone = cases.len() == 1;
-        // Between a tag and its row: `#[cfg(windows)]`, `#[ignore]`, `#if`.
-        let is_mark = |row: &usize| {
-            let line = lines.get(*row).map_or("", |l| l.trim_start());
-            ["#[cfg", "#[ignore", "#[should_panic", "#if"]
-                .iter()
-                .any(|m| line.starts_with(m))
-        };
+        let last = cases.keys().copied().max().unwrap_or(0);
         for (row, ids) in tagged {
-            let marks = (row..=*rows.end()).take_while(is_mark).count();
-            let row = row + marks;
-            let Some(read) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
+            let read = match below_tag(file.language, &lines, row..=*rows.end()) {
+                Below::Row(row) => cases.remove(&row).or_else(|| Some(of_row(row)?.1)),
+                // Among the rows, and above one that is not read.
+                Below::Other(row) if row < last => Some(Read::unread(row)),
+                // About the whole test, as a tag above it.
+                _ => None,
+            };
+            let Some(read) = read else {
                 continue;
             };
             // Such a tag is about the whole test.
@@ -240,6 +321,7 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
                 continue;
             }
             let case = Case {
+                number: numbers.get(&read.case.line).copied(),
                 table: table.clone(),
                 ..read.case
             };
@@ -296,6 +378,8 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         line: row + 1,
         words,
         skipped,
+        unread: false,
+        number: None,
         table: Arc::default(),
     };
     let attribute = match language {
@@ -312,6 +396,7 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
                 unsure: false,
                 height: text.matches('\n').count() + 1,
                 elsewhere: false,
+                shares: false,
             });
         }
     };
@@ -362,5 +447,6 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         unsure,
         height: text.matches('\n').count() + 1,
         elsewhere: matches!(starts[..], [(_, _, true)]),
+        shares: starts.len() > 1,
     })
 }

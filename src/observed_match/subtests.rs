@@ -429,12 +429,12 @@ pub(super) fn judge(
                 .collect();
             if let Some(said) = says_of_row(case, &all, others) {
                 put(&mut out, f, said);
-            } else if results.whole && !all.iter().any(|r| r.of(&case.words).is_some()) {
+            } else if results.whole && !all.iter().any(|r| r.of_row(case).is_some()) {
                 let key = || (f.test, f.id.to_ascii_lowercase());
                 match missing.get_or_init(|| Missing::of(&case.table, &all)) {
+                    Missing::None if !case.unread => {}
                     // A tag on `[MemberData]` is about all that are more.
-                    Missing::None => {}
-                    _ if case.words.is_empty() && case.table.elsewhere => {}
+                    _ if case.words.is_empty() && case.table.elsewhere && !case.unread => {}
                     Missing::Only(line) if *line == case.line && results.complete => {
                         put(&mut out, f, (Observation::Ignored, did_not_run(case)));
                     }
@@ -485,19 +485,34 @@ enum RowState {
 
 /// Results of the rows of a test's table, or of all tables of a class.
 struct Rows {
-    /// The values of each that was skipped, and did not run in another run
-    /// either, as each reporter would write them.
-    skipped: Vec<Vec<Vec<String>>>,
+    /// Each name, and what became of it.
+    names: Vec<Name>,
     /// By their values, and by these with the last part of a constant alone.
     by_words: HashMap<Vec<String>, RowState>,
-    /// The words of each name, without the number of the row, and how many
-    /// have it.
-    names: Vec<(HashSet<String>, usize)>,
+    /// By the number of the row, where each name has one.
+    by_number: HashMap<usize, RowState>,
+}
+
+/// The name of a result.
+struct Name {
+    /// The values in it, as each reporter would write them.
+    values: Vec<Vec<String>>,
+    /// All of its words, but for the number of the row.
+    words: HashSet<String>,
+    number: Option<usize>,
+    /// It was skipped, and did not run in another run either.
+    skipped: bool,
+    /// How many results have it.
+    times: usize,
 }
 
 /// The number of a row in its name: `case_2`, `[2] 5, 0`.
 static NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bcase_\d+|^\[\d+\]|#\d+").expect("a pattern"));
+    LazyLock::new(|| Regex::new(r"(?:\b|\btest_)case_\d+|^\[\d+\]|#\d+").expect("a pattern"));
+
+/// `case_2` and `case_2_large` of rstest, `test_case_2_large` of test_case.
+static CASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|::)(?:test_)?case_(\d+)(?:_|::|$)").expect("a pattern"));
 
 impl Rows {
     /// Of results that are `unnamed`, two of one name can be of two tests.
@@ -512,14 +527,10 @@ impl Rows {
             *both |= r.both;
         }
         let mut out = Self {
-            skipped: Vec::new(),
-            by_words: HashMap::new(),
             names: Vec::new(),
+            by_words: HashMap::new(),
+            by_number: HashMap::new(),
         };
-        out.names.extend(times.into_iter().map(|(name, n)| {
-            let name = NUMBER.replace_all(name, " ");
-            (words(&name).into_iter().collect(), n)
-        }));
         for (name, (ran, skipped, both)) in by_name {
             let state = match ran {
                 true => RowState::Ran,
@@ -541,20 +552,44 @@ impl Rows {
                 }
                 all.push(words);
             }
-            for words in &all {
-                let known = out.by_words.entry(words.clone()).or_insert(state);
+            let add = |known: &mut RowState| {
                 if *known != state {
                     *known = match unnamed {
                         true => RowState::Unclear,
                         false => RowState::Skipped,
                     };
                 }
+            };
+            for words in &all {
+                add(out.by_words.entry(words.clone()).or_insert(state));
             }
-            if skipped && !ran {
-                out.skipped.push(all);
+            // The last one: a test can be called `case_1`.
+            let number = CASE.captures_iter(name).last();
+            let number = number.and_then(|c| c[1].parse().ok());
+            if let Some(n) = number {
+                add(out.by_number.entry(n).or_insert(state));
             }
+            out.names.push(Name {
+                values: all,
+                words: words(&NUMBER.replace(name, " ")).into_iter().collect(),
+                number,
+                skipped: skipped && !ran,
+                times: times.get(name).copied().unwrap_or(1),
+            });
+        }
+        // Before 3.4, test_case gave no numbers, and a case can be called so.
+        if out.names.iter().any(|n| n.number.is_none()) {
+            out.by_number.clear();
         }
         out
+    }
+
+    /// What became of a row, by its number or its values.
+    fn of_row(&self, case: &Case) -> Option<RowState> {
+        match case.number.filter(|_| !self.by_number.is_empty()) {
+            Some(n) => self.by_number.get(&n).copied(),
+            None => self.of(&case.words),
+        }
     }
 
     fn of(&self, words: &Vec<String>) -> Option<RowState> {
@@ -568,11 +603,10 @@ impl Rows {
     /// many are marked, and nobody knows which it was when a marked one ran.
     fn are_others(&self, table: &Table) -> bool {
         let ran = |words: &Vec<String>| self.of(words) == Some(RowState::Ran);
-        let known = |all: &Vec<Vec<String>>| all.iter().any(|w| table.known.contains(w));
-        self.skipped.iter().all(known)
-            || !table.unsure
-                && self.skipped.len() == table.marked.len()
-                && !table.marked.iter().any(ran)
+        let mut skipped = self.names.iter().filter(|n| n.skipped);
+        let count = skipped.clone().count();
+        skipped.all(|n| n.values.iter().any(|w| table.known.contains(w)))
+            || !table.unsure && count == table.marked.len() && !table.marked.iter().any(ran)
     }
 }
 
@@ -596,45 +630,57 @@ enum Missing {
 
 impl Missing {
     fn of(table: &Table, all: &[&Rows]) -> Self {
-        let names: Vec<_> = all.iter().flat_map(|r| &r.names).collect();
         let rows = &table.rows;
-        // Each of the others has a result with all of its values, and no
-        // other row has the same.
-        let few = names.len() + 1 == rows.len() && names.iter().all(|(_, n)| *n == 1);
-        if few && !table.numbered {
-            let values: HashSet<_> = rows.iter().map(|(_, words)| last_parts(words)).collect();
-            let is_named = |words: &Vec<String>| all.iter().any(|r| r.of(words).is_some());
-            let mut left = rows.iter().filter(|(_, words)| !is_named(words));
-            if let (Some((line, _)), None) = (left.next(), left.next())
-                && values.len() == rows.len()
-            {
-                return Self::Only(*line);
-            }
-        }
-        // The row that alone has a word.
+        let by_number = table.by_number && all.iter().all(|r| !r.by_number.is_empty());
+        // The row that alone has these values, or this word.
+        let mut of_values: HashMap<Vec<String>, Option<usize>> = HashMap::new();
         let mut of_word: HashMap<&str, Option<usize>> = HashMap::new();
         for (i, (_, words)) in rows.iter().enumerate() {
+            let alone = |of: &mut Option<usize>| *of = of.filter(|of| *of == i);
+            alone(of_values.entry(last_parts(words)).or_insert(Some(i)));
             for w in words {
-                let of = of_word.entry(w).or_insert(Some(i));
-                *of = of.filter(|of| *of == i);
+                alone(of_word.entry(w).or_insert(Some(i)));
             }
         }
+        let row_of = |name: &Name| -> Option<usize> {
+            if by_number {
+                return name.number.and_then(|n| n.checked_sub(1));
+            }
+            let by_values = |v: &Vec<String>| of_values.get(&last_parts(v)).copied().flatten();
+            let by_word = || {
+                let of = name.words.iter().filter_map(|w| *of_word.get(w.as_str())?);
+                let of: HashSet<usize> = of.collect();
+                of.iter().next().copied().filter(|_| of.len() == 1)
+            };
+            let known = name.values.iter().filter(|v| !v.is_empty());
+            let known = known.filter_map(by_values).next().or_else(by_word);
+            known.filter(|_| !table.numbered)
+        };
+        let names: Vec<(Option<usize>, usize)> = all
+            .iter()
+            .flat_map(|r| r.names.iter().map(|n| (row_of(n), n.times)))
+            .collect();
         // One title for all, and not one row in two shards.
-        let one_name = names.len() == 1
-            && names[0].1 == rows.len()
-            && !names[0].0.iter().any(|w| of_word.contains_key(w.as_str()));
-        if names.is_empty() || !table.elsewhere && (names.len() >= rows.len() || one_name) {
+        let results = match names[..] {
+            [] => return Self::None,
+            [(None, times)] => times,
+            _ => names.len(),
+        };
+        if results >= rows.len() && !table.elsewhere {
             return Self::None;
         }
-        let mut left: HashSet<usize> = of_word.values().flatten().copied().collect();
-        let once = names.iter().all(|(words, times)| {
-            let of = words.iter().filter_map(|w| *of_word.get(w.as_str())?);
-            let of: HashSet<usize> = of.collect();
-            *times == 1 && of.len() == 1 && of.iter().all(|i| left.remove(i))
-        });
-        let all_others = names.len() + 1 == rows.len();
-        match left.iter().next() {
-            Some(&i) if once && all_others && !table.numbered => Self::Only(rows[i].0),
+        // Each other row has one result.
+        let mut left: HashSet<usize> = (0..rows.len()).collect();
+        let is_one = |&(row, times): &(Option<usize>, usize)| {
+            times == 1 && row.is_some_and(|row| left.remove(&row))
+        };
+        match names
+            .iter()
+            .all(is_one)
+            .then(|| Vec::from_iter(left))
+            .as_deref()
+        {
+            Some([row]) => Self::Only(rows[*row].0),
             _ => Self::Some,
         }
     }
@@ -648,7 +694,7 @@ fn says_of_row(
     all: &[&Rows],
     others: &OnceCell<bool>,
 ) -> Option<(Observation, String)> {
-    let is = |state| all.iter().any(|r| r.of(&case.words) == Some(state));
+    let is = |state| all.iter().any(|r| r.of_row(case) == Some(state));
     if is(RowState::Ran) {
         return None;
     }
@@ -658,7 +704,11 @@ fn says_of_row(
     if is(RowState::Skipped) {
         return Some((Observation::Ignored, did_not_run(case)));
     }
-    let others = || *others.get_or_init(|| all.iter().all(|r| r.are_others(&case.table)));
+    let others = || {
+        // Each name has its number, and none that of this row.
+        case.number.is_some() && all.iter().all(|r| !r.by_number.is_empty())
+            || *others.get_or_init(|| all.iter().all(|r| r.are_others(&case.table)))
+    };
     if !is(RowState::Unclear) && others() {
         return None;
     }
