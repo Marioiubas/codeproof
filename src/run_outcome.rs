@@ -38,13 +38,14 @@ use crate::exit_path::{Fate, Run, Started};
 use crate::language::Language;
 use crate::listing::{Shape, name_of, shape, unwrapped};
 use crate::model::{ObservedTests, TestRunSummary};
+use crate::run_lines::{self, Lines};
 use crate::zero_tests as lines;
 use regex::{Captures, Regex, RegexSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 /// The runners whose sums are read, as far as they have to be told apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum By {
     Pytest,
     Unittest,
@@ -76,7 +77,7 @@ pub(crate) enum By {
 
 impl By {
     /// It prints a sum for each package, binary or module.
-    fn has_many_sums(self) -> bool {
+    pub(crate) fn has_many_sums(self) -> bool {
         matches!(
             self,
             Self::Cargo | Self::Go | Self::Dotnet | Self::Surefire | Self::Gradle | Self::Other
@@ -154,6 +155,8 @@ pub(crate) struct Sums {
     class: Option<usize>,
     go: Go,
     tap: Plan,
+    /// What shows that a run began, but is no sum.
+    lines: Lines,
 }
 
 /// The plans of TAP (`1..3`) and its points. Bats and others print no sum.
@@ -345,7 +348,9 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
 });
 
 static SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new(ROWS.iter().map(|r| r.2.as_str())).expect("the patterns of the rows")
+    let rows = ROWS.iter().map(|r| r.2.as_str());
+    let lines = run_lines::ROWS.iter().map(|r| r.2.as_str());
+    RegexSet::new(rows.chain(lines)).expect("the patterns of the rows")
 });
 
 /// A name is given to one group only.
@@ -354,7 +359,12 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\?P<\w+>").expect
 /// A pattern for what is in each line that is read here, wherever it stands:
 /// those of the rows, without the ends of the line.
 pub(crate) fn in_any_sum() -> String {
-    let bare = ROWS.iter().map(|(_, _, p)| {
+    // Points are in every line.
+    let lines = run_lines::ROWS.iter();
+    let lines = lines.filter(|(_, how, _)| *how != run_lines::How::Points);
+    let all = ROWS.iter().map(|r| &r.2).chain(lines.map(|r| &r.2));
+    let all = all.chain([&*run_lines::NO_TEST]);
+    let bare = all.map(|p| {
         let p = p.as_str();
         let p = p.strip_prefix('^').unwrap_or(p);
         let p = p.strip_suffix('$').unwrap_or(p);
@@ -445,18 +455,27 @@ impl Sum {
 
 impl Sums {
     /// Reads one line, without its colours and the space around it.
-    pub(crate) fn read(&mut self, line: &str) {
+    /// `is_indented`: there was more than one before it.
+    pub(crate) fn read(&mut self, line: &str, is_indented: bool) {
         if line.is_empty() {
             return;
         }
         self.last = None;
         self.tap.read(line);
+        self.lines.look(line);
+        if self.tap.is_whole() {
+            self.lines.end(By::Tap);
+        }
         // With several packages, their name may stand before it.
         for line in std::iter::once(line).chain(lines::without_name(line)) {
             if !SET.is_match(line) {
                 continue;
             }
-            if let Some(i) = SET.matches(line).iter().next()
+            let fits = SET.matches(line);
+            for i in fits.iter().filter_map(|i| i.checked_sub(ROWS.len())) {
+                self.lines.read(i, line, is_indented);
+            }
+            if let Some(i) = fits.iter().next().filter(|i| *i < ROWS.len())
                 && let Some(c) = ROWS[i].2.captures(line)
             {
                 return self.take(ROWS[i].0, ROWS[i].1, &c, line);
@@ -500,6 +519,9 @@ impl Sums {
             let within = self.list.split_off(from.min(self.list.len()));
             let own = |s: &Sum| s.by == by && s.line.starts_with('[');
             self.list.extend(within.into_iter().filter(own));
+        }
+        if matches!(act, Act::Sum | Act::Also | Act::Rest | Act::GoPackage) {
+            self.lines.end(by);
         }
         match act {
             // What is nested deeper than that is no run of tests.
@@ -643,10 +665,19 @@ impl Sums {
     pub(crate) fn cut_here(&mut self) {
         self.cut_at = Some(self.list.len());
         self.unknown = self.begun.len();
+        self.lines.cut_here();
     }
 
     /// Puts in what the part says that was left out.
-    pub(crate) fn fill(&mut self, part: &Self) {
+    pub(crate) fn fill(&mut self, part: &Self, all_read: bool) {
+        let behind = self
+            .list
+            .get(self.cut_at.unwrap_or(0)..)
+            .unwrap_or_default();
+        let ends = |list: &[Sum], by| list.iter().any(|s| run_lines::ends(s.by, by));
+        let ended = part.list.iter().map(|s| s.by);
+        self.lines
+            .fill(&part.lines, all_read, ended, |by| ends(behind, by));
         self.tap.planned = self.tap.planned.saturating_add(part.tap.planned);
         self.tap.points = self.tap.points.saturating_add(part.tap.points);
         // Else it is within a run whose sum is there.
@@ -1132,10 +1163,23 @@ pub(crate) fn judge(
     let has_file = observed
         .as_ref()
         .is_some_and(|o| o.complete && o.formats.iter().any(from_files));
-    let (mut silent, mut limits) = silent(&said.started.runs, &told, plans, has_file);
+    let streams = [&said.sums[0].lines, &said.sums[1].lines];
+    let ended = |s: usize, by: By| {
+        let whole = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
+        let sums = told[s].iter().filter(whole);
+        sums.filter(|s| run_lines::ends(s.by, by)).count()
+    };
+    let open = run_lines::without_sum(&said.started.runs, streams, ended);
+    let open = open.map(|(by, line)| Sum {
+        by,
+        failed: if line.is_red { 1 } else { LOST },
+        left: 0,
+        kind: Kind::Crash,
+        line: line.text,
+    });
+    let (mut silent, of_pass) = silent(&said.started.runs, &told, plans, has_file);
     // Which of several programs wrote the file is not told by it.
     silent = silent.filter(|_| !has_file || said.started.programs > 1);
-    limits.extend(said.not_again.iter().cloned());
     let mut twice = false;
 
     let mut again: Vec<String> = Vec::new();
@@ -1161,6 +1205,13 @@ pub(crate) fn judge(
         named.sort();
         named.dedup();
     }
+    // A whole results file stands in for the sum.
+    let is_told = |s: &&Sum| {
+        s.failed != LOST || !has_file || !in_files.is_empty() || said.started.programs > 1
+    };
+    if failing.is_empty() {
+        failing.extend(open.as_ref().filter(is_told));
+    }
     let mut advice = None;
     let failed = if !in_files.is_empty() {
         let gradle = |s: &Sum| matches!(s.by, By::Gradle | By::Build);
@@ -1183,7 +1234,7 @@ pub(crate) fn judge(
         Some(match own {
             _ if f.failed == LOST => {
                 format!(
-                    "a run of tests began and did not end, or a filter (`| head`, `| grep`) cut its last lines off: `{line}`{names}"
+                    "a run of tests began and did not end, or a filter (`| head`, `| grep`) cut its last lines off: `{line}`{names} (a test that ends the process itself, as by `exit(0)`, does the same)"
                 )
             }
             Some(_) => format!("its runner reports failures: `{line}`{names}"),
@@ -1209,6 +1260,9 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
+    // What limits a pass is not said without one.
+    let of_pass = of_pass.into_iter().filter(|_| failed.is_none());
+    let limits = of_pass.chain(said.not_again.iter().cloned()).collect();
     Outcome {
         failed,
         advice,

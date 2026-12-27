@@ -612,6 +612,11 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
     let mut parts = vec!["static analysis".to_string()];
     match &report.test_run {
         Some(tr) => match &tr.observed_tests {
+            // Gradle kept them, and they count against a test only.
+            Some(obs) if obs.formats.is_empty() => parts.push(
+                "test suite exit code, and the failures and skips in the results of an earlier run"
+                    .to_string(),
+            ),
             Some(obs) => parts.push(format!(
                 "per-test results ({}, {} passed)",
                 crate::term::md_text(&obs.formats.join("+")),

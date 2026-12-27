@@ -132,6 +132,7 @@ mod results_xml;
 #[doc(hidden)]
 mod revision;
 pub(crate) mod run_config;
+pub(crate) mod run_lines;
 mod run_outcome;
 pub mod runner;
 #[doc(hidden)]

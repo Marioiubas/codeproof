@@ -110,18 +110,24 @@ pub(crate) fn notes(tasks: &Tasks, without_results: &BTreeSet<String>) -> Vec<St
                 " Of {n} of them no results were found in `build/test-results`, so failures or skips of then are not known."
             ),
         };
+        let is = match tool {
+            Tool::QuietGradle => "can be",
+            _ => "is",
+        };
         out.push(format!(
-            "{names}: {what}, so a pass is that of an earlier run.{lost} Use `{option}` to run the tests now."
+            "{names}: {what}, so a pass {is} that of an earlier run.{lost} Use `{option}` to run the tests now."
         ));
     }
     out
 }
 
 /// The failures and skips that Gradle keeps of these tasks, and what to say.
+/// `has_results`: the results files of the project are of this run.
 pub(crate) fn results(
     root: &Path,
     mut tasks: Tasks,
     started: SystemTime,
+    has_results: bool,
 ) -> (Option<ObservedTests>, Vec<String>) {
     let (mut patterns, mut quiet) = (Vec::new(), Vec::new());
     let (mut lost, mut others) = (BTreeSet::new(), Tasks::new());
@@ -164,7 +170,7 @@ pub(crate) fn results(
     }
     tasks.retain(|t| !others.contains(t));
     // What was written now is of this run.
-    if !quiet.is_empty() && read(root, &quiet, Some(started)).is_some() {
+    if has_results || !quiet.is_empty() && read(root, &quiet, Some(started)).is_some() {
         tasks.retain(|(tool, _)| *tool != Tool::QuietGradle);
     }
     let found = read(root, &patterns, None).map(against);

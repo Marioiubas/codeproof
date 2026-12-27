@@ -413,7 +413,7 @@ pub(crate) fn run_command_leaving_out(
         for (stream, c) in cut.iter().enumerate() {
             if let Some(c) = c {
                 said.add_cut(&c.said, c.all_read);
-                said.fill(stream, &c.said);
+                said.fill(stream, &c.said, c.all_read);
             }
         }
         zero_tests_detected = none_ran(command, Some(working_dir), &said)
