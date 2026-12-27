@@ -54,7 +54,7 @@ use std::rc::Rc;
 const MOST_FUNCTIONS: usize = 200;
 const MOST_CALLS: usize = 4_000;
 /// The same for all subtests of a file together.
-pub(super) const MOST_OF_FILE: usize = 1_000_000;
+pub(super) const MOST_OF_FILE: usize = 500_000;
 
 /// What finds the function that a name stands for.
 pub(super) struct Lookup<'c> {
