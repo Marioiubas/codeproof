@@ -1,0 +1,787 @@
+=== pytest -v: a skip in colour (recorded)
+command python3 -m pytest -v -rs --color=yes
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+␛[1m============================= test session starts ==============================␛[0m
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+␛[1mcollecting ... ␛[0mcollected 3 items
+
+tests/test_pay.py::test_refund ␛[32mPASSED␛[0m␛[32m                                    [ 33%]␛[0m
+tests/test_pay.py::test_refund_in_db ␛[33mSKIPPED␛[0m (no database)␛[32m               [ 66%]␛[0m
+tests/test_pay.py::test_slow ␛[32mPASSED␛[0m␛[32m                                      [100%]␛[0m
+
+␛[36m␛[1m=========================== short test summary info ============================␛[0m
+␛[33mSKIPPED␛[0m [1] tests/test_pay.py:18: no database
+␛[32m========================= ␛[32m␛[1m2 passed␛[0m, ␛[33m1 skipped␛[0m␛[32m in 0.03s␛[0m␛[32m =========================␛[0m
+=== pytest -v: control without colour (recorded)
+command python3 -m pytest -v -rs
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_pay.py::test_refund PASSED                                    [ 33%]
+tests/test_pay.py::test_refund_in_db SKIPPED (no database)               [ 66%]
+tests/test_pay.py::test_slow PASSED                                      [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_pay.py:18: no database
+========================= 2 passed, 1 skipped in 0.03s =========================
+=== cargo: `-- --color=always` (recorded)
+command cargo test --lib -- --color=always
+ran @R-1
+failed @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    #[ignore = "no database"]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+    Finished `test` profile [unoptimized] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/build/pay/dd661d66f005bd28/out/pay-dd661d66f005bd28)
+
+running 3 tests
+test tests::refunds_in_db ... ␛[33mignored, no database␛(B␛[m
+test tests::refunds ... ␛[32mok␛(B␛[m
+test tests::slow ... ␛[32mok␛(B␛[m
+
+test result: ␛[32mok␛(B␛[m. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+=== cargo: control without colour (recorded)
+command cargo test --lib
+ran @R-1
+failed @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    #[ignore = "no database"]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+    Finished `test` profile [unoptimized] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/build/pay/dd661d66f005bd28/out/pay-dd661d66f005bd28)
+
+running 3 tests
+test tests::refunds_in_db ... ignored, no database
+test tests::slow ... ok
+test tests::refunds ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== cargo: the end of a colour of another terminal
+command cargo test --lib -- --color=always
+ran @R-1
+failed @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    #[ignore = "no database"]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+    Finished `test` profile [unoptimized] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/build/pay/dd661d66f005bd28/out/pay-dd661d66f005bd28)
+
+running 3 tests
+test tests::refunds_in_db ... ␛[33mignored, no database␛[m␏
+test tests::refunds ... ␛[32mok␛[m␏
+test tests::slow ... ␛[32mok␛[m␏
+
+test result: ␛[32mok␛[m␏. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+=== node: the spec reporter with FORCE_COLOR=1 (recorded)
+command node --test --test-reporter=spec
+traced @R-1
+no @S-1
+
+@@@ file pay.js
+exports.refund = (n) => -n;
+@@@ file pay.test.js
+const test = require('node:test');
+const assert = require('node:assert');
+const { refund } = require('./pay');
+
+test.describe('pay', () => {
+  // @req(R-1)
+  test('refunds', () => {
+    assert.equal(refund(2), -2);
+  });
+  // @req(S-1)
+  test('refunds in the database', { skip: !process.env.PAY_DB }, () => {
+    assert.equal(refund(3), -3);
+  });
+});
+@@@ console
+▶ pay
+  ␛[32m✔ refunds ␛[90m(0.617476ms)␛[39m␛[39m
+  ␛[90m﹣ refunds in the database ␛[90m(13.311427ms)␛[39m # SKIP␛[39m
+␛[32m✔ pay ␛[90m(14.911713ms)␛[39m␛[39m
+␛[34mℹ tests 2␛[39m
+␛[34mℹ suites 1␛[39m
+␛[34mℹ pass 1␛[39m
+␛[34mℹ fail 0␛[39m
+␛[34mℹ cancelled 0␛[39m
+␛[34mℹ skipped 1␛[39m
+␛[34mℹ todo 0␛[39m
+␛[34mℹ duration_ms 232.31656␛[39m
+=== node: control without colour (recorded)
+command node --test --test-reporter=spec
+traced @R-1
+no @S-1
+
+@@@ file pay.js
+exports.refund = (n) => -n;
+@@@ file pay.test.js
+const test = require('node:test');
+const assert = require('node:assert');
+const { refund } = require('./pay');
+
+test.describe('pay', () => {
+  // @req(R-1)
+  test('refunds', () => {
+    assert.equal(refund(2), -2);
+  });
+  // @req(S-1)
+  test('refunds in the database', { skip: !process.env.PAY_DB }, () => {
+    assert.equal(refund(3), -3);
+  });
+});
+@@@ console
+▶ pay
+  ✔ refunds (1.096297ms)
+  ﹣ refunds in the database (0.165982ms) # SKIP
+✔ pay (10.871686ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 254.1112
+=== bun: FORCE_COLOR=1 (recorded)
+command bun test
+traced @R-1
+noted @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test.skipIf(!process.env.PAY_DB)("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+␛[0m
+pay.test.ts:
+␛[0m␛[32m✓␛[0m ␛[0mpay␛[2m >␛[0m␛[1m refunds␛[0m ␛[0m␛[2m[0.06ms␛[0m␛[2m]␛[0m
+␛[0m␛[33m»␛[2m ␛[0m␛[2mpay␛[2m >␛[0m␛[2m refunds in the database␛[0m
+␛[0m␛[32m✓␛[0m ␛[0mpay␛[2m >␛[0m␛[1m is slow␛[0m
+
+␛[0m␛[32m 2 pass␛[0m
+ ␛[0m␛[33m1 skip␛[0m
+␛[0m␛[2m 0 fail␛[0m
+ 2 expect() calls
+Ran 3 tests across 1 file. ␛[0m␛[2m[␛[1m12.00ms␛[0m␛[2m]␛[0m
+␛[0m␛[1mbun test ␛[0m␛[2mv1.4.4 (38afee6c8)␛[0m
+=== bun: control without colour (recorded)
+command bun test
+noted @R-1
+noted @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test.skipIf(!process.env.PAY_DB)("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+pay.test.ts:
+(pass) pay > refunds [0.07ms]
+(skip) pay > refunds in the database
+(pass) pay > is slow [0.01ms]
+
+ 2 pass
+ 1 skip
+ 0 fail
+ 2 expect() calls
+Ran 3 tests across 1 file. [13.00ms]
+bun test v1.4.4 (38afee6c8)
+=== maven: control without colour (recorded)
+command mvn test
+noted @R-1
+noted @S-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+
+public class Pay {
+  public static int refund(int n) {
+    return -n;
+  }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import org.junit.jupiter.api.Test;
+
+class PayTest {
+  // @req(R-1)
+  @Test
+  void refunds() {
+    assertEquals(-2, Pay.refund(2));
+  }
+
+  // @req(S-1)
+  @Test
+  void refundsInDb() {
+    assumeTrue(System.getenv("PAY_DB") != null);
+    assertEquals(-3, Pay.refund(3));
+  }
+}
+@@@ console
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running shop.PayTest
+[WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.329 s -- in shop.PayTest
+[INFO]
+[INFO] Results:
+[INFO]
+[WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1
+[INFO]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  8.733 s
+[INFO] Finished at: 2026-12-27T09:52:40Z
+[INFO] ------------------------------------------------------------------------
+=== gradle: control without colour (recorded)
+command gradle test
+traced @R-1
+no @S-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+
+public class Pay {
+  public static int refund(int n) {
+    return -n;
+  }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import org.junit.jupiter.api.Test;
+
+class PayTest {
+  // @req(R-1)
+  @Test
+  void refunds() {
+    assertEquals(-2, Pay.refund(2));
+  }
+
+  // @req(S-1)
+  @Test
+  void refundsInDb() {
+    assumeTrue(System.getenv("PAY_DB") != null);
+    assertEquals(-3, Pay.refund(3));
+  }
+}
+@@@ console
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build
+> Task :compileJava
+> Task :processResources NO-SOURCE
+> Task :classes
+> Task :compileTestJava
+> Task :processTestResources NO-SOURCE
+> Task :testClasses
+
+> Task :test
+
+PayTest > refundsInDb() SKIPPED
+
+PayTest > refunds() PASSED
+
+BUILD SUCCESSFUL in 1m 30s
+3 actionable tasks: 3 executed
+=== maven: -Dstyle.color=always (recorded)
+command mvn test
+noted @R-1
+noted @S-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+
+public class Pay {
+  public static int refund(int n) {
+    return -n;
+  }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import org.junit.jupiter.api.Test;
+
+class PayTest {
+  // @req(R-1)
+  @Test
+  void refunds() {
+    assertEquals(-2, Pay.refund(2));
+  }
+
+  // @req(S-1)
+  @Test
+  void refundsInDb() {
+    assumeTrue(System.getenv("PAY_DB") != null);
+    assertEquals(-3, Pay.refund(3));
+  }
+}
+@@@ console
+[␛[1;34mINFO␛[m]  T E S T S
+[␛[1;34mINFO␛[m] -------------------------------------------------------
+[␛[1;34mINFO␛[m] Running shop.␛[1mPayTest␛[m
+[␛[1;33mWARNING␛[m] ␛[1;33mTests ␛[0;1mrun: ␛[0;1m2␛[m, Failures: 0, Errors: 0, ␛[1;33mSkipped: ␛[0;1;33m1␛[m, Time elapsed: 0.321 s -- in shop.␛[1mPayTest␛[m
+[␛[1;34mINFO␛[m]
+[␛[1;34mINFO␛[m] Results:
+[␛[1;34mINFO␛[m]
+[␛[1;33mWARNING␛[m] ␛[1;33mTests run: 2, Failures: 0, Errors: 0, Skipped: 1␛[m
+[␛[1;34mINFO␛[m]
+[␛[1;34mINFO␛[m] ␛[1m------------------------------------------------------------------------␛[m
+[␛[1;34mINFO␛[m] ␛[1;32mBUILD SUCCESS␛[m
+[␛[1;34mINFO␛[m] ␛[1m------------------------------------------------------------------------␛[m
+[␛[1;34mINFO␛[m] Total time:  6.225 s
+[␛[1;34mINFO␛[m] Finished at: 2026-12-27T09:52:52Z
+[␛[1;34mINFO␛[m] ␛[1m------------------------------------------------------------------------␛[m
+=== gradle: --console=rich (recorded)
+command gradle test
+traced @R-1
+no @S-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+
+public class Pay {
+  public static int refund(int n) {
+    return -n;
+  }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import org.junit.jupiter.api.Test;
+
+class PayTest {
+  // @req(R-1)
+  @Test
+  void refunds() {
+    assertEquals(-2, Pay.refund(2));
+  }
+
+  // @req(S-1)
+  @Test
+  void refundsInDb() {
+    assumeTrue(System.getenv("PAY_DB") != null);
+    assertEquals(-3, Pay.refund(3));
+  }
+}
+@@@ console
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+
+
+␛[2A␛[1B␛[1m> Starting Daemon␛[m␛[17D␛[1B␛[1A> IDLE␛[0K␛[6D␛[1B␛[2ADaemon will be stopped at the end of the build
+␛[1B␛[0K
+␛[2A␛[0K␛[1B> IDLE␛[6D␛[1B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [91ms]␛[m␛[38D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [194ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [291ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [394ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [491ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [592ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [696ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [792ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [896ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [991ms]␛[m␛[39D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [1s]␛[m␛[0K␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [2s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [3s]␛[m␛[36D␛[2B␛[1A␛[1m> Evaluating settings␛[m␛[21D␛[1B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [4s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [5s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [6s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [7s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% INITIALIZING [8s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [8s]␛[m␛[0K␛[35D␛[1B␛[1m> Loading projects␛[m␛[0K␛[18D␛[1B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [9s]␛[m␛[35D␛[2B␛[1A␛[1m> root project␛[m␛[0K␛[14D␛[1B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [10s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [11s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [12s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [13s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% CONFIGURING [14s]␛[m␛[36D␛[2B␛[2A␛[1m<␛[0;32;1m=============␛[0;39;1m> 100% CONFIGURING [14s]␛[m␛[38D␛[1B> IDLE␛[0K␛[6D␛[1B␛[2A␛[1m<␛[0;32;1m=============␛[0;39;1m> 100% CONFIGURING [15s]␛[m␛[38D␛[2B␛[2A␛[1m<␛[0;32;1m=============␛[0;39;1m> 100% CONFIGURING [16s]␛[m␛[38D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% EXECUTING [16s]␛[m␛[0K␛[34D␛[2B␛[2A␛[1m<␛[0;1m-------------> 0% EXECUTING [17s]␛[m␛[34D␛[2B␛[1A␛[1m> :compileJava␛[m␛[14D␛[1B␛[2A␛[1m<␛[0;32;1m=====␛[0;39;1m--------> 42% EXECUTING [17s]␛[m␛[35D␛[1B␛[1m> :compileTestJava␛[m␛[18D␛[1B␛[1A␛[1m> :compileTestJava > Resolve dependencies of :testCompileClasspath␛[m␛[66D␛[1B␛[2A␛[1m<␛[0;32;1m=====␛[0;39;1m--------> 42% EXECUTING [18s]␛[m␛[35D␛[2B␛[2A␛[1m<␛[0;32;1m=====␛[0;39;1m--------> 42% EXECUTING [19s]␛[m␛[35D␛[1B␛[1m> :compileTestJava > Resolve files of configuration ':testCompileClasspath'␛[m␛[75D␛[1B␛[1A␛[1m> :compileTestJava␛[m␛[0K␛[18D␛[1B␛[2A␛[1m<␛[0;32;1m===========␛[0;39;1m--> 85% EXECUTING [19s]␛[m␛[35D␛[1B␛[1m> :test␛[m␛[0K␛[7D␛[1B␛[1A␛[1m> :test > Resolve dependencies of :testRuntimeClasspath␛[m␛[55D␛[1B␛[1A␛[1m> :test␛[m␛[0K␛[7D␛[1B␛[1A␛[1m> :test > 0 tests completed␛[m␛[27D␛[1B␛[2A␛[1m<␛[0;32;1m===========␛[0;39;1m--> 85% EXECUTING [20s]␛[m␛[35D␛[2B␛[2A␛[1m<␛[0;32;1m===========␛[0;39;1m--> 85% EXECUTING [21s]␛[m␛[35D␛[2B␛[2A␛[1m<␛[0;32;1m===========␛[0;39;1m--> 85% EXECUTING [22s]␛[m␛[35D␛[2B
+␛[1A␛[1m> :test > Executing test shop.PayTest␛[m␛[37D␛[1B␛[3A␛[0K
+␛[1m> Task :test␛[m␛[0K
+␛[0K
+PayTest > refundsInDb() ␛[33mSKIPPED␛[39m
+
+PayTest > refunds() ␛[32mPASSED␛[39m
+␛[0K
+␛[0K
+␛[0K
+␛[3A␛[1m<␛[0;32;1m===========␛[0;39;1m--> 85% EXECUTING [22s]␛[m␛[35D␛[1B␛[1m> :test > 2 tests completed, 1 skipped␛[m␛[38D␛[1B> IDLE␛[6D␛[1B␛[2A␛[1m> :test␛[m␛[0K␛[7D␛[2B␛[3A␛[1m<␛[0;32;1m=============␛[0;39;1m> 100% EXECUTING [22s]␛[m␛[36D␛[1B> IDLE␛[0K␛[6D␛[2B␛[3A␛[0K
+␛[32;1mBUILD SUCCESSFUL␛[0;39m in 32s␛[0K
+3 actionable tasks: 1 executed, 2 up-to-date␛[0K
+␛[0K
+␛[0K
+␛[0K
+␛[3A␛[1m<␛[0;32;1m=============␛[0;39;1m> 100% EXECUTING [23s]␛[m␛[36D␛[1B> IDLE␛[6D␛[1B> IDLE␛[6D␛[1B␛[3A␛[1m<␛[0;1m-------------> 0% WAITING␛[m␛[0K␛[26D␛[3B␛[3A␛[2K␛[1B␛[2K␛[1B␛[2K␛[2A
+=== jest: --color, by hand
+command npx jest --verbose --color
+traced @R-1
+no @S-1
+
+@@@ file src/pay.js
+exports.pay=(n)=>n;
+exports.refund=(n)=>-n;
+@@@ file test/pay.test.js
+const { it, expect, describe } = require("@jest/globals");
+const { pay, refund } = require("../src/pay");
+const db = process.env.PAY_DB;
+const dbIt = db ? it : it.skip;
+describe("pay", () => {
+  // @req(R-1)
+  it("pays an invoice", () => { expect(pay(2)).toBe(2); });
+  // @req(S-1)
+  dbIt("refunds in the database", () => { expect(refund(2)).toBe(-2); });
+});
+@@@ console
+␛[0m␛[7m␛[32m PASS ␛[39m␛[27m␛[0m ␛[2mtest/␛[22m␛[1mpay.test.js␛[22m
+  pay
+    ␛[32m✓␛[39m ␛[2mpays an invoice (2 ms)␛[22m
+    ␛[33m○␛[39m ␛[2mskipped refunds in the database␛[22m
+
+␛[1mTest Suites: ␛[22m␛[1m␛[32m1 passed␛[39m␛[22m, 1 total
+␛[1mTests:       ␛[22m␛[1m␛[33m1 skipped␛[39m␛[22m, ␛[1m␛[32m1 passed␛[39m␛[22m, 2 total
+=== rspec: --force-color, by hand
+command bundle exec rspec --force-color
+traced @R-1
+no @S-1
+
+@@@ file lib/pay.rb
+module Pay
+  def self.pay(n)
+    n
+  end
+  def self.refund(n)
+    -n
+  end
+end
+@@@ file spec/pay_spec.rb
+require "spec_helper"
+require_relative "../lib/pay"
+RSpec.describe Pay do
+  # @req(R-1)
+  it "pays an invoice" do
+    expect(Pay.pay(2)).to eq(2)
+  end
+  # @req(S-1)
+  it "refunds in the database" do
+    skip "no database" unless ENV["PAY_DB"]
+    expect(Pay.refund(2)).to eq(-2)
+  end
+end
+@@@ console
+Pay
+␛[32m  pays an invoice␛[0m
+␛[33m  refunds in the database (PENDING: no database)␛[0m
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) Pay refunds in the database
+     # no database
+     # ./spec/pay_spec.rb:9
+
+Finished in 0.001 seconds (files took 0.05 seconds to load)
+␛[33m2 examples, 0 failures, 1 pending␛[0m
+=== vitest: colours and links to the file, by hand
+command npx vitest run --reporter=verbose
+traced @R-1
+no @S-1
+
+@@@ file src/pay.ts
+export const pay=(n:number)=>n;
+export const refund=(n:number)=>-n;
+@@@ file test/pay.test.ts
+import { it, expect, describe } from "vitest";
+import { pay, refund } from "../src/pay";
+const db = process.env.PAY_DB;
+describe("pay", () => {
+  // @req(R-1)
+  it("pays an invoice", () => { expect(pay(2)).toBe(2); });
+  // @req(S-1)
+  it("refunds in the database", (ctx) => { if (!db) ctx.skip(); expect(refund(2)).toBe(-2); });
+});
+@@@ console
+ RUN  v3.2.4 /w
+
+ ␛[32m✓␛[39m ␛]8;;file:///w/test/pay.test.ts␛\test/pay.test.ts␛]8;;␛\␛[2m >␛[22m pay > pays an invoice 1ms
+ ␛[2m␛[90m↓␛[39m␛[22m ␛]8;;file:///w/test/pay.test.ts␛\test/pay.test.ts␛]8;;␛\␛[2m >␛[22m pay > refunds in the database
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+=== cargo: control for a test that writes over its own line with a carriage return
+command cargo test -- --nocapture --test-threads=1
+ran @R-1
+ran @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+running 2 tests
+test tests::refunds ... 10%␍50%␍100%
+ok
+test tests::refunds_in_db ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== pytest -v: a colour that is cut off at the end of a line takes nothing from the next
+command pytest -v --color=yes
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+␛[1m============================= test session starts ==============================␛[0m
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+␛[1mcollecting ... ␛[0mcollected 3 items
+
+tests/test_pay.py::test_refund ␛[32mPASSED␛[0m␛[32m                                    [ 33%]␛[
+tests/test_pay.py::test_refund_in_db ␛[33mSKIPPED␛[0m (no database)␛[32m               [ 66%]␛[0m
+tests/test_pay.py::test_slow ␛[32mPASSED␛[0m␛[32m                                      [100%]␛[0m
+
+␛[36m␛[1m=========================== short test summary info ============================␛[0m
+␛[33mSKIPPED␛[0m [1] tests/test_pay.py:18: no database
+␛[32m========================= ␛[32m␛[1m2 passed␛[0m, ␛[33m1 skipped␛[0m␛[32m in 0.03s␛[0m␛[32m =========================␛[0m

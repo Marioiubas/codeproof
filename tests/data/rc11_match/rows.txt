@@ -1,0 +1,664 @@
+=== vitest: a row that is filtered out before it runs
+why did not run
+no @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+].filter(([, left]) => left > 0))("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: control when it ran
+ran @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+])("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds 5" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: three rows of which another one is missing too
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+  [8, 3],
+].slice(0, 1))("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: control for titles with a number for a name
+ran @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+])("refunds #%#", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds #0" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds #1" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: titles with a number for a name, and one is missing
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+].filter(([, left]) => left > 0))("refunds #%#", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds #0" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: control for one title for all rows
+ran @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+])("refunds", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: one title for all rows, and one is missing
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+].filter(([, left]) => left > 0))("refunds", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: two rows that have equal values
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [9, 4],
+  [5, 0],
+].slice(1))("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds 5" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: rows that another table gives
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+  ...more,
+].filter(([, left]) => left > 0))("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds 8" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: control for rows of several lines
+ran @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [
+    9,
+    4,
+  ],
+  // @req(R-1)
+  [
+    5,
+    0,
+  ],
+])("refunds a payment", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds a payment" time="0.01"></testcase>
+<testcase classname="test/pay.test.ts" name="refunds a payment" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: two shards that both lack the row
+open @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+].filter(([, left]) => left > 0))("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report a.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+@@@ report b.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== vitest: control for two shards, each with a row
+ran @R-1
+
+@@@ file src/pay.ts
+export const refund = (paid: number, want: number) => paid - want;
+@@@ file test/pay.test.ts
+import { expect, test } from "vitest";
+import { refund } from "../src/pay";
+test.each([
+  [9, 4],
+  // @req(R-1)
+  [5, 0],
+])("refunds %i", (paid, left) => {
+  expect(refund(paid, 5)).toBe(left);
+});
+@@@ report a.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 9" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+@@@ report b.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="test/pay.test.ts" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="test/pay.test.ts" name="refunds 5" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== dotnet: a row that is not compiled
+why did not run
+no @R-1
+
+@@@ file src/Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid, int want) => paid - want; }
+@@@ file tests/PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+#if WINDOWS
+    // @req(R-1)
+    [InlineData(5, 0)]
+#endif
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid, 5));
+    }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="Shop.Tests.PayTests" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== dotnet: control when it is
+ran @R-1
+
+@@@ file src/Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid, int want) => paid - want; }
+@@@ file tests/PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+#if WINDOWS
+    // @req(R-1)
+    [InlineData(5, 0)]
+#endif
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid, 5));
+    }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="Shop.Tests.PayTests" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01"></testcase>
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 5, left: 0)" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== dotnet: rows from another member, too
+open @R-1
+
+@@@ file src/Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid, int want) => paid - want; }
+@@@ file tests/PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+    // @req(R-1)
+    [InlineData(5, 0)]
+    [MemberData(nameof(More))]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid, 5));
+    }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="Shop.Tests.PayTests" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01"></testcase>
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 8, left: 3)" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== dotnet: control for rows from another member
+ran @R-1
+
+@@@ file src/Pay.cs
+namespace Shop;
+public static class Pay { public static int Refund(int paid, int want) => paid - want; }
+@@@ file tests/PayTests.cs
+using Xunit;
+namespace Shop.Tests;
+public class PayTests
+{
+    [Theory]
+    [InlineData(9, 4)]
+    // @req(R-1)
+    [InlineData(5, 0)]
+    [MemberData(nameof(More))]
+    public void Refunds(int paid, int left)
+    {
+        Assert.Equal(left, Pay.Refund(paid, 5));
+    }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="Shop.Tests.PayTests" tests="3" failures="0" errors="0" skipped="0">
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 9, left: 4)" time="0.01"></testcase>
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 5, left: 0)" time="0.01"></testcase>
+<testcase classname="Shop.Tests.PayTests" name="Refunds(paid: 8, left: 3)" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: a row that a filter left out
+why did not run
+no @R-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int refund(int paid, int want) { return paid - want; } }
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "9, 4",
+    // @req(R-1)
+    "5, 0"
+  })
+  void refunds(int paid, int left) {
+    assertEquals(left, Pay.refund(paid, 5));
+  }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="shop.PayTest" tests="1" failures="0" errors="0" skipped="0">
+<testcase classname="shop.PayTest" name="refunds(int, int)[1] 9, 4" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: control when it ran
+ran @R-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int refund(int paid, int want) { return paid - want; } }
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "9, 4",
+    // @req(R-1)
+    "5, 0"
+  })
+  void refunds(int paid, int left) {
+    assertEquals(left, Pay.refund(paid, 5));
+  }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="shop.PayTest" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="shop.PayTest" name="refunds(int, int)[1] 9, 4" time="0.01"></testcase>
+<testcase classname="shop.PayTest" name="refunds(int, int)[2] 5, 0" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: control for names without the values
+ran @R-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int refund(int paid, int want) { return paid - want; } }
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class PayTest {
+  @ParameterizedTest(name = "case {index}")
+  @CsvSource({
+    "9, 4",
+    // @req(R-1)
+    "5, 0"
+  })
+  void refunds(int paid, int left) {
+    assertEquals(left, Pay.refund(paid, 5));
+  }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="shop.PayTest" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="shop.PayTest" name="refunds(int, int)[1] case 1" time="0.01"></testcase>
+<testcase classname="shop.PayTest" name="refunds(int, int)[2] case 2" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: rows from a method, too
+open @R-1
+
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int refund(int paid, int want) { return paid - want; } }
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class PayTest {
+  @ParameterizedTest
+  @CsvSource({
+    "9, 4",
+    // @req(R-1)
+    "5, 0"
+  })
+  @MethodSource("more")
+  void refunds(int paid, int left) {
+    assertEquals(left, Pay.refund(paid, 5));
+  }
+}
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="shop.PayTest" tests="2" failures="0" errors="0" skipped="0">
+<testcase classname="shop.PayTest" name="refunds(int, int)[1] 9, 4" time="0.01"></testcase>
+<testcase classname="shop.PayTest" name="refunds(int, int)[2] 8, 3" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== rstest: control for cases that have numbers alone
+command cargo test
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, want: i64) -> i64 {
+    paid - want
+}
+@@@ file tests/pay.rs
+use pay::refund;
+use rstest::rstest;
+
+#[rstest]
+#[case(9, 4)]
+// @req(R-1)
+#[case(5, 0)]
+fn refunds(#[case] paid: i64, #[case] left: i64) {
+    assert_eq!(refund(paid, 5), left);
+}
+@@@ console
+running 2 tests
+test refunds::case_1 ... ok
+test refunds::case_2 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== rstest: a case that is missing, by numbers alone
+command cargo test
+open @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, want: i64) -> i64 {
+    paid - want
+}
+@@@ file tests/pay.rs
+use pay::refund;
+use rstest::rstest;
+
+#[rstest]
+#[case(9, 4)]
+// @req(R-1)
+#[cfg(windows)]
+#[case(5, 0)]
+fn refunds(#[case] paid: i64, #[case] left: i64) {
+    assert_eq!(refund(paid, 5), left);
+}
+@@@ console
+running 1 tests
+test refunds::case_1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== test_case: a filter that leaves one out
+command cargo test part
+why did not run
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, want: i64) -> i64 {
+    paid - want
+}
+@@@ file tests/pay.rs
+use pay::refund;
+use test_case::test_case;
+
+#[test_case(9, 4 ; "part")]
+// @req(R-1)
+#[test_case(5, 0 ; "whole")]
+fn refunds(paid: i64, left: i64) {
+    assert_eq!(refund(paid, 5), left);
+}
+@@@ console
+running 1 tests
+test refunds::part ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== test_case: control when it ran
+command cargo test
+ran @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(paid: i64, want: i64) -> i64 {
+    paid - want
+}
+@@@ file tests/pay.rs
+use pay::refund;
+use test_case::test_case;
+
+#[test_case(9, 4 ; "part")]
+// @req(R-1)
+#[test_case(5, 0 ; "whole")]
+fn refunds(paid: i64, left: i64) {
+    assert_eq!(refund(paid, 5), left);
+}
+@@@ console
+running 2 tests
+test refunds::part ... ok
+test refunds::whole ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
