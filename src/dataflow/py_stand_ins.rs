@@ -2532,23 +2532,6 @@ impl<'t> TestStandIns<'_, 't, '_> {
         (!place.own.starts_with(LOCAL)).then_some(place.own)
     }
 
-    /// The class of the object that `n` is, by where it is imported from.
-    pub(super) fn class_of(&self, n: Node<'t>) -> Option<String> {
-        // `Order(1)`, and a variable that holds one.
-        let made = n.child_by_field_name("function");
-        let place = self
-            .file
-            .place(made.unwrap_or(n), &self.scope, n.start_byte(), 0)?;
-        let class = made.map_or(place.class, |_| Some(place.own));
-        class.filter(|c| !c.starts_with(LOCAL))
-    }
-
-    /// Whether anything is put in the place of `n`.
-    pub(super) fn is_set(&self, n: Node<'t>) -> bool {
-        let of = |ask| self.asks(n, ask, &|| self.set_up_runs()).is_some();
-        of(Index::answers) || of(Index::holds)
-    }
-
     /// Whether a call of `callee` runs a stand-in, there and then.
     pub(super) fn is_replaced(&self, callee: Node<'t>) -> bool {
         matches!(self.answers(callee), Some(Says::Yes | Says::Since(_)))

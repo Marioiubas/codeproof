@@ -15,10 +15,9 @@ struct Ctx<'t> {
     /// Declaration roots the file binds itself, at the top level or around
     /// a call: calls to them are not tests.
     js: JsFile,
-    /// Whether an `expect` of the file may wait for an async function.
+    /// Whether an `expect` of the file may wait for an async function: Bun's
+    /// does, and of the project's own it is not known.
     may_wait: bool,
-    /// The test that was last asked whether it calls a `fail`, and the answer.
-    fails: std::cell::Cell<(usize, bool)>,
 }
 
 pub fn analyze(
@@ -46,8 +45,7 @@ pub(crate) fn analyze_with(
         helpers,
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
-        may_wait: may_wait(root, source),
-        fails: Default::default(),
+        may_wait: super::setup::current().bun || own_expect(root, source),
     };
     let first = out.tests.len();
     let mut state = Focus {
@@ -126,7 +124,7 @@ fn walk<'t>(
                 if decl.suite {
                     return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
-                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out)?;
                 if scope.repeated && tc.kind == TestKind::Normal {
                     tc.kind = TestKind::Parameterised;
                 }
@@ -289,7 +287,7 @@ fn extract_js_test<'t>(
     file: &str,
     ctx: &Ctx<'t>,
     out: &mut FileAnalysis,
-) -> TestCase {
+) -> Option<TestCase> {
     let callee_text = decl.callee.as_str();
     let test_name = decl.name.clone();
     let skipped = scope.skipped || !decl.active();
@@ -361,7 +359,9 @@ fn extract_js_test<'t>(
         {
             assertions = 1;
         }
-        if !decl.table {
+        // What a runner's module hands to a test is no callback: to give it on
+        // checks nothing.
+        if !decl.table && ctx.js.by_module(decl).is_none() {
             assertions += count_completion_handoffs(*callback, links, source);
         }
         let mock_calls = count_js_mock_calls(*callback, source);
@@ -380,6 +380,11 @@ fn extract_js_test<'t>(
         }
     }
 
+    let checks_nothing =
+        assertions == 0 && lost.is_empty() && out.findings.len() == findings_before;
+    if checks_nothing && !skipped && ctx.js.may_be_hook(decl) {
+        return None;
+    }
     // A test whose only checks are unawaited already has CP017, which
     // names the fix; CP003 would report the same gap twice.
     let only_unawaited = out.findings[findings_before..]
@@ -395,22 +400,7 @@ fn extract_js_test<'t>(
         )),
         _ => None,
     };
-    // Found by the name of its runner alone, whose handle has more checks than
-    // are known here.
-    let given = node.child_by_field_name("arguments");
-    let more = given.is_some_and(|a| a.named_child_count() > 1);
-    let runner = ctx.js.runner(callee_text);
-    let maybe = assertions == 0
-        && runner.is_some_and(|r| match body {
-            Some(f) => may_check(f, r, source),
-            None => more,
-        });
-    // `t.test("setup fixtures", …)` prepares the others, and may check nothing.
-    let step = runner.is_some() && super::decl::prepares(&test_name).is_some();
-    if maybe && !skipped {
-        assertions = 1;
-        out.unsure.push(node.start_position().row + 1);
-    } else if let Some(message) = message.filter(|_| !skipped && !step) {
+    if let Some(message) = message.filter(|_| !skipped) {
         out.findings.push(make_finding(
             FindingKind::AssertionlessTest,
             Severity::High,
@@ -426,7 +416,7 @@ fn extract_js_test<'t>(
         out.findings.extend(lost.into_iter().map(|(f, _)| f));
     }
 
-    TestCase {
+    Some(TestCase {
         only_stand_ins: false,
         reported_as: Vec::new(),
         scope: Vec::new(),
@@ -439,66 +429,7 @@ fn extract_js_test<'t>(
         skipped,
         requirement_ids: req_ids,
         kind: decl.kind,
-    }
-}
-
-/// Whether the function of a test does something with what its runner hands
-/// it, or with the runner, that may be a check: calls a method of it that is
-/// not known to be none, or passes it on.
-fn may_check(f: Node<'_>, runner: &str, source: &str) -> bool {
-    const NO_CHECK: &[&str] = &[
-        "after",
-        "afterEach",
-        "async",
-        "before",
-        "beforeEach",
-        "comment",
-        "context",
-        "diagnostic",
-        "end",
-        "log",
-        "mock",
-        "name",
-        "plan",
-        "signal",
-        "skip",
-        "teardown",
-        "test",
-        "timeout",
-        "title",
-        "todo",
-    ];
-    let given = f.child_by_field_name("parameter").or_else(|| {
-        let all = f.child_by_field_name("parameters")?;
-        all.named_child(0)
-    });
-    let given = given.map(|g| g.child_by_field_name("pattern").unwrap_or(g));
-    if given.is_some_and(|g| g.kind() != "identifier") {
-        return true;
-    }
-    let handle = given.map_or(runner, |g| node_text(g, source));
-    // `tape("x", require("./checks"))`, a macro of AVA.
-    let Some(body) = f.child_by_field_name("body") else {
-        return true;
-    };
-    let mut may = false;
-    crate::walk::preorder_with(body, [body; 2], |n, &[above, over]| {
-        if n.kind() == "identifier" && [handle, runner].contains(&node_text(n, source)) {
-            let name = above.child_by_field_name("property");
-            let name = name.map_or("", |p| node_text(p, source));
-            // `t.end(error)`, and `t.end` as what is called with one.
-            let ends = over.kind() == "call_expression"
-                && over.child_by_field_name("function") == Some(above)
-                && over
-                    .child_by_field_name("arguments")
-                    .is_some_and(|a| a.named_child_count() == 0);
-            may |= !NO_CHECK.contains(&name) || (name == "end" && !ends);
-        }
-        // `require("assert").equal(…)`
-        may |= n.kind() == "identifier" && node_text(n, source) == "require";
-        (!may).then_some([n, above])
-    });
-    may
+    })
 }
 
 /// Places where a test hands its completion callback (mocha's `done`) to
@@ -758,7 +689,7 @@ fn js_assertions_at<'t>(
             return (1, true);
         }
 
-        if !ctx.may_wait && never_throws(node, func, fn_text, source) {
+        if !ctx.may_wait && never_throws(node, func, fn_text) {
             out.findings.push(make_finding(
                 FindingKind::TautologicalAssertion,
                 Severity::High,
@@ -840,7 +771,7 @@ fn js_assertions_at<'t>(
                 return (count, false);
             }
             let literal = asserts_literal_true(node, fn_text);
-            if literal && says_that_none_failed(node, callback, source, ctx) {
+            if literal && says_that_none_failed(node, callback, source, &ctx.links) {
                 return (count, false);
             }
             if literal || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
@@ -1034,93 +965,66 @@ fn is_awaited_or_returned<'t>(
     false
 }
 
-/// Whether the `expect` or `assert` of a file is one that may wait for the
-/// promise of an async function: Bun's does, and one that the project has
-/// from elsewhere is not known.
-fn may_wait(root: Node<'_>, source: &str) -> bool {
-    const PLAIN: &[&str] = &[
-        "@jest/globals",
-        "@playwright/test",
-        "assert",
-        "assert/strict",
-        "chai",
-        "node:assert",
-        "node:assert/strict",
-        "vitest",
-    ];
-    let named = |n: Node<'_>| {
-        let mut words = node_text(n, source).split(|c: char| !c.is_alphanumeric());
-        words.any(|w| matches!(w, "expect" | "assert"))
-    };
+/// Whether the file has its `expect` or `assert` from elsewhere than from a
+/// library that is known here.
+fn own_expect(root: Node<'_>, source: &str) -> bool {
+    const KNOWN: &str = "@jest/globals @playwright/test assert assert/strict chai vitest";
+    let named = |n: &str| matches!(n, "expect" | "assert");
     let mut w = root.walk();
     root.named_children(&mut w).any(|item| {
-        let of = item.child_by_field_name("source");
-        let of = of.map(|s| node_text(s, source).trim_matches(['"', '\'']));
-        let mut w = item.walk();
-        match item.kind() {
-            "import_statement" => {
-                of == Some("bun:test") || named(item) && of.is_none_or(|s| !PLAIN.contains(&s))
-            }
-            "function_declaration" => item.child_by_field_name("name").is_some_and(named),
-            "lexical_declaration" | "variable_declaration" => {
-                item.named_children(&mut w).any(|d| {
-                    let value = d.child_by_field_name("value");
-                    let value = value.map_or("", |v| node_text(v, source));
-                    let quoted = value.split(['"', '\'']).nth(1);
-                    d.child_by_field_name("name").is_some_and(named)
-                        && !value.starts_with("chai.")
-                        && !quoted.is_some_and(|s| PLAIN.contains(&s))
-                })
-            }
-            _ => false,
-        }
+        let from = crate::dataflow::js_names::from_modules(item, source);
+        let text = node_text(item, source);
+        let mut head = text
+            .split(['=', '('])
+            .next()
+            .unwrap_or("")
+            .split(|c: char| !c.is_alphanumeric());
+        let makes = matches!(
+            item.kind(),
+            "function_declaration" | "lexical_declaration" | "variable_declaration"
+        );
+        makes && from.is_empty() && !text.contains("chai") && head.any(named)
+            || from.iter().filter(|of| named(of.local)).any(|of| {
+                let spec = of.spec.strip_prefix("node:").unwrap_or(of.spec);
+                !KNOWN.split(' ').any(|k| k == spec)
+            })
     })
 }
 
 /// `expect(async () => …).not.toThrow()`, Chai's `.to.not.throw()` and Node's
 /// `assert.doesNotThrow(async () => …)`: nothing waits for the promise. Not
 /// `.resolves.not.toThrow()`, which does.
-fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str, source: &str) -> bool {
-    fn given(call: Node<'_>) -> Option<Node<'_>> {
-        let mut n = call.child_by_field_name("arguments")?.named_child(0)?;
-        while n.kind() == "parenthesized_expression" {
-            n = n.named_child(0)?;
-        }
-        Some(n)
-    }
-    let is_async = |n: Option<Node<'_>>| {
-        n.is_some_and(|n| {
-            matches!(n.kind(), "arrow_function" | "function_expression")
-                && n.child(0).is_some_and(|c| c.kind() == "async")
-        })
-    };
-    if fn_text == "assert.doesNotThrow" {
-        return is_async(given(call));
-    }
-    if !fn_text.starts_with("expect(") {
-        return false;
-    }
-    let mut on = callee;
-    let mut path: Vec<&str> = Vec::new();
-    while on.kind() == "member_expression" {
-        path.extend(
-            on.child_by_field_name("property")
-                .map(|p| node_text(p, source)),
+fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str) -> bool {
+    let of = if fn_text == "assert.doesNotThrow" {
+        call
+    } else {
+        // What comes after `expect(…)`.
+        let words = fn_text.rsplit(')').next().unwrap_or("").split('.');
+        let mut words: Vec<&str> = words.map(str::trim).filter(|w| !w.is_empty()).collect();
+        let throws = matches!(
+            words.pop(),
+            Some("toThrow" | "toThrowError" | "throw" | "throws" | "Throw")
         );
-        match on.child_by_field_name("object") {
-            Some(object) => on = object,
-            None => return false,
+        words.retain(|w| !matches!(*w, "to" | "be" | "does"));
+        if !fn_text.starts_with("expect(") || !throws || words != ["not"] {
+            return false;
         }
+        let mut of = callee;
+        while let Some(object) = of.child_by_field_name("object") {
+            of = object;
+        }
+        of
+    };
+    let mut given = of
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(0));
+    while let Some(n) = given.filter(|n| n.kind() == "parenthesized_expression") {
+        given = n.named_child(0);
     }
-    matches!(
-        path.first(),
-        Some(&("toThrow" | "toThrowError" | "throw" | "throws" | "Throw"))
-    ) && path[1..].iter().filter(|p| **p == "not").count() == 1
-        && path[1..]
-            .iter()
-            .all(|p| matches!(*p, "not" | "to" | "be" | "does" | "an" | "a"))
-        && on.kind() == "call_expression"
-        && is_async(given(on))
+    given.is_some_and(|n| {
+        matches!(n.kind(), "arrow_function" | "function_expression")
+            && n.child(0).is_some_and(|c| c.kind() == "async")
+    })
 }
 
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
@@ -1191,23 +1095,32 @@ fn returns_a_check(call: Node<'_>, source: &str) -> bool {
 }
 
 /// Whether `call` is the `t.ok(true)` of `if (passed) { t.ok(true) }` in a test
-/// that calls a `fail` as well: that one is the check.
+/// that calls `t.fail` as well: that one is the check.
 fn says_that_none_failed<'t>(
     call: Node<'t>,
     callback: Node<'t>,
     source: &str,
-    ctx: &Ctx<'t>,
+    links: &crate::walk::Links<'t>,
 ) -> bool {
-    let up = |n: &Node<'t>| ctx.links.parent(*n);
-    let mut above = std::iter::successors(up(&call), up).take(3);
+    let mut above = links.ancestors(call).take(3);
     if !above.any(|n| n.kind() == "if_statement") {
         return false;
     }
-    if ctx.fails.get().0 != callback.id() {
-        let fails = node_text(callback, source).contains(".fail(");
-        ctx.fails.set((callback.id(), fails));
-    }
-    ctx.fails.get().1
+    let text = |n: Node<'_>| node_text(n, source);
+    let member = |call: Node<'t>| {
+        let f = call.child_by_field_name("function")?;
+        let of = f.child_by_field_name("object")?;
+        Some((text(of), text(f.child_by_field_name("property")?)))
+    };
+    let Some((handle, _)) = member(call) else {
+        return false;
+    };
+    let mut fails = false;
+    preorder(callback, |n, _| {
+        fails |= member(n) == Some((handle, "fail"));
+        if fails { Visit::Stop } else { Visit::Descend }
+    });
+    fails
 }
 
 fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {

@@ -269,8 +269,11 @@ pub(super) fn visit_tests(
     let js = crate::analyzer::decl::JsFile::new(root, source);
     let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
     let mut unclear = BTreeSet::new();
+    // Not a hook of tape, which is no test.
+    let tests: BTreeSet<usize> = out.tests.iter().map(|t| t.line).collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
+            && tests.contains(&(node.start_position().row + 1))
             && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
         {
             let is_unclear = analyze_test_body(
@@ -1786,17 +1789,24 @@ pub fn resolve_ts_helper_exports(files: &[ScannedFile]) -> BTreeMap<(String, Str
             let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {
                 continue;
             };
-            let root = tree.root_node();
-            let stand_ins = FileStandIns::new(root, &file.source);
-            let symbols = collect_file_symbols(root, &file.source, &stand_ins);
-            collect_exported_helper_origins(
-                root,
-                &file.source,
-                &file.rel_path,
-                &symbols,
-                &prev,
-                &mut exports,
-            );
+            // One that takes more is not analysed for itself either.
+            let mut found = BTreeMap::new();
+            let whole = crate::walk::bounded(&file.source, || {
+                let root = tree.root_node();
+                let stand_ins = FileStandIns::new(root, &file.source);
+                let symbols = collect_file_symbols(root, &file.source, &stand_ins);
+                collect_exported_helper_origins(
+                    root,
+                    &file.source,
+                    &file.rel_path,
+                    &symbols,
+                    &prev,
+                    &mut found,
+                );
+            });
+            if whole.is_some() {
+                exports.extend(found);
+            }
         }
     }
     exports

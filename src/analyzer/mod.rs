@@ -1319,25 +1319,12 @@ pub fn collect_source_files_reporting(
 /// there is none, for a project of its own, and for one that tests are given
 /// as data.
 fn within_project(files: &[ScannedFile]) -> Option<String> {
-    const PROJECT: &[&str] = &[
-        ".git",
-        "codeproof.toml",
-        "package.json",
-        "pyproject.toml",
-        "setup.py",
-        "setup.cfg",
-        "requirements.txt",
-        "Cargo.toml",
-        "go.mod",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "Gemfile",
-    ];
+    const PROJECT: &str = ".git codeproof.toml package.json pyproject.toml setup.py setup.cfg \
+         requirements.txt Cargo.toml go.mod pom.xml build.gradle build.gradle.kts Gemfile";
     let first = files.first()?;
     let depth = Path::new(&first.rel_path).components().count();
     let root = first.abs_path.ancestors().nth(depth)?.canonicalize().ok()?;
-    let is_project = |d: &Path| PROJECT.iter().any(|m| d.join(m).exists());
+    let is_project = |d: &Path| PROJECT.split_whitespace().any(|m| d.join(m).exists());
     if is_project(&root) || !root.join(&first.rel_path).exists() {
         return None;
     }
@@ -1349,12 +1336,22 @@ fn within_project(files: &[ScannedFile]) -> Option<String> {
 }
 
 /// The files that only their place in the project around the scanned directory
-/// shows to be test code.
+/// shows to be test code, where tests stand in it that no directory below it
+/// is for.
 fn tests_by_place(files: &[ScannedFile]) -> std::collections::BTreeSet<&str> {
     let Some(above) = within_project(files) else {
         return Default::default();
     };
     let is_test = |p: &str| Language::is_test_file(Path::new(p));
+    // An application that is kept there has its own, or none.
+    let beside = |f: &ScannedFile| {
+        let path = f.rel_path.as_str();
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        is_test(name) && !is_test(&format!("{dir}/main.py"))
+    };
+    if !files.iter().any(beside) {
+        return Default::default();
+    }
     let paths = files.iter().map(|f| f.rel_path.as_str());
     paths
         .filter(|p| !is_test(p) && is_test(&format!("{above}{p}")))
@@ -2040,7 +2037,6 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
-        unsure: Vec::new(),
         unanalyzed: Some(why),
     }
 }
@@ -2112,7 +2108,6 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
-        unsure: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -2718,8 +2713,8 @@ impl PackageIndex {
         };
         // Only a test is judged by them.
         if !of.is_empty() && Language::is_test_source(Path::new(&file.rel_path), &file.source) {
-            for i in idents().iter().copied().chain([""]) {
-                for key in ["", ".", "@", "#", "!"].map(|kind| format!("{of}:{kind}{i}")) {
+            for i in idents() {
+                for key in ["", ".", "@"].map(|kind| format!("{of}:{kind}{i}")) {
                     let found = self.shapes.get_key_value(&key);
                     out.shapes
                         .extend(found.map(|(k, s)| (k.clone(), s.clone())));

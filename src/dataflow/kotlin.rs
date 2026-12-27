@@ -42,6 +42,16 @@ pub fn analyze_kotlin_tests(
     let (stubs_placed, real_placed) = (placed(&cx.stubs), placed(&cx.real));
     let members_positions: Vec<usize> = cx.members.iter().map(|(_, _, pos)| *pos).collect();
     let members_placed = Placed::new(&members_positions, &bodies);
+    // By what they stand in: not looked for among all tests by each of them.
+    let mut properties: Properties<'_> = Default::default();
+    crate::walk::preorder(root, |n, _| {
+        if n.kind() == "property_declaration"
+            && let Some(scope) = links.parent(n)
+        {
+            properties.entry(scope.id()).or_default().push(n);
+        }
+        Visit::Descend
+    });
     let mut unclear = BTreeSet::new();
     for (t, body) in tests.iter().zip(&bodies) {
         let mut st = St::default();
@@ -65,7 +75,7 @@ pub fn analyze_kotlin_tests(
                 set.insert(member.clone());
             }
         }
-        cx.seed_enclosing(t.node, &links, &mut st);
+        cx.seed_enclosing(t.node, &links, &properties, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
         st.own_questions = cx.own_questions(t.body).unwrap_or_default();
         cx.body(t.body, &mut st);
@@ -127,6 +137,9 @@ struct Kt<'a> {
 
 /// How deep the scopes are nested of which each has its seed kept.
 const KEPT_SCOPES: usize = 32;
+
+/// The properties of each scope, by its node.
+type Properties<'t> = std::collections::HashMap<usize, Vec<Node<'t>>>;
 
 /// The environment and the mocks a test starts from, and whether working
 /// them out went past the depth bound (see [`MAX_EVAL_DEPTH`]).
@@ -824,7 +837,13 @@ impl<'a> Kt<'a> {
     /// production objects and mocks it can use. Only `val`s initialised
     /// with a production object or a mock, or annotated as mocks, are
     /// read; anything else stays unknown.
-    fn seed_enclosing<'t>(&self, test: Node<'t>, links: &Links<'t>, st: &mut St<'_>) {
+    fn seed_enclosing<'t>(
+        &self,
+        test: Node<'t>,
+        links: &Links<'t>,
+        properties: &Properties<'t>,
+        st: &mut St<'_>,
+    ) {
         // The seed depends only on the scopes and on which mocks are
         // stubbed. The scopes are read outermost first, each from the
         // seed of the scopes around it: a scope's seed is worked out once
@@ -865,7 +884,8 @@ impl<'a> Kt<'a> {
         // `context` to themselves, all share the scope around those. Of the
         // scopes nested deeper than any that is written, only the last.
         for (i, scope) in pending.iter().rev().enumerate() {
-            self.seed_scope(*scope, st);
+            let own = properties.get(&scope.id());
+            self.seed_scope(own.into_iter().flatten().copied(), st);
             if i < KEPT_SCOPES || i + 1 == pending.len() {
                 let seed = (st.env.clone(), st.mocks.clone(), st.budget.exceeded());
                 let mut seeds = self.seeds.borrow_mut();
@@ -875,13 +895,9 @@ impl<'a> Kt<'a> {
         }
     }
 
-    fn seed_scope(&self, scope: Node<'_>, st: &mut St<'_>) {
-        let mut w = scope.walk();
-        for p in scope.named_children(&mut w) {
+    fn seed_scope<'t>(&self, properties: impl Iterator<Item = Node<'t>>, st: &mut St<'_>) {
+        for p in properties {
             crate::walk::count(1);
-            if p.kind() != "property_declaration" {
-                continue;
-            }
             let (names, value) = property_parts(p, self.source);
             let anns = annotations_of(p, self.source);
             for name in &names {

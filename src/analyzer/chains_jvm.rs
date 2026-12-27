@@ -324,18 +324,17 @@ struct Tell<'t, 's> {
     name: &'s str,
 }
 
-struct Declared<'t, 's> {
+struct Declared<'s> {
     at: usize,
     /// Its type as written, or how its value starts.
     ty: &'s str,
-    value: Option<Node<'t>>,
 }
 
 struct Chains<'t, 's> {
     source: &'s str,
     links: Links<'t>,
     names: HashMap<&'s str, Vec<Node<'t>>>,
-    declared: HashMap<&'s str, Vec<Declared<'t, 's>>>,
+    declared: HashMap<&'s str, Vec<Declared<'s>>>,
     tells: Vec<Tell<'t, 's>>,
     /// The type of what each method of the file returns; empty when two of
     /// one name differ.
@@ -354,8 +353,6 @@ struct Chains<'t, 's> {
     hooked: bool,
     /// The names that were asked about, and whether each is an executor.
     executors: RefCell<HashMap<&'s str, bool>>,
-    /// `Executors` is not that of `java.util.concurrent`.
-    own_executors: bool,
 }
 
 /// How many variables deep a value is followed, and in how many lambdas a
@@ -409,11 +406,6 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> (Vec<Span>, Unsettled) {
                 .is_some_and(|i| i.trim_start().starts_with("rx."))
         }),
         executors: RefCell::default(),
-        own_executors: source.contains("class Executors")
-            || source.lines().any(|l| {
-                let of = l.trim().trim_end_matches(';').strip_suffix(".Executors");
-                of.is_some_and(|i| i.starts_with("import ") && !i.ends_with(".concurrent"))
-            }),
     };
     let mut lost = Vec::new();
     let mut unsettled = Vec::new();
@@ -467,6 +459,18 @@ fn evident(ty: &str) -> Option<&str> {
     ty.starts_with(char::is_uppercase).then_some(ty)
 }
 
+/// Whether a type is one of `java.util.concurrent` that runs what it is given
+/// on another thread, or a value is made by one: `Executors.newFixedThreadPool(2)`.
+fn is_executor_type(text: &str) -> bool {
+    const EXECUTORS: &str = "AbstractExecutorService CompletionService ExecutorCompletionService \
+         ExecutorService Executors ForkJoinPool ScheduledExecutorService \
+         ScheduledThreadPoolExecutor ThreadPoolExecutor Timer";
+    let text = text.strip_prefix("new ").unwrap_or(text);
+    let text = text.strip_prefix("java.util.concurrent.").unwrap_or(text);
+    let name = text.split(|c: char| !c.is_alphanumeric()).next();
+    EXECUTORS.split_whitespace().any(|e| Some(e) == name)
+}
+
 /// `Mono<Integer>` and `reactor.core.publisher.Mono<Integer>` are `Mono`.
 fn base_type(ty: &str) -> &str {
     let ty = ty.split(['<', '(', '?']).next().unwrap_or(ty).trim();
@@ -493,7 +497,7 @@ impl<'t, 's> Chains<'t, 's> {
                             .or_else(|| self.links.parent(n)?.child_by_field_name("type"))
                             .filter(|t| node_text(*t, source) != "var")
                             .or_else(|| n.child_by_field_name("value"));
-                        self.declare(name, ty, n.child_by_field_name("value"));
+                        self.declare(name, ty);
                     }
                 }
                 // Kotlin.
@@ -506,8 +510,8 @@ impl<'t, 's> Chains<'t, 's> {
                             let last = named(p).last().copied()?;
                             (p.kind() == "property_declaration" && last != n).then_some(last)
                         };
-                        let value = value();
-                        self.declare(*name, ty.or(value), value);
+                        let ty = ty.or_else(value);
+                        self.declare(*name, ty);
                     }
                 }
                 "method_declaration" | "function_declaration" => {
@@ -554,7 +558,7 @@ impl<'t, 's> Chains<'t, 's> {
         calls
     }
 
-    fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>, value: Option<Node<'t>>) {
+    fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>) {
         let ty = ty.map_or("", |t| {
             let t = self.text(t);
             t.lines().next().unwrap_or(t)
@@ -565,7 +569,6 @@ impl<'t, 's> Chains<'t, 's> {
             .push(Declared {
                 at: name.start_byte(),
                 ty,
-                value,
             });
     }
 
@@ -706,7 +709,7 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// The last declaration of a name before `at`, or that of a field below
     /// it.
-    fn declaration(&self, name: &str, at: usize) -> Option<&Declared<'t, 's>> {
+    fn declaration(&self, name: &str, at: usize) -> Option<&Declared<'s>> {
         let all = self.declared.get(name)?;
         all[..all.partition_point(|x| x.at < at)]
             .last()
@@ -811,58 +814,89 @@ impl<'t, 's> Chains<'t, 's> {
             && call.object.is_some_and(|o| self.is_executor(o))
     }
 
-    /// Whether an object runs what it is given on another thread: where all
-    /// that its name is given in the file is made by `java.util.concurrent`,
-    /// and by its name only where the file declares none. Any other may run
-    /// it at once, for its caller.
+    /// Whether an object runs what it is given on another thread: by its type
+    /// where the file declares it, else by its name. Not where the file gives
+    /// it something that runs it at once.
     fn is_executor(&self, o: Node<'t>) -> bool {
-        if self.call(o).is_some() || o.kind() == "object_creation_expression" {
-            return self.makes_executor(o);
+        let text = self.text(o);
+        let by_name = || {
+            let text = text.to_ascii_lowercase();
+            let words = ["exec", "pool", "service", "scheduler", "timer"];
+            words.iter().any(|w| text.contains(w))
+        };
+        if self.is_direct(o) {
+            return false;
+        }
+        if is_executor_type(text) {
+            return true;
+        }
+        if self.call(o).is_some() {
+            return self.own_type(o).map_or_else(by_name, is_executor_type);
         }
         let Some(name) = self.root(o) else {
             return false;
         };
+        let Some(all) = self.declared.get(name) else {
+            return by_name();
+        };
         if let Some(known) = self.executors.borrow().get(name) {
             return *known;
         }
-        let is = match self.declared.get(name) {
-            Some(all) => {
-                let set = self.names.get(name).into_iter().flatten().filter_map(|n| {
-                    let left = self.links.parent(*n)?;
-                    let of = match left.kind() {
-                        "field_access" | "navigation_expression" => self.links.parent(left)?,
-                        _ => left,
-                    };
-                    let is_set = matches!(of.kind(), "assignment_expression" | "assignment");
-                    named(of).last().copied().filter(|v| is_set && v != n)
-                });
-                let mut given = all.iter().filter_map(|d| d.value).chain(set).peekable();
-                given.peek().is_some() && given.all(|v| self.makes_executor(v))
+        let given = self.names.get(name).into_iter().flatten();
+        let given = given.filter_map(|n| {
+            let mut of = self.links.parent(*n)?;
+            if matches!(
+                of.kind(),
+                "field_access" | "navigation_expression" | "variable_declaration"
+            ) {
+                of = self.links.parent(of)?;
             }
-            None => {
-                let name = name.to_ascii_lowercase();
-                let words = ["exec", "pool", "service", "scheduler", "timer"];
-                words.iter().any(|w| name.contains(w))
-            }
+            let sets = matches!(
+                of.kind(),
+                "assignment_expression"
+                    | "assignment"
+                    | "variable_declarator"
+                    | "resource"
+                    | "property_declaration"
+            );
+            named(of)
+                .last()
+                .copied()
+                .filter(|v| sets && v.start_byte() >= n.end_byte())
+        });
+        let given: Vec<_> = given.collect();
+        let is_one = |v: &Node<'t>| {
+            is_executor_type(self.text(*v)) || self.own_type(*v).is_some_and(is_executor_type)
         };
+        let is = !given.iter().any(|v| self.is_direct(*v))
+            && (all.iter().any(|d| is_executor_type(d.ty)) || given.iter().any(is_one));
         self.executors.borrow_mut().insert(name, is);
         is
     }
 
-    /// `Executors.newFixedThreadPool(2)`, `new ThreadPoolExecutor(…)`.
-    fn makes_executor(&self, n: Node<'t>) -> bool {
-        const MADE: &[&str] = &[
-            "Executors.new",
-            "ForkJoinPool.commonPool(",
-            "ForkJoinPool(",
-            "ThreadPoolExecutor(",
-            "ScheduledThreadPoolExecutor(",
-        ];
-        let text = self.text(n);
-        let text = text.strip_prefix("new ").unwrap_or(text);
-        let text = text.strip_prefix("java.util.concurrent.").unwrap_or(text);
-        let extends = named(n).iter().any(|c| c.kind() == "class_body");
-        !extends && !self.own_executors && MADE.iter().any(|m| text.starts_with(m))
+    /// The type of what a call of a method of the file gives.
+    fn own_type(&self, call: Node<'t>) -> Option<&'s str> {
+        let call = self.call(call).filter(|c| c.object.is_none())?;
+        self.returns.get(call.name).copied()
+    }
+
+    /// `Runnable::run`, a lambda, an object of a class of the project's own,
+    /// Guava's `directExecutor()`.
+    fn is_direct(&self, value: Node<'t>) -> bool {
+        let text = self.text(value);
+        match value.kind() {
+            "lambda_expression" | "method_reference" | "lambda_literal" | "callable_reference"
+            | "object_literal" => true,
+            "object_creation_expression" => {
+                named(value).iter().any(|c| c.kind() == "class_body") || !is_executor_type(text)
+            }
+            // `SyncExecutor()` in Kotlin.
+            "call_expression" if text.starts_with(char::is_uppercase) => {
+                let name = text.split('(').next().unwrap_or(text);
+                !name.contains('.') && !is_executor_type(name)
+            }
+            _ => text.contains("irectExecutor"),
+        }
     }
 
     /// What the chain of calls that ends with `o` is known to be of.

@@ -69,6 +69,8 @@ pub(super) struct GoTestState<'a> {
     /// a literal initialiser says nothing about their final value.
     escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
+    /// What each name that was set held before, in order.
+    held: Vec<(String, Option<ValueOrigin>)>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -79,6 +81,13 @@ pub(super) struct GoTestState<'a> {
     /// The same of those that may have ended the round of the loop.
     decided_in_loop: Option<ValueOrigin>,
     budget: Budget,
+}
+
+impl GoTestState<'_> {
+    fn set(&mut self, name: String, origin: ValueOrigin) {
+        let before = self.env.insert(name.clone(), origin);
+        self.held.push((name, before));
+    }
 }
 
 pub(super) fn analyze_go_test_body<'a>(
@@ -97,6 +106,7 @@ pub(super) fn analyze_go_test_body<'a>(
         names,
         escaped,
         env: BTreeMap::new(),
+        held: Vec::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -238,7 +248,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     .get(idx)
                     .map(|r| eval_go_expr(*r, source, state))
                     .unwrap_or(joined);
-                state.env.insert(name, origin);
+                state.set(name, origin);
             }
         }
         "var_declaration" => {
@@ -254,7 +264,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     let mut names = Vec::new();
                     collect_go_lhs_names(name_node, source, &mut names);
                     for n in names {
-                        state.env.insert(n, origin);
+                        state.set(n, origin);
                     }
                 }
             }
@@ -285,7 +295,7 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
             }
         }
         "if_statement" => {
-            let before = state.env.clone();
+            let before = state.held.len();
             if let Some(init) = stmt.child_by_field_name("initializer") {
                 analyze_go_stmt(init, source, state);
             }
@@ -324,11 +334,16 @@ fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
                     state.decided_in_loop = Some(so_far.map_or(origin, |o| o.join(origin)));
                 }
             }
-            for (k, prev) in before {
-                if let Some(cur) = state.env.get_mut(&k)
-                    && *cur != prev
+            // What it set may be as it was: only that, however much there is.
+            let mut seen = BTreeSet::new();
+            crate::walk::count(state.held.len() - before);
+            for i in before..state.held.len() {
+                let (name, prev) = state.held[i].clone();
+                if seen.insert(name.clone())
+                    && let (Some(prev), Some(cur)) = (prev, state.env.get(&name).copied())
+                    && cur != prev
                 {
-                    *cur = prev.join(*cur);
+                    state.set(name, prev.join(cur));
                 }
             }
         }

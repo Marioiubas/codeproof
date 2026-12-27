@@ -249,6 +249,43 @@ pub(crate) fn of_modules<'s>(declarator: Node<'_>, source: &'s str) -> Option<Ve
     Some(out)
 }
 
+/// The names that a statement takes from modules, by `import` or `require`.
+pub(crate) fn from_modules<'s>(item: Node<'_>, source: &'s str) -> Vec<OfModule<'s>> {
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut w = item.walk();
+    let Some(spec) = item.child_by_field_name("source") else {
+        let all = item.named_children(&mut w);
+        return all
+            .filter_map(|d| of_modules(d, source))
+            .flatten()
+            .collect();
+    };
+    let (mut out, mut open) = (Vec::new(), vec![item]);
+    while let Some(n) = open.pop() {
+        let field = |f: &str| n.child_by_field_name(f).map(text);
+        let (local, path) = match n.kind() {
+            "identifier" => (Some(text(n)), "default"),
+            "namespace_import" => (n.named_child(0).map(text), ""),
+            "import_specifier" => (
+                field("alias").or(field("name")),
+                field("name").unwrap_or(""),
+            ),
+            "import_statement" | "import_clause" | "named_imports" => {
+                let mut w = n.walk();
+                open.extend(n.named_children(&mut w));
+                continue;
+            }
+            _ => continue,
+        };
+        out.extend(local.map(|local| OfModule {
+            local,
+            spec: unquote(text(spec)),
+            path: Some(path.to_string()),
+        }));
+    }
+    out
+}
+
 /// The function behind `price.bind(null, 2)`, which is run with nothing that
 /// it could be said to belong to.
 pub(crate) fn bound<'t>(call: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -374,37 +411,14 @@ pub(crate) fn aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> 
     for item in root.named_children(&mut w) {
         match item.kind() {
             "import_statement" => {
-                let Some(spec) = item.child_by_field_name("source") else {
-                    continue;
-                };
-                let spec = unquote(node_text(spec, source));
-                let mut stack = vec![item];
-                while let Some(n) = stack.pop() {
-                    match n.kind() {
-                        "import_specifier" => {
-                            if let Some(name) = n.child_by_field_name("name") {
-                                let local = n.child_by_field_name("alias").unwrap_or(name);
-                                bind(text(local), member(spec, text(name)));
-                            }
-                            continue;
-                        }
-                        "namespace_import" => {
-                            if let Some(local) = n.named_child(0) {
-                                bind(text(local), module(spec).map(str::to_string));
-                            }
-                            continue;
-                        }
-                        "import_clause" => {
-                            if let Some(local) =
-                                n.named_child(0).filter(|c| c.kind() == "identifier")
-                            {
-                                bind(text(local), default(spec).map(str::to_string));
-                            }
-                        }
-                        _ => {}
-                    }
-                    let mut w2 = n.walk();
-                    stack.extend(n.named_children(&mut w2));
+                for of in from_modules(item, source) {
+                    let path = of.path.as_deref().unwrap_or("");
+                    let stands_for = match path {
+                        "" => module(of.spec).map(str::to_string),
+                        "default" => default(of.spec).map(str::to_string),
+                        name => member(of.spec, name),
+                    };
+                    bind(of.local, stands_for);
                 }
             }
             "lexical_declaration" | "variable_declaration" => {

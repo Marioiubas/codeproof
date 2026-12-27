@@ -165,7 +165,6 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
-    let unsure = lines_of(&analyses, |a| &a.unsure);
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -413,7 +412,6 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             ),
             left_out: left_out(&root, &config)?,
             unwaited,
-            unsure,
             focuses,
             skips,
             root: &root,
@@ -599,6 +597,15 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
         .collect()
 }
 
+/// The same of a report, whose gates name them.
+pub fn unanalyzed_of(report: &VerificationReport) -> Vec<(String, String)> {
+    let gates = report.inconclusive_gates.iter();
+    gates
+        .filter_map(|g| g.split_once(": not analysed: "))
+        .map(|(file, why)| (file.to_string(), why.to_string()))
+        .collect()
+}
+
 /// The files and lines that the analyses note as `which` tells.
 fn lines_of(
     analyses: &[crate::model::FileAnalysis],
@@ -675,6 +682,18 @@ pub fn suggest_remediations(report: &VerificationReport) -> Vec<RemediationItem>
                     .to_string(),
             });
         }
+    }
+
+    for (file, why) in unanalyzed_of(report) {
+        items.push(RemediationItem {
+            priority: 1,
+            category: "unanalyzed".to_string(),
+            title: format!("{file} is not analysed"),
+            action: format!("Nothing is known of its tests and code: {why}"),
+            file: Some(file),
+            line: None,
+            requirement_id: None,
+        });
     }
 
     for f in &report.findings {
@@ -1101,8 +1120,6 @@ struct Beside<'a> {
     left_out: Vec<String>,
     /// The tests that check only in tasks nothing visibly waits for.
     unwaited: BTreeSet<(String, usize)>,
-    /// The tests of which it is not known whether they check anything.
-    unsure: BTreeSet<(String, usize)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1635,12 +1652,6 @@ fn evaluate_single_requirement(
     }
 
     for t in &active_tests {
-        if beside.unsure.contains(&(t.file.clone(), t.line)) {
-            limitations.push(format!(
-                "{} ({}:{}) has no assertion that is known here, only something else done with what its runner gives it; whether that can fail it cannot be told. Assert with node:assert or a known method of the runner.",
-                t.name, t.file, t.line
-            ));
-        }
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
         }
