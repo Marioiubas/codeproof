@@ -1,8 +1,8 @@
 //! The tags that stand on a row of a test's table: `[InlineData(2, 4)]`,
 //! `#[test_case(2 => 4)]`, `"2, 4"` in a `@CsvSource`.
 //!
-//! Such a tag is about its row alone. The results are asked for the row only
-//! when they have a skipped one: see `observed_match::subtests`.
+//! Such a tag is about its row alone. What the results say of the row, and
+//! of one that they do not name: see `observed_match::subtests`.
 
 use super::ScannedFile;
 use super::csharp::Mark;
@@ -37,6 +37,13 @@ pub(crate) struct Table {
     pub unsure: bool,
     /// The words of each row, when all of them are compiled.
     pub known: HashSet<Vec<String>>,
+    /// Each row that is written: its line and its words.
+    pub rows: Vec<(usize, Vec<String>)>,
+    /// It has rows that are not in it: `[MemberData]`, `@MethodSource`,
+    /// `...more`.
+    pub elsewhere: bool,
+    /// Its rows can be called by their number: `refunds %#`.
+    pub numbered: bool,
 }
 
 /// A row as it is read, with how many marks it has.
@@ -44,6 +51,8 @@ struct Read {
     case: Case,
     marks: usize,
     unsure: bool,
+    /// How many lines it has.
+    height: usize,
     /// `[MemberData(nameof(Rows))]`: one attribute for rows that are written
     /// elsewhere, and no other on its line.
     elsewhere: bool,
@@ -184,8 +193,15 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
         };
         let mut cases: HashMap<usize, Read> = rows.clone().filter_map(of_row).collect();
         let maybe = rows.clone().any(is_maybe);
+        let has = |marks: &[&str]| {
+            let code = rows.clone().filter_map(|r| lines.get(r));
+            let mut code = code.filter(|l| !l.trim_start().starts_with("//"));
+            code.any(|l| marks.iter().any(|m| l.contains(m)))
+        };
         let mut table = Table {
             unsure: maybe,
+            elsewhere: has(ELSEWHERE),
+            numbered: has(NUMBERS),
             ..Table::default()
         };
         for r in cases.values() {
@@ -196,9 +212,26 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
                 table.known.extend([last_parts(words), words.clone()]);
             }
         }
+        // A line of a row is none of its own.
+        let mut below = 0;
+        for row in rows.clone() {
+            if let Some(read) = cases.get(&row).filter(|_| row >= below) {
+                table.rows.push((read.case.line, read.case.words.clone()));
+                below = row + read.height;
+            }
+        }
         let table = Arc::new(table);
         let alone = cases.len() == 1;
+        // Between a tag and its row: `#[cfg(windows)]`, `#[ignore]`, `#if`.
+        let is_mark = |row: &usize| {
+            let line = lines.get(*row).map_or("", |l| l.trim_start());
+            ["#[cfg", "#[ignore", "#[should_panic", "#if"]
+                .iter()
+                .any(|m| line.starts_with(m))
+        };
         for (row, ids) in tagged {
+            let marks = (row..=*rows.end()).take_while(is_mark).count();
+            let row = row + marks;
             let Some(read) = cases.remove(&row).or_else(|| Some(of_row(row)?.1)) else {
                 continue;
             };
@@ -222,6 +255,23 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     }
     out
 }
+
+/// Where a table has rows from another place.
+const ELSEWHERE: &[&str] = &[
+    "MemberData",
+    "ClassData",
+    "TestCaseSource",
+    "DynamicData",
+    "MethodSource",
+    "FieldSource",
+    "EnumSource",
+    "ArgumentsSource",
+    "CsvFileSource",
+    "...",
+];
+
+/// What a title has for the number of its row.
+const NUMBERS: &[&str] = &["%#", "%$", "$#", "{index}"];
 
 /// The most lines that one row has.
 const LONGEST: usize = 40;
@@ -260,6 +310,7 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
                 case: row(words(&text[at..]), false),
                 marks: 0,
                 unsure: false,
+                height: text.matches('\n').count() + 1,
                 elsewhere: false,
             });
         }
@@ -309,6 +360,7 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         case: row(words, skipped),
         marks,
         unsure,
+        height: text.matches('\n').count() + 1,
         elsewhere: matches!(starts[..], [(_, _, true)]),
     })
 }

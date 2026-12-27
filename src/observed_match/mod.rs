@@ -166,6 +166,7 @@ pub struct Matches {
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
     about: subtests::Said,
+    notes: subtests::Notes,
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
@@ -236,6 +237,17 @@ impl Matches {
             .filter(|(said, _)| !unsure || *said == Observation::Ignored)
             .min_by_key(|(said, _)| *said == Observation::Ambiguous)
             .map_or(whole, |(said, why)| (*said, Some(why.clone())))
+    }
+}
+
+impl Matches {
+    /// What the results leave open of the row that a tag gives to `spec`.
+    pub(crate) fn note(&self, test: &TestCase, spec: &RequirementSpec) -> Option<&String> {
+        let key = (test.file.clone(), test.line, test.name.clone());
+        let i = self.index.get(&key).filter(|_| !self.notes.is_empty())?;
+        let ids = crate::matcher::only_tags(test, spec)?;
+        let mut ids = ids.into_iter();
+        ids.find_map(|id| self.notes.get(&(*i, id.to_ascii_lowercase())))
     }
 }
 
@@ -769,8 +781,8 @@ fn match_listed(
         .filter(|_| !obs.hints.flaky.is_empty());
     let flaky = flaky.filter(|(_, o)| o.sure.iter().chain(&o.heirs).any(|r| is_flaky(&r)));
     let flaky = flaky.map(|(i, _)| i).collect();
-    let about = if focuses.is_empty() {
-        subtests::Said::new()
+    let (about, notes) = if focuses.is_empty() {
+        Default::default()
     } else {
         // What several tests share is of each of them here.
         for (members, rs) in &shared {
@@ -792,6 +804,7 @@ fn match_listed(
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
             whole: read_for != ReadFor::Skips { whole: false },
+            complete: obs.complete,
         };
         subtests::judge(focuses, &results, &own, &langs)
     };
@@ -807,6 +820,7 @@ fn match_listed(
         flaky,
         index,
         about,
+        notes,
         unread: {
             let names = unknown.borrow();
             let titles = tree.titles().filter(|_| !names.is_empty());

@@ -1651,6 +1651,10 @@ fn evaluate_single_requirement(
     }
 
     for t in &active_tests {
+        let note = observed.and_then(|(_, m)| m.note(t, spec));
+        if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {
+            limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
+        }
         if let Some(why) = crate::observed_match::unread_subtests(&beside.focuses, tests, t, spec) {
             limitations.push(format!("{} ({}:{}): {why}.", t.name, t.file, t.line));
         }
