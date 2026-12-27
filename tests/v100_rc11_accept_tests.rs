@@ -662,6 +662,29 @@ fn links_that_could_not_be_read_are_said() {
         // Nobody can look at the links of what is not there.
         ("no checkout", &golden, "empty", "link.txt", 0, 0, true),
     ]);
+    // A link is there whether or not what it leads to is.
+    let top = format!("[protect]\npaths = [\"a.json\"]\n{rule}");
+    let anywhere = format!("[protect]\npaths = [\"**/a.json\"]\n{rule}");
+    d.write("plain/x/b.json", "1\n")
+        .write("dangling/readme.md", "r\n")
+        .write("deep/x/readme.md", "r\n");
+    let link = |at: &str| std::os::unix::fs::symlink("gone.json", d.path(at)).unwrap();
+    link("dangling/a.json");
+    link("deep/x/a.json");
+    check(&[
+        ("a dangling link", &top, "dangling", "gone.txt", 3, 0, true),
+        ("no beginning", &anywhere, "deep", "gone.txt", 3, 0, true),
+        ("CONTROL", &top, "plain", "gone.txt", 0, 0, true),
+        (
+            "CONTROL no beginning",
+            &anywhere,
+            "plain",
+            "gone.txt",
+            0,
+            0,
+            true,
+        ),
+    ]);
     // Nor of a job that has the policy file and nothing else.
     let own = format!(
         "[policy]\nname = \"p\"\n[protect]\npaths = [\"golden/**\", \"policy/**\"]\n{rule}"
@@ -774,6 +797,56 @@ fn verify_sees_an_edit_that_git_was_told_not_to_look_at() {
     }
 }
 
+/// Git tells an edit by the time and the size of the file, and compares the
+/// content where the index is no younger than the file. The index without the
+/// marks was a copy, and younger: beside any marked file, an edit of the same
+/// size in the second of the checkout was none, for `verify` and for what
+/// `[protect]` names (its second review).
+// @req(CP-78)
+#[test]
+fn an_edit_in_the_second_of_the_checkout_is_seen_beside_a_marked_file() {
+    let protect = format!("[protect]\npaths = [\"readme.md\"]\n{RULES}");
+    for mark in ["", "--skip-worktree", "--assume-unchanged"] {
+        let d = Dir::project("");
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let written_then = |rel: &str| {
+            let file = std::fs::File::options().write(true).open(d.path(rel));
+            file.unwrap().set_modified(then).unwrap();
+        };
+        // The time of the last change of the inode cannot be set: it is as if
+        // that were in the same second, too.
+        d.git(&["config", "core.trustctime", "false"]);
+        written_then("repo/readme.md");
+        d.git(&["update-index", "--refresh"]);
+        if !mark.is_empty() {
+            d.git(&["update-index", mark, "data.txt"]);
+        }
+        written_then("repo/.git/index");
+        let verified = |to: &str| {
+            d.verify(true, "", to, &[]);
+            d.json(to)["manifest"]["uncommitted"].to_string()
+        };
+        assert_eq!(verified("before.json"), "[]", "{mark}");
+        for policy in [RULES, &protect] {
+            let said = d.gate(policy, "before.json", true, &[]);
+            assert_eq!(said.code, 0, "{mark}: {}", said.out);
+        }
+
+        d.write("repo/readme.md", "s\n");
+        written_then("repo/readme.md");
+        let said = d.gate(RULES, "before.json", true, &[]);
+        assert_ne!(said.code, 0, "a report from before, {mark}: {}", said.out);
+        assert!(said.reasons.contains("readme.md"), "{mark}: {}", said.out);
+        assert_eq!(verified("after.json"), "[\"readme.md\"]", "{mark}");
+        let said = d.gate(&protect, "after.json", true, &[]);
+        assert_eq!(said.code, 1, "protected, {mark}: {}", said.out);
+        assert!(said.reasons.contains("modifies protected"), "{}", said.out);
+        d.git(&["clone", "-q", ".", "../other"]);
+        let said = d.gate(RULES, "after.json", true, &["--repo", "other"]);
+        assert_eq!(said.code, 3, "the commit alone, {mark}: {}", said.out);
+    }
+}
+
 /// In a submodule, too, and in a checkout that git keeps sparse itself.
 // @req(CP-78)
 #[test]
@@ -808,22 +881,48 @@ fn marks_in_a_submodule_and_a_sparse_checkout() {
 }
 
 /// The mark of a file that is not there says nothing: a failing test could be
-/// deleted with it. Only the patterns of a sparse checkout leave files out, and
-/// then the report and the decision say how many.
+/// deleted with it. Only the patterns of a sparse checkout leave files out, as
+/// git reads them, and then the report and the decision say how many. A git
+/// that does not tell how it reads them (before 2.41) hides nothing either.
 // @req(CP-78)
 #[test]
 fn a_file_that_is_not_there_is_an_edit_or_left_out_by_a_sparse_checkout() {
     const SAYS: &str = "sparse checkout leaves out 2 file(s) that the commit has (first: docs/a";
-    // (the patterns, whether they leave out `docs/`)
-    for (patterns, out) in [
-        (None, false),
-        (Some("/*\n!/docs/\n"), true),
-        (Some("/*\n!/*/\n"), true),
-        (Some("/*\n!docs/\n"), true),
-        (Some("/*\n!/*/\n/docs/\n"), false),
-        (Some("/*\n!/other/\n"), false),
-    ] {
+    const SAME: [&str; 2] = ["core.ignoreCase", "true"];
+    const APART: [&str; 2] = ["core.ignoreCase", "false"];
+    const CONE: [&str; 2] = ["core.sparseCheckoutCone", "true"];
+    // (the patterns, a setting, whether they leave out `docs/`)
+    let cases = [
+        (None, APART, false),
+        (Some("/*\n!/docs/\n"), APART, true),
+        (Some("/*\n!/*/\n"), APART, true),
+        (Some("/*\n!docs/\n"), APART, true),
+        (Some("/*\n!/*/\n/docs/\n"), APART, false),
+        (Some("/*\n!/other/\n"), APART, false),
+        (Some("/*\n!/{docs,none}/\n"), APART, false),
+        (Some("/*\n!/docs\\/\n"), APART, false),
+        (Some("/*\n!/DOCS/\n"), APART, false),
+        (Some("/*\n!/DOCS/\n"), SAME, true),
+        (Some("/*\n!/*/\n/DOCS/\n"), SAME, false),
+        // What lies at the top is in every cone.
+        (Some("!/*/\n"), CONE, true),
+        (Some("/*\n!/doc[s]/\n"), APART, true),
+    ];
+    let usage = Command::new("git").args(["sparse-checkout", "-h"]).output();
+    let usage = usage.unwrap();
+    let usage = [usage.stdout, usage.stderr].concat();
+    let tells = String::from_utf8_lossy(&usage).contains("check-rules");
+    for ((patterns, [key, value], out), git) in cases.iter().flat_map(|c| [(*c, true), (*c, false)])
+    {
         let d = Dir::project("");
+        let path = std::env::var("PATH").unwrap();
+        let old = format!(
+            "#!/bin/sh\nfor a; do [ \"$a\" = check-rules ] && exit 129; done\nPATH='{path}'\nexport PATH\nexec git \"$@\"\n"
+        );
+        d.write("nogit/git", old);
+        d.git(&["config", key, value]);
+        // It does not guess what the brackets mean.
+        let out = out && (git && tells || !patterns.is_some_and(|p| p.contains('[')));
         d.write("repo/docs/a.txt", "1\n")
             .write("repo/docs/deep/b.txt", "1\n")
             .commit();
@@ -834,10 +933,10 @@ fn a_file_that_is_not_there_is_an_edit_or_left_out_by_a_sparse_checkout() {
         let names = ["docs/a.txt", "docs/deep/b.txt"];
         d.git(&[&["update-index", "--skip-worktree"][..], &names].concat());
         std::fs::remove_dir_all(d.path("repo/docs")).unwrap();
-        let said = d.verify(true, "", "r.json", &[]);
+        let said = d.verify(git, "", "r.json", &[]);
         let dirty = d.json("r.json")["manifest"]["git_dirty"].clone();
-        assert_eq!(dirty, !out, "{patterns:?}: {said}");
-        assert_eq!(said.contains(SAYS), out, "{patterns:?}: {said}");
+        assert_eq!(dirty, !out, "{patterns:?}, {git}: {said}");
+        assert_eq!(said.contains(SAYS), out, "{patterns:?}, {git}: {said}");
         d.git(&["clone", "-q", ".", "../other"]);
         for (repo, want) in [("repo", 0), ("other", if out { 0 } else { 3 })] {
             let said = d.gate(RULES, "r.json", true, &["--repo", repo]);
@@ -847,9 +946,38 @@ fn a_file_that_is_not_there_is_an_edit_or_left_out_by_a_sparse_checkout() {
         // One that the patterns do not leave out is an edit beside them.
         d.git(&["update-index", "--skip-worktree", "readme.md"]);
         std::fs::remove_file(d.path("repo/readme.md")).unwrap();
-        d.verify(true, "", "r.json", &[]);
+        d.verify(git, "", "r.json", &[]);
         let named = d.json("r.json")["manifest"]["uncommitted"].to_string();
-        assert!(named.contains("readme.md"), "{patterns:?}: {named}");
+        assert!(named.contains("readme.md"), "{patterns:?}, {git}: {named}");
+    }
+}
+
+// --------------------------------------- requirements that are told apart
+
+/// Tests and contracts name a requirement in any case of the letters, so that
+/// of `R1` and `r1`, or of `R1` given twice, the one was met by the tests of
+/// the other.
+// @req(CP-78)
+#[test]
+fn two_requirements_do_not_have_the_same_id() {
+    let with = |id: &str| {
+        format!(
+            "{CONFIG}[[requirements]]\nid = \"{id}\"\ntitle = \"refunds\"\nfiles = [\"lib.py\"]\n"
+        )
+    };
+    for (id, same) in [("r1", true), ("R1", true), ("R2", false), ("R10", false)] {
+        let d = Dir::project("");
+        d.write("repo/codeproof.toml", with(id)).commit();
+        for command in ["verify", "scan"] {
+            let (code, out) = d.run(&[command, "repo"]);
+            assert_eq!(code == 2, same, "{command}, {id}: {out}");
+            let named = format!("requirements `R1` and `{id}` have the same id");
+            assert_eq!(out.contains(&named), same, "{command}, {id}: {out}");
+        }
+        // The change that puts it right can be looked at.
+        d.write("repo/codeproof.toml", with("R3")).commit();
+        let (code, out) = d.run(&["scan", "repo", "--diff", "HEAD~1"]);
+        assert_eq!(code, 0, "{id}: {out}");
     }
 }
 
@@ -1075,6 +1203,7 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
     };
     let by_policy = "schema_version = \"2\"\nstrict = true\n";
     let files = ["base.toml", "repo.toml", "--layer-key", key];
+    let to = ["--output", "merged.toml"];
     for (case, settings, base, repo, refused) in &cases {
         // Strict by the base, by the repository's layer, by the flag, by none.
         for strict in ["base", "repo", "flag", ""] {
@@ -1085,7 +1214,7 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
             let stated = *case == "lower than stated";
             let what = format!("{case}, strict by {strict:?}");
 
-            let (code, out) = d.run(&[&["policy", "resolve"][..], &files].concat());
+            let (code, out) = d.run(&[&["policy", "resolve"][..], &files, &to].concat());
             let known = matches!(strict, "base" | "repo");
             assert_eq!(code != 0, *refused && (known || stated), "{what}: {out}");
             // It does not know the flag.
@@ -1094,6 +1223,14 @@ fn a_layer_does_not_accept_less_than_the_base_of_a_requirement() {
                 *refused,
                 "{what}: {out}"
             );
+            // Nor does whoever finds only the file, unless it says so.
+            if code == 0 {
+                let text = std::fs::read_to_string(d.path("merged.toml")).unwrap();
+                let told = text.starts_with("# gate with --base-policy");
+                assert_eq!(told, *refused, "{what}: {text}");
+                let merged = codeproof::accept::policy::Policy::parse(&text);
+                assert!(merged.is_ok(), "{what}: {text}");
+            }
 
             let mut gate = vec![
                 "gate",

@@ -1046,20 +1046,27 @@ fn check_protection(
 fn has_checkout(root: &Path, protect: &[String], changed: &[String], own: Option<&str>) -> bool {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let own = own.map(|own| root.join(own));
-    // A file, or a directory that has one in it.
-    let there = |path: &Path| {
+    let below = |path: &Path| {
         let mut walk = ignore::WalkBuilder::new(path);
-        let mut found = walk.standard_filters(false).build().flatten();
-        found
-            .any(|e| !e.file_type().is_some_and(|t| t.is_dir()) && Some(e.path()) != own.as_deref())
+        walk.standard_filters(false).build().flatten()
     };
+    // A file, or a directory that has one in it. A link is one, wherever it
+    // leads.
+    let is_file = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()) && Some(path) != own.as_deref()
+    };
+    let there = |path: &Path| is_file(path) || below(path).any(|e| is_file(e.path()));
     // `golden` for `golden/**` and `golden/v*`, and a path without a pattern.
     let starts = protect.iter().map(|p| literal_start(p));
     let mut starts = starts.flat_map(|s| [s[..s.rfind('/').unwrap_or(0)].to_string(), s]);
     root.ancestors()
         .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
         || changed.iter().any(|c| there(&root.join(c)))
-        || starts.any(|start| !start.is_empty() && there(&root.join(start)))
+        // A pattern without a beginning can protect a link anywhere.
+        || starts.any(|start| match &start[..] {
+            "" => below(&root).any(|e| e.path_is_symlink()),
+            start => there(&root.join(start)),
+        })
 }
 
 /// The changed paths that `[protect] paths` or the policy file itself

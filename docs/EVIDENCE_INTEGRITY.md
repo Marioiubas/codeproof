@@ -128,7 +128,7 @@ checks = "requirement.*"
 min_level = "traced"
 ```
 
-A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: `{software,tests,contract}.*` in place of `*`. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.
+A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every prefix that the policy relies on. The evidence of `verify` has `software.*`, `tests.*`, `static.*`, `contract.*` and `mutation`, and evidence from other tools has its own; what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.
 
 What else rests on requirements goes by the same rule:
 

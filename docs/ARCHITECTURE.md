@@ -151,6 +151,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    gets a status (`Verified`, `Weak`, `Failed`, `Inconclusive`, `NotTested`)
    and an evidence level (`traced`, `tested`, `confirmed`). Project thresholds
    then decide the verdict. Missing evidence is INCONCLUSIVE, never PASS.
+   A test or a contract names its requirement in upper or lower case alike, so
+   two requirements whose ids differ in nothing else are a configuration error.
 10. **Output**: `artifact` hashes and optionally signs the report.
     `report`, `sarif` and `html` render it, and `render` re-renders a saved
     report.

@@ -3078,11 +3078,16 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
             }
             all.push(repo.policy);
             let merged = policy_layers::merge_all(&all)?;
+            let mut text = toml::to_string_pretty(&merged)?;
             if let Err(e) = policy_layers::merge_all_for(&all, true) {
                 // In one file nothing tells which layer states the level.
-                note!(
-                    "warning: gate with --base-policy, not with this output, if the gate has --strict, which refuses these layers: {e}"
+                let why = format!(
+                    "gate with --base-policy, not with this output, if the gate has --strict, which refuses these layers: {e}"
                 );
+                note!("warning: {why}");
+                // Whoever has only the file is told, too.
+                let lines = why.lines().map(crate::term::sanitize);
+                text.insert_str(0, &lines.map(|l| format!("# {l}\n")).collect::<String>());
             }
             if merged.policy.correcting_rules.is_some() || !merged.policy.correcting_for.is_empty()
             {
@@ -3091,7 +3096,6 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
                     "warning: gate with --base-policy, not with this output: a base layer sets `multiplicity`, and with it `require_all_checks_pass` or a rule without a `metric`, and in one file nothing tells its rules from those of a lower layer, whose bounds would then count as the correction"
                 );
             }
-            let text = toml::to_string_pretty(&merged)?;
             // The merged policy must load as a policy in its own right.
             Policy::parse(&text).context("the merged policy does not validate")?;
             write_or_print(&text, output.as_deref())?;

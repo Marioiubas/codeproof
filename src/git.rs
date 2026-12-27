@@ -518,12 +518,24 @@ impl OpenIndex {
                 .collect(),
             absent,
         };
-        std::fs::copy(top.join(index), copy.path().context("no copy")?)?;
+        let (index, path) = (top.join(index), copy.path().context("no copy")?);
+        // Git compares the content of a file that was written when the index
+        // was, or later: its time and size alone may be those of before. Every
+        // file is older than a copy, and than what `update-index` writes, so
+        // the time of the index itself is put back on each.
+        let written = std::fs::metadata(&index)?.modified()?;
+        let as_old = || -> Result<()> {
+            let file = std::fs::File::options().write(true).open(&path)?;
+            Ok(file.set_modified(written)?)
+        };
+        std::fs::write(&path, std::fs::read(&index)?)?;
+        as_old()?;
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
             run(copy
                 .git(top)
                 .args(["update-index", mark, "-z", "--stdin"])
                 .stdin(input(&marked)?))?;
+            as_old()?;
         }
         Ok(copy)
     }
@@ -566,21 +578,53 @@ fn left_out(
     if absent.is_empty() || ask(&["config", "--bool", "core.sparseCheckout"])? != b"true" {
         return Ok((vec![], absent));
     }
+    let mut names = absent.join("\0").into_bytes();
+    names.push(0);
+    let rules = git(top)
+        .args(["sparse-checkout", "check-rules", "-z"])
+        .stdin(input(&names)?)
+        .output()?;
+    if rules.status.success() {
+        let there: HashSet<&[u8]> = rules.stdout.split(|b| *b == 0).collect();
+        // A name that is not UTF-8 is not the one that git was asked about.
+        let out = |p: &String| !there.contains(p.as_bytes()) && !p.contains('\u{fffd}');
+        return Ok(absent.into_iter().partition(out));
+    }
+    // Git before 2.41 does not say.
     let file = ask(&["rev-parse", "--git-path", "info/sparse-checkout"])?;
     let file = exact_os_string(&file).context("git named no file of patterns")?;
-    // As in a `.gitignore`, only that what matches is there, and that a
-    // directory decides for what lies in it unless the file is named itself.
-    let mut patterns = ignore::gitignore::GitignoreBuilder::new("");
-    if patterns.add(top.join(file)).is_some() {
+    let any_case = ask(&["config", "--bool", "core.ignoreCase"])? == b"true";
+    let cone = ask(&["config", "--bool", "core.sparseCheckoutCone"])? == b"true";
+    let patterns = std::fs::read_to_string(top.join(file)).ok();
+    let Some(patterns) = patterns.and_then(|text| sparse_patterns(&text, any_case)) else {
         return Ok((vec![], absent));
-    }
-    let patterns = patterns.build()?;
+    };
     let out = |path: &String| {
-        !patterns
-            .matched_path_or_any_parents(path, false)
-            .is_ignore()
+        // A cone has every file at the top, whatever its patterns say.
+        !(cone && !path.contains('/'))
+            && !patterns
+                .matched_path_or_any_parents(path, false)
+                .is_ignore()
     };
     Ok(absent.into_iter().partition(out))
+}
+
+/// The patterns of a sparse checkout. They are those of a `.gitignore`, only
+/// that what matches is there, and that a directory decides for what lies in it
+/// unless the file is named itself. `None` where one has more than `*` and `?`
+/// in it, which git may read in another way.
+fn sparse_patterns(text: &str, any_case: bool) -> Option<ignore::gitignore::Gitignore> {
+    let mut patterns = ignore::gitignore::GitignoreBuilder::new("");
+    patterns.case_insensitive(any_case).ok()?;
+    for line in text.lines() {
+        if line.contains(['\\', '[', '\u{feff}']) {
+            return None;
+        }
+        // Git knows no alternatives.
+        let line = line.replace('{', "\\{").replace('}', "\\}");
+        patterns.add_line(None, &line).ok()?;
+    }
+    patterns.build().ok()
 }
 
 /// The files that git tracks in the work tree at `top` and in its submodules,
