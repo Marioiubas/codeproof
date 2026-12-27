@@ -152,19 +152,26 @@ impl Name {
             };
             if patience.left().is_zero() {
                 let says = crate::term::sanitize(holder.trim_matches(['\0', ' ', '\n', '\r']));
-                if says.split_whitespace().nth(1).is_none() || unsaid(&holder, me) {
+                let freed = unsaid(&holder, me);
+                if freed || says.split_whitespace().nth(1).is_none() {
+                    let says = match (says.is_empty(), holder.trim_end_matches('\0')) {
+                        (false, _) => says,
+                        (_, "") if holder.is_empty() => "it is empty".into(),
+                        (_, "") => "it holds NUL bytes only".into(),
+                        _ => "it holds white space only".into(),
+                    };
+                    let wait = if freed {
+                        format!(
+                            "wait longer (CODEPROOF_LOG_LOCK_WAIT_SECS, more than {}) or ",
+                            SETTLE.as_secs()
+                        )
+                    } else {
+                        String::new()
+                    };
                     bail!(
-                        "{} is locked by another writer: {} is there and does not name it ({}). If no writer is at work, wait longer (CODEPROOF_LOG_LOCK_WAIT_SECS, more than {}) or remove that file by hand",
+                        "{} is locked by another writer: {} is there and does not name it ({says}). If no writer is at work, {wait}remove that file by hand",
                         log.display(),
                         path.display(),
-                        if !says.is_empty() {
-                            says
-                        } else if holder.contains('\0') {
-                            "it holds NUL bytes only".into()
-                        } else {
-                            "it is empty".into()
-                        },
-                        SETTLE.as_secs()
                     );
                 }
                 bail!(
@@ -502,38 +509,20 @@ fn judge(path: &Path, mut lock: LockFile, me: &Me, settled: bool) -> Result<Foun
 /// none, or only what a crash of the machine leaves of the name of a writer on
 /// this host. A file system may keep the length of a file and lose its
 /// contents, which then are NUL bytes, or keep the first part (1.0.0-rc.10
-/// audit). The host must be there in full, and the rest be what a writer
-/// writes: a file of another host or with words by hand does say something.
+/// audit). Every release ends the name with the line, so a name without that
+/// end is a part. The host must be there in full, and nothing but the time
+/// follow it: a file of another host or with words by hand does say something.
 fn unsaid(text: &str, me: &Me) -> bool {
     let text = text.trim_end_matches('\0');
-    if text.is_empty() {
-        return true;
-    }
-    // Every release ends the name with the line.
-    let name = text.split_once(' ').and_then(|(pid, rest)| {
+    let after_host = text.split_once(' ').and_then(|(pid, rest)| {
         pid.parse::<u32>().ok()?;
         rest.strip_prefix(me.host.as_str())?.strip_prefix(' ')
     });
-    let Some(rest) = name.filter(|_| !text.ends_with('\n')) else {
-        return false;
-    };
-    let mut words = rest.splitn(3, ' ');
-    let at = words.next().unwrap_or_default();
-    let namespace = words.next().unwrap_or_default();
-    let by = words.next();
-    let time = |b: u8| b.is_ascii_digit() || b"-:.TZ".contains(&b);
-    let number = namespace.strip_prefix("pid:[").unwrap_or("0");
-    let number = number.strip_suffix(']').unwrap_or(number);
-    let whole = namespace == "-" || namespace.ends_with(']');
-    at.bytes().all(time)
-        && ("pid:[".starts_with(namespace) || namespace.starts_with("pid:[") || namespace == "-")
-        && number.bytes().all(|b| b.is_ascii_digit())
-        // The whole name of a release up to 1.0.0-rc.7 is judged by its
-        // process, and one of a later release is free.
-        && match by {
-            Some(by) => by != BY_SYSTEM && BY_SYSTEM.starts_with(by),
-            None => !whole,
-        }
+    text.is_empty()
+        || !text.ends_with('\n')
+            // One of a release from 1.0.0-rc.8 on is free at once.
+            && !text.contains(BY_SYSTEM)
+            && after_host.is_some_and(|t| t.is_empty() || t.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// [`unsaid`] of the file at `path`.

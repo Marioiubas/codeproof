@@ -655,6 +655,21 @@ pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport
     })
 }
 
+/// The reports that nothing anchors and that state a later time than the
+/// latest one does. Nobody can say whether they are, so they change nothing.
+fn claims_newer(r: &RepoSummary) -> Option<String> {
+    let time = |p: &Point| p.generated_at.parse::<jiff::Timestamp>().ok();
+    let latest = r.latest.as_ref().filter(|p| p.anchor != self_reported())?;
+    let later = |p: &&Point| p.anchor == self_reported() && time(p) > time(latest);
+    let later: Vec<&Point> = r.history.iter().filter(later).collect();
+    let last = later.last()?;
+    let last = format!("{} ({})", last.file, last.generated_at);
+    Some(match later.len() {
+        1 => format!("{}: {last}", r.name),
+        n => format!("{}: {n} reports, the last of them {last}", r.name),
+    })
+}
+
 /// A Markdown table, one row per repository.
 pub fn render_markdown(f: &FleetReport) -> String {
     let mark = |v: CheckVerdict| match v {
@@ -712,6 +727,13 @@ pub fn render_markdown(f: &FleetReport) -> String {
     }
     if f.repositories.iter().any(|r| r.unanchored > 0) {
         s.push_str("\nNot anchored: no logged decision cites these reports, or they have no seal of the key. They are never the latest, and change and trend leave them out: gate them with --log, or seal them.\n");
+    }
+    let newer: Vec<String> = f.repositories.iter().filter_map(claims_newer).collect();
+    if !newer.is_empty() {
+        s.push_str("\nNewer than the latest here by the time that they state themselves:\n\n");
+        for line in newer {
+            s.push_str(&format!("- {}\n", crate::term::md_text(&line)));
+        }
     }
     if f.repositories.iter().any(|r| !r.skipped.is_empty()) {
         s.push_str("\nNot read, so a newer result may be missing (counted as inconclusive, never as a pass):\n\n");
