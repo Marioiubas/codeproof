@@ -22,7 +22,9 @@ use crate::model::{
     TestKind,
 };
 use crate::observed::Observation;
+use crate::run_outcome::LeftOut;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -301,6 +303,8 @@ pub(crate) struct CanSkip {
     /// The skips of a language that can be of any test which is not among
     /// `passed`.
     left: HashMap<Language, usize>,
+    /// How many tests the source marks as skipped.
+    marked: usize,
 }
 
 /// What results that only tell of skips say of each test.
@@ -420,6 +424,40 @@ impl Listed {
     }
 }
 
+/// Vitest writes why a test was skipped after its title, `↓ adds [no db]`,
+/// and a title can end so as well: it is a note where the source has the
+/// title without it, and not the whole.
+fn without_notes(obs: &ObservedTests, tests: &[TestCase]) -> ObservedTests {
+    let mut obs = obs.clone();
+    let is_script =
+        |t: &&TestCase| super::language(t).is_some_and(|l| super::reporters::SCRIPTS.contains(&l));
+    let mut names: HashSet<String> = HashSet::new();
+    let mut patterns: Vec<Vec<String>> = Vec::new();
+    for t in tests.iter().filter(is_script) {
+        names.extend([&t.name].into_iter().chain(&t.titles).map(|n| squeeze(n)));
+        patterns.extend(super::title_pattern(t));
+    }
+    let is_title = |n: &str| {
+        let n = squeeze(n);
+        names.contains(&n) || patterns.iter().any(|p| super::fits_pattern(&n, p))
+    };
+    let cut = |name: &mut String| {
+        let Some((title, _)) = name.split_once(" [").filter(|_| name.ends_with(']')) else {
+            return;
+        };
+        let title = title.trim_end().to_string();
+        // `pay > adds` of a reporter that writes the suites before it.
+        let last = |n: &str| n.rsplit(" > ").next().unwrap_or(n).to_string();
+        if !is_title(&last(name)) && is_title(&last(&title)) {
+            *name = title;
+        }
+    };
+    obs.ignored.iter_mut().for_each(cut);
+    let ignored = obs.located.iter_mut().filter(|r| r.outcome == "ignored");
+    ignored.for_each(|r| cut(&mut r.name));
+    obs
+}
+
 /// A result of the test `name` in `class`, as pytest's reports have it.
 fn result(class: String, name: &str, outcome: &str) -> LocatedResult {
     LocatedResult {
@@ -466,21 +504,31 @@ impl CanSkip {
         focuses: &[Focus],
     ) -> Self {
         let node = [&skips.listed, &skips.printed].into_iter().flatten();
-        let node = node.map(|obs| ((super::reporters::SCRIPTS, obs.complete, false), obs));
+        let node = node.map(|obs| {
+            let of = (super::reporters::SCRIPTS, obs.complete, false);
+            (of, Cow::Borrowed(obs))
+        });
         let others = skips.reported.iter().flat_map(|r| {
             let of = r.of.as_slice();
             let once = r.lists && (r.runs == 1 || r.counted == 0);
-            let sure = r.results.as_ref().map(|obs| ((of, once, false), obs));
+            let of_scripts = of == super::reporters::SCRIPTS;
+            let results = r.results.as_ref();
+            let results = results.map(|obs| match of_scripts {
+                true => Cow::Owned(without_notes(obs, tests)),
+                false => Cow::Borrowed(obs),
+            });
+            let sure = results.map(|obs| ((of, once, false), obs));
             let doubtful = r.doubtful.as_ref();
             // First, as a pass in the others ends the search.
-            let doubtful = doubtful.map(|obs| ((of, false, true), obs));
+            let doubtful = doubtful.map(|obs| ((of, false, true), Cow::Borrowed(obs)));
             doubtful.into_iter().chain(sure)
         });
         let mut out = Self {
             listed: node
                 .chain(others)
-                .map(|(of, obs)| Listed::new(of, obs, root, command, tests, focuses))
+                .map(|(of, obs)| Listed::new(of, &obs, root, command, tests, focuses))
                 .collect(),
+            marked: tests.iter().filter(|t| t.skipped).count(),
             ..Self::default()
         };
         for i in 0..out.listed.len() {
@@ -771,6 +819,18 @@ impl CanSkip {
     /// class that has it from this one.
     fn passed_elsewhere(&self, test: &TestCase) -> bool {
         self.passed.contains(&(test.file.clone(), test.line))
+    }
+
+    /// How many tests a run left out of which `test` can be one: those of its
+    /// language, unless the output names it as passed.
+    /// Skips of an unknown runner that are as many as the source marks are
+    /// those.
+    pub fn left_out(&self, by: &[LeftOut], test: &TestCase) -> usize {
+        let language = super::language(test).filter(|_| !self.passed_elsewhere(test));
+        let of = |l: &&LeftOut| {
+            language.is_some_and(|t| l.of.contains(&t)) && !(l.skips && l.count == self.marked)
+        };
+        by.iter().filter(of).map(|l| l.count).sum()
     }
 
     fn leave(&mut self, of: &[Language], n: usize) {

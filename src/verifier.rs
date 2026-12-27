@@ -389,6 +389,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         &Beside {
             cut: test_run.as_ref().is_some_and(|t| t.output_truncated),
+            filtered: test_run
+                .as_ref()
+                .filter(|t| t.observed_tests.is_none())
+                .map(crate::run_outcome::left_out)
+                .unwrap_or_default(),
             can_skip: skips
                 .map(|s| {
                     crate::observed_match::CanSkip::read(
@@ -1089,6 +1094,8 @@ struct Beside<'a> {
     focuses: Vec<crate::analyzer::subtests::Focus>,
     /// The skips of an output that names no tests.
     skips: Option<&'a crate::model::RunSkips>,
+    /// How many tests such a run left out by a filter, by their languages.
+    filtered: Vec<crate::run_outcome::LeftOut>,
     can_skip: crate::observed_match::CanSkip,
     /// The tests that are expected to fail.
     expected: expected::Expected,
@@ -1562,6 +1569,7 @@ fn evaluate_single_requirement(
                 );
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
+            let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -1578,6 +1586,11 @@ fn evaluate_single_requirement(
                         spec,
                     )
                 });
+                let left_out = beside.can_skip.left_out(&beside.filtered, t);
+                if left_out > 0 {
+                    filtered.push(t.name.clone());
+                    out_by_filter = out_by_filter.max(left_out);
+                }
                 match said {
                     Some(Skipped::Named(why)) => missing.push(format!("{} ({why})", t.name)),
                     Some(Skipped::Shared) => {
@@ -1626,6 +1639,12 @@ fn evaluate_single_requirement(
                 limitations.push(format!(
                         "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test, or a results file of the runner in `[project] results` (JUnit XML, TRX).",
                         perhaps.join(", ")
+                    ));
+            }
+            if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
+                limitations.push(format!(
+                        "The runner says that {out_by_filter} test(s) were left out or skipped, and its output does not tell whether these mapped test(s) ran: {}. To see that, use an output that names each test (pytest -v, cargo test without -q), or a results file of the runner in `[project] results` (JUnit XML, TRX).",
+                        filtered.join(", ")
                     ));
             }
         }

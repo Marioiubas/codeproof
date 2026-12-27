@@ -34,6 +34,7 @@
 //! takes a mapped test that is named, or an exit code. It makes it
 //! INCONCLUSIVE.
 
+use crate::language::Language;
 use crate::listing::{Shape, name_of, shape, starts, unwrapped};
 use crate::model::{ObservedTests, TestRunSummary};
 use crate::zero_tests as lines;
@@ -78,6 +79,17 @@ impl By {
         )
     }
 
+    /// The languages of its tests.
+    fn languages(self) -> &'static [Language] {
+        use Language::*;
+        match self {
+            Self::Pytest | Self::Unittest => &[Python],
+            Self::Cargo | Self::Nextest => &[Rust],
+            Self::Bun | Self::Deno | Self::Playwright => &[JavaScript, TypeScript, Tsx],
+            _ => Language::ALL,
+        }
+    }
+
     /// It can be told to exit 0 although tests failed.
     fn ignores_failures(self) -> bool {
         matches!(self, Self::Surefire | Self::Gradle)
@@ -89,6 +101,8 @@ struct Sum {
     by: By,
     /// How many tests failed, or [`LOST`].
     failed: usize,
+    /// How many it says that it left out.
+    left: usize,
     kind: Kind,
     line: String,
 }
@@ -129,6 +143,9 @@ pub(crate) struct Sums {
     before: Option<Sum>,
     /// What only counts if no line follows.
     last: Option<Sum>,
+    /// The skips that a line counts beside passes, of a runner that is not
+    /// known here.
+    foreign: usize,
     /// How many sums there were when Maven began a class.
     class: Option<usize>,
     go: Go,
@@ -235,6 +252,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Playwright, Also, r"^\d+ (?:flaky|skipped|did not run)$"),
         (Playwright, Also, shared(&lines::PLAYWRIGHT)),
         (Deno, Sum, shared(&lines::DENO)),
+        (Bun, Before, r"^\d+ filtered out$"),
         (Bun, Before, r"^(?P<n>\d+) fail$"),
         (Bun, Sum, shared(&lines::BUN)),
         (Nextest, Sum, shared(&lines::NEXTEST)),
@@ -271,6 +289,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Other, Sum, r"^\d+ success(?:es)? / \d+ failures? / \d+ errors?"),
         (Other, Sum, r"^(?:\d+ (?:doctests?|properties|property), )*\d+ (?:tests?|specs?), \d+ failures?\b"),
         (Other, Sum, r"^\d+ tests? (?:passed|failed)$"),
+        (Other, Rest, r"^\d+ tests? skipped$"),
         (Other, Sum, r"^Result: (?:PASS|(?P<red>FAIL))$"),
     ]
     .into_iter()
@@ -313,6 +332,36 @@ static COUNT_ANY: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a pattern")
 });
 
+// `2 deselected`, `1 filtered out`.
+static LEFT_OUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(\d+) (?:deselected|filtered out|did not run)\b").expect("a pattern")
+});
+// A skip in the sum of any other runner: `1 pending`, `Skipped: 1`.
+static NOT_RUN: LazyLock<Regex> = LazyLock::new(|| {
+    let words = r"skip(?:ped|s)?|ignored|pending|disabled|todo|excluded|omitted|deselected|filtered out|(?:did )?not run";
+    Regex::new(&format!(
+        r"(?i)\b(\d+) (?:tests? |specs? )?(?:{words})\b|\b(?:{words})(?:\s*[:=]\s*| )(\d+)\b"
+    ))
+    .expect("a pattern")
+});
+static PASSES: LazyLock<Regex> = LazyLock::new(|| {
+    let words = "pass(?:ed|es|ing)?|succe(?:eded|ssful|ss|sses)|ok";
+    Regex::new(&format!(r"(?i)\b\d+ (?:tests? |specs? )?(?:{words})\b|\b(?:{words})\s*[:=]\s*\d|\bExecuted \d+ of \d+\b"))
+        .expect("a pattern")
+});
+// `Skipped: 1`, `1 test skipped` as a line of its own.
+static NOT_RUN_ALONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\W*(?:\d+ tests? (?:skipped|ignored|pending)|(?:skipped|ignored|pending)\s*[:=]\s*\d+)\W*$")
+        .expect("a pattern")
+});
+
+/// How many tests did not run by this line, as `words` count them.
+fn left_in(words: &Regex, line: &str) -> usize {
+    let counts = words.captures_iter(line);
+    let counts = counts.filter_map(|c| c.get(1).or(c.get(2)));
+    counts.fold(0, |n, m| n.saturating_add(number(m.as_str())))
+}
+
 fn number(text: &str) -> usize {
     // One that is too long to be read is not zero.
     text.parse().unwrap_or(1)
@@ -336,6 +385,14 @@ fn failed_in(c: &Captures<'_>, line: &str) -> usize {
     failed.max(usize::from(c.name("red").is_some()))
 }
 
+impl Sum {
+    /// With as many more that were left out.
+    fn and(mut self, left: usize) -> Self {
+        self.left = self.left.saturating_add(left);
+        self
+    }
+}
+
 impl Sums {
     /// Reads one line, without its colours and the space around it.
     pub(crate) fn read(&mut self, line: &str) {
@@ -354,6 +411,11 @@ impl Sums {
                 return self.take(ROWS[i].0, ROWS[i].1, &c, line);
             }
         }
+        // No sum is that long.
+        let may_count = line.len() < 300 && line.bytes().any(|b| b.is_ascii_digit());
+        if may_count && (PASSES.is_match(line) || NOT_RUN_ALONE.is_match(line)) {
+            self.foreign = self.foreign.max(left_in(&NOT_RUN, line));
+        }
     }
 
     fn take(&mut self, by: By, act: Act, c: &Captures<'_>, line: &str) {
@@ -362,6 +424,11 @@ impl Sums {
         let sum = Sum {
             by,
             failed: failed_in(c, line),
+            left: match (act, by) {
+                (Act::Sum | Act::Also | Act::Rest, By::Other) => left_in(&NOT_RUN, line),
+                (Act::Sum | Act::Also | Act::Before, _) => left_in(&LEFT_OUT, line),
+                _ => 0,
+            },
             kind: match act {
                 Act::Weak => Kind::Weak,
                 Act::Crash => Kind::Crash,
@@ -400,7 +467,10 @@ impl Sums {
                 }
             }
             Act::End => self.end(by, line),
-            Act::Before => self.before = Some(sum),
+            Act::Before => {
+                let before = self.before.take_if(|b| b.by == by);
+                self.before = Some(sum.and(before.map_or(0, |b| b.left)));
+            }
             Act::Sum | Act::Also | Act::Rest => {
                 let is_new = act == Act::Sum || self.begun.iter().any(|b| b.by == by);
                 let last = self
@@ -408,16 +478,18 @@ impl Sums {
                     .last_mut()
                     .filter(|s| s.by == by && s.kind == Kind::Whole);
                 match last.filter(|_| !is_new) {
-                    Some(last) if sum.failed > last.failed => *last = sum,
-                    Some(_) => {}
+                    Some(last) if sum.failed > last.failed => *last = sum.and(last.left),
+                    Some(last) => last.left = last.left.saturating_add(sum.left),
                     // `python -m unittest 2>&1 | tail -1`.
                     None if act == Act::Rest => {
+                        self.foreign = self.foreign.max(sum.left);
                         self.last = (by == By::Unittest).then_some(sum);
                     }
                     None => {
                         self.end(by, line);
                         let before = self.before.take_if(|b| b.by == by);
-                        self.push(before.unwrap_or(sum));
+                        let left = sum.left;
+                        self.push(before.map_or(sum, |b| b.and(left)));
                     }
                 }
             }
@@ -541,6 +613,7 @@ impl Sums {
             let lost = Sum {
                 by: b.by,
                 failed: LOST,
+                left: 0,
                 kind: Kind::Whole,
                 line: b.line,
             };
@@ -775,6 +848,77 @@ pub(crate) fn judge_text(
     judge(command, &said, observed.as_mut())
 }
 
+/// Those of the sums that the runner of the command printed itself.
+fn own_sums(told: &[Vec<Sum>; 2], own: Option<By>) -> [Vec<&Sum>; 2] {
+    let mut mine = [0, 1].map(|i| -> Vec<&Sum> {
+        let own = told[i].iter().filter(|s| Some(s.by) == own);
+        own.collect()
+    });
+    // pytest has a frame around its sum if it has one around its header.
+    let framed = |s: &&Sum| s.by == By::Pytest && s.line.starts_with('=');
+    if mine.iter().flatten().any(framed) {
+        mine.iter_mut().for_each(|m| m.retain(framed));
+    }
+    // The run ended with a sum. A crash, or a single result in the stream
+    // without one, is of a run that a test started.
+    let whole = |s: &&Sum| s.kind == Kind::Whole;
+    if mine.iter().flatten().any(whole) {
+        for m in &mut mine {
+            let has_sum = m.iter().any(whole);
+            m.retain(|s| whole(s) || has_sum && s.kind == Kind::Weak);
+        }
+    }
+    mine
+}
+
+/// Tests that a run left out, as its own sum says.
+pub(crate) struct LeftOut {
+    /// The languages that they can be in.
+    pub of: &'static [Language],
+    pub count: usize,
+    /// Skips are among them: of a runner that nobody knows here.
+    pub skips: bool,
+}
+
+/// What the runner's own sums say of tests that it left out: `3 deselected`,
+/// `1 filtered out`. Skips that the readers of `observed_match` count are not
+/// among them.
+pub(crate) fn left_out(run: &TestRunSummary) -> Vec<LeftOut> {
+    let said = &run.failures;
+    let (own, _) = started_by(&run.command, said.script.as_deref());
+    let told = said.sums.clone().map(|s| s.told(own));
+    if told.iter().all(Vec::is_empty) {
+        // A sum that only those readers know.
+        let is_read = run.skips.counted > 0 || !run.skips.reported.is_empty();
+        let foreign = said.sums.iter().map(|s| s.foreign).max();
+        let foreign = foreign.filter(|_| !is_read);
+        return Vec::from_iter(foreign.filter(|n| *n > 0).map(|count| LeftOut {
+            of: Language::ALL,
+            count,
+            skips: true,
+        }));
+    }
+    // Of a runner that a script starts, when there is one.
+    let mut all = told.iter().flatten().map(|s| s.by);
+    let first = all.next();
+    let one = first.filter(|by| all.all(|b| b == *by));
+    let mine = own_sums(&told, own.or(one));
+    let sums: Vec<&Sum> = if mine.iter().all(Vec::is_empty) {
+        told.iter().flatten().collect()
+    } else if own.is_some_and(|by| !by.has_many_sums()) {
+        mine.iter().filter_map(|m| m.last().copied()).collect()
+    } else {
+        mine.concat()
+    };
+    let sums = sums.into_iter().filter(|s| s.left > 0);
+    let left_out = |s: &Sum| LeftOut {
+        of: s.by.languages(),
+        count: s.left,
+        skips: s.by == By::Other,
+    };
+    sums.map(left_out).collect()
+}
+
 /// Judges the run of the suite, which exited 0.
 pub(crate) fn judge_summary(run: &mut TestRunSummary) -> Outcome {
     judge(&run.command, &run.failures, run.observed_tests.as_mut())
@@ -803,24 +947,7 @@ pub(crate) fn judge(
             }
         }
     }
-    let mut mine = [0, 1].map(|i| -> Vec<&Sum> {
-        let own = told[i].iter().filter(|s| Some(s.by) == own);
-        own.collect()
-    });
-    // pytest has a frame around its sum if it has one around its header.
-    let framed = |s: &&Sum| s.by == By::Pytest && s.line.starts_with('=');
-    if mine.iter().flatten().any(framed) {
-        mine.iter_mut().for_each(|m| m.retain(framed));
-    }
-    // The run ended with a sum. A crash, or a single result in the stream
-    // without one, is of a run that a test started.
-    let whole = |s: &&Sum| s.kind == Kind::Whole;
-    if mine.iter().flatten().any(whole) {
-        for m in &mut mine {
-            let has_sum = m.iter().any(whole);
-            m.retain(|s| whole(s) || has_sum && s.kind == Kind::Weak);
-        }
-    }
+    let mine = own_sums(&told, own);
     let by_last = own.is_some_and(|by| !by.has_many_sums() || repeats && !ignores_failures);
     let mut failing: Vec<&Sum> = if mine.iter().all(Vec::is_empty) {
         told.iter().flatten().filter(red).collect()
