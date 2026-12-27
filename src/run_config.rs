@@ -28,6 +28,8 @@ pub(crate) struct Place {
     /// How much may still be read, in all: scripts can call each other.
     left: Rc<Cell<usize>>,
     depth: usize,
+    /// It was left for one that is not known.
+    is_lost: bool,
 }
 
 const MAX_FILE: u64 = 1024 * 1024;
@@ -43,6 +45,7 @@ impl Place {
             vars: BTreeMap::new(),
             left: Rc::new(Cell::new(BUDGET)),
             depth: 0,
+            is_lost: false,
         }
     }
 
@@ -53,8 +56,12 @@ impl Place {
         let next = to.and_then(|t| crate::paths::canonicalize(self.dir.join(t)).ok());
         match next.filter(|d| d.starts_with(root)) {
             Some(dir) => self.dir = dir,
-            None => self.root = None,
+            None => (self.root, self.is_lost) = (None, true),
         }
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.is_lost
     }
 
     /// The text of a file of the project.

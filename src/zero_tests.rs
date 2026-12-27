@@ -25,7 +25,7 @@ use crate::not_again::{self, Tasks, Tool};
 use crate::run_config::{self, Place};
 use crate::run_outcome::{Failures, Sums};
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -86,6 +86,8 @@ pub(crate) struct Said {
     /// What was not run again, and whether Gradle named a task.
     cached: Tasks,
     names_tasks: bool,
+    /// Of these, the tests that Turborepo does not show.
+    unseen: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -122,6 +124,7 @@ impl Said {
         self.done.extend(part.done.iter().cloned());
         self.cached.extend(part.cached.iter().cloned());
         self.names_tasks |= part.names_tasks;
+        self.unseen.extend(part.unseen.iter().cloned());
         self.unread = true;
     }
 
@@ -143,6 +146,7 @@ impl Said {
             sums: self.sums,
             cached,
             not_again: Vec::new(),
+            unseen: self.unseen,
         }
     }
 
@@ -201,6 +205,10 @@ impl Said {
                 && self.cached.len() < not_again::MAX_TASKS
                 && !GRADLE_BUILDS.is_match(&c[1])
             {
+                let is_test = ["test", "spec", "e2e"].iter().any(|t| c[1].contains(t));
+                if *tool == Tool::Turbo && is_test && line.contains("suppressing logs") {
+                    self.unseen.insert(c[1].to_string());
+                }
                 self.cached.insert((*tool, c[1].to_string()));
             }
         }

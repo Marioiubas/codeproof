@@ -740,12 +740,58 @@ pub(crate) enum Call {
     Several,
 }
 
+/// `--workspaces`, `--filter=web`
+fn is_many(w: &Word) -> bool {
+    const MANY: &[&str] = &[
+        "-w",
+        "--workspace",
+        "--workspaces",
+        "-ws",
+        "-r",
+        "--recursive",
+        "--filter",
+        "-F",
+    ];
+    MANY.contains(&w.text.split('=').next().unwrap_or_default())
+}
+
+/// `--prefix web`, `-C web`
+fn is_directory(w: &Word) -> bool {
+    const ALL: &[&str] = &["--prefix", "-C", "--dir", "--cwd", "--chdir", "--directory"];
+    ALL.contains(&w.text.split('=').next().unwrap_or_default())
+}
+
+/// The directory that what stands before a program sends it to: `env -C web`.
+pub(crate) fn directory(before: &[Word]) -> Option<&str> {
+    let at = before.iter().position(is_directory)?;
+    let value = before[at].text.split_once('=').map(|(_, v)| v);
+    value.or(before.get(at + 1).map(|w| w.text.as_str()))
+}
+
+/// Whether what stands before a program starts it in several packages: `npm
+/// exec --workspaces -- jest`.
+pub(crate) fn in_several(before: &[Word]) -> bool {
+    let is_manager = |w: &Word| matches!(name_of(&w.text), "npm" | "npx" | "pnpm" | "yarn");
+    let at = before.iter().position(is_manager);
+    at.is_some_and(|at| before[at..].iter().any(is_many))
+}
+
 /// What npm, pnpm, Yarn and Bun are told to run, and the tools that run
 /// scripts by their names. Whether there is such a script, or `yarn jest` is a
 /// program, only the package tells.
 pub(crate) fn script_call(words: &[Word]) -> Option<Call> {
-    let (first, rest) = words.split_first()?;
+    let (first, mut rest) = words.split_first()?;
     let manager = name_of(&first.text);
+    // npm takes its options behind the name, too.
+    let mut sorted = rest.to_vec();
+    let own = rest.iter().take_while(|w| w.text != "--").count();
+    if manager == "npm"
+        && let Some(at) = rest[..own].iter().position(is_directory)
+    {
+        let len = if rest[at].text.contains('=') { 1 } else { 2 };
+        sorted[..own.min(at + len)].rotate_right(len.min(own - at));
+        rest = &sorted;
+    }
     let is_tool = matches!(
         manager,
         "turbo" | "nx" | "lerna" | "run-s" | "run-p" | "npm-run-all" | "npm-run-all2"
@@ -769,20 +815,9 @@ pub(crate) fn script_call(words: &[Word]) -> Option<Call> {
     let is_word = |w: &Word| !w.text.starts_with('-') && !w.text.starts_with("run");
     let before = rest[..own].iter().position(is_word).filter(|_| !is_npm);
     let several = is_tool
-        || rest[..before.map_or(own, |i| i + 1)].iter().any(|w| {
-            const MANY: &[&str] = &[
-                "-w",
-                "--workspace",
-                "--workspaces",
-                "-ws",
-                "-r",
-                "--recursive",
-                "--filter",
-                "-F",
-            ];
-            let key = w.text.split('=').next().unwrap_or_default();
-            MANY.contains(&key) || matches!(key, "workspace" | "workspaces" | "recursive")
-        });
+        || rest[..before.map_or(own, |i| i + 1)]
+            .iter()
+            .any(|w| is_many(w) || matches!(&*w.text, "workspace" | "workspaces" | "recursive"));
     if several {
         // `turbo run build` is no run of tests.
         const OTHER: &[&str] = &[
@@ -803,10 +838,8 @@ pub(crate) fn script_call(words: &[Word]) -> Option<Call> {
     while name.is_none() && at < own {
         let word = rest[at].text.as_str();
         at += 1;
-        let (key, value) = word
-            .split_once('=')
-            .map_or((word, None), |(k, v)| (k, Some(v)));
-        if matches!(key, "--prefix" | "-C" | "--dir" | "--cwd") {
+        let value = word.split_once('=').map(|(_, v)| v);
+        if is_directory(&rest[at - 1]) {
             at += usize::from(value.is_none());
             dir = value.or(rest.get(at - 1).map(|w| w.text.as_str()));
         } else if !word.starts_with('-') {

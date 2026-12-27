@@ -7,8 +7,6 @@
 //! written, with a mark. What cannot be read is an error that says what it
 //! was, never a guess.
 
-use std::cell::Cell;
-
 /// A word, and whether some of it was in quotes: then it is mostly no option,
 /// but what one is given (`-k "not --co"`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,25 +92,25 @@ type Read<T> = Result<T, String>;
 /// How deep one thing may stand in another.
 const MAX_DEPTH: usize = 40;
 
-/// How many characters are looked at in search of the ends of brackets.
-const MAX_LOOKED_AT: usize = 500_000;
+/// How many characters are read. Of a longer one, Linux starts no `sh -c`.
+const MAX_CHARS: usize = 128 * 1024;
 
 struct Lexer<'a> {
     text: &'a [char],
     at: usize,
     depth: usize,
-    /// How many more are.
-    left: &'a Cell<usize>,
 }
 
 /// The words and operators of a text.
 pub(crate) fn tokens(text: &str) -> Read<Vec<Token>> {
     let text: Vec<char> = text.chars().collect();
+    if text.len() > MAX_CHARS {
+        return Err("it is too long".into());
+    }
     Lexer {
         text: &text,
         at: 0,
         depth: 0,
-        left: &Cell::new(MAX_LOOKED_AT),
     }
     .all()
 }
@@ -165,7 +163,16 @@ impl Lexer<'_> {
                 self.redirection(String::new(), &mut out, &mut documents)?;
                 continue;
             }
+            // Arithmetic, or two shells: that depends on how it ends.
+            if self.starts("((") {
+                self.at += 2;
+                out.push(Token::Word(Word::new("((")));
+                continue;
+            }
             const OPS: &[(&str, Op)] = &[
+                // Both go on with the next case.
+                (";;&", Op::Next),
+                (";&", Op::Next),
                 (";;", Op::EndCase),
                 ("&&", Op::And),
                 ("||", Op::Or),
@@ -178,6 +185,7 @@ impl Lexer<'_> {
             ];
             if let Some((text, op)) = OPS.iter().find(|(text, _)| self.starts(text)) {
                 self.at += text.len();
+                self.ends_here()?;
                 out.push(Token::Op(*op));
                 continue;
             }
@@ -192,6 +200,14 @@ impl Lexer<'_> {
         Ok(out)
     }
 
+    /// An operator can go on behind a `\\` at the end of the line.
+    fn ends_here(&self) -> Read<()> {
+        match self.starts("\\\n") && self.peek(2).is_some_and(|c| "\\|&;<>".contains(c)) {
+            true => Err("an operator that goes on in the next line".into()),
+            false => Ok(()),
+        }
+    }
+
     fn redirection(
         &mut self,
         number: String,
@@ -203,6 +219,7 @@ impl Lexer<'_> {
         ];
         let op = OPS.iter().find(|o| self.starts(o)).unwrap_or(&">");
         self.at += op.len();
+        self.ends_here()?;
         while self.peek(0).is_some_and(|c| c == ' ' || c == '\t') {
             self.at += 1;
         }
@@ -385,14 +402,11 @@ impl Lexer<'_> {
             text: self.text,
             at: from + 1,
             depth: self.depth + 1,
-            left: self.left,
         };
         let mut depth = 1;
         let mut before = ' ';
         while let Some(c) = inner.peek(0) {
             let mut skipped = Word::default();
-            let left = self.left.get().checked_sub(1);
-            self.left.set(left.ok_or("it is too long")?);
             match c {
                 // In `${…}` it depends on what is around it.
                 '\'' if close == '}' || before == '$' => {
@@ -434,11 +448,16 @@ impl Lexer<'_> {
 /// Commands one after another.
 pub(crate) type List = Vec<Chain>;
 
+/// One of the ways of an `if` or `case`: which that is, and which way. Only
+/// one of them is taken.
+pub(crate) type Way = (usize, usize);
+
 /// Pipes joined by `&&` and `||`, and whether nobody waits for them (`&`).
 #[derive(Default)]
 pub(crate) struct Chain {
     pub pipes: Vec<Pipe>,
     pub beside: bool,
+    pub way: Option<Way>,
 }
 
 /// The commands of a pipe, and whether it runs only if what is before failed.
@@ -450,8 +469,14 @@ pub(crate) struct Pipe {
 
 pub(crate) enum Command {
     Simple(Vec<Word>),
-    /// `(…)`, or `{ …; }`, in which `exit` ends the shell itself.
-    Block(List, bool),
+    Block(Block),
+}
+
+pub(crate) struct Block {
+    pub list: List,
+    /// `(…)`. In `{ …; }`, `exit` ends the shell itself.
+    pub own_shell: bool,
+    pub redirects: Vec<Word>,
 }
 
 /// The first of the outermost commands that is not read, what it is, and
@@ -475,6 +500,7 @@ pub(crate) fn commands(text: &str, is_bash: bool) -> Read<(List, Option<Lost>)> 
         is_bash,
         at: 0,
         lost: None,
+        ways: Vec::new(),
     };
     let list = p.list(None, 0);
     Ok((list, p.lost))
@@ -490,21 +516,26 @@ struct Parser<'a> {
     /// Which of the outermost commands this is.
     at: usize,
     lost: Option<Lost>,
+    /// Those that are open, and whether this is one of its ways: what is asked
+    /// in an `if` is none.
+    ways: Vec<(Way, bool)>,
 }
 
 const GRAMMAR: &[&str] = &[
     "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
-    "function", "select", "coproc", "!", "{", "}", "[[", "alias", "hash", "return", "break",
-    "continue",
+    "function", "select", "coproc", "!", "{", "}", "[[", "((",
 ];
+/// Commands that change what the others are, or where they go on.
+const CHANGES: &[&str] = &["alias", "enable", "hash", "return", "break", "continue"];
 /// How deep blocks stand in each other.
 const MAX_BLOCKS: usize = 24;
 const FAILS: &[&str] = &["exit", "false", "return", "wait", "eval", "PIPESTATUS"];
 
 impl Parser<'_> {
-    fn lose(&mut self, why: &str) {
+    /// What begins with the token at `from` is not read.
+    fn lose(&mut self, why: &str, from: usize) {
         if self.lost.is_none() {
-            let left = self.tokens[self.next - 1..].iter();
+            let left = self.tokens[from.min(self.tokens.len())..].iter();
             let mut left = left.filter_map(Token::as_word);
             self.lost = Some(Lost {
                 at: self.at,
@@ -542,13 +573,18 @@ impl Parser<'_> {
                 continue;
             }
             chain.beside = op == Some(Op::Beside);
+            let way = self.ways.last_mut();
+            chain.way = way.as_ref().filter(|w| w.1).map(|w| w.0);
+            if let (Some(way), Some(Op::EndCase)) = (way, op) {
+                way.0.1 += 1;
+            }
             if !chain.pipes.is_empty() {
                 list.push(std::mem::take(&mut chain));
             }
             match op {
                 None => return list,
                 Some(Op::Close) if end.is_some() => return list,
-                Some(Op::Close | Op::EndCase) => self.lose(")"),
+                Some(Op::Close | Op::EndCase) => self.lose(")", self.next - 1),
                 _ => {}
             }
         }
@@ -557,18 +593,19 @@ impl Parser<'_> {
     /// The next command, and what it ends with. `}` is given as a bracket.
     fn command(&mut self, end: Option<char>, depth: usize) -> (Option<Command>, Option<Op>) {
         let mut words: Vec<Word> = Vec::new();
-        let mut block = None;
+        let mut block: Option<Block> = None;
         let mut op = None;
+        let from = self.next;
         while let Some(token) = self.tokens.get(self.next) {
             self.next += 1;
             let begins = words.is_empty() && block.is_none();
             let w = match token {
                 Token::Op(Op::Open) if begins && depth < MAX_BLOCKS => {
-                    block = Some(Command::Block(self.list(Some(')'), depth + 1), true));
+                    block = Some(self.block(')', depth));
                     continue;
                 }
                 Token::Op(Op::Open) => {
-                    self.lose("()");
+                    self.lose("()", self.next - 1);
                     continue;
                 }
                 Token::Op(is) => {
@@ -582,42 +619,94 @@ impl Parser<'_> {
             let both = number.strip_prefix(">&").is_some_and(|to| {
                 !to.starts_with(['-', '$', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
             });
-            let sets = |o: char| {
-                text.starts_with('-')
-                    && text.contains(o)
-                    && words.first().is_some_and(|w| w.text == "set")
-            };
-            let evals = words.len() == 1 && words[0].text.trim_start_matches('\\') == "eval";
-            if evals && !text.starts_with("$(") {
-                self.lose("eval");
-            } else if text.contains("PIPESTATUS") {
-                self.lose("PIPESTATUS");
+            if text.contains("PIPESTATUS") {
+                self.lose("PIPESTATUS", self.next - 1);
             } else if w.redirects && (text.starts_with("&>") || both) && !self.is_bash {
-                self.lose("&>");
-            } else if sets('n') || text == "noexec" {
-                self.lose("set -n");
+                self.lose("&>", self.next - 1);
             } else if block.is_some() && !w.redirects {
                 // No shell takes this.
-                self.lose(text);
+                self.lose(text, self.next - 1);
                 self.next -= 1;
                 op = Some(Op::Next);
                 break;
             }
             let is_grammar = begins && !w.quoted && !w.redirects && GRAMMAR.contains(&text);
             if is_grammar && text == "{" && depth < MAX_BLOCKS {
-                block = Some(Command::Block(self.list(Some('}'), depth + 1), false));
+                block = Some(self.block('}', depth));
             } else if is_grammar && text == "}" && end == Some('}') {
                 op = Some(Op::Close);
                 break;
             } else if is_grammar {
-                self.lose(text);
-            } else if block.is_none() {
+                self.lose(text, self.next - 1);
+                match (text, self.ways.last_mut()) {
+                    ("if" | "case", _) => self.ways.push(((self.next, 0), text == "case")),
+                    ("then" | "else", Some(way)) => *way = ((way.0.0, way.0.1 + 1), true),
+                    ("elif", Some(way)) => way.1 = false,
+                    ("fi" | "esac", _) => drop(self.ways.pop()),
+                    _ => {}
+                }
+            } else if let Some(block) = &mut block {
+                block.redirects.push(w.clone());
+            } else {
                 words.push(w.clone());
             }
         }
-        (
-            block.or((!words.is_empty()).then_some(Command::Simple(words))),
-            op,
-        )
+        bare(&mut words);
+        let mut given = words.iter().filter(|w| !w.redirects).map(|w| &*w.text);
+        let name = given.next().unwrap_or_default();
+        let is_lost = match name {
+            "eval" => given.next().is_some_and(|w| !w.starts_with("$(")),
+            // What a tool wrote for this changes only what is found.
+            "." | "source" => !given.next().is_some_and(|w| w.ends_with("/activate")),
+            "shopt" => given.any(|w| w.starts_with('-') && w.contains('o')),
+            "set" => given.any(|w| w.starts_with('-') && w.contains('n') || w == "noexec"),
+            _ => CHANGES.contains(&name),
+        };
+        if is_lost {
+            self.lose(name, from);
+        }
+        let simple = (!words.is_empty()).then_some(Command::Simple(words));
+        (block.map(Command::Block).or(simple), op)
     }
+
+    fn block(&mut self, end: char, depth: usize) -> Block {
+        Block {
+            list: self.list(Some(end), depth + 1),
+            own_shell: end == ')',
+            redirects: Vec::new(),
+        }
+    }
+}
+
+/// Takes off what stands before the name of a command and changes nothing of
+/// what is looked at here: `command`, `builtin`, a `\`, and a `--` behind it.
+fn bare(words: &mut Vec<Word>) {
+    let is_name = |w: &Word| !w.redirects && !crate::listing::is_setting(&w.text);
+    while let Some(at) = words.iter().position(is_name) {
+        let name = words[at].text.trim_start_matches('\\').to_string();
+        let next = words.get(at + 1).map_or("", |w| w.text.as_str());
+        match name.as_str() {
+            // It only asks for one.
+            "command" if matches!(next, "-v" | "-V") => return,
+            "command" | "builtin" if !next.is_empty() => {
+                let options = usize::from(next == "-p" || next == "--");
+                words.drain(at..=at + options);
+            }
+            _ => {
+                // To `set`, what is behind it is no option.
+                if next == "--" && name != "set" && is_builtin(&name) {
+                    words.remove(at + 1);
+                }
+                words[at].text = name;
+                return;
+            }
+        }
+    }
+}
+
+fn is_builtin(name: &str) -> bool {
+    const ALL: &[&str] = &[
+        "cd", "pushd", "trap", "exit", "export", "eval", "exec", ".", "source", "unset",
+    ];
+    ALL.contains(&name)
 }

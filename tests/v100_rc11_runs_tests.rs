@@ -306,7 +306,7 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             // Nothing shows that it ran.
             ("test -f nothing.txt || exit 0; pytest -qq", Lost),
             ("test -f nothing.txt || tool; pytest -qq", Own),
-            ("[ ! -f .env ] || . ./.env; pytest -qq", Own),
+            ("[ ! -f .env ] || . ./.env; pytest -qq", NotRead),
             ("tool; pytest -qq; rc=$?; tool; exit $rc", Own),
             // A wrapper has a number or none: `sh` is no `30s`.
             ("nice sh -c 'pytest -qq || true'", Lost),
@@ -345,8 +345,43 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("pytest -qq &> log", NotRead),
             ("set -e; (pytest -qq); echo done", ByShell),
             ("pytest -qq | cat; exit ${PIPESTATUS[0]}", NotRead),
+            // The words before a command change nothing of it.
+            ("trap -- 'rm -f x; exit 0' EXIT; pytest -qq", Lost),
+            ("command trap 'exit 0' EXIT; pytest -qq", Lost),
+            ("\\trap 'exit 0' EXIT; pytest -qq", Lost),
+            ("set -- -e; pytest -qq; echo done", Lost),
+            ("set - -e; pytest -qq; echo done", Lost),
+            ("set -e; command set +e; pytest -qq; echo done", Lost),
+            ("set -e; \\set +e; pytest -qq; echo done", Lost),
+            ("command -p exit 0; pytest -qq", Lost),
+            ("\\alias pytest=true\npytest -qq", NotRead),
+            ("command alias pytest=true\npytest -qq", NotRead),
+            ("trap -- 'rm -f x' EXIT; pytest -qq", Own),
+            ("command set -e; command pytest -qq; echo done", Own),
+            ("set -e -- a; pytest -qq; echo done", Own),
+            ("command -v pytest || exit 1; pytest -qq", Own),
+            (
+                "bash -c 'set -e; shopt -uo errexit; pytest -qq; echo'",
+                NotRead,
+            ),
+            ("bash -c 'set -e; shopt -s nullglob; pytest -qq; echo'", Own),
+            // What it does is in another file.
+            ("set -e; . ./lib.sh; pytest -qq; echo done", NotRead),
+            (". venv/bin/activate && pytest -qq", Own),
+            // An operator over two lines, and arithmetic as a command.
+            ("pytest -qq |\\\n| true", NotRead),
+            ("pytest -qq || \\\n exit 1", Own),
+            ("bash -c 'pytest -qq; rc=$?; ((rc=0)); exit $rc'", NotRead),
+            // A file of tests that another program reads is none that runs.
+            ("tool $(echo test_a.py) && pytest -qq > log", Own),
+            ("pip install pytest; pytest -qq", Own),
+            ("tool run install pytest; true", NotRead),
         ],
-        &[],
+        &[
+            ("lib.sh", "set +e\n"),
+            ("venv/bin/activate", ""),
+            ("bin/pip", "#!/bin/sh\n"),
+        ],
     );
 }
 
@@ -424,8 +459,18 @@ fn what_a_refusal_advises_helps() {
         ),
         (
             "test -f x || exit 0; pytest -qq",
-            "(`exit 1` in place of `exit 0`)",
-            "test -f a.py || exit 1; pytest -qq",
+            "Remove what lets the command end before the runner",
+            "pytest -qq",
+        ),
+        (
+            "[ -n \"$NONE\" ] || exit 0; pytest -qq",
+            "Remove what lets the command end before the runner",
+            "pytest -qq",
+        ),
+        (
+            "test ! -f x || pytest -qq",
+            "Remove what lets the command end before the runner or go past it",
+            "pytest -qq",
         ),
         (
             "test -f a.py && { pytest -qq || exit 1; }; echo ok",
@@ -434,8 +479,13 @@ fn what_a_refusal_advises_helps() {
         ),
         (
             "tool || pytest -qq",
-            "put no `||` before the runner",
-            "tool; pytest -qq",
+            "what must be there first is joined by `&&`",
+            "tool && pytest -qq",
+        ),
+        (
+            "pytest -qq a; pytest -qq b",
+            "Put nothing behind the runner but `&& …`",
+            "pytest -qq a && pytest -qq b",
         ),
         (
             "pytest -qq &> log",
@@ -466,7 +516,7 @@ fn what_a_refusal_advises_helps() {
         let d = with_programs(RUNNERS, before);
         d.write("bin/pytest.out", "1 passed in 0.01s\n");
         let r = d.report(&[]);
-        let is_due = !before.starts_with("tool ||") && !before.starts_with("test -f x");
+        let is_due = !before.contains("|| pytest") && !before.contains("exit 0; pytest");
         // That goes to the file, or stays unread.
         let is_due = is_due && !before.contains("&>");
         assert_eq!(r["verdict"] == "pass", is_due, "{before}: {}", gates(&r));
@@ -491,8 +541,14 @@ fn a_run_that_was_not_due_is_not_missed() {
         (
             "[ -n \"$NONE\" ] && jest; pytest -q; true",
             sum,
+            "inconclusive",
+            "",
+        ),
+        (
+            "case a in b) pytest -q b;; *) pytest -q a;; esac",
+            sum,
             "pass",
-            "`jest` printed no sum",
+            unread,
         ),
         ("for d in a b; do pytest -q $d; done", sum, "pass", unread),
         // One that must have run is.
@@ -517,6 +573,353 @@ fn a_run_that_was_not_due_is_not_missed() {
         assert_eq!(r["verdict"], verdict, "{command}: {}", gates(&r));
         let limits = r["limitations"].to_string();
         assert!(limits.contains(limit), "{command}: {limits}");
+    }
+}
+
+/// A command, its runners, the exit code and output of the run of `a`, the
+/// output of every other one, and the verdict.
+type Two<'a> = (&'a str, &'a str, (i32, &'a str), &'a str, &'a str);
+
+/// Runs each command with a runner of which the run of `a` ends with an exit
+/// code and an output of its own, and every other one passes.
+fn check_two(cases: &[Two<'_>]) {
+    let mut wrong = Vec::new();
+    for (command, name, (code, a), b, verdict) in cases {
+        let names: Vec<&str> = name.split(' ').collect();
+        let d = with_programs(&names, command);
+        for name in names {
+            d.write(
+                &format!("bin/{name}"),
+                "#!/bin/sh\nd=${0%/*}\ncase \" $* \" in *' a '*|*' ./a '*) cat \"$d/a.out\"; exit $(cat \"$d/a.code\");; esac\ncat \"$d/b.out\"\n",
+            );
+        }
+        d.write("bin/a.out", a);
+        d.write("bin/a.code", &code.to_string());
+        d.write("bin/b.out", b);
+        std::fs::create_dir_all(d.path("a")).unwrap();
+        let r = d.report(&[]);
+        if r["verdict"] != *verdict {
+            let text = gates(&r);
+            wrong.push(format!("{command:?} {a:?}: {} {text}", r["verdict"]));
+        }
+        // Where the sum of the other is there, it is not said to be missing.
+        let is_open = gates(&r).contains("no sum");
+        // To print one helps only where that can be told.
+        let told = gates(&r);
+        let is_away = command.contains("a.log") || command.contains("$(");
+        let helps = !is_away && !matches!(*name, "cargo" | "go" | "make");
+        let is_told = told.contains("; or let each run print its sum");
+        if is_open && (told.contains("of which there is no sum") || is_told != helps) {
+            wrong.push(format!("{command:?}: {}", gates(&r)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The green sum of the second run stood for the first, which had failed into
+// a file, or crashed: `[ -d a ] && pytest a > a.log; pytest b`. Sums were
+// counted, and not matched to the runs.
+// @req(CP-78)
+#[test]
+fn a_sum_of_one_run_is_not_that_of_another() {
+    const PY: &str = "1 passed in 0.01s\n";
+    const PY_RED: &str = "1 failed in 0.01s\n";
+    const CARGO: &str = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    const GO: &str = "ok  \tx/b\t0.01s\n";
+    const UNIT: &str = "OK (2 tests, 2 assertions)\n";
+    const NOTED: &str = "OK, but there were issues!\nTests: 2, Assertions: 2, Deprecations: 1.\n";
+    const JEST: &str = "{\"numFailedTests\":0,\"numPassedTests\":2,\"success\":true}\n";
+    let open = "inconclusive";
+    let two = &format!("{CARGO}{CARGO}");
+    let go = &format!("{GO}ok  \tx/b/c\t0.01s\n");
+    check_two(&[
+        // The first run fails, and nobody sees it.
+        (
+            "[ -d a ] && pytest -q a > a.log; pytest -q b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "command -v pytest && pytest a; pytest b",
+            "pytest",
+            (139, ""),
+            PY,
+            open,
+        ),
+        (
+            "[ -f a.py ] && pytest a; pytest b",
+            "pytest",
+            (139, ""),
+            PY,
+            open,
+        ),
+        (
+            "if [ -d a ]; then pytest a > a.log; fi; pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "pytest a > a.log || pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "pytest a > a.log || pytest",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        ("pytest a || pytest b", "pytest", (139, ""), PY, open),
+        (
+            "pytest a > a.log; pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "{ pytest a; } > a.log; pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "sh -c 'pytest a' > a.log; pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "pytest a | tail -1 > a.log; pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        ("x=$(pytest a); pytest b", "pytest", (1, PY_RED), PY, open),
+        (
+            "cargo test -q -p a > a.log 2>&1; cargo test -q -p b",
+            "cargo",
+            (101, ""),
+            two,
+            open,
+        ),
+        (
+            "go test ./a > a.log; go test ./b/...",
+            "go",
+            (1, "FAIL\tx/a\t0.01s\n"),
+            go,
+            open,
+        ),
+        ("phpunit a; phpunit b", "phpunit", (255, ""), UNIT, open),
+        ("phpunit a; phpunit b", "phpunit", (255, ""), NOTED, open),
+        ("jest a; jest b --json", "jest", (1, ""), JEST, open),
+        ("jest a > a.log; pytest b", "jest pytest", (1, ""), PY, open),
+        // The way of one `if` is not that of another.
+        (
+            "if :; then pytest a; fi; if :; then pytest b; fi",
+            "pytest",
+            (139, ""),
+            PY,
+            open,
+        ),
+        (
+            "if ! :; then pytest a; else pytest b; fi",
+            "pytest",
+            (139, ""),
+            PY,
+            "pass",
+        ),
+        // Another program printed it, or it is of a run before this one.
+        (
+            "pytest a > a.log; make b",
+            "pytest make",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "pytest a >> a.log; make b",
+            "pytest make",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "echo 1 passed in 0.01s > a.log; pytest a >> a.log; cat a.log",
+            "pytest",
+            (139, ""),
+            PY,
+            open,
+        ),
+        (
+            "rm -f a.log; pytest a > a.log; make b",
+            "pytest make",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "(pytest a) > a.log; make b",
+            "pytest make",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        ("pytest a > a.log; cat a.log", "pytest", (0, PY), PY, "pass"),
+        (
+            "pytest a > a.log; cat a.log",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            open,
+        ),
+        (
+            "sh -c 'pytest a > a.log'; cat a.log",
+            "pytest",
+            (0, PY),
+            PY,
+            "pass",
+        ),
+        (
+            "pytest a > a.log || true; grep passed a.log",
+            "pytest",
+            (0, PY),
+            PY,
+            "pass",
+        ),
+        // Printed, it is read.
+        ("pytest a; pytest b", "pytest", (1, PY_RED), PY, open),
+        ("pytest a; pytest b", "pytest", (0, PY), PY, "pass"),
+        ("phpunit a; phpunit b", "phpunit", (0, UNIT), NOTED, "pass"),
+        // How many sums these print is not known.
+        (
+            "cargo test -q -p a; cargo test -q -p b",
+            "cargo",
+            (0, CARGO),
+            CARGO,
+            open,
+        ),
+        // The exit code of each is that of the command.
+        (
+            "pytest a > a.log && pytest b",
+            "pytest",
+            (0, PY),
+            PY,
+            "pass",
+        ),
+        (
+            "pytest a > a.log && pytest b",
+            "pytest",
+            (1, PY_RED),
+            PY,
+            "fail",
+        ),
+        (
+            "cargo test -q -p a > a.log 2>&1 && cargo test -q -p b",
+            "cargo",
+            (0, ""),
+            two,
+            "pass",
+        ),
+        (
+            "go test ./a > a.log || exit 1; go test ./b/...",
+            "go",
+            (0, ""),
+            go,
+            "pass",
+        ),
+        (
+            "go test ./a > a.log || exit 1; go test ./b/...",
+            "go",
+            (1, ""),
+            go,
+            "fail",
+        ),
+        (
+            "set -e; phpunit a > a.log; phpunit b",
+            "phpunit",
+            (0, ""),
+            UNIT,
+            "pass",
+        ),
+        // A second try of the same tests, with what the first said.
+        (
+            "pytest a -n auto || pytest a",
+            "pytest",
+            (0, PY),
+            PY,
+            "pass",
+        ),
+        ("pytest || pytest --lf", "pytest", (0, PY), PY, "pass"),
+        // One run is judged by its own sum.
+        (
+            "cargo test -q -p b | tee log",
+            "cargo",
+            (0, ""),
+            two,
+            "pass",
+        ),
+        ("go test ./b/... | tee log", "go", (0, ""), go, "pass"),
+    ]);
+    // make goes on after one that failed, and says so.
+    const MAKE: &str = "pytest a > a.log\nmake: [Makefile:2: test] Error 1 (ignored)\npytest b\n";
+    check_two(&[
+        ("make test", "make", (0, ""), &format!("{MAKE}{PY}"), open),
+        (
+            "make test",
+            "make",
+            (0, ""),
+            &format!("pytest b\n{PY}"),
+            "pass",
+        ),
+    ]);
+}
+
+// Of `pnpm -r`, the red sum of one package was printed, and the green one of
+// the last package counted.
+// @req(CP-78)
+#[test]
+fn of_several_packages_every_sum_counts() {
+    let (good, bad) = (
+        "Tests:       1 passed, 1 total\n",
+        "Tests:       1 failed, 1 passed, 2 total\n",
+    );
+    for command in [
+        "pnpm -r --no-bail exec jest | tee log",
+        "pnpm -r exec jest || true",
+        "pnpm -r test || true",
+        "pnpm --filter=./web test | cat",
+        "npm test --workspaces | tee log",
+        "npm exec --workspaces -- jest | tee log",
+        "npx turbo run test --continue | tee log",
+        "nx run-many -t test | tee log",
+        "npx lerna run test || true",
+        "yarn workspaces foreach -A run test | cat",
+    ] {
+        for (out, verdict) in [
+            (format!("{bad}{good}"), "inconclusive"),
+            (format!("{good}{good}"), "pass"),
+            // What pnpm and npm print above it is no other run.
+            (format!("\n> web@1.0.0 test\n> jest\n\n{good}"), "pass"),
+        ] {
+            let names = ["pnpm", "npm", "npx", "nx", "yarn"];
+            let d = with_programs(&names, command);
+            for name in names {
+                d.write(&format!("bin/{name}.out"), &out);
+            }
+            let r = d.report(&[]);
+            assert_eq!(r["verdict"], verdict, "{command} {out}: {}", gates(&r));
+        }
     }
 }
 
@@ -640,6 +1043,43 @@ fn each_script_that_npm_starts_is_read() {
             "npm --prefix a test",
             &[],
             &[("test", "jest || true")],
+            false,
+        ),
+        // Of which directory it is the script.
+        (
+            "npm test -s --prefix a",
+            &[("test", "jest")],
+            &[("test", "jest || true")],
+            false,
+        ),
+        (
+            "npm run -s test --prefix=a -- -q",
+            &[("test", "jest || true")],
+            &[("test", "jest")],
+            true,
+        ),
+        (
+            "env -C a npm test",
+            &[("test", "jest")],
+            &[("test", "jest || true")],
+            false,
+        ),
+        (
+            "cd -- a && npm test",
+            &[("test", "jest")],
+            &[("test", "jest || true")],
+            false,
+        ),
+        (
+            "cd -- a && npm test",
+            &[("test", "jest || true")],
+            &[("test", "jest")],
+            true,
+        ),
+        (
+            "cd \"$NONE\" && npm test",
+            &[("test", "jest")],
+            &[("test", "jest")],
             false,
         ),
         (
@@ -913,7 +1353,17 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
             "",
             "inconclusive",
             true,
-            "web:test",
+            "`turbo run test --force`",
+        ),
+        // The sum of one does not stand for the other.
+        (
+            "turbo run test",
+            "web:test: cache hit, suppressing logs 1a2b3c4d5e6f7a8b\napi:test: cache miss, executing 1a2b3c4d5e6f7a8b\napi:test: Tests:       1 passed, 1 total\n".into(),
+            here,
+            "",
+            "inconclusive",
+            true,
+            "`turbo run test --force`",
         ),
         (
             "turbo run test",
@@ -974,7 +1424,7 @@ fn what_a_build_tool_did_not_run_again_is_no_new_proof() {
             wrong.push(format!("{command} {file} {out:?}: {} {all}", r["verdict"]));
         }
         // Of a test that passed before, it says nothing.
-        let is_silent = gates(&r).contains("there is no sum");
+        let is_silent = gates(&r).contains("does not show what they printed");
         if verdict != "fail" && !is_silent && r["requirements"][1]["status"] != "verified" {
             wrong.push(format!(
                 "{command} {file} {out:?}: {}",
@@ -1228,6 +1678,32 @@ fn a_long_command_is_read_in_bounded_time() {
         let took = from.elapsed();
         assert!(took.as_secs() < 60, "{took:?} for {}", &command[..40]);
         let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(r["verdict"], "inconclusive", "{}", gates(&r));
+    }
+    // Scripts that call others many times each, or one after another.
+    let far: String = (0..40)
+        .map(|i| format!("\"s{i}\": \"sh -c 'npm -s run s{}'\", ", i + 1))
+        .collect();
+    let packages = [
+        format!(
+            "\"test\": \"{}\", \"x\": \"{}\", \"y\": \"jest || true\"",
+            "npm -s run x; ".repeat(900),
+            "npm -s run y; ".repeat(900)
+        ),
+        format!(
+            "\"test\": \"{}\", \"x\": \"{}\"",
+            "npm -s run x; ".repeat(900),
+            "[ a ] && jest; ".repeat(700)
+        ),
+        format!("\"test\": \"npm -s run s0\", {far} \"s40\": \"jest || true\""),
+    ];
+    for scripts in packages {
+        let d = with_programs(&["npm"], "npm -s test");
+        d.write("package.json", &format!("{{\"scripts\": {{{scripts}}}}}"));
+        let from = std::time::Instant::now();
+        let r = d.report(&[]);
+        let took = from.elapsed();
+        assert!(took.as_secs() < 30, "{took:?} for {}", &scripts[..40]);
         assert_eq!(r["verdict"], "inconclusive", "{}", gates(&r));
     }
 }

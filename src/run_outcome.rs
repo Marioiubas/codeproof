@@ -39,7 +39,7 @@ use crate::listing::{Shape, name_of, shape, unwrapped};
 use crate::model::{ObservedTests, TestRunSummary};
 use crate::zero_tests as lines;
 use regex::{Captures, Regex, RegexSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 /// The runners whose sums are read, as far as they have to be told apart.
@@ -182,6 +182,8 @@ pub(crate) struct Failures {
     /// What was not run again, and what to say of it.
     pub cached: crate::not_again::Tasks,
     pub not_again: Vec<String>,
+    /// Tests that Turborepo had from its cache, without showing what they said.
+    pub unseen: BTreeSet<String>,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.
@@ -249,7 +251,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         // A file that cannot be loaded has no test that fails.
         (Jest, Sum, r"^Test Suites:\s+.*\b\d+ total$"),
         (Jest, Also, shared(&lines::JEST)),
-        (Jest, Sum, r#""numFailedTests": ?(?P<n>\d+)"#),
+        (Jest, Also, r#""numFailedTests": ?(?P<n>\d+)"#),
         (Vitest, Sum, r"^Test Files  +.*\(\d+\)$"),
         (Vitest, Also, shared(&lines::VITEST)),
         (Vitest, Also, r"^Errors  +\d+ errors?$"),
@@ -259,8 +261,9 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Mocha, Sum, r#"^\["end",\{.*"failures": ?(?P<n>\d+)"#),
         (Ruby, Sum, shared(&lines::RUBY)),
         (Rspec, Sum, shared(&lines::RSPEC)),
-        (Phpunit, Sum, shared(&lines::PHPUNIT)),
         (Phpunit, Sum, r"^OK, but "),
+        (Phpunit, Also, r"^Tests: \d+, Assertions: "),
+        (Phpunit, Sum, shared(&lines::PHPUNIT)),
         (Playwright, Begin, shared(&lines::PLAYWRIGHT_STARTS)),
         (Playwright, Before, r"^(?P<n>\d+) (?:failed|interrupted)$"),
         // The first of these that is not 0 comes first.
@@ -274,6 +277,8 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Go, GoEnd, r"^--- (?:PASS|(?P<red>FAIL)|SKIP): (?P<name>\S+)"),
         (Go, GoPackage, r"^(?P<red>FAIL)\t\S+(?:\t| \[)"),
         (Go, GoPackage, shared(&lines::GO_PACKAGE)),
+        // With `-json`: of a test it names that, too.
+        (Go, GoPackage, r#"^\{(?:"Time":"[^"]*",)?"Action":"(?:pass|(?P<red>fail))","Package":"[^"]*"(?:,"Elapsed":[\d.]+)?\}$"#),
         (Surefire, Class, r"^\[INFO\] Running \S+$"),
         // With its time it is the sum of a class, which is run again if
         // Surefire is told to.
@@ -291,6 +296,8 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Dotnet, Sum, r"^(?:Total tests|Gesamtzahl Tests): \d+$"),
         (Dotnet, Rest, r"^(?:Failed|Fehler|Nicht bestanden): +(?P<n>\d+)$"),
         (Dotnet, Sum, r"^Test run summary: (?:Passed!|(?P<red>\S))"),
+        // What make was told to ignore, it still tells.
+        (Other, Sum, r"^g?make(?:\[\d+\])?: \[.*\] (?P<red>Error) \d+ \(ignored\)$"),
         // CTest, Scala, XCTest, Swift, GoogleTest.
         (Other, Sum, r"\b\d+ tests failed out of \d+$"),
         (Other, Sum, r"^(?:\[\w+\] )?Tests: succeeded \d+, failed \d+"),
@@ -653,8 +660,13 @@ pub(crate) fn names_runner(text: &str) -> Option<(By, String)> {
         let mut some = words[i..words.len().min(i + 8)].to_vec();
         // `P=pytest`
         some[0] = some[0].rsplit('=').next().unwrap_or_default();
+        let len = some.len();
         let some = unwrapped(&some);
         let by = tests_of(some)?;
+        // `black test_a.py`: a file is started by its name only by Python.
+        if len == some.len() && [".py", ".rb"].iter().any(|e| is_test_file(some[0], e)) {
+            return None;
+        }
         // As it stands there: not with words of the next command.
         let mut shown = (1..=some.len().min(3)).rev().map(|n| some[..n].join(" "));
         let shown = shown.find(|s| text.contains(s.as_str()));
@@ -681,6 +693,10 @@ pub(crate) fn tests_of<T: AsRef<str>>(words: &[T]) -> Option<By> {
 /// The one runner that a command starts, if it is known, and whether the
 /// command repeats it when it fails. `npm test` is what its script runs.
 fn started_by(command: &str, started: &Started) -> (Option<By>, bool) {
+    // Each package has a sum of its own.
+    if started.runs.iter().any(Run::is_several) {
+        return (None, false);
+    }
     let (words, repeats) = match shape(command) {
         Shape::Several => return (None, false),
         Shape::One(words) => (words, false),
@@ -716,16 +732,36 @@ fn is_test_file(path: &str, end: &str) -> bool {
     name.is_some_and(|n| n.starts_with("test_") || n.ends_with("_test") || n == "tests")
 }
 
-/// A run that the exit code says nothing of, and of which no sum is there; and
-/// what to say of those that are let pass.
+/// How many of these runs take place: of the ways of an `if`, one is taken.
+fn taken<'a>(runs: impl Iterator<Item = &'a Run>) -> usize {
+    let (mut all, mut ways) = (0, BTreeMap::<usize, BTreeMap<usize, usize>>::new());
+    for run in runs {
+        match run.way {
+            None => all += 1,
+            Some((at, way)) => *ways.entry(at).or_default().entry(way).or_default() += 1,
+        }
+    }
+    let most = ways.values().filter_map(|w| w.values().max());
+    all + most.sum::<usize>()
+}
+
+/// A run that the exit code says nothing of, and that no sum is surely about;
+/// and what to say of those that are let pass.
 ///
-/// - One that must have run needs a sum of its own. A file of tests that is
-///   started as a program may use any runner, but for what the command starts
-///   itself: of that, only what is one too many.
-/// - One on a branch needs none if there is any: another was taken.
-/// - Of those in a part that could not be read, one must have a sum, or a
-///   results file (`has_file`). Then the command matters less, but nobody
-///   would notice a run that printed none.
+/// The rule: **where a command starts one runner, its sum stands for the run.
+/// Where it starts several, a sum stands for a run only if each prints exactly
+/// one, all of that go to the console, and there are as many as runs.** Else
+/// the exit code of the run must be that of the command.
+///
+/// - The sum of a run that writes to a file is that of another one, unless the
+///   command names the file again (`pytest > log; cat log`).
+/// - A second try of the same tests (`pytest -n auto || pytest`) is no other
+///   run, unless what the first printed went to a file.
+/// - A file of tests that is started as a program may use any runner, but for
+///   what the command starts itself: of that, only what is one too many.
+/// - One in a part that could not be read may have any sum, or a results file
+///   (`has_file`), if it is the only one. The report says that nobody would
+///   notice another.
 fn silent<'a>(
     runs: &'a [Run],
     told: &[Vec<Sum>; 2],
@@ -733,64 +769,69 @@ fn silent<'a>(
     has_file: bool,
 ) -> (Option<&'a Run>, Vec<String>) {
     let is_file = |by: By| matches!(by, By::Unittest | By::Ruby | By::Tap | By::Named);
-    let sums = |of: &dyn Fn(By) -> bool| {
-        let ends = |s: &&Sum| s.kind == Kind::Whole && s.failed != LOST;
-        let all = told.iter().flatten().filter(ends);
-        all.filter(|s| of(s.by)).count()
+    // Jest prints one on each of the streams if it is asked for JSON.
+    let count = |by: By| {
+        let ends = |s: &&Sum| s.by == by && s.kind == Kind::Whole && s.failed != LOST;
+        let of = told.iter().map(|t| t.iter().filter(ends).count());
+        of.max().unwrap_or(0)
     };
-    let is_unread = |r: &&Run| matches!(r.fate, Fate::Unread(_));
-    let must = |r: &&Run| !r.may_wait && !is_unread(r);
-    let started = |by: By| runs.iter().filter(must).filter(|r| r.by == by).count();
-    let of = |by: By| move |b: By| b == by || by.ignores_failures() && b == By::Build;
+    let mut kinds: Vec<By> = Vec::new();
+    for sum in told.iter().flatten().filter(|s| s.by != By::Build) {
+        if !kinds.contains(&sum.by) {
+            kinds.push(sum.by);
+        }
+    }
+    let must = || runs.iter().filter(|r| !r.again);
+    let started = |by: By| taken(must().filter(|r| r.by == by));
     let missing = |by: By| {
         if !is_file(by) {
-            return sums(&of(by)) < started(by);
+            let build = if by.ignores_failures() {
+                count(By::Build)
+            } else {
+                0
+            };
+            return count(by) + build < started(by);
         }
-        let mut there = sums(&|b| is_file(b) || b != By::Build && started(b) == 0);
-        for (i, Run { by: b, .. }) in runs.iter().enumerate() {
-            let is_first = runs[..i].iter().all(|r| r.by != *b);
-            if is_first && !is_file(*b) && !b.has_many_sums() && started(*b) > 0 {
-                there += sums(&|of| of == *b).saturating_sub(started(*b));
-            }
+        let mut there = if by == By::Named { plans } else { 0 };
+        for kind in &kinds {
+            there += match is_file(*kind) {
+                true => count(*kind),
+                false if kind.has_many_sums() && started(*kind) > 0 => 0,
+                false => count(*kind).saturating_sub(started(*kind)),
+            };
         }
-        if by == By::Named {
-            there += plans;
-        }
-        there < runs.iter().filter(must).filter(|r| is_file(r.by)).count()
+        there < taken(must().filter(|r| is_file(r.by)))
     };
-    let is_there = |by: By| match is_file(by) {
-        true => sums(&|b| b != By::Build) + plans > 0,
-        false => sums(&of(by)) > 0,
+    let is_one = taken(must()) <= 1;
+    let is_alone = is_one && !runs.iter().any(|r| r.again);
+    let builds = must().any(|r| r.by.ignores_failures()) && count(By::Build) > 0;
+    let any = plans > 0 || builds || kinds.iter().any(|by| count(*by) > 0);
+    let is_lost = |run: &&Run| match &run.fate {
+        Fate::Own => false,
+        Fate::Unread(_) if is_one => (!any || run.gone) && !has_file,
+        _ if run.gone || run.away && !is_alone => true,
+        _ if run.by.has_many_sums() && started(run.by) > 1 => true,
+        _ => missing(run.by),
     };
     let mut notes = Vec::new();
-    let lost = runs
-        .iter()
-        .filter(must)
-        .find(|r| r.fate != Fate::Own && missing(r.by));
-    if lost.is_some() {
-        return (lost, notes);
-    }
-    let unread: Vec<&Run> = runs.iter().filter(is_unread).collect();
-    if let Some(first) = unread.first() {
-        if !has_file && !unread.iter().any(|r| is_there(r.by)) {
-            return (Some(first), notes);
-        }
+    let lost = must().find(is_lost);
+    let unread = runs.iter().find(|r| matches!(r.fate, Fate::Unread(_)));
+    if let (None, Some(run)) = (lost, unread) {
         notes.push(format!(
             "The test command could not be read to its end ({}). The pass is by the sum or the results file of a run; another run in it that printed no sum would not be noticed.",
-            why_unread(&first.fate)
+            why_unread(&run.fate)
         ));
     }
-    let waits = |r: &&Run| r.may_wait && !is_unread(r) && r.fate != Fate::Own && !is_there(r.by);
-    for run in runs.iter().filter(waits) {
-        if !has_file && sums(&|b| b != By::Build) + plans == 0 {
-            return (Some(run), notes);
-        }
+    let again = runs.iter().find(|r| r.again && r.fate != Fate::Own);
+    if let (None, Some(run)) = (lost, again)
+        && count(run.by) < runs.iter().filter(|r| r.by == run.by).count()
+    {
         notes.push(format!(
-            "`{}` printed no sum: the test command took another way, or that run ended early and nobody noticed.",
+            "`{}` runs if the run before it fails. Only one of them printed a sum: if the first ended early, the pass is that of the second.",
             shown(run)
         ));
     }
-    (None, notes)
+    (lost, notes)
 }
 
 /// What is found of a run that exited 0.
@@ -997,9 +1038,17 @@ pub(crate) fn judge(
             // Of a script it is not known what is printed by a test.
             None => format!("{IN_OUTPUT}: `{line}`{names}"),
         })
+    } else if !said.unseen.is_empty() {
+        let tasks: Vec<&String> = said.unseen.iter().collect();
+        advice = Some("Run them now (`turbo run test --force`), or let it show the logs that it has (`--output-logs=full`)".into());
+        Some(format!(
+            "Turborepo had tests in its cache and does not show what they printed: {}",
+            some_of(&tasks)
+        ))
     } else if let Some(run) = silent {
-        advice = Some(advice_for(run, said.started.programs));
-        Some(said_of(run))
+        let has_sum = told.iter().flatten().any(|s| s.kind == Kind::Whole);
+        advice = Some(advice_for(run, &said.started, has_sum));
+        Some(said_of(run, has_sum))
     } else if !named.is_empty() && told.iter().all(Vec::is_empty) {
         Some(format!("it reports tests that failed: {}", some_of(&named)))
     } else {
@@ -1029,10 +1078,13 @@ fn why_unread(fate: &Fate) -> String {
 }
 
 /// What the exit code does not say of a run without a sum.
-fn said_of(run: &Run) -> String {
+fn said_of(run: &Run, has_sum: bool) -> String {
     let text = shown(run);
-    let no_sum = "of which there is no sum in the output";
-    let ended = match run.may_wait {
+    let no_sum = match has_sum {
+        true => "and no sum in the output is surely that of this run",
+        false => "of which there is no sum in the output",
+    };
+    let ended = match run.again || run.way.is_some() {
         true => "it may not have run, or have crashed before it ran a test",
         false => "it may have crashed before it ran a test",
     };
@@ -1055,7 +1107,7 @@ fn said_of(run: &Run) -> String {
 
 /// What to do of it. Each of these, done as it says, makes the exit code that
 /// of the runner.
-fn advice_for(run: &Run, programs: usize) -> String {
+fn advice_for(run: &Run, started: &Started, has_sum: bool) -> String {
     let what = match &run.fate {
         Fate::Unread(why) if why.contains("`&>`") => {
             "Write `> log 2>&1` in place of `&> log`: `sh` can be `dash`, which does not wait for the command then"
@@ -1067,7 +1119,7 @@ fn advice_for(run: &Run, programs: usize) -> String {
             "Let the runner write to a file (`> log 2>&1`) and not to a pipe, or start the command by `bash -o pipefail -c '…'`"
         }
         Fate::Skipped => {
-            "Let nothing before the runner end the command with 0 (`exit 1` in place of `exit 0`), and put no `||` before the runner"
+            "Remove what lets the command end before the runner or go past it (`… || exit 0`, `… ||`), so that it always runs; what must be there first is joined by `&&`"
         }
         Fate::Converted => {
             "Let that program write its file (`> report.xml`) and name the file in `[project] results`"
@@ -1076,8 +1128,16 @@ fn advice_for(run: &Run, programs: usize) -> String {
             "Put nothing behind the runner but `&& …`, `|| exit 1`, or `rc=$?` with `exit $rc` as the last command (and set no `trap` that ends with 0)"
         }
     };
+    if has_sum {
+        // There are fewer than runs, or nobody knows how many there should be.
+        return match run.away || run.by.has_many_sums() {
+            true => what.to_string(),
+            false => format!("{what}; or let each run print its sum"),
+        };
+    }
     // Which of several programs wrote it would not be known.
-    let has_file = programs <= 1 || matches!(run.fate, Fate::Unread(_));
+    let is_unread = matches!(run.fate, Fate::Unread(_));
+    let has_file = started.programs <= 1 || is_unread && started.runs.len() == 1;
     let file = match has_file && run.fate != Fate::Converted {
         true => " or write a results file (`[project] results`)",
         false => "",

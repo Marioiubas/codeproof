@@ -1341,9 +1341,12 @@ fn a_long_output_says_what_a_short_one_does() {
                 &format!("[project]\nname = \"p\"\ntest_command = \"sh t.sh '{noise}'\"\n"),
             );
             let (code, out) = r.run(&["verify", ".", "--no-artifact"]);
+            // What a cached run said is not shown: that is no zero, and no pass
+            // since rc.11.
+            let is_open = none || middle.contains("suppressing logs");
             assert_eq!(
                 code,
-                if none { 3 } else { 0 },
+                if is_open { 3 } else { 0 },
                 "{noise}: {start}{middle}{end}{out}"
             );
             assert_eq!(out.contains("ZERO TESTS"), none, "{noise}: {out}");
