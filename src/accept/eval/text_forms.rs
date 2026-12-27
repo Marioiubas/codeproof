@@ -83,34 +83,27 @@ pub(super) fn length(text: &str) -> usize {
     least
 }
 
-/// Calls `f` with a number for each run of `n` words in `text`, as it stands.
-/// The number is carried from one run to the next, so the length of a run
-/// costs nothing.
-fn runs(text: &str, n: usize, f: &mut impl FnMut(u64)) {
-    const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
-    // A word has a byte at least, so there is no such run.
-    if n > text.len() {
-        return;
-    }
-    let first = (0..n).fold(1u64, |p, _| p.wrapping_mul(BASE));
-    let mut run: VecDeque<u64> = VecDeque::new();
-    let mut sum = 0u64;
-    each_word(text, |w| {
-        // Always the same keys, so a report can be made again.
-        let mut h = DefaultHasher::new();
-        w.hash(&mut h);
-        let word = h.finish();
-        sum = sum.wrapping_mul(BASE).wrapping_add(word);
-        run.push_back(word);
-        if run.len() > n {
-            let gone = run.pop_front().unwrap_or(0);
-            sum = sum.wrapping_sub(gone.wrapping_mul(first));
-        }
-        if run.len() == n {
-            f(sum);
-        }
-    });
+/// Always the same keys, so a report can be made again.
+fn number(word: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    word.hash(&mut h);
+    h.finish()
 }
+
+/// `BASE` to the power `n`, by squaring: `n` may be larger than any text.
+fn power(mut n: usize) -> u64 {
+    let (mut out, mut square) = (1u64, BASE);
+    while n > 0 {
+        if n % 2 == 1 {
+            out = out.wrapping_mul(square);
+        }
+        square = square.wrapping_mul(square);
+        n /= 2;
+    }
+    out
+}
+
+const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The form in which a run of words is there.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,46 +121,132 @@ pub(super) type Runs = HashMap<u64, Seen>;
 /// corpus has. Only the dataset is kept, however large the corpus is.
 pub(super) struct Overlap {
     n: usize,
+    n_power: u64,
     seen: HashMap<u64, Seen>,
+    shorter: Shorter,
+}
+
+/// Which runs of fewer than `n` words are looked for, too: how many words
+/// they have and that power of `BASE`, by their last word. So a word of a
+/// corpus costs more only where one of them may end.
+#[derive(Default)]
+struct Shorter {
+    by_last_word: HashMap<u64, Vec<(usize, u64)>>,
+    longest: usize,
 }
 
 impl Overlap {
     pub(super) fn new(n: usize) -> Self {
         Self {
             n,
+            n_power: power(n),
             seen: HashMap::new(),
+            shorter: Shorter::default(),
         }
+    }
+
+    /// Calls `f` with a number for each run of `n` words in `text`, as it
+    /// stands, and for each that ends like one of `shorter`. It is the
+    /// difference of two sums, so the length of a run costs nothing.
+    fn runs(&self, text: &str, shorter: &Shorter, f: &mut impl FnMut(u64)) {
+        // A word has a byte at least, so there may be no run of `n`.
+        let longest = if self.n > text.len() {
+            shorter.longest
+        } else {
+            self.n
+        };
+        if longest == 0 {
+            return;
+        }
+        // The sums up to each of the last words, the latest one last.
+        let mut sums: VecDeque<u64> = VecDeque::from([0]);
+        let mut sum = 0u64;
+        each_word(text, |w| {
+            let word = number(&w);
+            sum = sum.wrapping_mul(BASE).wrapping_add(word);
+            // `before` is the sum up to the word before the run.
+            let run = |before: u64, power: u64| sum.wrapping_sub(before.wrapping_mul(power));
+            for (k, power) in shorter.by_last_word.get(&word).into_iter().flatten() {
+                if let Some(at) = sums.len().checked_sub(*k) {
+                    f(run(sums[at], *power));
+                }
+            }
+            if sums.len() == self.n {
+                f(run(sums[0], self.n_power));
+            }
+            if sums.len() == longest {
+                sums.pop_front();
+            }
+            sums.push_back(sum);
+        });
     }
 
     /// The runs of an item, to be looked for.
     pub(super) fn want(&mut self, text: &str, own: &mut Runs) {
         let mut how = Seen::AsWritten;
         each_form(text, |form| {
-            runs(form, self.n, &mut |r| {
+            let mut add = |r| {
                 own.entry(r).or_insert(how);
-                self.seen.entry(r).or_insert(Seen::Not);
-            });
+            };
+            // Of its own only: a short item within it makes it no copy.
+            self.runs(form, &Shorter::default(), &mut add);
             how = Seen::Normal;
         });
+        for r in own.keys() {
+            self.seen.entry(*r).or_insert(Seen::Not);
+        }
+    }
+
+    /// All words of a text in the form that has fewest, as one run to be
+    /// looked for. `None` if they are not two: one word is everywhere.
+    pub(super) fn want_whole(&mut self, text: &str) -> Option<u64> {
+        let mut least: Option<Vec<String>> = None;
+        each_form(text, |form| {
+            let now = words(form);
+            if least.as_ref().is_none_or(|l| now.len() < l.len()) {
+                least = Some(now);
+            }
+        });
+        let words = least.filter(|w| w.len() > 1)?;
+        let sum = |sum: u64, w: &String| sum.wrapping_mul(BASE).wrapping_add(number(w));
+        let run = words.iter().fold(0, sum);
+        self.shorter.longest = self.shorter.longest.max(words.len());
+        let ends = self
+            .shorter
+            .by_last_word
+            .entry(number(words.last()?))
+            .or_default();
+        if ends.iter().all(|(k, _)| *k != words.len()) {
+            ends.push((words.len(), power(words.len())));
+        }
+        self.seen.entry(run).or_insert(Seen::Not);
+        Some(run)
     }
 
     /// Looks for them in a text of a corpus.
     pub(super) fn look(&mut self, text: &str) {
+        let mut seen = std::mem::take(&mut self.seen);
         let mut how = Seen::AsWritten;
         each_form(text, |form| {
-            runs(form, self.n, &mut |r| {
-                if let Some(seen) = self.seen.get_mut(&r) {
+            self.runs(form, &self.shorter, &mut |r| {
+                if let Some(seen) = seen.get_mut(&r) {
                     *seen = how.max(*seen);
                 }
             });
             how = Seen::Normal;
         });
+        self.seen = seen;
     }
 
     /// Whether a corpus has one of them: as written if it is so on both sides.
     pub(super) fn found(&self, own: &Runs) -> Seen {
         let of = |(r, how): (&u64, &Seen)| self.seen.get(r).map(|seen| *seen.min(how));
         own.iter().filter_map(of).max().unwrap_or(Seen::Not)
+    }
+
+    /// Whether a corpus has this run, in whatever form.
+    pub(super) fn has(&self, run: u64) -> bool {
+        self.seen.get(&run).is_some_and(|s| *s != Seen::Not)
     }
 }
 
