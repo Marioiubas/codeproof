@@ -1,14 +1,16 @@
 //! The tags that stand on a row of a test's table: `[InlineData(2, 4)]`,
 //! `#[test_case(2 => 4)]`, `"2, 4"` in a `@CsvSource`.
 //!
-//! Such a tag is about its row alone. What the results say of the row, and
-//! of one that they do not name: see `observed_match::subtests`.
+//! Such a tag is about its row alone. One above the first attribute, where
+//! that gives a row, can be about the test as well, and asks for both: the
+//! test, and that this row is not seen to be left out. What the results say of
+//! the row, and of one that they do not name: see `observed_match::subtests`.
 
 use super::ScannedFile;
 use super::csharp::Mark;
 use super::inert::Span;
 use super::subtests::{Checks, Focus, Row, Unread};
-use super::tags::Tags;
+use super::tags::{OnRow, Tags};
 use crate::language::Language;
 use crate::model::{TestCase, TestKind};
 use crate::walk::{Visit, preorder};
@@ -29,6 +31,10 @@ pub(crate) struct Case {
     pub skipped: bool,
     /// The tag is above something among the rows that is not read as one.
     pub unread: bool,
+    /// The tag stands above all attributes of the test, and this row is the
+    /// first: it may be about the test. Where it has to stand for that. Only
+    /// what is seen of the row counts then.
+    pub or_test: Option<&'static str>,
     /// The number of the row, where it is in the names of the results: that of
     /// rstest (`case_2`) and test_case (`test_case_2_part`).
     pub number: Option<usize>,
@@ -87,6 +93,7 @@ impl Read {
                 words: Vec::new(),
                 skipped: false,
                 unread: true,
+                or_test: None,
                 number: None,
                 table: Arc::default(),
                 runs: None,
@@ -270,8 +277,22 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
     let starts: Vec<usize> = std::iter::once(0)
         .chain(file.source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
+    // Java's `@CsvSource` gives a table, no row.
+    let place = match file.language {
+        Language::CSharp => Some(
+            "above the attribute that makes the test (`[Test]`, `[Theory]`, `[TestMethod]`), or directly above the method",
+        ),
+        Language::Rust => Some("below the rows, directly above the function"),
+        _ => None,
+    };
     for &i in of.iter().filter(tables) {
-        let (rows, tagged) = tags.on_rows(&tests[i]);
+        // Above `[Theory, InlineData(2, 4)]` it is above the test.
+        let is_case = |row: usize| {
+            place.is_some()
+                && lines.get(row).is_some_and(|l| !MAKES.is_match(l.trim()))
+                && case(file.language, &lines, row).is_some()
+        };
+        let (rows, tagged) = tags.on_rows(&tests[i], is_case);
         if tagged.is_empty() {
             continue;
         }
@@ -329,7 +350,7 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
         let maker = rows
             .clone()
             .find(|r| lines.get(*r).is_some_and(|l| makes(l.trim())));
-        for (row, ids) in tagged {
+        for OnRow { row, ids, or_test } in tagged {
             let made = maker.is_some_and(|m| m < row);
             let read = match below_tag(file.language, &lines, row..=*rows.end(), made) {
                 Below::Row(row) => cases.remove(&row).or_else(|| Some(of_row(row)?.1)),
@@ -362,6 +383,7 @@ pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<
                 table: table.clone(),
                 runs,
                 checks,
+                or_test: place.filter(|_| or_test),
                 ..read.case
             };
             let case = Arc::new(case);
@@ -435,6 +457,7 @@ fn case(language: Language, lines: &[&str], row: usize) -> Option<Read> {
         words,
         skipped,
         unread: false,
+        or_test: None,
         number: None,
         table: Arc::default(),
         runs: None,

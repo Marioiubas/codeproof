@@ -19,6 +19,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use tree_sitter::Node;
 
+/// The tags on a row of a test's table.
+pub(super) struct OnRow {
+    pub row: usize,
+    pub ids: Vec<String>,
+    /// They stand above all attributes of the test, and can be about it.
+    pub or_test: bool,
+}
+
 /// A tag in a comment that no test of its file is about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct UnboundTag {
@@ -540,15 +548,21 @@ impl<'s> Tags<'s> {
     /// The tags between the first attribute of a test, or its first line, and
     /// its body: the row each is about, and the requirements that the test
     /// has from no tag above them all. With the rows that were looked at.
+    ///
+    /// Where the first attribute gives a row (`is_case`), a tag above it can
+    /// be about the test or about that row: it is among them, and so are those
+    /// below it that name the same. See [`OnRow::or_test`].
     pub(super) fn on_rows(
         &self,
         test: &TestCase,
-    ) -> (std::ops::RangeInclusive<usize>, Vec<(usize, Vec<String>)>) {
+        is_case: impl Fn(usize) -> bool,
+    ) -> (std::ops::RangeInclusive<usize>, Vec<OnRow>) {
         let start = test.line - 1;
         let mut first = start;
         if self.tags.is_empty() {
             return (first..=first, Vec::new());
         }
+        let on = |row, ids, or_test| OnRow { row, ids, or_test };
         // All attributes above it are its own, however far.
         while let Some(above) = self.attribute_above(first) {
             first = match self.row(above) {
@@ -570,8 +584,10 @@ impl<'s> Tags<'s> {
         let end = end.min(test.end_line);
         let from = self.tags.partition_point(|t| t.row < first);
         let here = self.tags[from..].iter().take_while(|t| t.row <= end);
-        let whole = self.above(first);
-        let tags = here
+        let above = self.above(first);
+        let either = !above.is_empty() && is_case(first);
+        let whole: &[String] = if either { &[] } else { &above };
+        let mut tags: Vec<OnRow> = here
             .filter(|t| t.void.is_none())
             .map(|t| {
                 let row = match self.row(t.row) {
@@ -579,10 +595,18 @@ impl<'s> Tags<'s> {
                     _ => t.row,
                 };
                 let is_new = |id: &&String| !whole.contains(id) || row == first && t.trailing;
-                (row, t.ids.iter().filter(is_new).cloned().collect())
+                on(row, t.ids.iter().filter(is_new).cloned().collect(), false)
             })
-            .filter(|(_, ids): &(usize, Vec<String>)| !ids.is_empty())
+            .filter(|t| !t.ids.is_empty())
             .collect();
+        if either {
+            // Behind the first row, a tag is about that row alone.
+            let behind = |id: &&String| tags.iter().any(|t| t.row == first && t.ids.contains(id));
+            let ids: Vec<String> = above.iter().filter(|id| !behind(id)).cloned().collect();
+            if !ids.is_empty() {
+                tags.push(on(first, ids, true));
+            }
+        }
         (first..=end, tags)
     }
 
