@@ -195,8 +195,14 @@ fn names_runner(text: &str) -> Option<(By, String)> {
     let words = text.split(|c: char| c.is_whitespace() || ";|&()\"'`{}".contains(c));
     let words: Vec<&str> = words.filter(|w| !w.is_empty()).take(20_000).collect();
     (0..words.len()).find_map(|i| {
-        let some = &words[i..words.len().min(i + 8)];
-        Some((runner_of(some)?, some[..some.len().min(3)].join(" ")))
+        let from = |i: usize| &words[i..words.len().min(i + 8)];
+        let by = runner_of(from(i))?;
+        // `env)"; pytest -q`: the runner, and not what stands before it.
+        let mut of_it = (i..words.len())
+            .take(8)
+            .filter(|j| runner_of(from(*j)) == Some(by));
+        let some = from(of_it.next_back()?);
+        Some((by, some[..some.len().min(3)].join(" ")))
     })
 }
 
