@@ -354,6 +354,10 @@ fn a_silent_run_counts_only_by_an_exit_code_that_is_its_own() {
             ("set -e; command set +e; pytest -qq; echo done", Lost),
             ("set -e; \\set +e; pytest -qq; echo done", Lost),
             ("command -p exit 0; pytest -qq", Lost),
+            // `dash` has no `builtin`, and goes on behind the `||`.
+            ("pytest -qq; builtin exit $? || :", NotRead),
+            ("bash -c 'builtin set -e; pytest -qq; echo'", Own),
+            ("bash -c 'set -e; builtin set +e; pytest -qq; echo'", Lost),
             ("\\alias pytest=true\npytest -qq", NotRead),
             ("command alias pytest=true\npytest -qq", NotRead),
             ("trap -- 'rm -f x' EXIT; pytest -qq", Own),

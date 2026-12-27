@@ -651,7 +651,10 @@ impl Parser<'_> {
                 words.push(w.clone());
             }
         }
-        bare(&mut words);
+        // Only Bash has `builtin`: `dash` looks for a program of that name.
+        if bare(&mut words) && !self.is_bash {
+            self.lose("builtin", from);
+        }
         let mut given = words.iter().filter(|w| !w.redirects).map(|w| &*w.text);
         let name = given.next().unwrap_or_default();
         let is_lost = match name {
@@ -680,15 +683,18 @@ impl Parser<'_> {
 
 /// Takes off what stands before the name of a command and changes nothing of
 /// what is looked at here: `command`, `builtin`, a `\`, and a `--` behind it.
-fn bare(words: &mut Vec<Word>) {
+/// Whether there was a `builtin`.
+fn bare(words: &mut Vec<Word>) -> bool {
+    let mut is_bash = false;
     let is_name = |w: &Word| !w.redirects && !crate::listing::is_setting(&w.text);
     while let Some(at) = words.iter().position(is_name) {
         let name = words[at].text.trim_start_matches('\\').to_string();
         let next = words.get(at + 1).map_or("", |w| w.text.as_str());
         match name.as_str() {
             // It only asks for one.
-            "command" if matches!(next, "-v" | "-V") => return,
+            "command" if matches!(next, "-v" | "-V") => return is_bash,
             "command" | "builtin" if !next.is_empty() => {
+                is_bash |= name == "builtin";
                 let options = usize::from(next == "-p" || next == "--");
                 words.drain(at..=at + options);
             }
@@ -698,10 +704,11 @@ fn bare(words: &mut Vec<Word>) {
                     words.remove(at + 1);
                 }
                 words[at].text = name;
-                return;
+                return is_bash;
             }
         }
     }
+    is_bash
 }
 
 fn is_builtin(name: &str) -> bool {
