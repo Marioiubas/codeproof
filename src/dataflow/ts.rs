@@ -493,7 +493,8 @@ pub(super) fn analyze_test_body<'a>(
             let (data, dead) = (BTreeSet::new(), dead.is_some());
             let defines = |name: &str| super::shapes::defines(shapes, "js", name);
             let all = all.clone();
-            super::unclear::says_nothing(body, source, data, all, stand_ins, &defines, dead)
+            let names = super::js_stand_ins::Known::new(stand_ins, &defines);
+            super::unclear::says_nothing(body, source, data, all, &names, &defines, dead)
         }
     };
     // Nothing but the stand-ins is called, and one is asked how often.

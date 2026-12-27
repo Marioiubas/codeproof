@@ -13,6 +13,12 @@
 //! call of the project. Where each assertion is known to be of a stand-in
 //! already, only such a call keeps the report silent: whatever else is not
 //! read here gets the note. Of all others nothing is said.
+//!
+//! What a fixture or a set-up made is what its definition says, as if the
+//! test had made it itself: that definition is read by the same rules
+//! ([`only_makes`]), and where it calls nothing of the code, what it made may
+//! be compared and handed on. A call of one of its methods is one of the
+//! code, and what has no definition in the project is the code, too.
 
 use super::node_text;
 use crate::model::FileAnalysis;
@@ -35,6 +41,8 @@ pub(super) trait Names<'t> {
     fn is_own(&self, n: Node<'t>) -> bool;
     /// Whether `name` is of the project, or from who knows where.
     fn is_code(&self, name: &str) -> bool;
+    /// Whether `n` is what a fixture or a set-up made, without the code.
+    fn is_made(&self, n: Node<'t>) -> bool;
     /// Whether `callee` is of the language, its library or the tools of tests.
     fn is_tool(&self, callee: Node<'t>) -> bool;
     /// The methods of text, which no class of the code is likely to have.
@@ -94,23 +102,9 @@ pub(super) fn says_nothing<'t, 's>(
     // Each assertion is known to be of a stand-in.
     dead: bool,
 ) -> Option<bool> {
-    let mut r = Reader {
-        source,
-        names,
-        defines,
-        given: BTreeSet::new(),
-        data,
-        made: BTreeSet::new(),
-        functions: BTreeSet::new(),
-        skip: BTreeSet::new(),
-        called: BTreeSet::new(),
-        asserted: asserted.clone().map(|a| a.id()).collect(),
-        asserts_to: 0,
-        calls: false,
-        calls_code: false,
-        alone: true,
-        left: Cell::new(STEPS),
-    };
+    let mut r = Reader::new(source, names, defines);
+    r.data = data;
+    r.asserted = asserted.clone().map(|a| a.id()).collect();
     let mut only = !r.asserted.is_empty();
     preorder(body, |n, _| {
         let next = r.read(n);
@@ -123,6 +117,31 @@ pub(super) fn says_nothing<'t, 's>(
         true => Some(r.alone),
         false => (dead && !r.calls_code).then_some(false),
     }
+}
+
+/// Whether a fixture or a set-up only makes things, up to where it hands over
+/// to the test: it calls nothing of the code but constructors, and reads
+/// nothing of it.
+pub(super) fn only_makes<'t>(
+    body: Node<'t>,
+    source: &str,
+    names: &dyn Names<'t>,
+    defines: &dyn Fn(&str) -> bool,
+) -> bool {
+    let mut r = Reader::new(source, names, defines);
+    let (mut only, mut hands_over) = (true, usize::MAX);
+    preorder(body, |n, _| {
+        if n.start_byte() >= hands_over {
+            return Visit::Stop;
+        }
+        if n.kind() == "yield" {
+            hands_over = n.end_byte();
+        }
+        let next = r.read(n);
+        only &= next.is_some();
+        next.unwrap_or(Visit::Stop)
+    });
+    only && r.left.get() > 0
 }
 
 /// Marks the tests that begin at one of `lines`.
@@ -138,7 +157,27 @@ fn member_of<'t>(n: Node<'t>) -> Option<Node<'t>> {
         .or_else(|| n.child_by_field_name("property"))
 }
 
-impl<'t, 's> Reader<'t, 's, '_> {
+impl<'t, 's, 'a> Reader<'t, 's, 'a> {
+    fn new(source: &'s str, names: &'a dyn Names<'t>, defines: &'a dyn Fn(&str) -> bool) -> Self {
+        Self {
+            source,
+            names,
+            defines,
+            given: BTreeSet::new(),
+            data: BTreeSet::new(),
+            made: BTreeSet::new(),
+            functions: BTreeSet::new(),
+            skip: BTreeSet::new(),
+            called: BTreeSet::new(),
+            asserted: BTreeSet::new(),
+            asserts_to: 0,
+            calls: false,
+            calls_code: false,
+            alone: true,
+            left: Cell::new(STEPS),
+        }
+    }
+
     fn text(&self, n: Node<'_>) -> &'s str {
         node_text(n, self.source).trim()
     }
@@ -165,11 +204,12 @@ impl<'t, 's> Reader<'t, 's, '_> {
         found
     }
 
-    /// What `n` begins with, or the last of its members that is a stand-in.
+    /// What `n` begins with, or the last of its members that is a stand-in or
+    /// made by a set-up.
     fn base(&self, n: Node<'t>) -> Node<'t> {
         let mut n = n;
         for _ in 0..LINKS {
-            if self.names.is_own(n) {
+            if self.names.is_own(n) || self.names.is_made(n) {
                 break;
             }
             let of = n.child_by_field_name("object");
@@ -196,10 +236,15 @@ impl<'t, 's> Reader<'t, 's, '_> {
         Some((self.text(member_of(n)?), self.base(of)))
     }
 
-    /// `m.assert_called_once()`, `send.mockReturnValue(1)`
+    /// `m.assert_called_once()`, `send.mockReturnValue(1)`,
+    /// `api.all.and.returnValue(1)`
     fn is_of_a_mock(&self, callee: Node<'t>) -> bool {
+        let on = callee.child_by_field_name("object");
+        let told = on
+            .and_then(member_of)
+            .is_some_and(|m| self.text(m) == "and");
         self.ends(callee).is_some_and(|(name, of)| {
-            let asks = name.starts_with("assert_") || name.starts_with("mock");
+            let asks = told || name.starts_with("assert_") || name.starts_with("mock");
             (asks || matches!(name, "callCount" | "reset_mock")) && self.names.is_own(of)
         })
     }
@@ -265,6 +310,7 @@ impl<'t, 's> Reader<'t, 's, '_> {
                     is_class(name).then_some(())?;
                     self.alone = false;
                 }
+                self.alone &= !self.names.is_made(n);
             }
             _ => {}
         }
@@ -282,6 +328,10 @@ impl<'t, 's> Reader<'t, 's, '_> {
             let of = self.text(self.base(to));
             if !self.is_code(of) && from.is_some_and(|f| self.has_own(f)) {
                 self.given.insert(of);
+            }
+            // `self.patcher = patch(…)`
+            if self.names.is_made(to) && from.is_some_and(|f| self.is_written_out(f)) {
+                self.data.insert(self.text(to));
             }
             return;
         }
@@ -354,7 +404,9 @@ impl<'t, 's> Reader<'t, 's, '_> {
     fn is_foreign(&self, callee: Node<'t>, has_callbacks: bool) -> bool {
         self.ends(callee).is_some_and(|(name, of)| {
             let known = of.kind() != "identifier" || self.names.is_own(of);
-            (known || !self.is_code(self.text(of))) && (has_callbacks || !(self.defines)(name))
+            !self.names.is_made(of)
+                && (known || !self.is_code(self.text(of)))
+                && (has_callbacks || !(self.defines)(name))
         })
     }
 
@@ -393,16 +445,20 @@ impl<'t, 's> Reader<'t, 's, '_> {
             if self.names.is_own(of) {
                 return Some(Visit::Skip);
             }
+            if self.names.is_made(of) {
+                break;
+            }
             let Some(member) = member_of(of) else { break };
             self.skip.insert(member.id());
             of_class |= is_class(self.text(member));
             of = of.child_by_field_name("object")?;
         }
-        if member_of(of).is_some() {
+        let made = self.names.is_made(of);
+        if member_of(of).is_some() && !made {
             // A longer one than is read.
             return None;
         }
-        if of.kind() != "identifier" {
+        if of.kind() != "identifier" && !made {
             self.alone &= self.names.is_tool(n) || self.is_of_a_mock(n);
             return Some(Visit::Descend);
         }
@@ -410,7 +466,8 @@ impl<'t, 's> Reader<'t, 's, '_> {
         // `Status.PAID`, `models.Order`
         let known = of_class || is_class(name) || !self.is_code(name);
         // `Thread(target=order.pay)`, and a property that is read by itself.
-        let runs = self.made.contains(name)
+        let made = made && of.id() != n.id();
+        let runs = (made || self.made.contains(name))
             && !self.called.contains(&n.id())
             && n.end_byte() > self.asserts_to;
         let known = known && !runs;

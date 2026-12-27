@@ -165,6 +165,7 @@ pub(super) fn visit_python_tests(
                 .filter(|a| a.kind() == "class_definition");
             // The nearest first, as they are applied.
             above.reverse();
+            let class = class.map(|c| c.start_byte());
             let stand_ins = stand_ins.test(node, body, &above, class);
             let is_unclear = analyze_python_test_body(
                 node, body, source, file, &fn_name, &above, &stand_ins, imports, out,
@@ -328,7 +329,7 @@ pub(super) fn analyze_python_test_body<'a>(
     fn_name: &str,
     decorators: &[Node<'a>],
     stand_ins: &TestStandIns<'_, 'a, 'a>,
-    imports: &PyImportTable,
+    imports: &'a PyImportTable,
     out: &mut FileAnalysis,
 ) -> bool {
     let mut escaped = BTreeSet::new();
@@ -426,14 +427,33 @@ pub(super) fn analyze_python_test_body<'a>(
         }
     }
 
+    let shapes = imports.helpers.as_ref().map(|h| &h.shapes);
+    let parts = [decorators, &[body]].concat();
+    for rec in &state.assertions {
+        let Some((method, class)) = asserts_a_method(rec.node, source, &parts, stand_ins, shapes)
+        else {
+            continue;
+        };
+        out.findings.push(make_finding(
+            FindingKind::TautologicalAssertion,
+            Severity::High,
+            file,
+            rec.node,
+            fn_name,
+            format!(
+                "`{}` in `{fn_name}` can never fail: `{method}` is a method of `{class}`, and a method is true whatever it would return. Call it: `{method}()`",
+                rec.text.lines().next().unwrap_or("").trim()
+            ),
+            source,
+        ));
+    }
+
     let first_mock = mocked_assertions.first().map(|rec| (rec.node, false));
     let from = decorators
         .last()
         .map_or(body.start_byte(), |d| d.start_byte());
-    let shapes = imports.helpers.as_ref().map(|h| &h.shapes);
     let is_given = || {
         let made = stand_ins.made(from..body.end_byte());
-        let parts = [decorators, &[body]].concat();
         let (path, before) = (|c| stand_ins.path(c), |n: &str| stand_ins.made_before(n));
         super::shapes::only_given(shapes, "py", made, &parts, source, path, before)
     };
@@ -447,11 +467,17 @@ pub(super) fn analyze_python_test_body<'a>(
     let certain = dead
         .filter(|_| is_given())
         .or_else(|| (!stand_ins.is_empty() && stand_ins.is_alone()).then(plain)?);
-    let unclear = certain.is_none() && !stand_ins.is_empty() && {
+    let made = |name: &str| super::shapes::made_by_fixture(shapes, name);
+    let given_mock = || {
+        let params = super::py_stand_ins::parameters(func, source);
+        params.into_iter().any(|p| made(p) == Some(true))
+    };
+    let unclear = certain.is_none() && (!stand_ins.is_empty() || given_mock()) && {
         let all = state.assertions.iter().map(|rec| rec.node);
         let (data, dead) = (state.data.clone(), dead.is_some());
         let defines = |name: &str| super::shapes::defines(shapes, "py", name);
-        super::unclear::says_nothing(body, source, data, all, stand_ins, &defines, dead).is_some()
+        let names = super::py_stand_ins::Known::new(stand_ins, &defines, &made);
+        super::unclear::says_nothing(body, source, data, all, &names, &defines, dead).is_some()
     };
     if let Some((first_mock, only_asks)) = certain {
         let what = super::plain::what(only_asks);
@@ -501,6 +527,71 @@ pub(super) fn analyze_python_test_body<'a>(
         }
     }
     unclear
+}
+
+/// What an assertion asks to be true, and no more: `x` of `assert x` and of
+/// `self.assertTrue(x)`.
+pub(crate) fn asserted<'t>(assertion: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let mut n = assertion;
+    if n.kind() == "expression_statement" {
+        n = n.named_child(0)?;
+    }
+    n = match n.kind() {
+        "assert_statement" => n.named_child(0)?,
+        "call" => {
+            let f = node_text(n.child_by_field_name("function")?, source);
+            let asks = matches!(f, "self.assertTrue" | "self.assertIsNotNone");
+            n.child_by_field_name("arguments")
+                .filter(|_| asks)?
+                .named_child(0)?
+        }
+        _ => return None,
+    };
+    while n.kind() == "parenthesized_expression" {
+        n = n.named_child(0)?;
+    }
+    Some(n)
+}
+
+/// The method that an assertion names and does not call, `paid` of `assert
+/// order.paid`, and its class: where the object is one of a class of the
+/// project that has it as a method, without a decorator, and nothing gives it
+/// another value.
+fn asserts_a_method<'t>(
+    assertion: Node<'t>,
+    source: &'t str,
+    // The decorators and the body of the test.
+    parts: &[Node<'t>],
+    stand_ins: &TestStandIns<'_, 't, 't>,
+    shapes: Option<&super::shapes::Shapes>,
+) -> Option<(&'t str, String)> {
+    let member = asserted(assertion, source).filter(|n| n.kind() == "attribute")?;
+    let name = node_text(member.child_by_field_name("attribute")?, source).trim();
+    let class = stand_ins.class_of(member.child_by_field_name("object")?)?;
+    let is_method = super::shapes::has_method(shapes?, &class, name);
+    // `order.paid = …`, `patch.object(Order, "paid", …)`,
+    // `patch("shop.Order.paid")`, `patch.multiple(Order, paid=…)`
+    let names = |n: Node<'_>| {
+        let of = node_text(n, source).strip_suffix(name);
+        of.is_some_and(|before| before.is_empty() || before.ends_with('.'))
+    };
+    let changed = || {
+        let mut changes = false;
+        for part in parts {
+            crate::walk::preorder(*part, |n, _| {
+                let set = n.child_by_field_name("left");
+                let set = set.and_then(|l| l.child_by_field_name("attribute"));
+                changes |= set.is_some_and(|a| node_text(a, source) == name)
+                    || n.kind() == "string_content" && names(n)
+                    || n.kind() == "keyword_argument"
+                        && n.child_by_field_name("name").is_some_and(names);
+                if changes { Visit::Stop } else { Visit::Descend }
+            });
+        }
+        changes
+    };
+    let of = class.rsplit(super::stand_in::SEP).next()?.to_string();
+    (is_method && !stand_ins.is_set(member) && !changed()).then_some((name, of))
 }
 
 /// The columns of the tables of a test: `code` and `want` of

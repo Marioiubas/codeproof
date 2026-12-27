@@ -33,7 +33,10 @@ pub struct Shape {
 }
 
 /// By `py:Order` and `js:Order`; `None` for one that is not of this kind. A
-/// function `pay` is there as `py:.pay`.
+/// function `pay` is there as `py:.pay`, the methods of any class `Order` as
+/// the `others` of `py:#Order`, and a fixture `order` of a
+/// `conftest.py` that only makes an object as `py:@order`; `by_fields` says of
+/// it that the object is a mock.
 pub type Shapes = BTreeMap<String, Option<Shape>>;
 
 /// Those of the whole project. Of two classes of one name it is not known
@@ -47,6 +50,13 @@ pub fn settle(files: Vec<(String, Shapes)>) -> Shapes {
                 all.insert(name, shape);
                 continue;
             }
+            if name.contains(":@") {
+                if home == "conftest" || home.ends_with("/conftest") {
+                    let entry = all.entry(name).or_insert_with(|| shape.clone());
+                    *entry = entry.take().filter(|s| Some(s) == shape.as_ref());
+                }
+                continue;
+            }
             if let Some(shape) = &mut shape {
                 shape.home = home.to_string();
             }
@@ -55,6 +65,13 @@ pub fn settle(files: Vec<(String, Shapes)>) -> Shapes {
     }
     all.retain(|_, shape| shape.is_some());
     all
+}
+
+/// Whether the fixture `name` of a `conftest.py` only makes an object, and
+/// then whether that is a mock.
+pub(super) fn made_by_fixture(shapes: Option<&Shapes>, name: &str) -> Option<bool> {
+    let shape = shapes?.get(&format!("py:@{name}"))?.as_ref()?;
+    Some(shape.by_fields)
 }
 
 /// What a file says of classes: those it defines, and those it uses in a way
@@ -73,6 +90,8 @@ struct Reader<'t, 's> {
     imported: BTreeSet<&'s str>,
     /// `Row` of `import Order as Row`, and what that is.
     aliases: BTreeMap<&'s str, &'s str>,
+    /// The members that something is assigned to: `self.paid = …`.
+    assigned: BTreeSet<&'s str>,
     /// What a loop goes over.
     looped: BTreeSet<usize>,
     /// The decorators of a class, by its node.
@@ -82,6 +101,21 @@ struct Reader<'t, 's> {
 pub fn python(root: Node<'_>, source: &str) -> Shapes {
     let mut r = Reader::new("py", source);
     preorder(root, |n, _| r.python(n));
+    for (_, shape) in r.out.range_mut("py:#".to_string().."py:$".to_string()) {
+        if let Some(shape) = shape {
+            shape.others.retain(|m| !r.assigned.contains(m.as_str()));
+        }
+    }
+    // Fixtures for the tests of other files.
+    if source.contains("fixture") && !source.contains("def test_") {
+        for (name, made) in super::py_stand_ins::fixtures(root, source) {
+            let of = made.map(|by_fields| Shape {
+                by_fields,
+                ..Shape::default()
+            });
+            r.out.insert(format!("py:@{name}"), of);
+        }
+    }
     r.out
 }
 
@@ -172,6 +206,7 @@ impl<'t, 's> Reader<'t, 's> {
             dataclass: BTreeSet::new(),
             imported: BTreeSet::new(),
             aliases: BTreeMap::new(),
+            assigned: BTreeSet::new(),
             looped: BTreeSet::new(),
             above: BTreeMap::new(),
         }
@@ -258,6 +293,8 @@ impl<'t, 's> Reader<'t, 's> {
             "function_definition" => self.function(field("name")),
             "class_definition" => {
                 if let Some(name) = field("name") {
+                    let methods = self.python_methods(n);
+                    self.note(&format!("#{}", self.text(name)), methods);
                     let shape = self.python_class(n);
                     self.note(self.text(name), shape);
                     self.plain.insert(name.id());
@@ -302,6 +339,8 @@ impl<'t, 's> Reader<'t, 's> {
             }
             "assignment" | "augmented_assignment" => {
                 if let Some(left) = field("left").filter(|l| l.kind() != "identifier") {
+                    let member = left.child_by_field_name("attribute");
+                    self.assigned.extend(member.map(|m| self.text(m)));
                     self.touch_all(left);
                 }
             }
@@ -310,6 +349,36 @@ impl<'t, 's> Reader<'t, 's> {
             _ => {}
         }
         Visit::Descend
+    }
+
+    /// The methods of a class that are its functions as they are written: not
+    /// a property, nor what a decorator makes of it. `None` where the class
+    /// may have others by those names.
+    fn python_methods(&self, class: Node<'t>) -> Option<Shape> {
+        let bases = class.child_by_field_name("superclasses");
+        let bases = bases.map(children).unwrap_or_default();
+        if self.above.contains_key(&class.id())
+            || bases.iter().any(|b| b.kind() == "keyword_argument")
+        {
+            return None;
+        }
+        let mut shape = Shape::default();
+        let mut twice = BTreeSet::new();
+        for n in children(class.child_by_field_name("body")?) {
+            let set = n.named_child(0).and_then(|a| a.child_by_field_name("left"));
+            let other = n.child_by_field_name("definition");
+            let other = other.and_then(|d| d.child_by_field_name("name")).or(set);
+            twice.extend(other.map(|o| self.text(o)));
+            if n.kind() == "function_definition" {
+                let name = self.text(n.child_by_field_name("name")?);
+                if matches!(name, "__new__" | "__getattribute__") {
+                    return None;
+                }
+                shape.others.insert(name.to_string());
+            }
+        }
+        shape.others.retain(|m| !twice.contains(m.as_str()));
+        Some(shape)
     }
 
     fn python_class(&self, class: Node<'t>) -> Option<Shape> {
@@ -651,6 +720,15 @@ pub(super) fn find<'s>(shapes: &'s Shapes, of: &str, path: &str, name: &str) -> 
     let name = if last == "default" { name } else { last };
     let shape = shapes.get(&format!("{of}:{name}"))?.as_ref()?;
     shape.is_of(module).then_some(shape)
+}
+
+/// Whether the class that is imported from `path` has `name` as a method.
+pub(super) fn has_method(shapes: &Shapes, path: &str, name: &str) -> bool {
+    path.rsplit_once(super::stand_in::SEP)
+        .is_some_and(|(module, class)| {
+            let of = shapes.get(&format!("py:#{class}")).and_then(Option::as_ref);
+            of.is_some_and(|s| s.is_of(module) && s.others.contains(name))
+        })
 }
 
 /// Whether a file of the project has a function `name`; so it is where the
