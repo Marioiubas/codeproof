@@ -1543,6 +1543,14 @@ fn decide_inner(
         reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
         warnings.extend(unseen.not_asked);
     }
+    // Nor may what a strict gate refuses pass through a remediation.
+    let mut any_lax = false;
+    if strict {
+        for why in reports.iter().filter_map(super::remediation::not_strict) {
+            any_lax = true;
+            reasons.push(format!("strict acceptance: {why}"));
+        }
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -1559,6 +1567,7 @@ fn decide_inner(
         || any_unbound
         || any_low
         || any_unseen
+        || any_lax
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
