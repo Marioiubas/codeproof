@@ -14,7 +14,9 @@
 //!   at `[ 57%]` are of a run that did not end.
 //! - Where it is certain that a run had to print a sum (pytest, whose
 //!   configuration is read for that, and `python -m unittest`), it did not end
-//!   if there is none, also if it printed nothing at all.
+//!   if there is none, also if it printed nothing at all. That holds as long as
+//!   the stream it prints the sum to is on the console, and where it cannot be
+//!   told how much it prints, it is read as one that prints none.
 //! - Cargo and Playwright, and pytest without `-q`, say how many tests they
 //!   have when they begin, and are read by that: see `run_outcome`.
 
@@ -95,13 +97,13 @@ pub(crate) static NO_TEST: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The end of a run of pytest in other words than its sum has: that there was
 /// no test, a count of some that did not run, or one with words of a plugin
-/// beside its `own`. If there is none of these in it, it is that of a plugin
-/// that takes the place of the sum (pytest-sugar), or of any program: `3 files
-/// checked in 0.12s`.
+/// beside its `own`, and `Results (0.05s):` of pytest-sugar and pytest-pretty.
+/// If there is none of these in it, it can be of any program: `3 files checked
+/// in 0.12s`.
 static PYTEST_ENDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?:=+ )?(?:(?:(?P<own>no tests ran|(?:.*, )?[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+|tests? collected)\b.*)|\d+ \S.*)",
-        r" in \d+\.\d+(?:s| seconds)\b.*|Results \(\d.*\):)$",
+        r"^(?P<own>Results \(\d.*\):)$|^(?:=+ )?(?:(?P<words>no tests ran|(?:.*, )?[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+|tests? collected)\b.*)|\d+ \S.*)",
+        r" in \d+\.\d+(?:s| seconds)\b.*$",
     ))
     .expect("a pattern")
 });
@@ -254,7 +256,7 @@ impl Lines {
         if may_end
             && let Some(c) = PYTEST_ENDS.captures(line)
             && !PYTEST.is_match(line)
-            && (c.name("own").is_some() || self.has_come_to_its_end())
+            && (c.name("own").or(c.name("words")).is_some() || self.has_come_to_its_end())
             && !line.contains(" failed")
         {
             self.ends += 1;
@@ -405,12 +407,13 @@ fn is_told_none(run: &Run) -> bool {
     let words: Vec<&str> = run.text.split_whitespace().collect();
     let given = unwrapped(&words).get(1..).unwrap_or_default();
     if run.by == By::Pytest {
-        // `--tap-stream` is of pytest-tap, whose sum is the plan.
+        // `--tap` and `--tap-stream` are of pytest-tap, whose sum is the plan.
         const NONE: &[&str] = &[
             "-V",
             "--fixtures",
             "--markers",
             "--cache-show",
+            "--tap",
             "--tap-stream",
         ];
         return run.is_mute || runs_no_test(run) || given.iter().any(|w| NONE.contains(w));
@@ -539,8 +542,11 @@ pub(crate) fn without_sum(
     // What looks like points of pytest is none if all the runners that the
     // command names have ended, or pytest has, and no other run of it is seen.
     let shows_start = streams.iter().any(|s| s.starts_pytest);
-    let mut named = runs.iter().filter(|r| r.by != By::Named).peekable();
-    let is_over = named.peek().is_some() && named.all(|r| is_done(r.by)) && !shows_start
+    let has_ended = |r: &Run| match r.by {
+        By::Named => !r.is_several() && ended(0, By::Other) + ended(1, By::Other) > 0,
+        by => is_done(by),
+    };
+    let is_over = !runs.is_empty() && runs.iter().all(has_ended) && !shows_start
         || streams.iter().any(|s| s.is_over == Some(true));
     for by in [By::Unittest, By::Ruby, By::Pytest] {
         if by == By::Pytest && is_over {

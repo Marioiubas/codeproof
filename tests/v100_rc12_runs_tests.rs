@@ -68,7 +68,7 @@ impl Dir {
 
 /// The names of the programs that stand in for runners.
 const PROGRAMS: &[&str] = &[
-    "pytest", "python3", "bun", "mocha", "deno", "make", "coverage", "jest", "ruby", "node",
+    "pytest", "python3", "bun", "mocha", "deno", "make", "coverage", "jest", "ruby", "node", "mix",
 ];
 
 /// The verdict of a run of `command` in which each program prints what `out`
@@ -357,9 +357,12 @@ fn points_and_names_of_failures_tell_of_every_runner_that_a_run_did_not_end() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A command, what its programs print, and the verdict.
+type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
 /// Runs each command with what its programs print, and says which verdicts are
 /// not as they should be.
-fn check(cases: &[(&str, &[(&str, &str)], &str)]) {
+fn check(cases: &[Case<'_>]) {
     let mut wrong = Vec::new();
     for (command, out, want) in cases {
         let (got, report) = verdict(command, &[], out);
@@ -460,7 +463,7 @@ fn what_another_program_counts_is_not_of_pytest() {
     add("pytest -q", "pytest", with("..\n", lint), NO);
     add("pytest -q", "pytest", with(lint, ok), "pass");
     add("pytest -q", "pytest", with(ok, lint), "pass");
-    add("pytest -q", "pytest", results.into(), NO);
+    add("pytest -q", "pytest", results.into(), "pass");
     add("pytest -q", "pytest", "3 deselected in 0.00s\n".into(), NO);
     // Behind the sum, letters are of another program, and before it, too.
     let make = |out: &str| format!("pytest -q\n{out}");
@@ -475,6 +478,9 @@ fn what_another_program_counts_is_not_of_pytest() {
     add("ruby a_test.rb", "ruby", ruby.clone(), "pass");
     add("node a.test.js", "node", with(bar, node), "pass");
     add("python3 test_a.py", "python3", with(bar, RAN), "pass");
+    let mix = with(bar, "Finished in 0.03 seconds\n2 tests, 0 failures\n");
+    add("mix test", "mix", mix, "pass");
+    add("mix test", "mix", bar.into(), NO);
     // Points that go up to 100 % are all; what a test printed can be behind.
     add("pytest -qq -rA", "pytest", with(DOTS, "F\n"), "pass");
     add("pytest -qq -rA", "pytest", with(".F", ""), NO);

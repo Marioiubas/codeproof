@@ -464,18 +464,17 @@ impl Walk<'_> {
     /// Notes of what was found in one command where it prints to, and which
     /// of several ways it is on. What was `tried` before it failed then.
     fn show(&mut self, from: usize, chain: &Chain, next: &[Command], tried: Range<usize>) {
-        let name = |c: &Command| match c {
-            Command::Simple(words) if self.streams(words)[0] == To::Out => {
+        let mut is_cut = false;
+        let shows = |c: &Command| match c {
+            Command::Simple(words) => {
                 let name = unwrapped(words).first().map(|w| name_of(&w.text));
-                name.map(str::to_string)
+                is_cut |= name == Some("tail");
+                matches!(name, Some("tee" | "cat" | "tail" | "head"))
+                    && self.streams(words)[0] == To::Out
             }
-            _ => None,
+            Command::Block(_) => false,
         };
-        let names: Vec<Option<String>> = next.iter().map(name).collect();
-        let shows =
-            |n: &Option<String>| matches!(n.as_deref(), Some("tee" | "cat" | "tail" | "head"));
-        let away = !names.iter().all(shows);
-        let is_cut = names.iter().any(|n| n.as_deref() == Some("tail"));
+        let away = !next.iter().all(shows);
         let (before, new) = self.sites.split_at_mut(from);
         for run in new.iter_mut().map(|s| &mut s.run) {
             if away {
