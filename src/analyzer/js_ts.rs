@@ -120,8 +120,13 @@ fn walk<'t>(
 ) -> Option<Scope> {
     match node.kind() {
         "call_expression" => {
-            if let Some(decl) = js_declaration(node, source, &ctx.js) {
-                if decl.suite {
+            // `describe.todo("x")` has nothing in it: it is a test that is to
+            // be written, like `it.todo("x")`.
+            let bare =
+                |d: &JsDeclaration<'_>| d.suite && d.kind == TestKind::Todo && d.body.is_none();
+            let decl = js_declaration(node, source, &ctx.js);
+            if let Some(decl) = decl.filter(|d| is_test_file || !bare(d)) {
+                if decl.suite && !bare(&decl) {
                     return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
                 let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out)?;

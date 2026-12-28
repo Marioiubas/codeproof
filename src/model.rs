@@ -232,6 +232,9 @@ pub struct FileAnalysis {
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The requirement tags that bind to no test of the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose_tags: Vec<crate::analyzer::LooseTag>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1543,12 +1543,20 @@ fn decide_inner(
         reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
         warnings.extend(unseen.not_asked);
     }
-    // Nor may what a strict gate refuses pass through a remediation.
+    // Nor may what a strict gate refuses pass through a remediation, where the
+    // policy asks for one.
     let mut any_lax = false;
     if strict {
-        for why in reports.iter().filter_map(super::remediation::not_strict) {
-            any_lax = true;
-            reasons.push(format!("strict acceptance: {why}"));
+        let lax = reports
+            .iter()
+            .filter_map(|r| Some((r, super::remediation::not_strict(r)?)));
+        for (r, why) in lax {
+            if super::policy::asks_for(&policy.policy, r, "remediation.") {
+                any_lax = true;
+                reasons.push(format!("strict acceptance: {why}"));
+            } else {
+                warnings.push(format!("no rule asks for `remediation.*`, and {why}"));
+            }
         }
     }
     for r in &rules {

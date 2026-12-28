@@ -1,5 +1,5 @@
 use crate::analyzer::expected::{self, Failure};
-use crate::analyzer::{ScannedFile, analyze_repo};
+use crate::analyzer::{Over, ScannedFile, analyze_repo};
 use crate::artifact::{
     AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
     seal_report, sign_report_ed25519, write_report_artifact,
@@ -9,6 +9,7 @@ use crate::contracts::{ContractRunConfig, run_requirement_contracts};
 use crate::exec::{ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_secrets};
 use crate::git_diff::{DiffScope, compute_diff_scope};
 use crate::language::Language;
+use crate::limitations::{NOT_DECLARED, SKIPPED_IN_SOURCE};
 use crate::metrics::compute_quality_metrics;
 use crate::model::{
     ArtifactManifest, ContractOutcome, ContractResult, EvidenceLevel, EvidenceStatus,
@@ -166,6 +167,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let of = |a: &crate::model::FileAnalysis| {
+        let tags = a.loose_tags.clone().into_iter();
+        tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
+    };
+    let mut loose: Vec<_> = analyses.iter().flat_map(of).collect();
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -396,6 +402,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &tests,
         expected_failures.unwrap_or_default(),
     );
+    if let Some(observed) = test_run.as_ref().and_then(|t| t.observed_tests.as_ref()) {
+        without_seen(&mut loose, &root, command, observed, &tests, &focuses);
+    }
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -441,6 +450,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             left_out: left_out(&root, &config)?,
             unwaited,
             unsure_output,
+            loose,
             focuses,
             skips,
             root: &root,
@@ -683,6 +693,54 @@ fn lines_of(
         .iter()
         .flat_map(|a| which(a).iter().map(|l| (a.path.clone(), *l)))
         .collect()
+}
+
+/// The first of `all`, and how many more there are.
+fn first_of(all: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let more = match all.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    format!("{}{more}", all[..all.len().min(SHOWN)].join(", "))
+}
+
+/// Takes the tags out of `loose` that stand over a call with a title which a
+/// result shows as passed, as that of a test in this place.
+fn without_seen(
+    loose: &mut Vec<(String, crate::analyzer::LooseTag)>,
+    root: &Path,
+    command: Option<&str>,
+    observed: &ObservedTests,
+    tests: &[TestCase],
+    focuses: &[crate::analyzer::subtests::Focus],
+) {
+    let called = |file: &String, tag: &crate::analyzer::LooseTag| match &tag.over {
+        Over::Call(title) => Some(TestCase {
+            name: title.clone(),
+            file: file.clone(),
+            line: tag.line,
+            end_line: tag.line,
+            assertions: 0,
+            skipped: false,
+            requirement_ids: Vec::new(),
+            kind: Default::default(),
+            reported_as: Vec::new(),
+            scope: Vec::new(),
+            titles: Vec::new(),
+            only_stand_ins: false,
+        }),
+        _ => None,
+    };
+    let mut all: Vec<TestCase> = loose.iter().filter_map(|(f, t)| called(f, t)).collect();
+    if all.is_empty() {
+        return;
+    }
+    all.dedup();
+    all.extend(tests.iter().cloned());
+    let matches =
+        crate::observed_match::match_results_about(Some(root), command, observed, &all, focuses);
+    loose.retain(|(f, t)| called(f, t).is_none_or(|c| matches.of(&c) != Observation::Passed));
 }
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
@@ -1204,6 +1262,8 @@ struct Beside<'a> {
     /// The tests that check only in tasks nothing visibly waits for.
     unwaited: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
+    /// The tags that bind to no test, by their files.
+    loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1914,6 +1974,7 @@ fn evaluate_single_requirement(
         }
     }
 
+    let mut left_out_in_source = false;
     // One rule for each way to leave a test out: the source says that it is
     // skipped, and no result says that it passed all the same. What is found
     // about that (nothing, for a sibling of `.only`; or it is suppressed, or
@@ -1923,20 +1984,45 @@ fn evaluate_single_requirement(
             observed.is_some_and(|(_, m)| m.for_requirement(t, spec).0 == Observation::Passed)
         };
         let idle = matched.iter().filter(|t| t.skipped && !passed(t));
-        let mut idle: Vec<String> = idle
+        let idle: Vec<String> = idle
             .map(|t| format!("{} ({}:{})", t.name, t.file, t.line))
             .collect();
         if !idle.is_empty() {
-            let more = idle.len().saturating_sub(20);
-            if more > 0 {
-                idle.truncate(20);
-                idle.push(format!("and {more} more"));
-            }
-            per_test_confirmed = false;
+            (per_test_confirmed, left_out_in_source) = (false, true);
             limitations.push(format!(
-                "Mapped test(s) that are skipped in the source (by a skip or `todo` mark on the test, its suite or its set-up, or by `.only` on another test), and that no result shows passing: {}. The other tests do not speak for them, so the evidence level is `traced` at most. Let them run, or take the requirement off them.",
-                idle.join(", ")
+                "{SKIPPED_IN_SOURCE} (by a skip or `todo` mark on the test, its suite or its set-up, or by `.only` on another test), and that no result shows passing: {}. The other tests do not speak for them, so the evidence level is `traced` at most. Let them run, or take the requirement off them.",
+                first_of(&idle)
             ));
+        }
+    }
+
+    // The same of a tag over a test that is commented out, or that only its
+    // form shows to be one: the other tests of the requirement do not speak
+    // for that one. A tag that is over neither lowers nothing.
+    if !(matched.is_empty() || hard_failed || force_not_tested || force_inconclusive) {
+        let names = |id: &str| {
+            let mut own = std::iter::once(&spec.id).chain(&spec.tests);
+            own.any(|own| own.eq_ignore_ascii_case(id))
+        };
+        for test in [true, false] {
+            let of = beside.loose.iter().filter(|(_, t)| {
+                names(&t.id) && test == matches!(t.over, Over::Call(_) | Over::CommentedOut)
+            });
+            let at: Vec<String> = of.map(|(file, t)| format!("{file}:{}", t.line)).collect();
+            if at.is_empty() {
+                continue;
+            }
+            let at = first_of(&at);
+            if test {
+                (per_test_confirmed, left_out_in_source) = (false, true);
+                limitations.push(format!(
+                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself and let it run, or take the tag away."
+                ));
+            } else {
+                limitations.push(format!(
+                    "Tag(s) of this requirement bind to no test: {at}. Put each directly above its test, without a blank line between."
+                ));
+            }
         }
     }
 
@@ -2176,6 +2262,9 @@ fn evaluate_single_requirement(
             evidence_level.label(),
             required.label(),
             match required {
+                _ if left_out_in_source => {
+                    " (a test of it is skipped or commented out, see the limitations: let it run, or take the requirement off it)"
+                }
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",

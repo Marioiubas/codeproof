@@ -53,8 +53,15 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    of its comment; one that is never closed binds to nothing. A test takes at
    least the 200 nearest requirements that the comments about it name, and
    keeps the 100 innermost names around it, of 4000 bytes together, so that
-   neither grows by the square. A tag that binds to no test is named by
-   `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   neither grows by the square. `scan` names a tag whose requirement no test
+   of its file has, and lists it in `unbound_tags` of `--format json`;
+   `verify` does so for a requirement without any test. Where other tests have
+   the requirement, `verify` judges each tag on its own: one over a test that
+   is commented out, or over a call with a title and a function that is not
+   read as a test (`itIf(ci)("pays", () => …)`), keeps the evidence level at
+   `traced`, unless a result shows that test passing. Other tags that bind to
+   no test are only a limitation of the requirement, and one in a comment that
+   describes a file or a suite, whose tests have the requirement, is nothing.
    Which subtest a tag in a test's body is about is decided in
    `analyzer::subtests`, and what the results say of it in
    `observed_match::subtests`. `analyzer::subtest_checks` looks for a check in
