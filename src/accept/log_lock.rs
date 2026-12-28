@@ -529,10 +529,20 @@ fn unsaid(text: &str, me: &Me) -> bool {
             && part_of_a_name() == Some(true)
 }
 
-/// [`unsaid`] of the file at `path`.
+/// [`unsaid`] of the file at `path`. Looking at it keeps nobody else from it:
+/// an older writer that cannot read its file leaves it for good.
 fn unsaid_at(path: &Path, me: &Me) -> bool {
+    #[cfg(unix)]
+    let look = options();
+    #[cfg(not(unix))]
+    let look = {
+        // Any mode of sharing, unlike `options`.
+        let mut o = OpenOptions::new();
+        o.read(true);
+        o
+    };
     let mut text = Vec::new();
-    let read = options()
+    let read = look
         .open(path)
         .and_then(|f| f.take(4096).read_to_end(&mut text));
     read.is_ok() && unsaid(&String::from_utf8_lossy(&text), me)
