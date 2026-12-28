@@ -647,6 +647,20 @@ pub struct Installed {
     pub dir: PathBuf,
 }
 
+/// The newest version of the pack that `installed` is of, if the project has
+/// a newer one. An index that leaves out a release gives an old one for the
+/// newest.
+pub fn newer_installed(root: &Path, installed: &LockEntry) -> Result<Option<String>> {
+    let lock = load_lock(root)?;
+    let newest = lock
+        .packs
+        .into_iter()
+        .filter(|p| p.name == installed.name)
+        .max_by_key(|p| version_key(&p.version));
+    let newer = newest.filter(|p| version_key(&p.version) > version_key(&installed.version));
+    Ok(newer.map(|p| p.version))
+}
+
 /// Installs `spec` from the catalogue at `index_location` into `root`.
 pub fn install(
     root: &Path,

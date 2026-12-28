@@ -2752,6 +2752,18 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
                 i.dir.display(),
                 pack::LOCK_FILE
             );
+            // Who names a version means it.
+            if !spec.contains('@')
+                && let Some(newer) = pack::newer_installed(&root, &i.entry)?
+            {
+                note!(
+                    "warning: {} {newer} is installed already and is newer: the index lists nothing newer than {}, so it may be out of date or leave a release out. Both versions stay installed; to ask for the older one, name it: {}@{}",
+                    i.entry.name,
+                    i.entry.version,
+                    i.entry.name,
+                    i.entry.version
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         PackCommand::Verify {

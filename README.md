@@ -168,7 +168,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 - **Evaluation Marketplace (`pack`)**:
   - `pack build bench/ && pack sign orders-1.0.0.cpack.json --key publisher.pem && pack index market/` publishes benchmarks, contracts and policies as signed bundles with provenance and a required licence, listed in a catalogue.
-  - `pack install orders --index https://evals.example.com/index.json --trust publishers/ --allow-licence CC-BY-4.0` installs a pack only if its digest, publisher signature and licence check out; `pack verify` turns installed packs into `pack.<name>@<version>.integrity|signature|licence` checks that a release policy can require.
+  - `pack install orders --index https://evals.example.com/index.json --trust publishers/ --allow-licence CC-BY-4.0` installs a pack only if its digest, publisher signature and licence check out, and warns when a newer version is installed already than the newest that the index lists; `pack verify` turns installed packs into `pack.<name>@<version>.integrity|signature|licence` checks that a release policy can require.
 
 - **Security Evidence and Remote Execution (`import aegisq`, `remote`)**:
   - `import aegisq scan.json` turns AegisQ scan, probe, policy-check, bench and diff JSON into acceptance checks. Scan findings are an inventory (`info` checks with counts per priority and quantum status) for policy rules such as `checks = "aegisq.scan.priority.critical"`, `metric = "count"`, `max = 0`. Only AegisQ's own gates (policy check, known-answer tests, size checks) fail. A scan with warnings, skipped files or a mismatched summary withholds its counts and is inconclusive; a bench in which everything was skipped is inconclusive. CBOM and SARIF are refused (they carry no scan-health data).
