@@ -578,6 +578,10 @@ impl<'t> Idle<'t> {
             let dropped = super::cs_tasks::dropped(body, source, &helpers.coroutines);
             self.dead.extend(dropped.into_iter().map(|d| d.at));
         }
+        if family == Family::Rust {
+            self.dead
+                .extend(super::rust_own::empty_checks(body, source, helpers));
+        }
         if family == Family::Python {
             let (named, lambdas) = super::pools::unread(body, source);
             self.targets

@@ -1,8 +1,9 @@
 //! 1.0.0-rc.12: which functions are helpers that check something (CP-79, the
 //! findings T2 to T7 of the 1.0.0-rc.11 audit): Go helpers by the type of
 //! what they are given, Rust helpers under `#[cfg(test)]`, C# helpers whose
-//! task somebody waits for, and assertions of Rust libraries. And two cases
-//! of values that only the test decides.
+//! task somebody waits for, and assertions of Rust libraries. And values that
+//! only the test decides. Nothing that 1.0.0-rc.11 reported may earn credit by
+//! this: most cases here are controls.
 //!
 //! Each test holds a table: a test that calls the helper, and what is found.
 //! No tool of these languages is needed.
@@ -242,6 +243,120 @@ fn a_rust_helper_under_cfg_test_is_one_of_the_tests() {
     each(cases.into_iter().map(|(n, f, w)| (n.to_string(), f, w)));
 }
 
+// A function of the code with an `assert!` of its own for what it is given is
+// no helper of the tests because one imports it by name, also in its own file.
+// @req(CP-79)
+#[test]
+fn what_the_code_asserts_of_its_input_is_no_check_of_the_test() {
+    let put = "pub fn put(p: u32) { assert!(p > 0); crate::refund(p, 1); }\n";
+    let used = |uses: &str, runs: &str| rust_test(uses, runs).replace("use super::*;\n    ", "");
+    let own = |v: String| {
+        rust(
+            "pub mod v;\npub fn refund(p: u32, a: u32) -> u32 { p - a }\n",
+            &[("src/v.rs", &v)],
+        )
+    };
+    let any =
+        format!("{REFUND}#[cfg(any(test, feature = \"x\"))]\npub mod support {{\n{CHECK}}}\n");
+    let wrap = format!(
+        "mod a;\n{REFUND}pub mod g {{ {put} }}\n#[cfg(test)]\npub mod w {{ pub fn wrap(p: u32) {{ crate::g::put(p); }} }}\n"
+    );
+    let both = "#[cfg(test)]\npub mod w { pub fn wrap(p: u32) { crate::g::put(p); assert_eq!(crate::refund(p, p), Some(0)); } }\n";
+    let both = format!("mod a;\n{REFUND}pub mod g {{ {put} }}\n{both}");
+    let wraps = rust_test("use crate::*;", "w::wrap(10);");
+    let cases = [
+        (
+            "by name",
+            rust(
+                &format!("{REFUND}{put}{}", used("use crate::put;", "put(10);")),
+                &[],
+            ),
+            EMPTY,
+        ),
+        (
+            "renamed",
+            rust(
+                &format!("{REFUND}{put}{}", used("use crate::put as ok;", "ok(10);")),
+                &[],
+            ),
+            EMPTY,
+        ),
+        (
+            "of its own file",
+            own(format!("{put}{}", used("use crate::v::put;", "put(10);"))),
+            EMPTY,
+        ),
+        (
+            "in a group",
+            own(format!(
+                "{put}{}",
+                used("use crate::{refund, v::put};", "put(10);")
+            )),
+            EMPTY,
+        ),
+        (
+            "for any(test, …)",
+            rust(
+                &format!(
+                    "{any}{}",
+                    rust_test("use crate::support::check;", "check(10, 4, 6);")
+                ),
+                &[],
+            ),
+            EMPTY,
+        ),
+        (
+            "a helper that only calls it",
+            rust(&wrap, &[("src/a.rs", &wraps)]),
+            EMPTY,
+        ),
+        (
+            "one that checks as well",
+            rust(&both, &[("src/a.rs", &wraps)]),
+            "",
+        ),
+    ];
+    each(cases.map(|(n, f, w)| (n.to_string(), f, w)));
+}
+
+// A file is for the tests where every build that has it is one of them.
+// @req(CP-79)
+#[test]
+fn a_module_that_the_code_has_too_is_no_helper() {
+    let store = "pub fn put(p: u32) { assert!(p > 0); }\n";
+    let test = rust_test("use crate::store::put;", "put(10);");
+    let main = "#[cfg(test)]\nmod store;\nfn main() { println!(\"a\"); }\n";
+    let block = format!("/* c */\n#![cfg(test)]\n{CHECK}");
+    let by_name = rust_test("use crate::support::check;", "check(10, 4, 6);");
+    let cases = [
+        (
+            "in the library too",
+            rust(
+                &format!("pub mod store;\n{REFUND}{test}"),
+                &[("src/main.rs", main), ("src/store.rs", store)],
+            ),
+            EMPTY,
+        ),
+        (
+            "for tests in both",
+            rust(
+                &format!("#[cfg(test)]\nmod store;\n{REFUND}{test}"),
+                &[("src/main.rs", main), ("src/store.rs", store)],
+            ),
+            "",
+        ),
+        (
+            "after a comment",
+            rust(
+                &format!("mod support;\n{REFUND}{by_name}"),
+                &[("src/support.rs", &block)],
+            ),
+            "",
+        ),
+    ];
+    each(cases.map(|(n, f, w)| (n.to_string(), f, w)));
+}
+
 const PAY: &str = "using System.Threading.Tasks;\nnamespace Shop;\npublic static class Pay {\n  public static async Task<int> RefundAsync(int p, int a) { await Task.Yield(); return p - a; }\n}\n";
 const HELPER: &str = "private async Task Check(int p, int a, int w) { Assert.Equal(w, await Pay.RefundAsync(p, a)); }";
 
@@ -397,6 +512,48 @@ fn a_csharp_helper_counts_where_its_task_is_waited_for() {
         let body = format!("{{ {} }}", body.replace('@', own));
         add("async Task", &body, "", want);
     }
+    // It is given on to what does not say how it went.
+    for body in [
+        "{ PayTests h = this; h?.@; }",
+        "{ await Task.WhenAny(@, Task.Delay(9)); }",
+        "{ @.ContinueWith(t => { }); }",
+    ] {
+        let returns = if body.contains("await") {
+            "async Task"
+        } else {
+            "void"
+        };
+        add(returns, &body.replace('@', c), HELPER, EMPTY);
+    }
+    add(
+        "async Task",
+        &format!("{{ await await Task.WhenAny({c}); }}"),
+        HELPER,
+        "",
+    );
+    add(
+        "void",
+        &format!("{{ {c}.ContinueWith(t => t.Wait()).Wait(); }}"),
+        HELPER,
+        "",
+    );
+    let throws = "Assert.ThrowsAsync<Exception>(() => Pay.RefundAsync(1, 2));";
+    add("void", &format!("=> {throws}"), "", EMPTY);
+    add("Task", &format!("=> {throws}"), "", "");
+    // A name that reads like one of a library is the project's own.
+    for name in ["ShouldBePaid", "VerifyPaidAsync", "Verify"] {
+        let own = HELPER.replace("Check", name);
+        add(
+            "void",
+            &format!("{{ var h = this; h.{name}(10, 4, 6); }}"),
+            &own,
+            EMPTY,
+        );
+    }
+    // One that is not `async` asserts where it is called.
+    let done = "private Task Check(int w) { Assert.Equal(w, Pay.RefundAsync(10, 4).Result); return Task.CompletedTask; }";
+    add("void", "{ Check(6); }", done, "");
+    add("void", "{ _ = Check(6); }", done, "");
     // In another file.
     for (body, want) in [
         ("{ await Checks.Rest(6); }", ""),
@@ -477,6 +634,59 @@ fn an_assertion_of_a_crate_that_the_package_depends_on_counts() {
         ("", "tokio_test::io::assert_done(&evens(4));", ""),
         ("use tokio_test::io;", "io::assert_done(&evens(4));", ""),
         ("", "unixy::assert_ok(evens(4));", ""),
+        // What it is given may come from the code.
+        (
+            "",
+            "let v = evens(4); itertools::assert_equal(v, vec![0, 2]);",
+            "",
+        ),
+        (
+            "",
+            "let mut v = vec![0]; v.extend(evens(4)); itertools::assert_equal(v, vec![0, 2]);",
+            "",
+        ),
+        (
+            "",
+            "let mut v = vec![0]; fill(&mut v); itertools::assert_equal(v, vec![0, 2]);",
+            "",
+        ),
+        (
+            "",
+            "for n in evens(4) { itertools::assert_equal(Some(n), Some(0)); }",
+            "",
+        ),
+        // It is given nothing, or only what the test wrote.
+        (
+            "",
+            "evens(4); itertools::assert_equal(vec![0, 2], vec![0, 2]);",
+            EMPTY,
+        ),
+        (
+            "",
+            "evens(4); let a = vec![0]; let b = vec![0]; itertools::assert_equal(a, b);",
+            EMPTY,
+        ),
+        (
+            "",
+            "evens(4); let a = [0, 2]; for n in a.iter() { itertools::assert_equal(Some(n), Some(&0)); }",
+            EMPTY,
+        ),
+        (
+            "",
+            "let a = evens(4); serde_test::assert_tokens(&a, &a);",
+            EMPTY,
+        ),
+        ("", "evens(4); serde_test::assert_send::<u32>();", EMPTY),
+        (
+            "use serde_test::assert_send;",
+            "evens(4); assert_send::<u32>();",
+            EMPTY,
+        ),
+        (
+            "use serde_test::assert_send;",
+            "evens(4); assert_send(&1);",
+            EMPTY,
+        ),
         // Not known to be of a library, or not known to assert.
         ("", "other::assert_tokens(&evens(4), &[]);", EMPTY),
         (
@@ -504,6 +714,245 @@ fn an_assertion_of_a_crate_that_the_package_depends_on_counts() {
         let files = files([("Cargo.toml", &manifest), ("src/lib.rs", &lib)]);
         (format!("{uses} {runs}"), files, want)
     }));
+}
+
+// A dependency with a path is code of the project, whatever it is called: its
+// `assert_paid` is what stands in it, and that may be nothing.
+// @req(CP-79)
+#[test]
+fn an_assertion_of_a_path_dependency_is_what_it_does() {
+    let hollow = "pub fn assert_paid(p: Option<u32>) { let _ = p; }\n";
+    let real = "pub fn assert_paid(p: Option<u32>) { assert!(p.is_some()); }\n";
+    let kit = "[package]\nname = \"assert_x\"\nversion = \"0.1.0\"\n";
+    let shared = "[workspace]\nmembers = [\"assert_x\"]\n[workspace.dependencies]\n";
+    let path = "path = \"assert_x\"";
+    let cases = [
+        (
+            "assert_x",
+            format!("[dev-dependencies]\nassert_x = {{ {path} }}\n"),
+            hollow,
+            EMPTY,
+        ),
+        (
+            "ax",
+            format!("[dev-dependencies]\nax = {{ {path}, package = \"assert_x\" }}\n"),
+            hollow,
+            EMPTY,
+        ),
+        (
+            "ax",
+            format!(
+                "[dev-dependencies]\nax = {{ workspace = true }}\n{shared}ax = {{ {path}, package = \"assert_x\" }}\n"
+            ),
+            hollow,
+            EMPTY,
+        ),
+        (
+            "ax",
+            format!(
+                "[dev-dependencies]\nax = {{ version = \"1\", package = \"assert_x\" }}\n[patch.crates-io]\nassert_x = {{ {path} }}\n"
+            ),
+            hollow,
+            EMPTY,
+        ),
+        // What it does is not looked up over there: no credit, as before.
+        (
+            "assert_x",
+            format!("[dev-dependencies]\nassert_x = {{ {path} }}\n"),
+            real,
+            EMPTY,
+        ),
+        // Control: one of the registry, by the workspace.
+        (
+            "st",
+            format!(
+                "[dev-dependencies]\nst = {{ workspace = true }}\n{shared}st = {{ version = \"1\", package = \"serde_test\" }}\n"
+            ),
+            hollow,
+            "",
+        ),
+    ];
+    each(cases.into_iter().flat_map(|(name, manifest, of, want)| {
+        [
+            (String::new(), format!("{name}::assert_paid(refund(1, 1));")),
+            (
+                format!("use {name}::assert_paid;"),
+                "assert_paid(refund(1, 1));".to_string(),
+            ),
+        ]
+        .map(|(uses, runs)| {
+            let lib = format!("{REFUND}{}", rust_test(&uses, &runs));
+            let files = files([
+                ("Cargo.toml", format!("{CARGO}{manifest}").as_str()),
+                ("src/lib.rs", &lib),
+                ("assert_x/Cargo.toml", kit),
+                ("assert_x/src/lib.rs", of),
+            ]);
+            (format!("{manifest} {uses} {runs}"), files, want)
+        })
+    }));
+}
+
+// What a helper asserts in a closure that it gives back is checked where that
+// is called, not where the closure is made and dropped.
+// @req(CP-79)
+#[test]
+fn a_closure_that_a_helper_gives_back_checks_where_it_is_called() {
+    let checks = "if got := NewMem().Get(\"a\"); got != want { t.Fatal(got) }";
+    let pays = format!(
+        "func pays(want string) func(*testing.T) {{\n\treturn func(t *testing.T) {{ {checks} }}\n}}\n"
+    );
+    let named = format!(
+        "func pays(want string) func(*testing.T) {{\n\tf := func(t *testing.T) {{ {checks} }}\n\treturn f\n}}\n"
+    );
+    let before = format!(
+        "func pays(want string) func() {{\n\tcheck(want)\n\treturn func() {{ NewMem() }}\n}}\nfunc check(want string) {{ if NewMem().Get(\"a\") != want {{ panic(want) }} }}\n"
+    );
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("t.Run(\"a\", pays(\"\"))", ""),
+        ("pays(\"\")(t)", ""),
+        ("f := pays(\"\"); f(t)", ""),
+        ("f := pays(\"\"); t.Run(\"a\", f)", ""),
+        ("_ = pays(\"\")", EMPTY),
+        ("pays(\"\")", EMPTY),
+        ("f := pays(\"\"); _ = f", EMPTY),
+    ] {
+        let test = format!("func TestIt(t *testing.T) {{ {body} }}\n");
+        for helper in [&pays, &named] {
+            cases.push((
+                format!("{body} {helper}"),
+                go(&(test.clone() + helper), ""),
+                want,
+            ));
+        }
+    }
+    // It checks before it gives one back.
+    let test = "func TestIt(t *testing.T) { _ = pays(\"\") }\n".to_string();
+    cases.push(("before".into(), go(&(test + &before), ""), ""));
+    let is = "assert_eq!(crate::refund(4, 1), Some(w))";
+    for (gives, body) in [
+        ("impl Fn()", format!("move || {is}")),
+        ("Box<dyn Fn()>", format!("Box::new(move || {is})")),
+        (
+            "Box<dyn Fn()>",
+            format!("let f = move || {is}; return Box::new(f);"),
+        ),
+    ] {
+        let helper =
+            format!("#[cfg(test)]\npub mod s {{ pub fn mk(w: u32) -> {gives} {{ {body} }} }}\n");
+        for (runs, want) in [
+            ("mk(3)();", ""),
+            ("let f = mk(3); f();", ""),
+            ("run(mk(3));", ""),
+            ("let _ = mk(3);", EMPTY),
+            ("mk(3);", EMPTY),
+            ("let _f = mk(3);", EMPTY),
+            ("drop(mk(3));", EMPTY),
+        ] {
+            let lib = format!("{REFUND}{helper}{}", rust_test("use crate::s::mk;", runs));
+            cases.push((format!("{runs} {body}"), rust(&lib, &[]), want));
+        }
+    }
+    each(cases);
+}
+
+// A name is a handle of the test only while it is that: what is given another
+// value, or stands in a loop for something else, fails nothing.
+// @req(CP-79)
+#[test]
+fn a_go_handle_is_one_only_while_it_is_that() {
+    let rows = "type row struct{}\nfunc (row) Errorf(f string, a ...any) {}\n";
+    let cases = [
+        (
+            "st *testing.T",
+            "st = new(testing.T); if s.Get(\"a\") != \"\" { st.Errorf(\"a\") }",
+            EMPTY,
+        ),
+        (
+            "r *testing.T",
+            "for _, r := range []row{{}} { if s.Get(\"a\") != \"\" { r.Errorf(\"a\") } }",
+            EMPTY,
+        ),
+        (
+            "x *testing.T",
+            "x := &row{}; if s.Get(\"a\") != \"\" { x.Errorf(\"a\") }",
+            EMPTY,
+        ),
+        (
+            "st *testing.T",
+            "st := st; if s.Get(\"a\") != \"\" { st.Errorf(\"a\") }",
+            "",
+        ),
+        (
+            "st *testing.T",
+            "for _, k := range []string{\"a\"} { if s.Get(k) != \"\" { st.Errorf(\"a\") } }",
+            "",
+        ),
+    ];
+    let mut cases: Vec<_> = cases
+        .map(|(takes, body, want)| {
+            let test = format!("{rows}func check({takes}, s *Mem) {{ {body} }}\nfunc TestIt(t *testing.T) {{ check(t, NewMem()) }}\n");
+            (format!("{takes} {body}"), go(&test, ""), want)
+        })
+        .into();
+    // A benchmark's handle, whatever it is called, fails no test.
+    for b in ["b", "t", "x"] {
+        let test = format!(
+            "func bench({b} *testing.B) {{ if NewMem().Get(\"a\") != \"\" {{ {b}.Fatal(1) }} }}\nfunc TestIt(t *testing.T) {{ testing.Benchmark(bench) }}\n"
+        );
+        cases.push((format!("*testing.B {b}"), go(&test, ""), EMPTY));
+    }
+    each(cases);
+}
+
+// A function or method of the code that is called `Test…` is no test of that
+// name, and one that is needs the handle of a test.
+// @req(CP-79)
+#[test]
+fn a_go_function_named_test_is_not_the_test_of_that_name() {
+    let code = "package x\n\nimport \"errors\"\n\ntype C struct{ up bool }\n\nfunc New() *C { return &C{} }\nfunc (c *C) TestConnection() error {\n\tif !c.up {\n\t\treturn errors.New(\"down\")\n\t}\n\treturn nil\n}\nfunc TestRule(p int) error {\n\tif p < 1 {\n\t\treturn errors.New(\"p\")\n\t}\n\treturn nil\n}\n";
+    let conn =
+        "func TestConnection(t *testing.T) { if New().TestConnection() == nil { t.Fatal(1) } }\n";
+    let rule = "func TestRule(t *testing.T) { if x.TestRule(0) == nil { t.Fatal(1) } }\n";
+    let calls = |package: &str, import: &str, body: &str, other: &str| {
+        let test = format!(
+            "package {package}\n\nimport (\n\t\"testing\"\n{import})\n\nfunc TestPing(t *testing.T) {{ {body} }}\n{other}"
+        );
+        files([("go.mod", GO_MOD), ("c.go", code), ("c_test.go", &test)])
+    };
+    let import = "\n\t\"x\"\n";
+    let takes =
+        "func TestStore(t *testing.T, w error) { if New().TestConnection() == w { t.Fatal(1) } }\n";
+    let cases = [
+        (
+            "a method",
+            calls("x", "", "New().TestConnection()", conn),
+            EMPTY,
+        ),
+        (
+            "a method of a variable",
+            calls("x", "", "c := New(); c.TestConnection()", conn),
+            EMPTY,
+        ),
+        (
+            "a function of the package",
+            calls("x_test", import, "x.TestRule(1)", rule),
+            EMPTY,
+        ),
+        (
+            "without a handle",
+            calls("x", "", "TestStore(nil, nil)", takes),
+            EMPTY,
+        ),
+        ("with one", calls("x", "", "TestStore(t, nil)", takes), ""),
+        (
+            "another test",
+            calls("x", "", "TestConnection(t)", conn),
+            "",
+        ),
+    ];
+    each(cases.map(|(n, f, w)| (n.to_string(), f, w)));
 }
 
 // `wg.Go(func() { … })` starts a goroutine as `go func() { … }()` does, and
@@ -571,27 +1020,31 @@ fn a_rust_field_that_the_test_has_just_set_is_its_own() {
         let lib = format!("{lib}{}", rust_test("", &runs.replace("; ", ";\n        ")));
         (runs, rust(&lib, &[]), want)
     }));
+    // A value that writes to something else keeps what that makes of it.
+    let cell = "pub struct Cell(Order);\nimpl std::ops::Deref for Cell { type Target = Order; fn deref(&self) -> &Order { &self.0 } }\nimpl std::ops::DerefMut for Cell { fn deref_mut(&mut self) -> &mut Order { &mut self.0 } }\nimpl Cell { pub fn new() -> Cell { Cell(Order { total: 0, paid: false }) } }\npub fn lock() -> Cell { Cell::new() }\n";
+    each(["Cell::new()", "lock()"].map(|made| {
+        let runs =
+            format!("let mut o = {made};\n        o.total = 5;\n        assert_eq!(o.total, 5);");
+        let lib = format!("{lib}{cell}{}", rust_test("", &runs));
+        (made.to_string(), rust(&lib, &[]), "")
+    }));
 }
 
-// `want[name]` was taken for a constant of the test, whatever gave `name`.
+// A key or an index that a loop gives says nothing of where the element is
+// from: a test that compares two tables of its own is reported as before.
 // @req(CP-79)
 #[test]
-fn an_element_is_no_constant_where_the_code_gives_its_key() {
+fn an_element_of_the_tests_own_tables_is_its_own() {
     let go = |body: &str| {
-        let test = format!("func TestIt(t *testing.T) {{\n{body}\n}}\n");
-        let mut all = go(&test, "");
-        all.push((
-            "files.go".into(),
-            "package x\n\nfunc Files() []string { return nil }\n".into(),
-        ));
-        all
+        let test = format!("func TestIt(t *testing.T) {{\n\tNewMem()\n{body}\n}}\n");
+        go(&test, "")
     };
     let py = |body: &str| {
         files([
             ("app.py", "def files():\n    return [\"a\"]\n"),
             (
                 "tests/test_app.py",
-                &format!("from app import files\n\ndef test_it():\n{body}"),
+                &format!("from app import files\n\ndef test_it():\n    files()\n{body}"),
             ),
         ])
     };
@@ -602,7 +1055,7 @@ fn an_element_is_no_constant_where_the_code_gives_its_key() {
             (
                 "tests/app.test.js",
                 &format!(
-                    "import {{ files }} from '../src/app';\n\ntest('it', () => {{\n{body}}});\n"
+                    "import {{ files }} from '../src/app';\n\ntest('it', () => {{\n  files();\n{body}}});\n"
                 ),
             ),
         ])
@@ -616,20 +1069,20 @@ fn an_element_is_no_constant_where_the_code_gives_its_key() {
             (
                 "src/test/java/ATest.java",
                 &format!(
-                    "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {{\n  @Test void it() {{\n{body}  }}\n}}\n"
+                    "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {{\n  @Test void it() {{\n    A.ids();\n{body}  }}\n}}\n"
                 ),
             ),
         ])
     };
+    let two = "got := []int{6, 3}\nwant := []int{6, 3}\n";
     each([
-        ("go", go("want := map[string]bool{\"a\": true}\nfor _, f := range Files() { if !want[f] { t.Error(f) } }"), ""),
-        ("go, of its own", go("_ = Files()\nwant := map[string]bool{\"a\": true}\nif !want[\"a\"] { t.Error(\"a\") }"), OWN),
-        ("python", py("    want = {\"a\": True}\n    for f in files():\n        assert want[f]\n"), ""),
-        ("python, of its own", py("    files()\n    want = {\"a\": True}\n    assert want[\"a\"]\n"), OWN),
-        ("js", js("  const want = { a: true };\n  for (const f of files()) expect(want[f]).toBe(true);\n"), ""),
-        ("js, of its own", js("  files();\n  const want = { a: true };\n  expect(want['a']).toBe(true);\n"), OWN),
-        ("java", java("    boolean[] want = {true};\n    for (int i : A.ids()) { assertTrue(want[i]); }\n"), ""),
-        ("java, of its own", java("    A.ids();\n    boolean[] want = {true};\n    assertTrue(want[0]);\n"), OWN),
+        ("go, by index", go(&format!("{two}for i := range want {{ if got[i] != want[i] {{ t.Error(i) }} }}")), OWN),
+        ("go, counted", go(&format!("{two}for i := 0; i < 2; i++ {{ if got[i] != want[i] {{ t.Error(i) }} }}")), OWN),
+        ("go, a map", go("want := map[string]bool{\"a\": true}\nif !want[\"a\"] { t.Error(\"a\") }"), OWN),
+        ("python", py("    got = [6]\n    want = [6]\n    for i in range(1):\n        assert got[i] == want[i]\n"), OWN),
+        ("python, keys", py("    want = {\"a\": True}\n    for k in want:\n        assert want[k]\n"), OWN),
+        ("js", js("  const want = { a: true };\n  for (const k in want) expect(want[k]).toBe(true);\n"), OWN),
+        ("java", java("    boolean[] want = {true};\n    for (int i = 0; i < 1; i++) { assertTrue(want[i]); }\n"), OWN),
     ].map(|(n, f, w)| (n.to_string(), f, w)));
 }
 
@@ -684,8 +1137,45 @@ fn what_waits_for_a_task_is_read_once() {
             &[],
         )
     };
+    // Both the tests and what stands before them.
+    let header = |n: usize| {
+        let lines = many(n, &|i| format!("// line {i}\n"));
+        let tests = many(n, &|i| {
+            format!("func TestA{i}(t *testing.T) {{ t.Error({i}) }}\n")
+        });
+        files([
+            ("go.mod", GO_MOD),
+            (
+                "a_test.go",
+                &format!("package x\n\n{lines}\nimport \"testing\"\n\n{tests}"),
+            ),
+        ])
+    };
+    let dropped = |n: usize| {
+        let helpers = many(n, &|i| {
+            format!(
+                "func f{i}(w string) func(*testing.T) {{ return func(t *testing.T) {{ t.Error(w) }} }}\n"
+            )
+        });
+        let calls = many(n, &|i| format!("\tg{i} := f{i}(\"\")\n\t_ = g{i}\n"));
+        go(
+            &format!("{helpers}func TestIt(t *testing.T) {{\n{calls}}}\n"),
+            "",
+        )
+    };
+    let own = |n: usize| {
+        let lines = many(n, &|i| {
+            format!("let a{i} = vec![{i}];\nserde_test::assert_tokens(&a{i}, &a0);\n")
+        });
+        let lib = format!("{REFUND}{}", rust_test("", &lines));
+        let manifest = format!("{CARGO}[dev-dependencies]\nserde_test = \"1\"\n");
+        files([("Cargo.toml", &manifest), ("src/lib.rs", &lib)])
+    };
     type Make<'a> = &'a dyn Fn(usize) -> Files;
-    let kinds: [(&str, Make, usize); 4] = [
+    let kinds: [(&str, Make, usize); 7] = [
+        ("a long header", &header, 200),
+        ("dropped closures", &dropped, 50),
+        ("assertions of its own", &own, 50),
         ("a chain of tasks", &chain, 100),
         ("nested tasks", &nested, 25),
         ("wait groups", &groups, 50),

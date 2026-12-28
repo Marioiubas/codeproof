@@ -30,6 +30,7 @@ pub(super) fn visit_go_tests(
     helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let _names = crate::analyzer::decl::GoAliases::of(source);
     let go_names = crate::analyzer::decl::GoFileNames::new(root, source);
     let go_file = GoFile::new(root, source);
     crate::walk::preorder(root, |node, _| {
@@ -937,10 +938,9 @@ fn eval_go_step<'t>(
         }
         "identifier" => state.local(node, false, source),
         "selector_expression" | "index_expression" => match node.child_by_field_name("operand") {
+            Some(op) if op.kind() == "identifier" => state.local(op, false, source),
             Some(op) => {
                 work.push(op);
-                // `want[name]`, of a name that the code gave.
-                work.extend(node.child_by_field_name("index"));
                 ValueOrigin::LocalPure
             }
             None => ValueOrigin::Unknown,

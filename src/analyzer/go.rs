@@ -15,6 +15,7 @@ pub(crate) fn analyze<'t>(
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let _names = super::decl::GoAliases::of(source);
     let names = super::decl::GoFileNames::new(root, source);
     let shared = Shared::new(root, source);
     let own = (root, std::cell::OnceCell::new());

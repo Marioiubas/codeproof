@@ -90,6 +90,10 @@ pub(super) fn visit_rust_tests(
     out: &mut FileAnalysis,
 ) {
     let links = crate::walk::Links::new(root);
+    let guards: BTreeSet<&str> = source
+        .match_indices("DerefMut for ")
+        .map(|(i, m)| type_name(&source[i + m.len()..]))
+        .collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_item" {
             return Visit::Descend;
@@ -116,7 +120,16 @@ pub(super) fn visit_rust_tests(
                 .child_by_field_name("name")
                 .map(|n| node_text(n, source).trim().to_string())
                 .unwrap_or_else(|| "<unnamed>".to_string());
-            analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, helpers, out);
+            analyze_rust_test_body(
+                body,
+                source,
+                file,
+                &fn_name,
+                has_prod_context,
+                helpers,
+                &guards,
+                out,
+            );
         }
         Visit::Skip
     });
@@ -131,6 +144,12 @@ pub(super) struct RustTestState<'a> {
     /// The fields that the test has just set to a constant (`o.paid`), until
     /// anything else runs that may change them.
     just_set: BTreeSet<String>,
+    /// The locals whose fields are their own: made here, of a type without a
+    /// `DerefMut` in the file. A guard (`let mut g = lock();`) writes to
+    /// something else.
+    made: BTreeSet<&'a str>,
+    /// The types that the file gives a `DerefMut`.
+    guards: &'a BTreeSet<&'a str>,
     /// Closures the test keeps in a local and that assert
     /// (`let check = |x| assert_eq!(f(x), 1);`): calling one is a check.
     checks: BTreeSet<String>,
@@ -149,6 +168,7 @@ pub(super) fn analyze_rust_test_body<'a>(
     fn_name: &str,
     has_prod_context: bool,
     helpers: &'a helpers::FileHelpers,
+    guards: &'a BTreeSet<&'a str>,
     out: &mut FileAnalysis,
 ) {
     let mut escaped = BTreeSet::new();
@@ -168,6 +188,8 @@ pub(super) fn analyze_rust_test_body<'a>(
         env: BTreeMap::new(),
         escaped,
         just_set: BTreeSet::new(),
+        made: BTreeSet::new(),
+        guards,
         checks: BTreeSet::new(),
         leaves,
         asserted_identifiers: BTreeSet::new(),
@@ -279,7 +301,31 @@ fn field_set(stmt: Node<'_>, source: &str, state: &RustTestState<'_>) -> Option<
         set.child_by_field_name("right")?,
     );
     let pure = eval_rust_expr(right, source, state) == ValueOrigin::LocalPure;
-    field_path(left, source).filter(|_| pure)
+    let own = rust_root(left).is_some_and(|n| state.made.contains(node_text(n, source)));
+    field_path(left, source).filter(|_| pure && own)
+}
+
+/// `Order` of `pay::Order<'a> { … }`.
+fn type_name(text: &str) -> &str {
+    let is_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');
+    let end = text.find(|c| !is_path(c)).unwrap_or(text.len());
+    let path = text[..end].trim_end_matches(':');
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The type that an expression makes one of, as far as it says so itself:
+/// `Order { n: 1 }`, `Order::new(1)`, `pay::Order::<u8>::default()`.
+fn type_made<'s>(value: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let named = match value.kind() {
+        "struct_expression" => value.child_by_field_name("name")?,
+        "call_expression" => value
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "scoped_identifier")?
+            .child_by_field_name("path")?,
+        _ => return None,
+    };
+    let name = type_name(node_text(named, source));
+    name.starts_with(char::is_uppercase).then_some(name)
 }
 
 /// A field by the names that lead to it from a local, `None` for any other
@@ -319,6 +365,13 @@ fn analyze_rust_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut RustTestSt
             let mut bound = Vec::new();
             collect_rust_identifiers(pat, source, &mut bound);
             let checks = val_node.is_some_and(|v| is_asserting_closure(v, source, state));
+            if pat.kind() == "identifier" {
+                let ty = val_node.and_then(|v| type_made(v, source));
+                match ty.is_some_and(|t| !state.guards.contains(t)) {
+                    true => _ = state.made.insert(pat_text),
+                    false => _ = state.made.remove(pat_text),
+                }
+            }
             for id in bound {
                 if checks {
                     state.checks.insert(id.clone());

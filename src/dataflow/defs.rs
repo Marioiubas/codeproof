@@ -56,6 +56,10 @@ pub(crate) struct Judged {
     pub counts: bool,
     /// Python: what it calls with arguments spread like that.
     pub spreads: BTreeSet<String>,
+    /// Go, Rust: what it does before it gives back a closure
+    /// ([`super::given_back`]), which is all that a call runs whose value is
+    /// dropped.
+    pub first: Option<Box<Judged>>,
 }
 
 /// Go: the type of testify's assertion objects.
@@ -197,7 +201,8 @@ pub(crate) struct Call {
     pub callee: String,
     pub args: u8,
     pub scope: u32,
-    /// A statement of its own: what it returns is dropped.
+    /// A statement of its own: what it returns is dropped. Go, Rust: also for
+    /// `_ = check(6)`, and in a variable that nothing uses.
     pub alone: bool,
     /// Python: what a `with` enters.
     pub entered: bool,
@@ -733,6 +738,12 @@ impl Defs {
             blurred,
             ..
         } = r;
+        if matches!(family, Family::Go | Family::Rust) {
+            let dropped = super::given_back::dropped(root, source);
+            for c in &mut d.calls {
+                c.alone |= dropped.contains(&(c.span.0 as usize, c.span.1 as usize));
+            }
+        }
         for name in blurred {
             for i in 0..d.scopes.len() {
                 if let Some(v) = d.scopes[i].vars.get_mut(name) {
@@ -897,7 +908,7 @@ impl<'s> Reader<'s> {
         let mut w = holder.walk();
         let inner = holder
             .named_children(&mut w)
-            .take_while(|c| matches!(c.kind(), "inner_attribute_item" | "line_comment"))
+            .take_while(|c| c.kind() == "inner_attribute_item" || c.kind().ends_with("comment"))
             .filter(|c| c.kind() == "inner_attribute_item");
         inner.into_iter().any(|a| {
             let outer = self.text(a).replacen("#!", "#", 1);

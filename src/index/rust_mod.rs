@@ -363,7 +363,7 @@ pub(super) struct RustTree {
     crates: BTreeMap<String, Option<String>>,
     /// Module id → the inline modules its files declare.
     inline: BTreeMap<String, BTreeSet<String>>,
-    /// The directory of a `Cargo.toml` → the crates it depends on, by the
+    /// The directory of a `Cargo.toml` → the libraries it depends on, by the
     /// names the code calls them.
     dependencies: BTreeMap<String, BTreeSet<String>>,
 }
@@ -458,23 +458,64 @@ fn target_paths(manifest: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// The crates a `Cargo.toml` declares as dependencies, of any kind and for
-/// any target.
-fn dependencies(manifest: &str) -> BTreeSet<String> {
-    let Ok(v) = toml::from_str::<toml::Value>(manifest) else {
-        return BTreeSet::new();
-    };
-    let targets = v.get("target").and_then(|t| t.as_table());
-    std::iter::once(&v)
+/// The libraries among the dependencies of a `Cargo.toml`, of any kind and for
+/// any target: with a `path`, or a `[patch]` that has one, a dependency is code
+/// of the project's, whatever it is called here. `shared` is what the
+/// workspace declares for `workspace = true`; what it does not have is none.
+fn dependencies(manifest: &toml::Value, shared: &Workspace) -> BTreeSet<String> {
+    let targets = manifest.get("target").and_then(|t| t.as_table());
+    std::iter::once(manifest)
         .chain(targets.into_iter().flat_map(|t| t.values()))
         .flat_map(|of| {
             ["dependencies", "dev-dependencies", "dev_dependencies"]
                 .into_iter()
                 .filter_map(|kind| of.get(kind)?.as_table())
         })
-        .flat_map(|t| t.keys())
-        .map(|name| name.replace('-', "_"))
+        .flatten()
+        .filter(|(name, of)| match of.get("workspace") {
+            Some(_) => shared.libraries.contains(*name),
+            None => is_library(name, of, &shared.patched),
+        })
+        .map(|(name, _)| name.replace('-', "_"))
         .collect()
+}
+
+/// Whether a dependency is taken from elsewhere than the project.
+fn is_library(name: &str, of: &toml::Value, patched: &BTreeSet<String>) -> bool {
+    let package = of.get("package").and_then(|p| p.as_str());
+    of.get("path").is_none() && !patched.contains(package.unwrap_or(name))
+}
+
+/// What the `Cargo.toml` of a workspace says of dependencies.
+#[derive(Default)]
+struct Workspace {
+    libraries: BTreeSet<String>,
+    /// The packages that a `[patch]` takes from a directory.
+    patched: BTreeSet<String>,
+}
+
+impl Workspace {
+    /// `None` for a manifest that is not the root of one.
+    fn read(manifest: &toml::Value) -> Option<Self> {
+        let patches = manifest.get("patch").and_then(|p| p.as_table());
+        let shared = manifest.get("workspace");
+        if patches.is_none() && shared.is_none() {
+            return None;
+        }
+        let patched: BTreeSet<String> = (patches.into_iter())
+            .flat_map(|p| p.values().filter_map(|of| of.as_table()))
+            .flatten()
+            .filter(|(_, of)| of.get("path").is_some())
+            .map(|(name, of)| of.get("package").and_then(|p| p.as_str()).unwrap_or(name))
+            .map(str::to_string)
+            .collect();
+        let all = shared.and_then(|w| w.get("dependencies")?.as_table());
+        let libraries = (all.into_iter().flatten())
+            .filter(|(name, of)| is_library(name, of, &patched))
+            .map(|(name, _)| name.clone())
+            .collect();
+        Some(Self { libraries, patched })
+    }
 }
 
 /// The library crate name a `Cargo.toml` declares.
@@ -540,9 +581,25 @@ impl RustTree {
                 d = parent_dir(d);
             }
         }
+        // The workspace of each directory; those above it come first.
+        let (mut shared, none) = (BTreeMap::<&str, Workspace>::new(), Workspace::default());
         for d in dirs {
             let Some(m) = manifest(d) else { continue };
-            t.dependencies.insert(d.to_string(), dependencies(&m));
+            if let Ok(m) = toml::from_str::<toml::Value>(&m) {
+                if let Some(own) = Workspace::read(&m) {
+                    shared.insert(d, own);
+                }
+                let mut at = d;
+                let around = loop {
+                    match shared.get(at) {
+                        Some(found) => break found,
+                        None if at.is_empty() => break &none,
+                        None => at = parent_dir(at),
+                    }
+                };
+                t.dependencies
+                    .insert(d.to_string(), dependencies(&m, around));
+            }
             for (path, is_lib) in target_paths(&m) {
                 let Some(rel) = super::normalize(&in_dir(d, &path)) else {
                     continue;
@@ -692,8 +749,9 @@ impl RustTree {
             }
             match path.last() {
                 Some(last) if last.starts_with("assert_") => asserting.push(i.local.clone()),
-                _ => more.push(i.local.clone()),
+                _ => {}
             }
+            more.push(i.local.clone());
         }
         crates.extend(more);
         (crates, asserting)

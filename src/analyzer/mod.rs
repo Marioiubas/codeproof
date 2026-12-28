@@ -23,6 +23,7 @@ pub mod python;
 mod reading;
 pub mod ruby;
 pub mod rust;
+mod rust_own;
 pub(crate) mod scope;
 pub mod setup;
 mod subtest_bodies;
@@ -1418,11 +1419,68 @@ pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSe
     out
 }
 
-/// The out-of-line module declarations (`mod name;`) in `f` that are test
+/// The files of `declared` that are test code wherever they are built: not
+/// `store.rs` of a `#[cfg(test)] mod store;` in `main.rs` when `lib.rs` says
+/// `pub mod store;`, nor what is below it.
+fn only_in_tests(
+    files: &[ScannedFile],
+    declared: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let by_path: std::collections::HashMap<&str, &ScannedFile> = files
+        .iter()
+        .filter(|f| f.language == Language::Rust)
+        .map(|f| (f.rel_path.as_str(), f))
+        .collect();
+    // The files that declare the modules of a directory: `a/lib.rs`, `a.rs`.
+    let mut plain: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut shared: Vec<String> = Vec::new();
+    for path in declared.iter().filter(|p| by_path.contains_key(p.as_str())) {
+        let of = path.strip_suffix("/mod.rs").or(path.strip_suffix(".rs"));
+        let Some(of) = of else { continue };
+        let (dir, name) = of.rsplit_once('/').map_or(("", of), |(d, n)| (d, n));
+        let base = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let names = plain.entry(base).or_insert_with_key(|base| {
+            let roots = ["lib.rs", "main.rs", "mod.rs"].map(|r| format!("{base}{r}"));
+            (roots.into_iter().chain([format!("{dir}.rs")]))
+                .filter(|p| !declared.contains(p))
+                .filter_map(|p| by_path.get(p.as_str()))
+                .flat_map(|f| rust_mod_decls(f, false))
+                .filter(|(at, _, test)| !test && at == base)
+                .map(|(_, name, _)| name)
+                .collect()
+        });
+        if names.iter().any(|n| n == name) {
+            shared.push(of.to_string());
+        }
+    }
+    let is_shared = |p: &str| {
+        shared.iter().any(|s| {
+            p.strip_prefix(s.as_str())
+                .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+        })
+    };
+    let own = declared.iter().filter(|p| !is_shared(p));
+    own.cloned().collect()
+}
+
+/// Of [`rust_mod_decls`], those that are test
 /// code: under `#[cfg(test)]`, inside an inline `#[cfg(test)]` module, or
 /// any declaration when the whole file is test code (`all`). Each is the
 /// directory its file lives in (with a trailing `/`) and its name.
 fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
+    let all = rust_mod_decls(f, all).into_iter();
+    all.filter(|(_, _, test)| *test)
+        .map(|(dir, name, _)| (dir, name))
+        .collect()
+}
+
+/// The out-of-line module declarations (`mod name;`) in `f`, and whether each
+/// is test code.
+fn rust_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String, bool)> {
     // Most files declare none, and need not be parsed to say so.
     let declares = f.source.match_indices("mod").any(|(i, _)| {
         let mut after = f.source[i..].chars().take(200);
@@ -1484,7 +1542,7 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
             match c.child_by_field_name("body") {
                 Some(body) => stack.push((body, format!("{dir}{name}/"), is_test)),
                 // A `#[path = "..."]` module lives elsewhere: not resolved.
-                None if is_test && !has_path_attr => out.push((dir.clone(), name)),
+                None if !has_path_attr => out.push((dir.clone(), name, is_test)),
                 None => {}
             }
         }
@@ -2265,7 +2323,7 @@ impl PackageIndex {
         // file order, so the result does not depend on the worker count.
         let placed = tests_by_place(files);
         // `#[cfg(test)] mod support;`: its file is test code whatever its name.
-        let declared = declared_test_modules(files);
+        let declared = only_in_tests(files, &declared_test_modules(files));
         let extracted = par_map(files, jobs, |f| {
             // Past the deadline the index is thrown away: stop parsing.
             if crate::deadline::expired() {
