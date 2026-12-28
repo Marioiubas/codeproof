@@ -2456,10 +2456,10 @@ func TestAdds(t *testing.T) {
 --- PASS: TestAdds (0.00s)
 PASS
 ok  	example.com/a	0.002s
-=== H1: go in both modules of one name, control
+=== H1: go in both modules of one name, no log says which one is which
 in a
 command go test -v ./... && cd ../b && go test -v ./...
-ran @A-1
+no @A-1
 @@@ file a/go.mod
 module example.com/a
 

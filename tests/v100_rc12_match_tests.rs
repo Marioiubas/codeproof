@@ -357,13 +357,14 @@ fn a_directory_beside_the_project_that_pytest_is_given_credits_no_namesake() {
     let file = "pytest -v tests ../b/tests/test_app.py";
     add("a file", &[], file, a, &[&own_skipped, &nameless], false);
     add("a file", &[], file, a, &[&passed, &nameless], true);
-    // Runs of their own are told apart by the header, and without it counted.
+    // Runs of their own are told apart by the header. Without it each has one
+    // pass of that name, and nothing says whose.
     let two = "pytest -v tests && cd ../b && pytest -v";
     let runs = |own: &str, rootdirs: [&str; 2]| {
         session(rootdirs[0], &[own]) + &session(rootdirs[1], &[&passed])
     };
     for (own, ran) in [(&own_skipped, false), (&passed, true)] {
-        for rootdirs in [[a, "{top}/b"], ["", ""]] {
+        for (rootdirs, ran) in [([a, "{top}/b"], ran), (["", ""], false)] {
             cases.push(Case {
                 name: "two runs",
                 files: &[],
@@ -401,6 +402,230 @@ fn a_directory_beside_the_project_that_pytest_is_given_credits_no_namesake() {
         });
     }
     check(&cases);
+}
+
+// O1, after the review: a program that is not known, before or after the runner,
+// turned the question off, and the pass of the one in `../b` was the project's
+// again.
+// @req(CP-79)
+#[test]
+fn a_program_that_is_not_known_takes_nothing_from_a_run_that_is() {
+    let files = &[
+        ("a/env.sh", "export X=1\n"),
+        ("a/adds.sh", "export PYTEST_ADDOPTS=\"../b\"\n"),
+        (
+            "a/ci.sh",
+            "#!/bin/sh\npython3 tools/x.py\npytest -v tests ../b\n",
+        ),
+        (
+            "a/Makefile",
+            "export PYTEST_ADDOPTS := ../b\nall: up\n\tpytest -v tests\nup:\n\tpython3 x.py\n",
+        ),
+        (
+            "a/package.json",
+            "{\"scripts\": {\"pretest\": \"node gen.js\", \"test\": \"pytest -v tests ../b\"}}",
+        ),
+        ("a/tools/prep.py", "x = 1\n"),
+    ][..];
+    let (skipped, passed) = (line(ID, "SKIPPED (x)"), line(ID, "PASSED"));
+    let mut cases = Vec::new();
+    for command in [
+        "python3 tools/prep.py && pytest -v tests ../b",
+        "pytest -v tests ../b; docker compose down; true",
+        ". ./env.sh && pytest -v tests ../b",
+        ". ./adds.sh; pytest -v tests",
+        "coverage erase; pytest -v tests ../b",
+        "npx tsc; pytest -v tests ../b",
+        "pytest -v tests ../b; coverage report",
+        "cd \"$PWD\" && pytest -v tests ../b",
+        "sh ci.sh",
+        "make all",
+        "npm test",
+        "$PYTHON -m pytest -v tests ../b",
+        "dotenv run pytest -v tests ../b",
+        // What is given is put together when it runs, and `../b` has the file.
+        "pytest -v tests $MORE",
+        "pytest -v $(cat members)",
+        "cd $D && pytest -v tests ../b",
+    ] {
+        let reads = !command.contains("$M") && !command.contains("$(") && !command.contains("$D");
+        let reads = reads && !command.contains("$PWD");
+        for (results, ran) in [
+            (&[&*skipped, &*passed][..], false),
+            (&[&*passed][..], false),
+            // Both passed. How many others there are has to be known.
+            (&[&*passed, &*passed][..], reads),
+        ] {
+            cases.push(Case {
+                name: "not known",
+                files,
+                command,
+                console: session("{top}/a", results),
+                report: String::new(),
+                ran,
+            });
+        }
+    }
+    // Nothing is given that is outside: valid work keeps its credit.
+    for command in [
+        "python3 tools/prep.py && pytest -v",
+        "docker compose up -d; pytest -v tests; docker compose down",
+        ". ./env.sh; pytest -v tests",
+        "pytest -v -k \"$ONLY\" tests",
+        "for p in a; do cd ../$p && pytest -v; done",
+        "$PYTHON -m pytest -v",
+        "pytest -v --pyargs app.tests",
+    ] {
+        cases.push(Case {
+            name: "control",
+            files,
+            command,
+            console: session("{top}/a", &[&passed]),
+            report: String::new(),
+            ran: true,
+        });
+    }
+    check(&cases);
+}
+
+// O1, after the review: the passes of all runs and files were added up, so the
+// one in `../b` alone was two when its output was there twice. Those of one run
+// count, and only if it says that they are so many.
+// @req(CP-79)
+#[test]
+fn only_the_passes_of_one_run_are_counted() {
+    let passed = line(ID, "PASSED");
+    let skipped = line(ID, "SKIPPED (x)");
+    let one = session("{top}/a", &[&passed]);
+    let both = session("{top}/a", &[&passed, &passed]);
+    let quiet = |n: usize| {
+        format!(
+            "{}{n} passed in 0.01s\n",
+            format!("PASSED {ID}\n").repeat(n)
+        )
+    };
+    let plain = |n: usize| format!("PASSED {ID}\n").repeat(n);
+    let mut cases = Vec::new();
+    let mut add = |command, console: String, ran| {
+        cases.push(Case {
+            name: "one run",
+            files: &[],
+            command,
+            console,
+            report: String::new(),
+            ran,
+        });
+    };
+    let both_given = "pytest -v tests ../b";
+    let again = "pytest -v tests ../b | tee log; cat log";
+    add(again, one.repeat(2), false);
+    add(again, both.repeat(2), true);
+    add(
+        "for i in 1 2; do pytest -v tests ../b; done",
+        one.repeat(2),
+        false,
+    );
+    add("pytest -q -rA tests ../b", quiet(2), true);
+    add("pytest -q -rA tests ../b", quiet(1), false);
+    add(
+        "pytest -q -rA tests ../b | tee log; cat log",
+        quiet(1).repeat(2),
+        false,
+    );
+    // Lines that are printed again, with no sum or that of another run.
+    add(
+        "pytest -q -rA tests ../b | grep PASSED | tee log; cat log",
+        plain(2),
+        false,
+    );
+    add(
+        "pytest -q -rA tests ../b | tee log; grep PASSED log",
+        quiet(1) + &plain(1),
+        false,
+    );
+    add(
+        "cat log log; pytest -q tests ../b",
+        plain(2) + "5 passed in 0.01s\n",
+        false,
+    );
+    // One that is tried again: in the second run both passed.
+    let retry = "pytest -v tests ../b || pytest -v --lf tests ../b";
+    let failed = session("{top}/a", &[&line(ID, "FAILED"), &passed]);
+    add(retry, one.clone() + &both, true);
+    add(retry, failed + &both, false);
+    // A file that runs twice in one run.
+    add(
+        "pytest -v --keep-duplicates tests ../b ../b",
+        both.clone(),
+        false,
+    );
+    add("pytest -v tests ../b ../b/", both.clone(), false);
+    add("pytest -v -n2 --dist each tests ../b", both.clone(), false);
+    add("pytest -v -n2 --dist=load tests ../b", both.clone(), true);
+    add(
+        both_given,
+        session("{top}/a", &[&skipped, &passed, &passed]),
+        false,
+    );
+    check(&cases);
+
+    // The same report under two names, and one with both.
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path();
+    std::fs::create_dir(top.join(".git")).unwrap();
+    for (path, text) in BASE {
+        write(top, path, text);
+    }
+    let root = top.join("a");
+    let class = ("tests.test_app", false, "");
+    let (one, both) = (junit(&[class]), junit(&[class, class]));
+    let two_suites = one.replace("</testsuites>", "") + one.split_once("<testsuites>").unwrap().1;
+    let (_, analyses) = codeproof::analyzer::analyze_repo(&root, &Default::default()).unwrap();
+    let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    for (name, first, second, ran) in [
+        ("a copy", &one, &one, false),
+        (
+            "one after the other in one file",
+            &two_suites,
+            &two_suites,
+            false,
+        ),
+        ("both, and a copy", &both, &both, true),
+    ] {
+        write(&root, "r.xml", first);
+        write(&root, "out/r.xml", second);
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        let all = ["**/*.xml".to_string()];
+        let seen = codeproof::results_import::import(&root, &all, since);
+        let matches = codeproof::observed_match::match_results_of(
+            Some(&root),
+            Some("pytest tests ../b"),
+            &seen.observed.unwrap(),
+            &tests,
+        );
+        assert_eq!(matches.of(&tests[0]) == Observation::Passed, ran, "{name}");
+    }
+}
+
+// O1, after the review: with more than 64 directories outside the question was
+// not asked.
+// @req(CP-79)
+#[test]
+fn more_directories_than_are_looked_at_leave_it_open() {
+    let paths: Vec<String> = (0..66).map(|i| format!("m/p{i:02}/x.txt")).collect();
+    let mut files: Vec<(&str, &str)> = paths.iter().map(|p| (&**p, "x")).collect();
+    files.push(("m/p65/tests/test_app.py", TWIN));
+    let few = &files[..60];
+    let passed = line(ID, "PASSED");
+    let case = |files, ran| Case {
+        name: "many",
+        files,
+        command: "pytest -v tests ../m/*",
+        console: session("{top}/a", &[&passed]),
+        report: String::new(),
+        ran,
+    };
+    check(&[case(&files, false), case(few, true)]);
 }
 
 // O1: the same in a results file, whose class names are made of these ids. The
@@ -521,7 +746,8 @@ fn a_report_of_a_run_over_two_members_credits_no_namesake() {
 }
 
 // O1: `go test -C ../b` and `cargo test --manifest-path ../b/Cargo.toml` start in
-// `../b`, and two members can have a module or a crate of one name.
+// `../b`, and two members can have a module or a crate of one name. Whose a
+// result of both is cannot be told then.
 // @req(CP-79)
 #[test]
 fn cargo_and_go_start_where_an_option_sends_them() {
@@ -587,7 +813,7 @@ fn cargo_and_go_start_where_an_option_sends_them() {
             &same,
             "go test -v ./... && go test -C ../b -v ./...",
             pass.clone() + &pass,
-            true,
+            false,
         ),
         (
             &same,
@@ -636,7 +862,7 @@ fn cargo_and_go_start_where_an_option_sends_them() {
             &crates,
             "cargo test && cargo test --manifest-path ../b/Cargo.toml",
             ok("0a1b") + &ok("2c3d"),
-            true,
+            false,
         ),
         (
             &apart,
@@ -726,9 +952,9 @@ fn unit(module: &str, said: &str) -> String {
     )
 }
 
-// O1 and O5: `unittest discover -s ../b` names the modules of `../b`, and a file
-// that git ignores is none of the project's. Both gave the test of the project
-// the pass of its namesake.
+// O1 and O5: `unittest discover -s ../b` names the modules of `../b`, and gave
+// the test of the project the pass of its namesake. A file that git ignores is
+// none of the project's, and nothing said that the results were of one.
 // @req(CP-79)
 #[cfg(unix)]
 #[test]
@@ -770,11 +996,18 @@ fn a_copy_that_a_runner_is_given_credits_no_namesake() {
     let (ok, skipped) = (unit("test_shop", "ok"), unit("test_shop", "skipped 'x'"));
     let ignored = "old/\nvendor/\nbuild/\ndist/\n";
     let mut wrong = Vec::new();
+    // `remark`: it can be built from the test just now, so it counts, and the
+    // report names the file.
     let mut check = |files, command: &str, tools: Vec<(&str, String)>, level: &str| {
         let report = verify(files, ignored, command, &tools);
         let r = &report["requirements"][0];
         let notes = r["limitations"].to_string() + &r["reasons"].to_string();
-        let told = level == "tested"
+        let (level, remark) = match level {
+            "remark" => ("tested", true),
+            level => (level, false),
+        };
+        let has_remark = notes.contains("git ignores it");
+        let told = level == "tested" && has_remark == remark
             || notes.contains("irectory of this project")
             || notes.contains("un the tests of");
         if r["evidence_level"] != level || !told {
@@ -786,8 +1019,8 @@ fn a_copy_that_a_runner_is_given_credits_no_namesake() {
         ("tests", "tested"),
         ("../b/tests", "traced"),
         ("../b/tests -t ../b/tests", "traced"),
-        ("old/tests", "traced"),
-        ("./old/tests", "traced"),
+        ("old/tests", "remark"),
+        ("./old/tests", "remark"),
     ] {
         check(
             py,
@@ -797,7 +1030,8 @@ fn a_copy_that_a_runner_is_given_credits_no_namesake() {
         );
     }
     let two = format!("{discover} tests && {discover} ../b/tests");
-    check(py, &two, unittest(&[ok.clone(), ok.clone()]), "tested");
+    // One pass for each run: the two can be of one file.
+    check(py, &two, unittest(&[ok.clone(), ok.clone()]), "traced");
     let filtered = format!("{discover} tests -k other; {discover} ../b/tests");
     let none = "\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n";
     check(
@@ -811,8 +1045,8 @@ fn a_copy_that_a_runner_is_given_credits_no_namesake() {
     assert_ne!(r["evidence_level"], "tested", "{r:#}");
     for (command, level) in [
         ("ruby test/shop_test.rb -v", "tested"),
-        ("ruby vendor/test/shop_test.rb -v", "traced"),
-        ("ruby -Ilib ./vendor/test/shop_test.rb -v", "traced"),
+        ("ruby vendor/test/shop_test.rb -v", "remark"),
+        ("ruby -Ilib ./vendor/test/shop_test.rb -v", "remark"),
         ("ruby build/test/made_test.rb -v", "tested"),
     ] {
         check(rb, command, tool("ruby"), level);
@@ -823,8 +1057,8 @@ fn a_copy_that_a_runner_is_given_credits_no_namesake() {
             "node --test --test-reporter=tap test/shop.test.js",
             "tested",
         ),
-        ("node --test --test-reporter=tap old/shop.test.js", "traced"),
-        ("node --test --test-reporter=tap 'old/*.test.js'", "traced"),
+        ("node --test --test-reporter=tap old/shop.test.js", "remark"),
+        ("node --test --test-reporter=tap 'old/*.test.js'", "remark"),
         (
             "node --test --test-reporter=tap dist/shop.test.cjs",
             "tested",
@@ -864,6 +1098,17 @@ fn a_whole_path_below_the_project_needs_no_remark() {
             remark,
             "{file}: {notes}"
         );
+    }
+    // The review: a `rootdir` that is the project does not say what else a
+    // program that is not known gave to pytest.
+    let script = format!("cat <<END\n{}END", session("$PWD", &[&line(ID, "PASSED")]));
+    for (files, remark) in [(files, true), (&files[..1], false)] {
+        let tools = [("python3", script.clone())];
+        let r = verify_with(files, "", ("python3 nox.py", ""), &tools);
+        let r = &r["requirements"][0];
+        let notes = r["limitations"].to_string();
+        assert_eq!(r["evidence_level"], "tested", "{notes}");
+        assert_eq!(notes.contains("a directory beside"), remark, "{notes}");
     }
 }
 
@@ -963,6 +1208,37 @@ fn a_command_is_shown_without_its_secrets() {
             "set DB_PASSWORD=not-real&& pytest",
             format!("set DB_PASSWORD={R}&& pytest"),
         ),
+        // One list for options, variables and headers.
+        ("t --secret-key not-real", format!("t --secret-key {R}")),
+        ("t --access-key=not-real", format!("t --access-key={R}")),
+        ("t --private-key not-real", format!("t --private-key {R}")),
+        ("t --pass not-real x", format!("t --pass {R} x")),
+        ("t --pwd not-real", format!("t --pwd {R}")),
+        ("t --credentials not-real", format!("t --credentials {R}")),
+        ("t --accessToken not-real", format!("t --accessToken {R}")),
+        ("DB_PWD=not-real t", format!("DB_PWD={R} t")),
+        ("MYSQL_PWD=not-real t", format!("MYSQL_PWD={R} t")),
+        ("t --token \\\n  not-real", format!("t --token \\\n  {R}")),
+        ("DB_PASSWORD=\"$A\"not-real t", format!("DB_PASSWORD={R} t")),
+        ("PGPASSWORD=not-real t", format!("PGPASSWORD={R} t")),
+        ("DB_PASSWORD=-not-real t", format!("DB_PASSWORD={R} t")),
+        ("DB_PASSWORD=%not-real t", format!("DB_PASSWORD={R} t")),
+        (
+            "env \"DB_PASSWORD=not real\" t",
+            format!("env \"DB_PASSWORD={R}\" t"),
+        ),
+        (
+            "sh -c \"DB_PASSWORD=\\\"not real\\\" t -v\"",
+            format!("sh -c \"DB_PASSWORD={R} t -v\""),
+        ),
+        (
+            "curl -H 'X-Api-Key: not-real' u && t",
+            format!("curl -H 'X-Api-Key: {R}' u && t"),
+        ),
+        (
+            "curl -H \"Authorization: Basic not:real\" u",
+            format!("curl -H \"Authorization: {R}\" u"),
+        ),
     ] {
         assert_eq!(redact_command(command), shown);
         assert_eq!(redact_command(&shown), shown, "again");
@@ -979,6 +1255,14 @@ fn a_command_is_shown_without_its_secrets() {
         "USE_AUTH=1 SKIP_AUTH=false go test ./...",
         "cargo test --package token --test keys",
         "echo token refund && pytest",
+        "AUTHOR=somebody MONKEY=patch PASSES=3 pytest",
+        "AWS_REGION=eu-west-1 GITHUB_ACTIONS=true GH_REPO=a/b pytest",
+        "tool --max-token 500 --no-token --token-type bearer x",
+        "tool --token --verbose",
+        "npm run token:refund && npm run password:reset",
+        "PWD=/srv/app PASSWORD_FILE=/run/x PRIMARY_KEY=id pytest",
+        "curl -H \"X-Api-Key: $KEY\" u",
+        "set DB_PASSWORD=%DB_PASSWORD%",
     ] {
         assert_eq!(redact_command(plain), plain);
     }
@@ -1013,6 +1297,37 @@ fn a_report_has_no_secret_of_the_command() {
         let failed = text.contains("DB_PASSWORD=[REDACTED_SECRET] pytest -v` failed");
         assert_eq!(failed, status == "failed", "{r:#}");
     }
+}
+
+// O3, after the review: `compare` saw a new gate where the older report only
+// showed the command with its secret.
+// @req(CP-79)
+#[cfg(unix)]
+#[test]
+fn a_report_that_shows_the_whole_command_has_no_other_gate() {
+    let files = &[("a/tests/test_app.py", OWN)][..];
+    let command = "DB_PASSWORD=not-a-real-one pytest -v";
+    let r = verify(files, "", command, &[("pytest", "exit 1".to_string())]);
+    let now: codeproof::model::VerificationReport = serde_json::from_value(r).unwrap();
+    let mut old = now.clone();
+    let mut changed = 0;
+    let gates = { old.threshold_failures.iter_mut() }.chain(&mut old.inconclusive_gates);
+    for text in gates {
+        let whole = text.replace("[REDACTED_SECRET]", "not-a-real-one");
+        changed += usize::from(whole != *text);
+        *text = whole;
+    }
+    assert!(changed > 0, "{:?}", now.threshold_failures);
+    for (a, b) in [(&old, &now), (&now, &old)] {
+        let diff = codeproof::compare::compare_reports(a, b);
+        assert!(diff.evidence_regressions.is_empty(), "{diff:?}");
+    }
+    let mut passed = now.clone();
+    passed.threshold_failures.clear();
+    let diff = codeproof::compare::compare_reports(&passed, &old);
+    let said = diff.evidence_regressions.join("\n");
+    assert!(said.contains("a gate now fails"), "{said}");
+    assert!(!said.contains("not-a-real-one"), "{said}");
 }
 
 // O1: each path is looked for in each directory that a run is given. With many
