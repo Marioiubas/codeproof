@@ -302,7 +302,9 @@ fn prod_issues_at(
 
 /// Counts the assertions in a test body: library assertions (any
 /// `assert*`, `fail`, Mockito-style `verify`, fluent chains rooted in one),
-/// the keyword `assert`,
+/// the keyword `assert` where it is sure to be reached
+/// ([`crate::dataflow::java_keyword_checks`]; not after a `return`, nor in a
+/// method of a class inside of the test),
 /// and calls to helpers that assert, from this file or its package. A
 /// fluent chain (`assertThat(x).isEqualTo(y)`) counts once.
 fn count_java_assertions(
@@ -318,11 +320,27 @@ fn count_java_assertions(
     // Each node is handed its parent by the traversal: `Node::parent`
     // searches down from the root, which would make a deep body quadratic.
     // The body's own parent is the method, never a call.
-    preorder_with(body, None, |node, parent: &Option<Node<'_>>| {
-        let here = java_assertions_at(node, *parent, source, file, method_name, h, out);
-        count += inert.credit(node, here);
-        Some(Some(node))
-    });
+    let mut returns = usize::MAX;
+    let made = crate::dataflow::java_made(body, source);
+    preorder_with(
+        body,
+        (None, false),
+        |node, &(parent, in_class): &(Option<Node<'_>>, bool)| {
+            let mut here = java_assertions_at(node, parent, source, file, method_name, h, out);
+            if node.kind() == "assert_statement"
+                && (in_class
+                    || node.start_byte() > returns
+                    || !crate::dataflow::java_keyword_checks(node, source, &made))
+            {
+                here = 0;
+            }
+            count += inert.credit(node, here);
+            if node.kind() == "return_statement" {
+                returns = returns.min(node.start_byte());
+            }
+            Some((Some(node), in_class || node.kind() == "class_body"))
+        },
+    );
     count
 }
 
@@ -346,7 +364,6 @@ fn java_assertions_at(
             && p.child_by_field_name("object")
                 .is_some_and(|o| o.id() == node.id())
     });
-    // Surefire and Gradle run tests with the keyword `assert` switched on.
     let counts = match node.kind() {
         "assert_statement" => true,
         "method_invocation" => {

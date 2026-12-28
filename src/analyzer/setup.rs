@@ -38,6 +38,8 @@ pub struct FileSetup {
     /// Maven runs the tests: Surefire leaves out the classes in classes,
     /// but for those JUnit finds in them itself.
     pub maven: bool,
+    /// The build switches the keyword `assert` off.
+    pub asserts_off: bool,
     /// Bun may run the tests.
     pub bun: bool,
 }
@@ -66,6 +68,8 @@ struct Directory {
     /// Its `pom.xml`, or one that this inherits from, says which classes are
     /// run, or was not read.
     maven_unread: bool,
+    /// See [`FileSetup::asserts_off`].
+    asserts_off: bool,
     gradle: bool,
 }
 
@@ -262,6 +266,7 @@ impl Setup {
             let named = ["-Dtest", "-Dsurefire", "-Dit.test", " -f", "--file"]
                 .iter()
                 .any(|o| self.command.contains(o));
+            out.asserts_off = switches_asserts_off(&self.command) || any(|d| d.asserts_off);
             out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
         }
         out
@@ -329,7 +334,35 @@ fn javascript(dir: &Path, command: Option<&str>, d: &mut Directory) {
     (d.jest, d.not_jest) = jest::configured(dir, &json, command);
 }
 
+/// Whether a build says that the keyword `assert` does nothing:
+/// `<enableAssertions>false`, `enableAssertions = false`, `-da`.
+fn switches_asserts_off(text: &str) -> bool {
+    let words = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | ':');
+    let off = |w: &str| matches!(w, "-da" | "-disableassertions");
+    let dense: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    text.split(words).any(off)
+        || dense
+            .to_ascii_lowercase()
+            .split("enableassertions")
+            .skip(1)
+            .any(|v| {
+                v.trim_start_matches(['=', '(', '>', '"', '\''])
+                    .starts_with("false")
+            })
+}
+
 fn jvm(dir: &Path, d: &mut Directory) {
+    d.asserts_off = [
+        "pom.xml",
+        ".mvn/maven.config",
+        ".mvn/jvm.config",
+        "gradle.properties",
+        "build.gradle",
+        "build.gradle.kts",
+    ]
+    .iter()
+    .filter_map(|f| read(&dir.join(f)))
+    .any(|t| switches_asserts_off(&without_xml_comments(&t)));
     d.maven = earlier::is_file(&dir.join("pom.xml"));
     d.maven_unread = d.maven && maven_unread(dir);
     d.gradle = [
@@ -819,6 +852,7 @@ thread_local! {
             rxjs_ends: false,
             uncollected: false,
             unawaited: false,
+            asserts_off: false,
             maven: false,
             bun: false,
         })
@@ -853,7 +887,7 @@ pub(super) fn loses_uncaught(source: &str) -> bool {
 }
 
 /// The set-up of the file read now.
-pub(super) fn current() -> FileSetup {
+pub(crate) fn current() -> FileSetup {
     CURRENT.get()
 }
 

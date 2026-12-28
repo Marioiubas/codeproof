@@ -327,7 +327,7 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
                 self.done.insert(call.id());
                 let member = (mock, self.name(*call));
                 self.stubs.insert(member);
-                names.len() > 1 && names[1..].iter().all(|n| told(&n))
+                names.len() > 1 && names[1..].iter().all(told)
             }
             "doReturn" | "doThrow" | "doNothing" | "willReturn" | "willThrow" | "willDoNothing"
                 if mocks_of && names.len() == 3 && matches!(names[1], "when" | "given") =>

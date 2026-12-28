@@ -301,6 +301,7 @@ pub(super) fn collect_java_escaped_locals(
             denied.extend(node.child_by_field_name("object").map(|o| o.id()));
         }
         match node.kind() {
+            "assert_statement" => return Visit::Skip,
             "update_expression" => mark_ids(node, out),
             "assignment_expression" => {
                 let op = node
@@ -514,6 +515,8 @@ pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) ->
 
 pub(super) struct JavaTestState<'a> {
     helpers: &'a helpers::FileHelpers,
+    /// See [`java_made`].
+    made: BTreeSet<&'a str>,
     /// Locals that are mutated in place or handed to other code, so their
     /// final value may come from production code even if initialised from a
     /// literal (`count++`, `list.add(x)`, `new Writer(buffer)`, lambdas).
@@ -540,6 +543,7 @@ pub(super) fn analyze_java_test_body<'a>(
     collect_java_escaped_locals(body, source, helpers, &mut escaped);
     let mut state = JavaTestState {
         helpers,
+        made: java_made(body, source),
         escaped,
         env: BTreeMap::new(),
         written: BTreeMap::new(),
@@ -731,6 +735,9 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
             let Some(asked) = stmt.named_child(0) else {
                 return;
             };
+            if !java_keyword_checks(stmt, source, &state.made) {
+                return;
+            }
             let mut ids = Vec::new();
             collect_java_identifiers(asked, source, &mut ids);
             state.asserted_identifiers.extend(ids);
@@ -829,6 +836,75 @@ pub(super) fn is_java_assertion_name(name: &str) -> bool {
 
 pub(super) fn is_constant_java_text(text: &str) -> bool {
     super::assertion::is_constant(super::assertion::Family::Java, text)
+}
+
+/// The locals of a test that are given `new X()` and nothing else.
+pub(crate) fn java_made<'s>(body: Node<'_>, source: &'s str) -> BTreeSet<&'s str> {
+    let (mut made, mut other) = (BTreeSet::new(), BTreeSet::new());
+    crate::walk::preorder(body, |n, _| {
+        let (name, value) = match n.kind() {
+            "variable_declarator" => ("name", "value"),
+            "assignment_expression" => ("left", "right"),
+            _ => return crate::walk::Visit::Descend,
+        };
+        if let (Some(name), Some(value)) =
+            (n.child_by_field_name(name), n.child_by_field_name(value))
+        {
+            let new = value.kind() == "object_creation_expression";
+            let to = if new { &mut made } else { &mut other };
+            to.insert(node_text(name, source).trim());
+        }
+        crate::walk::Visit::Descend
+    });
+    &made - &other
+}
+
+/// Whether the keyword `assert` can fail for what is tested: Surefire and
+/// Gradle switch it on for tests, if the build does not say otherwise; and what
+/// it asks has another answer than one that the language gives (`new X() !=
+/// null`, `o.equals(o)`). `made` are the locals that [`java_made`] found.
+pub(crate) fn java_keyword_checks(stmt: Node<'_>, source: &str, made: &BTreeSet<&str>) -> bool {
+    fn bare(mut n: Node<'_>) -> Node<'_> {
+        while n.kind() == "parenthesized_expression" {
+            match n.named_child(0) {
+                Some(inner) => n = inner,
+                None => break,
+            }
+        }
+        n
+    }
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let Some(asked) = stmt.named_child(0).map(bare) else {
+        return false;
+    };
+    if crate::analyzer::setup::current().asserts_off {
+        return false;
+    }
+    let new = |n: Option<Node<'_>>| {
+        n.is_some_and(|n| n.kind() == "object_creation_expression" || made.contains(text(n)))
+    };
+    let field = |name| asked.child_by_field_name(name).map(bare);
+    match asked.kind() {
+        "binary_expression" => {
+            let sides = [field("left"), field("right")];
+            let null = |n: &Option<Node<'_>>| n.is_some_and(|n| n.kind() == "null_literal");
+            !(sides.iter().any(null) && sides.into_iter().any(new))
+        }
+        "instanceof_expression" => !new(field("left")),
+        "method_invocation" => {
+            let mut w = asked.walk();
+            let args = asked.child_by_field_name("arguments");
+            let args: Vec<_> = args
+                .map(|a| a.named_children(&mut w).map(text).collect())
+                .unwrap_or_default();
+            match (field("name").map_or("", text), field("object"), &args[..]) {
+                ("equals", Some(o), [a]) => text(o) != *a && !text(o).starts_with("Objects"),
+                ("equals", _, [a, b]) => a != b,
+                _ => true,
+            }
+        }
+        _ => true,
+    }
 }
 
 /// The origin of a Java expression. Iterative over operators, brackets,
