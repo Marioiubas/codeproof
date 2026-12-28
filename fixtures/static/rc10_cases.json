@@ -378,6 +378,7 @@
     "tests/test_w_deco.py",
     "tests/test_w_enum.py",
     "tests/test_w_enum_is.py",
+    "tests/test_w_fix.py",
     "tests/test_w_inst.py",
     "tests/test_w_kw.py",
     "tests/test_w_lam.py",
@@ -2875,6 +2876,7 @@
     ]
    },
    "noted": [
+    "tests/hook_getter.test.js",
     "tests/iter_ob.test.js",
     "tests/setter.test.js"
    ]
@@ -2957,12 +2959,6 @@
    "findings": {
     "tests/lazy_recv.test.js": [
      "excessive_mocking:x"
-    ],
-    "tests/thru_arg_mut2.test.js": [
-     "disconnected_assertion:x"
-    ],
-    "tests/thru_arg_mut3.test.js": [
-     "disconnected_assertion:x"
     ]
    },
    "noted": [
@@ -3190,7 +3186,7 @@
     "tests/ava_destr.test.js": "import test from \"ava\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ is }) => {\n  is(price(2), 4);\n});\n",
     "tests/node_destr.test.js": "import test from \"node:test\";\nimport { price } from \"../src/service.js\";\ntest(\"price\", ({ assert }) => {\n  assert.equal(price(2), 4);\n});\n"
    },
-   "tests": 6,
+   "tests": 8,
    "findings": {}
   }
  },

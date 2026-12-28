@@ -505,10 +505,7 @@ fn says_port_in_use(run: &crate::runner::CommandExecution) -> bool {
         )
         .expect("valid regex")
     });
-    !run.passed
-        && [&run.stdout, &run.stderr]
-            .iter()
-            .any(|t| PORT_IN_USE.is_match(t))
+    !run.passed && run.output().iter().any(|t| PORT_IN_USE.is_match(t))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -596,8 +593,8 @@ fn run_worker_bucket(
                 e.passed && says_failed(command, e).is_none(),
                 e.zero_tests_detected,
                 e.exit_code,
-                &e.stdout,
-                &e.stderr,
+                e.output()[0],
+                e.output()[1],
             )
         };
         let first = turns.shared(|| run(command, mutant_timeout))?;

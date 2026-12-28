@@ -12,7 +12,7 @@ How to read these numbers:
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
 - A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.
 
-Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 708, FP 128, TN 882, FN 339.
+Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 709, FP 120, TN 889, FN 338.
 
 ## Per rule
 
@@ -21,15 +21,15 @@ Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 
 | `CP001` | Placeholder Implementation | 88 | 57 | 64.8% [54%, 74%] | 65 | 53 | 81.5% [70%, 89%] | 12 | 82.6% [72%, 90%] | 65 / 74 |
 | `CP002` | Skipped Test | 90 | 85 | 94.4% [88%, 98%] | 63 | 58 | 92.1% [83%, 97%] | 5 | 94.4% [88%, 98%] | 73 / 62 |
 | `CP003` | Assertionless Test | 100 | 99 | 99.0% [95%, 100%] | 74 | 71 | 96.0% [89%, 99%] | 20 | 83.2% [75%, 89%] | 68 / 81 |
-| `CP004` | Tautological Assertion | 117 | 106 | 90.6% [84%, 95%] | 69 | 65 | 94.2% [86%, 98%] | 4 | 96.4% [91%, 99%] | 68 / 85 |
+| `CP004` | Tautological Assertion | 117 | 106 | 90.6% [84%, 95%] | 69 | 65 | 94.2% [86%, 98%] | 5 | 95.5% [90%, 98%] | 68 / 85 |
 | `CP005` | Swallowed Error | 80 | 40 | 50.0% [39%, 61%] | 79 | 60 | 75.9% [65%, 84%] | 19 | 67.8% [55%, 78%] | 75 / 76 |
 | `CP006` | Mocked Production Logic | 75 | 30 | 40.0% [30%, 51%] | 65 | 51 | 78.5% [67%, 87%] | 14 | 68.2% [53%, 80%] | 48 / 91 |
 | `CP007` | Hardcoded Secret | 75 | 46 | 61.3% [50%, 72%] | 67 | 67 | 100.0% [95%, 100%] | 0 | 100.0% [92%, 100%] | 27 / 112 |
-| `CP008` | Excessive Mocking | 26 | 17 | 65.4% [46%, 81%] | 22 | 22 | 100.0% [85%, 100%] | 3 | 85.0% [64%, 95%] | 19 / 27 |
-| `CP009` | Disconnected Assertion | 93 | 35 | 37.6% [28%, 48%] | 71 | 68 | 95.8% [88%, 99%] | 15 | 70.0% [56%, 81%] | 41 / 102 |
+| `CP008` | Excessive Mocking | 26 | 18 | 69.2% [50%, 84%] | 22 | 22 | 100.0% [85%, 100%] | 3 | 85.7% [65%, 95%] | 19 / 27 |
+| `CP009` | Disconnected Assertion | 93 | 35 | 37.6% [28%, 48%] | 71 | 71 | 100.0% [95%, 100%] | 8 | 81.4% [67%, 90%] | 41 / 102 |
 | `CP010` | Requirement Code Never Executed | 16 | 16 | 100.0% [81%, 100%] | 16 | 15 | 93.8% [72%, 99%] | 1 | 94.1% [73%, 99%] | 0 / 32 |
 | `CP011` | Critical Branch Not Exercised | 16 | 16 | 100.0% [81%, 100%] | 16 | 16 | 100.0% [81%, 100%] | 0 | 100.0% [81%, 100%] | 0 / 32 |
-| `CP012` | Ignored Production Return | 88 | 21 | 23.9% [16%, 34%] | 71 | 70 | 98.6% [92%, 100%] | 23 | 47.7% [34%, 62%] | 49 / 94 |
+| `CP012` | Ignored Production Return | 88 | 21 | 23.9% [16%, 34%] | 71 | 71 | 100.0% [95%, 100%] | 21 | 50.0% [36%, 64%] | 49 / 94 |
 | `CP013` | Critical Behavior Hidden Behind Mocks | 54 | 37 | 68.5% [55%, 79%] | 48 | 48 | 100.0% [93%, 100%] | 6 | 86.1% [73%, 93%] | 21 / 75 |
 | `CP014` | Stale Requirement Evidence | 16 | 15 | 93.8% [72%, 99%] | 16 | 16 | 100.0% [81%, 100%] | 0 | 100.0% [80%, 100%] | 0 / 32 |
 | `CP015` | Weak Oracle | 58 | 38 | 65.5% [53%, 76%] | 49 | 47 | 95.9% [86%, 99%] | 2 | 95.0% [84%, 99%] | 73 / 33 |
@@ -105,18 +105,18 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `CP007` | Ruby | 8 | 5 | 62.5% [31%, 86%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP007` | Rust | 10 | 8 | 80.0% [49%, 94%] | 8 | 8 | 100.0% [68%, 100%] |
 | `CP007` | TypeScript | 9 | 5 | 55.6% [27%, 81%] | 8 | 8 | 100.0% [68%, 100%] |
-| `CP008` | JavaScript | 8 | 5 | 62.5% [31%, 86%] | 7 | 7 | 100.0% [65%, 100%] |
+| `CP008` | JavaScript | 8 | 6 | 75.0% [41%, 93%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP008` | Python | 8 | 3 | 37.5% [14%, 69%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP008` | TypeScript | 10 | 9 | 90.0% [60%, 98%] | 8 | 8 | 100.0% [68%, 100%] |
 | `CP009` | C# | 9 | 2 | 22.2% [6%, 55%] | 9 | 9 | 100.0% [70%, 100%] |
-| `CP009` | Go | 11 | 5 | 45.5% [21%, 72%] | 8 | 7 | 87.5% [53%, 98%] |
+| `CP009` | Go | 11 | 5 | 45.5% [21%, 72%] | 8 | 8 | 100.0% [68%, 100%] |
 | `CP009` | Java | 11 | 4 | 36.4% [15%, 65%] | 7 | 7 | 100.0% [65%, 100%] |
-| `CP009` | JavaScript | 9 | 3 | 33.3% [12%, 65%] | 7 | 6 | 85.7% [49%, 97%] |
+| `CP009` | JavaScript | 9 | 3 | 33.3% [12%, 65%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP009` | Kotlin | 9 | 3 | 33.3% [12%, 65%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP009` | Python | 10 | 2 | 20.0% [6%, 51%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP009` | Ruby | 9 | 3 | 33.3% [12%, 65%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP009` | Rust | 10 | 2 | 20.0% [6%, 51%] | 8 | 8 | 100.0% [68%, 100%] |
-| `CP009` | TypeScript | 15 | 11 | 73.3% [48%, 89%] | 7 | 6 | 85.7% [49%, 97%] |
+| `CP009` | TypeScript | 15 | 11 | 73.3% [48%, 89%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP010` | C# | 1 | 1 | 100.0% [21%, 100%] | 1 | 1 | 100.0% [21%, 100%] |
 | `CP010` | Go | 2 | 2 | 100.0% [34%, 100%] | 2 | 2 | 100.0% [34%, 100%] |
 | `CP010` | Java | 1 | 1 | 100.0% [21%, 100%] | 2 | 2 | 100.0% [34%, 100%] |
@@ -136,7 +136,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `CP011` | Rust | 2 | 2 | 100.0% [34%, 100%] | 2 | 2 | 100.0% [34%, 100%] |
 | `CP011` | TypeScript | 3 | 3 | 100.0% [44%, 100%] | 3 | 3 | 100.0% [44%, 100%] |
 | `CP012` | C# | 9 | 1 | 11.1% [2%, 44%] | 8 | 8 | 100.0% [68%, 100%] |
-| `CP012` | Go | 10 | 2 | 20.0% [6%, 51%] | 9 | 8 | 88.9% [56%, 98%] |
+| `CP012` | Go | 10 | 2 | 20.0% [6%, 51%] | 9 | 9 | 100.0% [70%, 100%] |
 | `CP012` | Java | 10 | 3 | 30.0% [11%, 60%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP012` | JavaScript | 9 | 2 | 22.2% [6%, 55%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP012` | Kotlin | 9 | 1 | 11.1% [2%, 44%] | 8 | 8 | 100.0% [68%, 100%] |
@@ -178,14 +178,14 @@ Only the languages the rule registry says a rule applies to are required to reac
 | Language | Cases | TP | FP | TN | FN | Precision | Recall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | C# | 188 | 58 | 15 | 82 | 39 | 79.5% | 59.8% |
-| Go | 196 | 69 | 17 | 84 | 31 | 80.2% | 69.0% |
+| Go | 196 | 69 | 12 | 87 | 31 | 85.2% | 69.0% |
 | Java | 198 | 68 | 9 | 90 | 37 | 88.3% | 64.8% |
-| JavaScript | 250 | 87 | 21 | 102 | 45 | 80.6% | 65.9% |
+| JavaScript | 250 | 88 | 19 | 104 | 44 | 82.2% | 66.7% |
 | Kotlin | 217 | 71 | 11 | 99 | 41 | 86.6% | 63.4% |
 | Python | 237 | 80 | 13 | 105 | 42 | 86.0% | 65.6% |
 | Ruby | 201 | 65 | 8 | 90 | 40 | 89.0% | 61.9% |
 | Rust | 227 | 87 | 18 | 97 | 29 | 82.9% | 75.0% |
-| TypeScript | 303 | 123 | 16 | 133 | 35 | 88.5% | 77.8% |
+| TypeScript | 303 | 123 | 15 | 135 | 35 | 89.1% | 77.8% |
 
 ## Every error
 
@@ -200,7 +200,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp001-go-n02` | false positive | none | CP001 | CP001 |
 | `cp001-go-n03` | false positive | none | CP001 | CP001 |
 | `cp001-go-n04` | false positive | none | CP001 | CP001 |
-| `cp001-go-n06` | false positive | none | CP001 | CP009, CP012 |
 | `cp001-go-n07` | false positive | none | CP001 | CP001 |
 | `cp001-go-p06` | false negative | CP001 |  | nothing |
 | `cp001-go-p07` | false negative | CP001 |  | nothing |
@@ -243,7 +242,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp002-go-p05` | false negative | CP002 |  | nothing |
 | `cp002-java-p08` | false negative | CP002 |  | CP003 |
 | `cp002-java-p08` | wrong rule | CP002 |  | CP003 |
-| `cp002-javascript-n06` | false positive | none | CP002 | CP009 |
 | `cp002-javascript-p06` | false negative | CP002 |  | CP003 |
 | `cp002-javascript-p06` | wrong rule | CP002 |  | CP003 |
 | `cp002-kotlin-n01` | false positive | none | CP002 | CP003, CP012 |
@@ -443,7 +441,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp007-tsx-p08` | false negative | CP007 |  | nothing |
 | `cp007-typescript-p06` | false negative | CP007 |  | nothing |
 | `cp007-typescript-p07` | false negative | CP007 |  | nothing |
-| `cp008-javascript-p01` | false negative | CP008 |  | nothing |
 | `cp008-javascript-p04` | false negative | CP008 |  | nothing |
 | `cp008-javascript-p07` | false negative | CP008 |  | nothing |
 | `cp008-python-p01` | false negative | CP008 |  | nothing |
@@ -459,7 +456,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp009-csharp-p06` | false negative | CP009 |  | nothing |
 | `cp009-csharp-p07` | false negative | CP009 |  | nothing |
 | `cp009-csharp-p08` | false negative | CP009 |  | nothing |
-| `cp009-go-n06` | false positive | none | CP009 | CP009 |
 | `cp009-go-p01` | false negative | CP009 |  | nothing |
 | `cp009-go-p02` | false negative | CP009 |  | nothing |
 | `cp009-go-p04` | false negative | CP009 |  | nothing |
@@ -473,7 +469,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp009-java-p06` | false negative | CP009 |  | nothing |
 | `cp009-java-p07` | false negative | CP009 |  | nothing |
 | `cp009-java-p08` | false negative | CP009 |  | nothing |
-| `cp009-javascript-n07` | false positive | none | CP009 | CP009 |
 | `cp009-javascript-p02` | false negative | CP009 |  | nothing |
 | `cp009-javascript-p04` | false negative | CP009 |  | nothing |
 | `cp009-javascript-p05` | false negative | CP009 |  | nothing |
@@ -511,7 +506,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp009-rust-p06` | false negative | CP009 |  | nothing |
 | `cp009-rust-p07` | false negative | CP009 |  | nothing |
 | `cp009-rust-p08` | false negative | CP009 |  | nothing |
-| `cp009-typescript-n04` | false positive | none | CP009 | CP009 |
 | `cp009-typescript-p01` | false negative | CP009 |  | nothing |
 | `cp009-typescript-p04` | false negative | CP009 |  | CP013 |
 | `cp009-typescript-p04` | wrong rule | CP009 |  | CP013 |
@@ -526,7 +520,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp012-csharp-p06` | false negative | CP012 |  | nothing |
 | `cp012-csharp-p07` | false negative | CP012 |  | nothing |
 | `cp012-csharp-p08` | false negative | CP012 |  | nothing |
-| `cp012-go-n08` | false positive | none | CP012 | CP009, CP012 |
 | `cp012-go-p01` | false negative | CP012 |  | nothing |
 | `cp012-go-p02` | false negative | CP012 |  | nothing |
 | `cp012-go-p03` | false negative | CP012 |  | nothing |
@@ -636,7 +629,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp016-kotlin-p01` | false negative | CP016 |  | nothing |
 | `cp016-kotlin-p06` | false negative | CP016 |  | nothing |
 | `cp016-ruby-p01` | wrong rule | CP016 |  | CP016, CP003 |
-| `cp016-typescript-n06` | false positive | none | CP016 | CP009 |
+| `cp016-typescript-p04` | wrong rule | CP016 |  | CP016, CP004 |
 | `cp016-typescript-p05` | false negative | CP016 |  | nothing |
 | `cp017-javascript-n04` | false positive | none | CP017 | CP009 |
 | `cp017-javascript-n05` | false positive | none | CP017 | CP017 |

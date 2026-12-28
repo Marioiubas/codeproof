@@ -15,6 +15,9 @@ struct Ctx<'t> {
     /// Declaration roots the file binds itself, at the top level or around
     /// a call: calls to them are not tests.
     js: JsFile,
+    /// Whether an `expect` of the file may wait for an async function: Bun's
+    /// does, and of the project's own it is not known.
+    may_wait: bool,
 }
 
 pub fn analyze(
@@ -42,6 +45,7 @@ pub(crate) fn analyze_with(
         helpers,
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
+        may_wait: super::setup::current().bun || own_expect(root, source),
     };
     let first = out.tests.len();
     let mut state = Focus {
@@ -120,7 +124,7 @@ fn walk<'t>(
                 if decl.suite {
                     return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
-                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out)?;
                 if scope.repeated && tc.kind == TestKind::Normal {
                     tc.kind = TestKind::Parameterised;
                 }
@@ -283,7 +287,7 @@ fn extract_js_test<'t>(
     file: &str,
     ctx: &Ctx<'t>,
     out: &mut FileAnalysis,
-) -> TestCase {
+) -> Option<TestCase> {
     let callee_text = decl.callee.as_str();
     let test_name = decl.name.clone();
     let skipped = scope.skipped || !decl.active();
@@ -346,6 +350,11 @@ fn extract_js_test<'t>(
         assertions = count_js_assertions(
             *callback, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
         );
+        if assertions == 0 && decl.table {
+            assertions = count_in_rows(
+                node, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
+            );
+        }
         // The project's own `test(name, f)` may check what `f` returns.
         if assertions == 0
             && decl
@@ -355,7 +364,9 @@ fn extract_js_test<'t>(
         {
             assertions = 1;
         }
-        if !decl.table {
+        // What a runner's module hands to a test is no callback: to give it on
+        // checks nothing.
+        if !decl.table && ctx.js.by_module(decl).is_none() {
             assertions += count_completion_handoffs(*callback, links, source);
         }
         let mock_calls = count_js_mock_calls(*callback, source);
@@ -374,6 +385,11 @@ fn extract_js_test<'t>(
         }
     }
 
+    let checks_nothing =
+        assertions == 0 && lost.is_empty() && out.findings.len() == findings_before;
+    if checks_nothing && !skipped && ctx.js.may_be_hook(decl) {
+        return None;
+    }
     // A test whose only checks are unawaited already has CP017, which
     // names the fix; CP003 would report the same gap twice.
     let only_unawaited = out.findings[findings_before..]
@@ -405,7 +421,7 @@ fn extract_js_test<'t>(
         out.findings.extend(lost.into_iter().map(|(f, _)| f));
     }
 
-    TestCase {
+    Some(TestCase {
         only_stand_ins: false,
         reported_as: Vec::new(),
         scope: Vec::new(),
@@ -418,7 +434,7 @@ fn extract_js_test<'t>(
         skipped,
         requirement_ids: req_ids,
         kind: decl.kind,
-    }
+    })
 }
 
 /// Places where a test hands its completion callback (mocha's `done`) to
@@ -523,6 +539,67 @@ fn collect_request_builders(root: Node<'_>, source: &str, out: &mut BTreeSet<Str
 /// Why an assertion cannot fail its test, as the findings say it.
 const DROPPED: &str = "a promise that is neither awaited, returned nor passed on";
 const SETTLED: &str = "`Promise.allSettled`, which never rejects, and nothing reads what it gives back (use `Promise.all`)";
+
+/// The assertions in the functions of a table's rows that the test calls by
+/// the name of a parameter: `test.each([["full", () => { expect(…) }]])("%s",
+/// (_name, run) => run())`. The most that one row has.
+#[allow(clippy::too_many_arguments)]
+fn count_in_rows<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
+    source: &str,
+    file: &str,
+    test_name: &str,
+    ctx: &Ctx<'t>,
+    builders: &BTreeSet<String>,
+    lost: &mut Vec<(Finding, &'static str)>,
+    out: &mut FileAnalysis,
+) -> usize {
+    use super::inert::{is_closure, named};
+    let table = super::subtest_bodies::each_table(node, source);
+    let Some((table, _)) = table.filter(|(_, to)| to.id() == callback.id()) else {
+        return 0;
+    };
+    let all = callback.child_by_field_name("parameters").map(named);
+    let names = all.unwrap_or_default().into_iter().map(|p| {
+        let name = p.child_by_field_name("pattern").unwrap_or(p);
+        (name.kind() == "identifier").then(|| node_text(name, source))
+    });
+    let names: Vec<Option<&str>> = names.collect();
+    let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
+    let mut called = BTreeSet::new();
+    preorder(callback, |n, _| {
+        let f = (n.kind() == "call_expression")
+            .then(|| n.child_by_field_name("function"))
+            .flatten()
+            .filter(|f| f.kind() == "identifier" && inert.credit(n, 1) > 0);
+        if let Some(f) = f {
+            let name = node_text(f, source);
+            called.extend(names.iter().position(|n| *n == Some(name)));
+        }
+        Visit::Descend
+    });
+    if called.is_empty() {
+        return 0;
+    }
+    let mut most = 0;
+    for row in named(table).into_iter().filter(|r| r.kind() == "array") {
+        let parts = named(row);
+        let mut count = 0;
+        for part in called.iter().filter_map(|i| parts.get(*i)) {
+            if is_closure(*part, source) {
+                count += count_js_assertions(
+                    *part, *part, source, file, test_name, ctx, builders, lost, out,
+                );
+            } else if part.kind() == "identifier" {
+                let name = node_text(*part, source);
+                count += usize::from(ctx.helpers.is_asserting_call(name));
+            }
+        }
+        most = most.max(count);
+    }
+    most
+}
 
 #[allow(clippy::too_many_arguments)]
 fn count_js_assertions<'t>(
@@ -678,6 +755,22 @@ fn js_assertions_at<'t>(
             return (1, true);
         }
 
+        if !ctx.may_wait && never_throws(node, func, fn_text) {
+            out.findings.push(make_finding(
+                FindingKind::TautologicalAssertion,
+                Severity::High,
+                file,
+                node,
+                test_name,
+                format!(
+                    "`{}` in `{test_name}` can never fail: an async function throws nothing, it gives a promise that is rejected. Await the call itself, or write `await expect(…).resolves` with the promise",
+                    super::clip_chars(node_text(node, source).trim(), 120)
+                ),
+                source,
+            ));
+            return (count, false);
+        }
+
         if is_expect_chain {
             let full: &str = &full_owned;
             let dropped = !awaited
@@ -743,8 +836,11 @@ fn js_assertions_at<'t>(
                 ));
                 return (count, false);
             }
-            if asserts_literal_true(node, fn_text)
-                || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
+            let literal = asserts_literal_true(node, fn_text);
+            if literal && says_that_none_failed(node, callback, source, &ctx.links) {
+                return (count, false);
+            }
+            if literal || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
             {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
@@ -935,6 +1031,68 @@ fn is_awaited_or_returned<'t>(
     false
 }
 
+/// Whether the file has its `expect` or `assert` from elsewhere than from a
+/// library that is known here.
+fn own_expect(root: Node<'_>, source: &str) -> bool {
+    const KNOWN: &str = "@jest/globals @playwright/test assert assert/strict chai vitest";
+    let named = |n: &str| matches!(n, "expect" | "assert");
+    let mut w = root.walk();
+    root.named_children(&mut w).any(|item| {
+        let from = crate::dataflow::js_names::from_modules(item, source);
+        let text = node_text(item, source);
+        let mut head = text
+            .split(['=', '('])
+            .next()
+            .unwrap_or("")
+            .split(|c: char| !c.is_alphanumeric());
+        let makes = matches!(
+            item.kind(),
+            "function_declaration" | "lexical_declaration" | "variable_declaration"
+        );
+        makes && from.is_empty() && !text.contains("chai") && head.any(named)
+            || from.iter().filter(|of| named(of.local)).any(|of| {
+                let spec = of.spec.strip_prefix("node:").unwrap_or(of.spec);
+                !KNOWN.split(' ').any(|k| k == spec)
+            })
+    })
+}
+
+/// `expect(async () => …).not.toThrow()`, Chai's `.to.not.throw()` and Node's
+/// `assert.doesNotThrow(async () => …)`: nothing waits for the promise. Not
+/// `.resolves.not.toThrow()`, which does.
+fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str) -> bool {
+    let of = if fn_text == "assert.doesNotThrow" {
+        call
+    } else {
+        // What comes after `expect(…)`.
+        let words = fn_text.rsplit(')').next().unwrap_or("").split('.');
+        let mut words: Vec<&str> = words.map(str::trim).filter(|w| !w.is_empty()).collect();
+        let throws = matches!(
+            words.pop(),
+            Some("toThrow" | "toThrowError" | "throw" | "throws" | "Throw")
+        );
+        words.retain(|w| !matches!(*w, "to" | "be" | "does"));
+        if !fn_text.starts_with("expect(") || !throws || words != ["not"] {
+            return false;
+        }
+        let mut of = callee;
+        while let Some(object) = of.child_by_field_name("object") {
+            of = object;
+        }
+        of
+    };
+    let mut given = of
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(0));
+    while let Some(n) = given.filter(|n| n.kind() == "parenthesized_expression") {
+        given = n.named_child(0);
+    }
+    given.is_some_and(|n| {
+        matches!(n.kind(), "arrow_function" | "function_expression")
+            && n.child(0).is_some_and(|c| c.kind() == "async")
+    })
+}
+
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
 /// literal `true` as the checked value, read on the syntax tree so
 /// `assert(true === isValid(x))` is a real check.
@@ -1002,6 +1160,35 @@ fn returns_a_check(call: Node<'_>, source: &str) -> bool {
     found
 }
 
+/// Whether `call` is the `t.ok(true)` of `if (passed) { t.ok(true) }` in a test
+/// that calls `t.fail` as well: that one is the check.
+fn says_that_none_failed<'t>(
+    call: Node<'t>,
+    callback: Node<'t>,
+    source: &str,
+    links: &crate::walk::Links<'t>,
+) -> bool {
+    let mut above = links.ancestors(call).take(3);
+    if !above.any(|n| n.kind() == "if_statement") {
+        return false;
+    }
+    let text = |n: Node<'_>| node_text(n, source);
+    let member = |call: Node<'t>| {
+        let f = call.child_by_field_name("function")?;
+        let of = f.child_by_field_name("object")?;
+        Some((text(of), text(f.child_by_field_name("property")?)))
+    };
+    let Some((handle, _)) = member(call) else {
+        return false;
+    };
+    let mut fails = false;
+    preorder(callback, |n, _| {
+        fails |= member(n) == Some((handle, "fail"));
+        if fails { Visit::Stop } else { Visit::Descend }
+    });
+    fails
+}
+
 fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {
     let last = callee.rsplit('.').next().unwrap_or(callee).trim();
     if !matches!(last, "assert" | "ok" | "isTrue") {
@@ -1029,6 +1216,10 @@ fn is_empty_statement_block(block: Node<'_>) -> bool {
     true
 }
 
+/// The mocks that a test sets up. Not `jest.fn()` that is told nothing, or
+/// only to give back what it is called on: such a one takes the place of no
+/// answer, and takes down how the code calls what it is given (`res` and
+/// `next` of a middleware).
 fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
     // Up to where the text of a callee is known to name none of these: a
@@ -1052,13 +1243,42 @@ fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
                 || txt.ends_with(".mockImplementation")
             {
                 // Count a chained setup like `jest.fn().mockReturnValue(5)` once.
-                count += 1;
+                count += usize::from(!only_records(node, source));
                 return Visit::Skip;
             }
         }
         Visit::Descend
     });
     count
+}
+
+/// Whether `call` makes a mock with no answer of its own: `jest.fn()`,
+/// `vi.fn().mockReturnThis()`.
+fn only_records(call: Node<'_>, source: &str) -> bool {
+    let mut n = call;
+    while let Some(f) = n.child_by_field_name("function") {
+        let given = n
+            .child_by_field_name("arguments")
+            .map_or(1, |a| a.named_child_count());
+        let text = super::inert::short(f, source).unwrap_or("");
+        if matches!(text, "jest.fn" | "vi.fn" | "sinon.stub") {
+            return given == 0;
+        }
+        let (Some(of), Some(does)) = (
+            f.child_by_field_name("object"),
+            f.child_by_field_name("property"),
+        ) else {
+            break;
+        };
+        if !matches!(
+            node_text(does, source),
+            "mockReturnThis" | "returnsThis" | "mockName"
+        ) {
+            break;
+        }
+        n = of;
+    }
+    false
 }
 
 /// `private constructor() {}`: written to keep others from making one, and

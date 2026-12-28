@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::GoFile;
 use crate::dataflow::go_tables::{Runs, Shared};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
@@ -16,8 +17,19 @@ pub(crate) fn analyze<'t>(
 ) {
     let names = super::decl::GoFileNames::new(root, source);
     let shared = Shared::new(root, source);
+    let own = (root, std::cell::OnceCell::new());
     preorder(root, |node, _| {
-        walk(node, &names, &shared, source, file, is_test_file, h, out)
+        walk(
+            node,
+            &names,
+            &shared,
+            &own,
+            source,
+            file,
+            is_test_file,
+            h,
+            out,
+        )
     });
     let nothing_skips = &Parking {
         functions: &Default::default(),
@@ -51,6 +63,7 @@ fn walk<'t>(
     node: Node<'t>,
     go_names: &super::decl::GoFileNames,
     shared: &Shared<'t, '_>,
+    own: &(Node<'t>, std::cell::OnceCell<GoFile>),
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -75,7 +88,46 @@ fn walk<'t>(
                 && (suite_receiver.is_some()
                     || node
                         .child_by_field_name("parameters")
-                        .is_some_and(|p| node_text(p, source).contains("testing.T")));
+                        .is_some_and(|p| node_text(p, source).contains("testing.T")))
+                || file.ends_with("_test.go")
+                    && node.kind() == "function_declaration"
+                    && is_go_test_name(&fn_name, "Fuzz")
+                    && fuzz_checks(node, source, h, &|| go_names.of(node, source, None, h));
+
+            // `func ExampleRefund() { … // Output: 2 }`: `go test` runs it and
+            // compares what it prints.
+            if file.ends_with("_test.go")
+                && node.kind() == "function_declaration"
+                && is_go_test_name(&fn_name, "Example")
+                && let Some(body) = node.child_by_field_name("body")
+                && says_output(body, source)
+                && let Some(sure) = crate::dataflow::prints_what_code_gives(
+                    body,
+                    source,
+                    h,
+                    own.1.get_or_init(|| GoFile::new(own.0, source)),
+                    go_names.of(node, source, None, h),
+                )
+            {
+                if !sure {
+                    out.unsure_output.push(node.start_position().row + 1);
+                }
+                out.tests.push(TestCase {
+                    only_stand_ins: false,
+                    scope: Vec::new(),
+                    titles: Vec::new(),
+                    reported_as: Vec::new(),
+                    requirement_ids: extract_requirement_ids(&fn_name),
+                    name: fn_name,
+                    file: file.to_string(),
+                    line: node.start_position().row + 1,
+                    end_line: node.end_position().row + 1,
+                    assertions: 1,
+                    skipped: false,
+                    kind: crate::model::TestKind::Normal,
+                });
+                return Visit::Skip;
+            }
 
             let useless = (in_test_file && fn_name == "TestMain")
                 .then(|| super::go_main::useless(node, source))
@@ -289,6 +341,321 @@ fn walk<'t>(
         _ => {}
     }
     Visit::Descend
+}
+
+/// Whether `go test` takes a function for one of its kind: `FuzzRefund`, but
+/// not `Fuzzy`.
+pub(crate) fn is_go_test_name(name: &str, kind: &str) -> bool {
+    name.strip_prefix(kind)
+        .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
+}
+
+/// The fuzz targets of a file by their lines, and whether `go test` surely
+/// runs what each checks: `f.Add` is one of its own statements, or one of a
+/// loop over a list that is written out and not empty, or its directory in
+/// `testdata/fuzz` has a file. And nothing before `f.Fuzz` may leave it or
+/// skip it, a function that is given `f` included unless the file has it and
+/// it skips nothing. What any other loop adds, only the results show.
+pub(super) fn fuzz_targets(file: &super::ScannedFile) -> std::collections::BTreeMap<usize, bool> {
+    let source = file.source.as_str();
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(tree) = super::parse_guarded(crate::language::Language::Go, source) else {
+        return out;
+    };
+    let lists = GoLists::of(tree.root_node(), source);
+    // The functions that skip nothing.
+    let mut harmless = std::collections::BTreeSet::new();
+    preorder(tree.root_node(), |n, depth| {
+        let name = n.child_by_field_name("name");
+        if n.kind() == "function_declaration"
+            && let Some((name, body)) = name.zip(n.child_by_field_name("body"))
+            && !super::subtests::can_skip(node_text(body, source))
+        {
+            harmless.insert(node_text(name, source).trim());
+        }
+        match depth {
+            0 => Visit::Descend,
+            _ => Visit::Skip,
+        }
+    });
+    preorder(tree.root_node(), |n, depth| {
+        let name = n.child_by_field_name("name");
+        if n.kind() == "function_declaration"
+            && name.is_some_and(|name| is_go_test_name(node_text(name, source), "Fuzz"))
+            && let Some(body) = n.child_by_field_name("body")
+        {
+            let given = go_param_names(n, source);
+            let is = |s: Node<'_>, method: &str| {
+                let call = node_text(s, source).trim();
+                let of = |g: &String| call.strip_prefix(g.as_str());
+                let rest = given.iter().find_map(of);
+                rest.is_some_and(|r| r.starts_with(method))
+            };
+            let is_given = |args: Node<'_>| {
+                let mut w = args.walk();
+                let mut all = args.named_children(&mut w);
+                all.any(|a| given.iter().any(|g| g == node_text(a, source).trim()))
+            };
+            let name = name.map_or("", |name| node_text(name, source).trim());
+            let (mut seeded, mut runs) = (has_corpus(&file.abs_path, name), false);
+            let mut local = std::collections::BTreeMap::new();
+            let mut left = super::subtests::can_skip(node_text(body, source));
+            for s in go_statements(body) {
+                seeded |= !runs
+                    && (is(s, ".Add(")
+                        || lists
+                            .looped(s, &local, source)
+                            .is_some_and(|all| all.into_iter().any(|s| is(s, ".Add("))));
+                declared(s, source, &mut local);
+                runs |= is(s, ".Fuzz(");
+                preorder(s, |n, _| {
+                    left |= !runs
+                        && match n.kind() {
+                            "return_statement" | "goto_statement" => true,
+                            "call_expression" => {
+                                let part = |name| n.child_by_field_name(name);
+                                let is_harmless = part("function").is_some_and(|f| {
+                                    harmless.contains(node_text(f, source).trim())
+                                });
+                                !is_harmless && part("arguments").is_some_and(is_given)
+                            }
+                            _ => false,
+                        };
+                    Visit::Descend
+                });
+            }
+            out.insert(n.start_position().row + 1, seeded && runs && !left);
+        }
+        match depth {
+            0 => Visit::Descend,
+            _ => Visit::Skip,
+        }
+    });
+    out
+}
+
+/// Whether `go test` finds an input for the fuzz target `name` beside its
+/// file: it reads each file in `testdata/fuzz/<name>`, whoever wrote it.
+fn has_corpus(file: &std::path::Path, name: &str) -> bool {
+    let dir = file.with_file_name("testdata").join("fuzz").join(name);
+    let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.any(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+}
+
+/// The variables of a Go file that hold a list that is written out: by their
+/// names, whether it has anything in it.
+struct GoLists<'s> {
+    global: std::collections::BTreeMap<&'s str, bool>,
+    /// Given another value somewhere.
+    changed: std::collections::BTreeSet<&'s str>,
+}
+
+impl<'s> GoLists<'s> {
+    fn of(root: Node<'_>, source: &'s str) -> Self {
+        let mut out = Self {
+            global: std::collections::BTreeMap::new(),
+            changed: std::collections::BTreeSet::new(),
+        };
+        if !source.contains("range ") {
+            return out;
+        }
+        preorder(root, |n, depth| {
+            if depth == 1 {
+                declared(n, source, &mut out.global);
+            }
+            if n.kind() == "assignment_statement"
+                && let Some(left) = n.child_by_field_name("left")
+            {
+                let mut w = left.walk();
+                let names = left.named_children(&mut w);
+                out.changed
+                    .extend(names.map(|n| node_text(n, source).trim()));
+            }
+            Visit::Descend
+        });
+        out
+    }
+
+    /// The statements that `for … range` runs at least once, whatever they
+    /// do: up to the first that may go on to the next or end the loop.
+    fn looped<'t>(
+        &self,
+        statement: Node<'t>,
+        local: &std::collections::BTreeMap<&'s str, bool>,
+        source: &'s str,
+    ) -> Option<Vec<Node<'t>>> {
+        let range = statement
+            .named_child(0)
+            .filter(|n| statement.kind() == "for_statement" && n.kind() == "range_clause")?;
+        let over = range.child_by_field_name("right")?;
+        let has_any = match over.kind() {
+            "identifier" => {
+                let name = node_text(over, source).trim();
+                let of = local.get(name).or_else(|| self.global.get(name));
+                !self.changed.contains(name) && of.copied().unwrap_or(false)
+            }
+            _ => is_filled(over),
+        };
+        let body = statement.child_by_field_name("body").filter(|_| has_any)?;
+        let leaves = |s: &Node<'_>| {
+            let mut found = false;
+            preorder(*s, |n, _| {
+                found |= matches!(n.kind(), "break_statement" | "continue_statement");
+                Visit::Descend
+            });
+            found
+        };
+        let all = go_statements(body).into_iter();
+        Some(all.take_while(|s| !leaves(s)).collect())
+    }
+}
+
+/// `[]int{1, 2}`: a list, a table or a map that is written out with something
+/// in it.
+fn is_filled(n: Node<'_>) -> bool {
+    let body = n
+        .child_by_field_name("body")
+        .filter(|_| n.kind() == "composite_literal");
+    body.is_some_and(|body| {
+        let mut w = body.walk();
+        body.named_children(&mut w).any(|n| n.kind() != "comment")
+    })
+}
+
+/// Notes the variables that `n` declares: `seeds := …`, `var seeds = …`.
+fn declared<'s>(
+    n: Node<'_>,
+    source: &'s str,
+    lists: &mut std::collections::BTreeMap<&'s str, bool>,
+) {
+    let mut add = |left: Vec<Node<'_>>, right: Option<Node<'_>>| {
+        let alone = left.len() == 1;
+        let one = right.filter(|r| alone && r.named_child_count() == 1);
+        let filled = one.and_then(|r| r.named_child(0)).is_some_and(is_filled);
+        lists.extend(left.iter().map(|n| (node_text(*n, source).trim(), filled)));
+    };
+    match n.kind() {
+        "short_var_declaration" => {
+            let mut w = n.walk();
+            let left = n.child_by_field_name("left");
+            let left = left.map(|l| l.named_children(&mut w).collect());
+            add(left.unwrap_or_default(), n.child_by_field_name("right"));
+        }
+        "var_declaration" => preorder(n, |n, _| {
+            if n.kind() != "var_spec" {
+                return Visit::Descend;
+            }
+            let mut w = n.walk();
+            let left = n.children_by_field_name("name", &mut w).collect();
+            add(left, n.child_by_field_name("value"));
+            Visit::Skip
+        }),
+        _ => {}
+    }
+}
+
+/// The statements of a block.
+fn go_statements(body: Node<'_>) -> Vec<Node<'_>> {
+    let mut w = body.walk();
+    let all: Vec<Node<'_>> = body.named_children(&mut w).collect();
+    match all[..] {
+        [list] if list.kind() == "statement_list" => {
+            let mut w = list.walk();
+            list.named_children(&mut w).collect()
+        }
+        _ => all,
+    }
+}
+
+/// Whether a fuzz target checks something: `f.Fuzz` is given a function that
+/// can fail. Whether that runs with any input is asked of the results.
+fn fuzz_checks(
+    func: Node<'_>,
+    source: &str,
+    h: &FileHelpers,
+    names: &dyn Fn() -> super::decl::GoTestNames,
+) -> bool {
+    let is_fuzz = |p: Node<'_>| node_text(p, source).contains("testing.F");
+    let (Some(params), Some(body)) = (
+        func.child_by_field_name("parameters"),
+        func.child_by_field_name("body"),
+    ) else {
+        return false;
+    };
+    if !is_fuzz(params) {
+        return false;
+    }
+    let given = go_param_names(func, source);
+    let mut target = None;
+    preorder(body, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && let Some((of, method)) = node_text(f, source).trim().rsplit_once('.')
+            && method == "Fuzz"
+            && given.iter().any(|g| g == of)
+        {
+            target = n
+                .child_by_field_name("arguments")
+                .and_then(|a| a.named_child(0))
+                .filter(|a| a.kind() == "func_literal");
+        }
+        Visit::Descend
+    });
+    let Some(target) = target else {
+        return false;
+    };
+    let names = names();
+    let mut checks = false;
+    preorder(target, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(f) = n.child_by_field_name("function")
+            && let callee = node_text(f, source).trim()
+        {
+            checks = names.is_failure_call(callee)
+                || names.is_assert_call(callee)
+                || h.asserts_at(callee, n);
+        }
+        if checks { Visit::Stop } else { Visit::Descend }
+    });
+    checks
+}
+
+/// Whether the last comment in an example's body says what it prints. `go
+/// test` only compiles an example without, and one that prints nothing says
+/// nothing.
+fn says_output(body: Node<'_>, source: &str) -> bool {
+    let mut group: Vec<Node<'_>> = Vec::new();
+    preorder(body, |n, _| {
+        if n.kind() == "comment" {
+            let follows = group
+                .last()
+                .is_some_and(|l| l.end_position().row + 1 >= n.start_position().row);
+            // Code between two lines of comments parts them.
+            let alone = group.last().is_some_and(|l| {
+                source
+                    .get(l.end_byte()..n.start_byte())
+                    .is_some_and(|t| t.trim().is_empty())
+            });
+            if !(follows && alone) {
+                group.clear();
+            }
+            group.push(n);
+        }
+        Visit::Descend
+    });
+    let text = group.iter().map(|n| {
+        let t = node_text(*n, source).trim();
+        let t = t.strip_prefix("//").unwrap_or(t);
+        let t = t.strip_prefix("/*").unwrap_or(t);
+        t.strip_suffix("*/").unwrap_or(t).to_string() + "\n"
+    });
+    let text = text.collect::<String>().to_lowercase();
+    let text = text.trim_start();
+    let text = text
+        .strip_prefix("unordered ")
+        .unwrap_or(text)
+        .strip_prefix("output:");
+    text.is_some_and(|expected| !expected.trim().is_empty())
 }
 
 /// Reports a placeholder panic or a swallowed error at one node of a

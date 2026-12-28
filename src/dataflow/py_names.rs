@@ -30,11 +30,12 @@ impl Names {
 
 /// The packages whose names matter. A project's own module, even one called
 /// `testing`, is judged by what it does.
-const LIBRARIES: [&str; 15] = [
+const LIBRARIES: [&str; 16] = [
     "assertpy",
     "chex",
     "geopandas",
     "hamcrest",
+    "hypothesis",
     "nose",
     "numpy",
     "pandas",
@@ -348,6 +349,33 @@ pub fn then(call_text: &str) -> &str {
     ""
 }
 
+/// What the names of `a = b = Mock()` are given, each asked for in the order of
+/// the source: read once for all of them, however many there are.
+#[derive(Debug, Default)]
+pub(super) struct Given<'t>(std::cell::Cell<Option<Node<'t>>>);
+
+impl<'t> Given<'t> {
+    pub(super) fn by(&self, assignment: Node<'t>) -> Option<Node<'t>> {
+        let mut value = assignment.child_by_field_name("right")?;
+        if value.kind() != "assignment" {
+            return Some(value);
+        }
+        // The value of a chain ends where each of its assignments does.
+        let known = self
+            .0
+            .get()
+            .filter(|k| k.end_byte() == value.end_byte() && k.start_byte() > value.start_byte());
+        if known.is_some() {
+            return known;
+        }
+        while value.kind() == "assignment" {
+            value = value.child_by_field_name("right")?;
+        }
+        self.0.set(Some(value));
+        Some(value)
+    }
+}
+
 /// The names of a Python file that hold a mock of `unittest.mock` or
 /// pytest-mock, as they are written (`repo`, `self.repo`, `svc.send`): every
 /// attribute of one is a mock, and true.
@@ -363,6 +391,7 @@ pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
     // Names that hold something else as well.
     let mut other: BTreeSet<String> = BTreeSet::new();
     let mut own: BTreeSet<&str> = BTreeSet::new();
+    let given = Given::default();
     crate::walk::preorder(root, |n, _| {
         let mut give = |target: Node<'_>, value: Node<'_>| {
             if !matches!(target.kind(), "identifier" | "attribute") {
@@ -379,12 +408,7 @@ pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
             // The project's own `class Mock`.
             "class_definition" => own.extend(n.child_by_field_name("name").map(text)),
             "assignment" => {
-                // `a = b = Mock()`
-                let mut value = n.child_by_field_name("right");
-                while let Some(v) = value.filter(|v| v.kind() == "assignment") {
-                    value = v.child_by_field_name("right");
-                }
-                if let (Some(l), Some(v)) = (n.child_by_field_name("left"), value) {
+                if let (Some(l), Some(v)) = (n.child_by_field_name("left"), given.by(n)) {
                     give(l, v);
                 }
             }

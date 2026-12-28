@@ -4,9 +4,12 @@ use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
 use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
 use crate::analyzer::table_rows::{Case, Table, last_parts, words};
 use crate::language::Language;
+use crate::model::TestCase;
 use crate::observed::Observation;
+use regex::Regex;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// Between the names of a path.
 pub(super) const SEP: char = '\u{1f}';
@@ -14,6 +17,9 @@ pub(super) const SEP: char = '\u{1f}';
 /// What is said of a requirement of a test, where it is not what the test
 /// itself says.
 pub(super) type Said = HashMap<(usize, String), (Observation, String)>;
+
+/// What is not known of a requirement of a test that is credited.
+pub(super) type Notes = HashMap<(usize, String), String>;
 
 /// Where a result is: the file, what is around it and its name, with Go's
 /// `TestA/b` as `b` in `TestA`.
@@ -274,6 +280,8 @@ pub(super) struct Results<'a> {
     pub lists_all: bool,
     /// One that is not among the results did not run.
     pub whole: bool,
+    /// No file or output that was read counts more tests than it lists.
+    pub complete: bool,
     /// Those that Gradle reports without their test.
     pub cases: super::Unnamed<'a>,
 }
@@ -395,10 +403,12 @@ pub(super) fn judge(
     focuses: &[Focus],
     results: &Results<'_>,
     own: &[Own],
+    tests: &[TestCase],
     languages: &[Option<Language>],
-) -> Said {
+) -> (Said, Notes) {
+    let mut notes = Notes::new();
     let mut children: BTreeMap<usize, Children> = BTreeMap::new();
-    let mut rows: BTreeMap<usize, (Rows, OnceCell<bool>)> = BTreeMap::new();
+    let mut rows: BTreeMap<usize, (Rows, OnceCell<bool>, OnceCell<Missing>)> = BTreeMap::new();
     let mut unnamed: BTreeMap<super::Place<'_>, Rows> = BTreeMap::new();
     let mut out = Said::new();
     for f in focuses {
@@ -408,19 +418,46 @@ pub(super) fn judge(
         if let Row::Case(case) = &f.row {
             let of = [&own.sure, &own.heirs, &own.weak];
             let of = || of.into_iter().flatten().map(|&r| &results.seen[r]);
-            let new = || (Rows::new(of(), false), OnceCell::new());
-            let (own, others) = &*rows.entry(f.test).or_insert_with(new);
+            let test = Some(&tests[f.test]);
+            let new = || (Rows::new(of(), test), OnceCell::new(), OnceCell::new());
+            let (own, others, missing) = &*rows.entry(f.test).or_insert_with(new);
             let places = results.cases.of.get(&f.test).into_iter().flatten();
             for p in places.clone() {
                 let of = || results.cases.at[p].iter().map(|&r| &results.seen[r]);
-                unnamed.entry(*p).or_insert_with(|| Rows::new(of(), true));
+                unnamed.entry(*p).or_insert_with(|| Rows::new(of(), None));
             }
             let all: Vec<&Rows> = [own]
                 .into_iter()
                 .chain(places.map(|p| &unnamed[p]))
                 .collect();
-            if let Some(said) = says_of_row(case, &all, others) {
-                put(&mut out, f, said);
+            // What a tag that may be about the test asks of the row is only
+            // what the results show of it.
+            let shown = || case.or_test.is_none() || all.iter().any(|r| r.name_rows(&case.table));
+            let key = || (f.test, f.id.to_ascii_lowercase());
+            if let Some((said, why)) = says_of_row(case, &all, others) {
+                let known = said == Observation::Ignored || case.skipped && shown();
+                match case.or_test.is_none() || known {
+                    true => put(&mut out, f, (said, why)),
+                    false => drop(notes.insert(key(), why)),
+                }
+            } else if results.whole && !all.iter().any(|r| r.of_row(case).is_some()) {
+                match missing.get_or_init(|| Missing::of(&case.table, &all)) {
+                    Missing::None if !case.unread => {}
+                    // A tag on `[MemberData]` is about all that are more.
+                    _ if case.words.is_empty() && case.table.elsewhere && !case.unread => {}
+                    Missing::Only(line) if *line == case.line && results.complete => {
+                        put(&mut out, f, (Observation::Ignored, did_not_run(case)));
+                    }
+                    _ if !shown() => {}
+                    _ => {
+                        let why = format!(
+                            "The results name fewer cases of the table than it has rows, or it has rows from elsewhere, and they do not tell whether the row on line {} that the tag is about ran. Put its values in the title of the test, or give the row a test of its own{}",
+                            case.line,
+                            or_test(case)
+                        );
+                        notes.insert(key(), why);
+                    }
+                }
             }
             continue;
         }
@@ -429,15 +466,44 @@ pub(super) fn judge(
             of.index(&f.written, language == Some(Language::Go));
             of
         });
-        let said = match unchecked(f) {
-            Some(why) => Some((Observation::Ambiguous, why)),
-            None => says(f, known, language),
+        let said = match (&f.row, unchecked(f)) {
+            (Row::Inputs(line, seeded), _) => says_of_inputs((*line, *seeded), known),
+            (_, Some(why)) => Some((Observation::Ambiguous, why)),
+            (_, None) => says(f, known, language),
         };
         if let Some(said) = said {
             put(&mut out, f, said);
         }
     }
-    out
+    (out, notes)
+}
+
+/// What the results say of a fuzz target. `go test` runs it once for each of
+/// its inputs, as a subtest, and passes it without any.
+fn says_of_inputs((line, seeded): (usize, bool), of: &Children) -> Option<(Observation, String)> {
+    if of.of.iter().any(|c| c.outcome == Outcome::Passed) || !of.all && seeded {
+        return None;
+    }
+    let what = format!("the fuzz target on line {line} that the tag is about");
+    Some(match (of.all, seeded && of.of.is_empty()) {
+        (true, false) => (
+            Observation::Ignored,
+            format!("{what} did not run with any input. Give it one with `f.Add`"),
+        ),
+        (true, true) => (
+            Observation::Ambiguous,
+            format!(
+                "the results name no input that {what} ran with. Run its inputs with `go test -v`, without `-fuzz`"
+            ),
+        ),
+        (false, _) => (Observation::Ambiguous, no_input(line)),
+    })
+}
+
+fn no_input(line: usize) -> String {
+    format!(
+        "the results do not say whether the fuzz target on line {line} that the tag is about had an input. Call `f.Add` first in it, without a condition, or run `go test -v`"
+    )
 }
 
 /// Keeps the worst of several tags.
@@ -460,26 +526,64 @@ enum RowState {
 
 /// Results of the rows of a test's table, or of all tables of a class.
 struct Rows {
-    /// The values of each that was skipped, and did not run in another run
-    /// either, as each reporter would write them.
-    skipped: Vec<Vec<Vec<String>>>,
+    /// Each name, and what became of it.
+    names: Vec<Name>,
     /// By their values, and by these with the last part of a constant alone.
     by_words: HashMap<Vec<String>, RowState>,
+    /// By the number of the row, where each name has one.
+    by_number: HashMap<usize, RowState>,
+}
+
+/// The name of a result.
+struct Name {
+    /// The values in it, as each reporter would write them.
+    values: Vec<Vec<String>>,
+    /// All of its words, but for the number of the row.
+    words: HashSet<String>,
+    number: Option<usize>,
+    /// It was skipped, and did not run in another run either.
+    skipped: bool,
+    /// How many results have it.
+    times: usize,
+}
+
+/// The number of a row in its name: `case_2`, `[2] 5, 0`.
+static NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\b|\btest_)case_\d+|^\[\d+\]|#\d+").expect("a pattern"));
+
+/// `case_2` and `case_2_large` of rstest, `test_case_2_large` of test_case,
+/// behind the name of the test.
+static CASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:test_)?case_(\d+)(?:_|::|$)").expect("a pattern"));
+
+/// `case_2` in `tests::refunds::case_2`: what stands behind the name of a test
+/// in Rust. A module or the test can be called `case_1` as well.
+fn behind<'a>(name: &'a str, test: &TestCase) -> Option<&'a str> {
+    let own = [test.scope.as_slice(), std::slice::from_ref(&test.name)].concat();
+    let own = own.join("::") + "::";
+    let mut at = name.rmatch_indices(own.as_str());
+    let (at, _) = at.find(|(at, _)| *at == 0 || name[..*at].ends_with("::"))?;
+    Some(&name[at + own.len()..])
 }
 
 impl Rows {
-    /// Of results that are `unnamed`, two of one name can be of two tests.
-    fn new<'a>(all: impl Iterator<Item = &'a Seen<'a>>, unnamed: bool) -> Self {
+    /// The results of `test`. Of those without one, two of one name can be of
+    /// two tests.
+    fn new<'a>(all: impl Iterator<Item = &'a Seen<'a>>, test: Option<&TestCase>) -> Self {
+        let unnamed = test.is_none();
         let mut by_name: BTreeMap<&str, (bool, bool, bool)> = BTreeMap::new();
+        let mut times: BTreeMap<&str, usize> = BTreeMap::new();
         for r in all {
+            *times.entry(r.name).or_default() += r.times.max(1);
             let (ran, skipped, both) = by_name.entry(r.name).or_default();
             *ran |= r.outcome != Outcome::Ignored && !r.both;
             *skipped |= r.outcome == Outcome::Ignored;
             *both |= r.both;
         }
         let mut out = Self {
-            skipped: Vec::new(),
+            names: Vec::new(),
             by_words: HashMap::new(),
+            by_number: HashMap::new(),
         };
         for (name, (ran, skipped, both)) in by_name {
             let state = match ran {
@@ -502,20 +606,43 @@ impl Rows {
                 }
                 all.push(words);
             }
-            for words in &all {
-                let known = out.by_words.entry(words.clone()).or_insert(state);
+            let add = |known: &mut RowState| {
                 if *known != state {
                     *known = match unnamed {
                         true => RowState::Unclear,
                         false => RowState::Skipped,
                     };
                 }
+            };
+            for words in &all {
+                add(out.by_words.entry(words.clone()).or_insert(state));
             }
-            if skipped && !ran {
-                out.skipped.push(all);
+            let number = test.and_then(|t| CASE.captures(behind(name, t)?));
+            let number = number.and_then(|c| c[1].parse().ok());
+            if let Some(n) = number {
+                add(out.by_number.entry(n).or_insert(state));
             }
+            out.names.push(Name {
+                values: all,
+                words: words(&NUMBER.replace(name, " ")).into_iter().collect(),
+                number,
+                skipped: skipped && !ran,
+                times: times.get(name).copied().unwrap_or(1),
+            });
+        }
+        // Before 3.4, test_case gave no numbers, and a case can be called so.
+        if out.names.iter().any(|n| n.number.is_none()) {
+            out.by_number.clear();
         }
         out
+    }
+
+    /// What became of a row, by its number or its values.
+    fn of_row(&self, case: &Case) -> Option<RowState> {
+        match case.number.filter(|_| !self.by_number.is_empty()) {
+            Some(n) => self.by_number.get(&n).copied(),
+            None => self.of(&case.words),
+        }
     }
 
     fn of(&self, words: &Vec<String>) -> Option<RowState> {
@@ -524,16 +651,107 @@ impl Rows {
         of.filter(|_| !words.is_empty()).copied()
     }
 
+    /// Whether one of the results is seen to be a row of the table.
+    fn name_rows(&self, table: &Table) -> bool {
+        let is_row = |words: &Vec<String>| table.known.contains(words);
+        !self.by_number.is_empty() || self.names.iter().any(|n| n.values.iter().any(is_row))
+    }
+
     /// Whether the source tells that those that were skipped are other rows
     /// than one that is not found here: they have the values of these, or as
     /// many are marked, and nobody knows which it was when a marked one ran.
     fn are_others(&self, table: &Table) -> bool {
         let ran = |words: &Vec<String>| self.of(words) == Some(RowState::Ran);
-        let known = |all: &Vec<Vec<String>>| all.iter().any(|w| table.known.contains(w));
-        self.skipped.iter().all(known)
-            || !table.unsure
-                && self.skipped.len() == table.marked.len()
-                && !table.marked.iter().any(ran)
+        let mut skipped = self.names.iter().filter(|n| n.skipped);
+        let count = skipped.clone().count();
+        skipped.all(|n| n.values.iter().any(|w| table.known.contains(w)))
+            || !table.unsure && count == table.marked.len() && !table.marked.iter().any(ran)
+    }
+}
+
+fn did_not_run(case: &Case) -> String {
+    format!(
+        "the row on line {} that the tag is about did not run{}",
+        case.line,
+        or_test(case)
+    )
+}
+
+/// What to do when a tag above the first row is about the test.
+fn or_test(case: &Case) -> String {
+    case.or_test.map_or_else(String::new, |place| {
+        format!(
+            ". A tag above the first row can be about that row alone; if it is about the whole test, put it {place}"
+        )
+    })
+}
+
+/// Which rows of a table the results do not name.
+enum Missing {
+    /// There are as many results as rows, whatever they are called.
+    None,
+    /// Only the row on this line: the results name each other one once, by
+    /// values that no second row has, and nothing else.
+    Only(usize),
+    /// Some, or rows from elsewhere are among the results.
+    Some,
+}
+
+impl Missing {
+    fn of(table: &Table, all: &[&Rows]) -> Self {
+        let rows = &table.rows;
+        let by_number = table.by_number && all.iter().all(|r| !r.by_number.is_empty());
+        // The row that alone has these values, or this word.
+        let mut of_values: HashMap<Vec<String>, Option<usize>> = HashMap::new();
+        let mut of_word: HashMap<&str, Option<usize>> = HashMap::new();
+        for (i, (_, words)) in rows.iter().enumerate() {
+            let alone = |of: &mut Option<usize>| *of = of.filter(|of| *of == i);
+            alone(of_values.entry(last_parts(words)).or_insert(Some(i)));
+            for w in words {
+                alone(of_word.entry(w).or_insert(Some(i)));
+            }
+        }
+        let row_of = |name: &Name| -> Option<usize> {
+            if by_number {
+                return name.number.and_then(|n| n.checked_sub(1));
+            }
+            let by_values = |v: &Vec<String>| of_values.get(&last_parts(v)).copied().flatten();
+            let by_word = || {
+                let of = name.words.iter().filter_map(|w| *of_word.get(w.as_str())?);
+                let of: HashSet<usize> = of.collect();
+                of.iter().next().copied().filter(|_| of.len() == 1)
+            };
+            let known = name.values.iter().filter(|v| !v.is_empty());
+            let known = known.filter_map(by_values).next().or_else(by_word);
+            known.filter(|_| !table.numbered)
+        };
+        let names: Vec<(Option<usize>, usize)> = all
+            .iter()
+            .flat_map(|r| r.names.iter().map(|n| (row_of(n), n.times)))
+            .collect();
+        // One title for all, and not one row in two shards.
+        let results = match names[..] {
+            [] => return Self::None,
+            [(None, times)] => times,
+            _ => names.len(),
+        };
+        if results >= rows.len() && !table.elsewhere {
+            return Self::None;
+        }
+        // Each other row has one result.
+        let mut left: HashSet<usize> = (0..rows.len()).collect();
+        let is_one = |&(row, times): &(Option<usize>, usize)| {
+            times == 1 && row.is_some_and(|row| left.remove(&row))
+        };
+        match names
+            .iter()
+            .all(is_one)
+            .then(|| Vec::from_iter(left))
+            .as_deref()
+        {
+            Some([row]) => Self::Only(rows[*row].0),
+            _ => Self::Some,
+        }
     }
 }
 
@@ -545,31 +763,33 @@ fn says_of_row(
     all: &[&Rows],
     others: &OnceCell<bool>,
 ) -> Option<(Observation, String)> {
-    let is = |state| all.iter().any(|r| r.of(&case.words) == Some(state));
-    if is(RowState::Ran) {
+    let is = |state| all.iter().any(|r| r.of_row(case) == Some(state));
+    if is(RowState::Ran) && case.checks != Checks::Nothing {
         return None;
     }
-    if let Some(why) = marked(case) {
+    if let Some(why) = marked(case).or_else(|| nothing_in(case)) {
         return Some((Observation::Ambiguous, why));
     }
     if is(RowState::Skipped) {
-        return Some((
-            Observation::Ignored,
-            format!(
-                "the row on line {} that the tag is about did not run",
-                case.line
-            ),
-        ));
+        return Some((Observation::Ignored, did_not_run(case)));
     }
-    let others = || *others.get_or_init(|| all.iter().all(|r| r.are_others(&case.table)));
+    let others = || {
+        // Each name has its number, and none that of this row.
+        case.number.is_some() && all.iter().all(|r| !r.by_number.is_empty())
+            || *others.get_or_init(|| all.iter().all(|r| r.are_others(&case.table)))
+    };
     if !is(RowState::Unclear) && others() {
         return None;
     }
     Some((
         Observation::Ambiguous,
         format!(
-            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or put the tag above the test when any row is enough",
-            case.line
+            "a row of its table was skipped, and the results do not tell whether that is the one on line {} that the tag is about. Give the row a test of its own, or {}",
+            case.line,
+            match case.or_test {
+                Some(place) => format!("put the tag {place}, when any row is enough"),
+                None => "put the tag above the test when any row is enough".into(),
+            }
         ),
     ))
 }
@@ -578,7 +798,18 @@ fn says_of_row(
 fn marked(case: &Case) -> Option<String> {
     case.skipped.then(|| {
         format!(
-            "the row on line {} that the tag is about is marked as skipped. Let it run, or put the tag on a row that does",
+            "the row on line {} that the tag is about is marked as skipped. Let it run, or put the tag on a row that does{}",
+            case.line,
+            or_test(case)
+        )
+    })
+}
+
+/// Why a row whose function checks nothing is no evidence.
+fn nothing_in(case: &Case) -> Option<String> {
+    (case.checks == Checks::Nothing).then(|| {
+        format!(
+            "no check was found in what runs for the row on line {} that the tag is about. Assert in its function or in a helper that it calls, or put the tag above the test when any row is enough",
             case.line
         )
     })
@@ -590,6 +821,9 @@ fn called(f: &Focus) -> String {
         let names: Option<Vec<&str>> = s.path.iter().map(Option::as_deref).collect();
         names.map(|n| format!("`{}`", crate::exec::redact_secrets(&n.join("/"))))
     };
+    if let Row::Case(case) = &f.row {
+        return format!("the row on line {} that the tag is about", case.line);
+    }
     match &f.of[..] {
         [one] => match name(one) {
             Some(name) => format!("the subtest {name} that the tag is about"),
@@ -605,8 +839,13 @@ fn called(f: &Focus) -> String {
 
 /// Why the subtests of a tag are no evidence whatever their result, if so.
 pub(super) fn unchecked(f: &Focus) -> Option<String> {
+    if let Row::Inputs(line, false) = f.row {
+        return Some(no_input(line));
+    }
     if let Row::Case(case) = &f.row {
-        return marked(case);
+        // Without results of rows, one that may be about the test is.
+        let marked = marked(case).filter(|_| case.or_test.is_none());
+        return marked.or_else(|| nothing_in(case));
     }
     (!f.of.is_empty() && f.of.iter().all(|s| s.checks == Checks::Nothing))
         .then(|| {
@@ -626,7 +865,14 @@ pub(super) fn unread(f: &Focus) -> Option<String> {
         (Checks::Found, Some(Checks::Unknown(what))) if s.may_skip => Some(what.clone()),
         _ => None,
     };
-    let what = f.of.iter().find_map(of)?;
+    let of_row = match &f.row {
+        Row::Case(case) => match &case.checks {
+            Checks::Unknown(what) => Some(what.clone()),
+            _ => None,
+        },
+        _ => f.of.iter().find_map(of),
+    };
+    let what = of_row?;
     let called = called(f);
     Some(match what {
         Unread::Body => format!(
@@ -640,8 +886,8 @@ pub(super) fn unread(f: &Focus) -> Option<String> {
             "no check was found in {called} but `{}` in {path}, and it is not known whether that is a helper of the tests or a part of what they test. Assert in the subtest, or keep the helpers of the tests where test code is (`test/`, `tests/`)",
             crate::exec::redact_secrets(&what)
         ),
-        Unread::TooMuch => format!(
-            "{called} runs too much to follow, so it is not known whether it checks anything. Assert in the subtest itself"
+        Unread::TooMuch(what) => format!(
+            "{called} runs more than {what}, so it is not known whether it checks anything. Assert in the subtest itself"
         ),
     })
 }
@@ -678,7 +924,7 @@ fn says(
         Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
-        Row::Case(_) | Row::Unknown => ("", Vec::new()),
+        Row::Case(_) | Row::Inputs(..) | Row::Unknown => ("", Vec::new()),
     };
     for s in checked() {
         for text in &names {

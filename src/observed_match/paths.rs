@@ -3,10 +3,12 @@
 //! The rule: every file whose path ends in the reported one is a candidate,
 //! and a result credits a test only if one candidate is left. A command that
 //! says in plain words where it starts its runners leaves out those that no
-//! run from there reports so; nothing else does. A pattern, a variable, `make`
+//! run from there reports so; nothing else does. What is outside of the project
+//! is seen to before: see [`super::outside`]. A pattern, a variable, `make`
 //! or a script says nothing, and that a directory has no configuration of a
 //! runner proves nothing: a run can start there all the same.
 
+use super::outside::Outside;
 use super::parts;
 use super::places::joined_commands;
 use globset::{GlobBuilder, GlobMatcher};
@@ -64,13 +66,6 @@ impl Ends {
     pub fn at_the_end(&self, path: &[&str]) -> Vec<usize> {
         self.ending_in(path).map(|(_, i)| i).collect()
     }
-
-    /// Those that `path` ends in.
-    fn ends_of(&self, path: &[&str]) -> Vec<usize> {
-        (1..path.len())
-            .flat_map(|from| self.exactly(&path[from..]))
-            .collect()
-    }
 }
 
 /// What the words of a command say of the directories that its runners test.
@@ -119,6 +114,8 @@ pub(super) struct Paths {
     within: Option<Vec<GlobMatcher>>,
     /// The path of the project itself.
     root: Vec<String>,
+    /// What else is in the repository.
+    outside: Rc<Outside>,
     known: RefCell<HashMap<(String, bool), Meant>>,
 }
 
@@ -135,6 +132,7 @@ impl Paths {
         Self {
             within,
             root,
+            outside: Rc::default(),
             ends: Ends::new(all.iter().cloned()),
             all: all.iter().map(|p| p.join("/")).collect(),
             tops: all
@@ -145,6 +143,11 @@ impl Paths {
             starts,
             known: RefCell::default(),
         }
+    }
+
+    /// With what is known of the directories around the project.
+    pub fn beside(self, outside: Rc<Outside>) -> Self {
+        Self { outside, ..self }
     }
 
     fn exactly(&self, path: &[&str]) -> Vec<usize> {
@@ -235,7 +238,10 @@ impl Paths {
         // One that starts above the project. A directory that the project
         // has can have a file that is not known here, which no other one is.
         if out.is_empty() && !below.first().is_some_and(|d| self.tops.contains(*d)) {
-            return self.ends.ends_of(below);
+            return (1..below.len())
+                .filter(|&from| self.outside.leads_here(&below[..from], false))
+                .flat_map(|from| self.exactly(&below[from..]))
+                .collect();
         }
         out
     }
@@ -252,6 +258,9 @@ impl Paths {
         let Some(longest) = ends.next() else {
             return Vec::new();
         };
+        if !self.outside.leads_here(&path[..longest], true) {
+            return Vec::new();
+        }
         let mut out = self.ends.at_the_end(&path[longest..]);
         let inside = ends.filter(|&from| self.is_root(&path[longest..from]));
         out.extend(inside.flat_map(|from| self.exactly(&path[from..])));

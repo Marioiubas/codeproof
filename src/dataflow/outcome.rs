@@ -47,6 +47,33 @@ fn assignments<'a>(node: Node<'a>, source: &'a str) -> Vec<(&'a str, Node<'a>)> 
     out
 }
 
+/// The variables that something is added to under a node after `from`:
+/// `seen.push("ok")`, `n += 1`.
+fn added<'a>(node: Node<'a>, source: &'a str, from: usize) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    preorder(node, |n, _| {
+        if is_function(n.kind()) {
+            return Visit::Skip;
+        }
+        let place = match n.kind() {
+            "augmented_assignment_expression" => n.child_by_field_name("left"),
+            "update_expression" => n.child_by_field_name("argument"),
+            "call_expression" => n
+                .child_by_field_name("function")
+                .filter(|f| {
+                    f.child_by_field_name("property")
+                        .is_some_and(|p| super::ts::MUTATORS.contains(&node_text(p, source)))
+                })
+                .and_then(|f| f.child_by_field_name("object")),
+            _ => None,
+        };
+        let place = place.filter(|p| p.kind() == "identifier" && p.start_byte() > from);
+        out.extend(place.map(|p| node_text(p, source).trim()));
+        Visit::Descend
+    });
+    out
+}
+
 /// The variables that tell how a `try` statement ended, given the values
 /// they had before it.
 pub(super) fn told<'a>(
@@ -103,6 +130,12 @@ pub(super) fn told<'a>(
         through.insert(name, text);
     }
     let mut out = Vec::new();
+    if !handlers.is_empty() {
+        out.extend(added(body, source, first_call));
+        out.extend(handlers.iter().flat_map(|h| added(*h, source, 0)));
+        out.sort_unstable();
+        out.dedup();
+    }
     for handler in handlers {
         let Some(block) = handler.child_by_field_name("body") else {
             continue;

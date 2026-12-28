@@ -766,6 +766,148 @@ impl ConfidenceLevels {
     }
 }
 
+/// Under strict acceptance a requirement counts from this level: its mapped
+/// tests were seen to run.
+pub(crate) const SEEN_TO_RUN: EvidenceLevel = EvidenceLevel::Tested;
+
+/// The check with the verdict of a whole verification, which says of each of
+/// its requirements that it is met.
+pub(crate) const VERIFICATION: &str = "software.verification";
+
+/// The requirements that a strict gate does not count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UnseenRequirements {
+    /// Why the evidence is weak, one line for each rule that relies on it and
+    /// sets no `min_level`. One that does has said what it accepts.
+    pub relied_on: Vec<String>,
+    /// What to say where nothing in the policy asks for them.
+    pub not_asked: Option<String>,
+}
+
+fn level_of(check: &Check) -> EvidenceLevel {
+    check
+        .attributes
+        .get("evidence_level")
+        .and_then(|s| serde_json::from_value::<EvidenceLevel>(s.clone().into()).ok())
+        .unwrap_or_default()
+}
+
+/// The rule: a requirement of a verification report counts only if its mapped
+/// tests were seen to run, or a contract of it was. An exit code of 0 says
+/// nothing of a test that was not collected, and a mutant that was killed only
+/// that some test failed: the report does not say which. Whoever accepts less
+/// says so with `min_level`, as with `min_confidence` ([`confidence_levels`]).
+///
+/// The verdict of the verification rests on all of them, so a rule about that
+/// one relies on each that no rule is about itself. The result of a suite says
+/// nothing of requirements, and a policy that asks for that alone is told so.
+pub(crate) fn unseen_requirements(
+    policy: &Policy,
+    reports: &[AcceptanceReport],
+) -> UnseenRequirements {
+    const NOT_SEEN: &str = "no result names the tests mapped to them";
+    const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v`) or a JUnit file in `[project] results`";
+    const ACCEPT: &str = "accept it: leave the rules as they are, and add one about `requirement.*` that states `min_level = \"traced\"`";
+    // What such a rule asks of other checks must not go with the level.
+    const SPLIT: &str = "accept it with two rules in place of this one: this one without the requirements in its `checks`, and one that asks for the same of `requirement.*` and states `min_level = \"traced\"`";
+    let rules: Vec<(&Rule, GlobMatcher)> = policy
+        .rules
+        .iter()
+        .filter(|r| r.subject.is_none_or(|k| k == SubjectKind::Software))
+        .filter_map(|r| Some((r, Glob::new(&r.checks).ok()?.compile_matcher())))
+        .collect();
+    // By the rule that relies on them, in the order they are found.
+    let mut relied: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut not_asked = Vec::new();
+    let software = |r: &&AcceptanceReport| r.subject.kind == SubjectKind::Software;
+    for rep in reports.iter().filter(software) {
+        let about = |id: &str| -> Vec<&Rule> {
+            let about = rules
+                .iter()
+                .filter(|(r, glob)| r.checks == id || glob.is_match(id));
+            about.map(|(r, _)| *r).collect()
+        };
+        // `verify` matches the two in any case of the letters.
+        let by_contract: std::collections::HashSet<String> = rep
+            .checks
+            .iter()
+            .filter_map(met_by_contract)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let whole = about(VERIFICATION);
+        for c in &rep.checks {
+            let Some(id) = c.id.strip_prefix("requirement.") else {
+                continue;
+            };
+            // What failed or is inconclusive does not count anyway, and what
+            // is formal or statistical is no matter of tests.
+            if !matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info)
+                || !matches!(c.kind, EvidenceKind::Observed | EvidenceKind::Static)
+                || level_of(c) >= SEEN_TO_RUN
+                || by_contract.contains(&id.to_ascii_lowercase())
+            {
+                continue;
+            }
+            let own = about(&c.id);
+            let who = match own.iter().find(|r| r.min_level.is_none()) {
+                Some(r) => format!(
+                    "rule `{}` sets no `min_level`. {WAY_OUT}, or {}",
+                    r.id,
+                    match r.checks.starts_with("requirement.") {
+                        true => "accept it with `min_level = \"traced\"` in that rule",
+                        false => SPLIT,
+                    }
+                ),
+                None if !own.is_empty() => continue,
+                None if policy.policy.require_all_checks_pass => {
+                    format!(
+                        "`require_all_checks_pass` asks for them, and no rule about them sets `min_level`. {WAY_OUT}, or {ACCEPT}"
+                    )
+                }
+                None => match whole.first() {
+                    Some(r) => format!(
+                        "rule `{}` takes the verdict that rests on them, and no rule about them sets `min_level`. {WAY_OUT}, or {ACCEPT}",
+                        r.id
+                    ),
+                    None => {
+                        not_asked.push(c.id.as_str());
+                        continue;
+                    }
+                },
+            };
+            match relied.iter_mut().find(|(w, _)| *w == who) {
+                Some((_, ids)) => ids.push(&c.id),
+                None => relied.push((who, vec![&c.id])),
+            }
+        }
+    }
+    let relied = relied.iter().map(|(who, ids)| {
+        format!(
+            "{}: {NOT_SEEN} (their evidence level is below `{}`), and {who}",
+            super::gate::few(ids),
+            SEEN_TO_RUN.label()
+        )
+    });
+    UnseenRequirements {
+        relied_on: relied.collect(),
+        not_asked: (!not_asked.is_empty()).then(|| {
+            format!(
+                "{}: {NOT_SEEN}, and no rule asks for these requirements: the decision says nothing of them. {WAY_OUT}, and have a rule ask for `requirement.*`",
+                super::gate::few(&not_asked)
+            )
+        }),
+    }
+}
+
+/// The requirement that `check` shows by a contract that held. The title is
+/// all that a converted report has of it.
+fn met_by_contract(check: &Check) -> Option<&str> {
+    let name = check.id.strip_prefix("contract.")?;
+    let id = check.title.strip_prefix("Contract ")?.strip_prefix(name)?;
+    let held = check.verdict == CheckVerdict::Pass && check.kind == EvidenceKind::Observed;
+    id.strip_prefix(" for ").filter(|_| held)
+}
+
 /// Calibration items a model judge needs when the rule sets no `min_n`.
 pub const DEFAULT_MIN_CALIBRATION: usize = 30;
 
@@ -867,6 +1009,17 @@ fn correct_for_multiplicity(
     results: &mut [RuleResult],
     details: &mut [Vec<CheckOutcome>],
 ) {
+    // (1 − 0.95) / 2 is a hair above 0.025: that is no larger p-value. Beside
+    // the rounding of the level there is that of the confidence, which is one
+    // of 1 and not of the small difference to it; but it never makes up for
+    // more than a thousandth of the level.
+    let within = |h: &Hypothesis, level: f64| {
+        let rounded = match h.p_method {
+            "interval-bound" => (f64::EPSILON / 2.0).min(level * 1e-3),
+            _ => 0.0,
+        };
+        h.p <= level * (1.0 + 1e-12) + rounded
+    };
     // (rule index, check index, hypothesis index, p)
     let mut family: Vec<(usize, usize, usize, f64)> = Vec::new();
     for (ri, checks) in details.iter().enumerate() {
@@ -882,6 +1035,7 @@ fn correct_for_multiplicity(
     }
     let mut order: Vec<usize> = (0..m).collect();
     order.sort_by(|&a, &b| family[a].3.total_cmp(&family[b].3));
+    let of = |i: usize| &details[family[i].0][family[i].1].hypotheses[family[i].2];
     let mut level = vec![0.0; m];
     let mut rejected = vec![false; m];
     match procedure {
@@ -890,7 +1044,7 @@ fn correct_for_multiplicity(
             let mut still = true;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = alpha / (m - rank) as f64;
-                still = still && family[i].3 <= level[i];
+                still = still && within(of(i), level[i]);
                 rejected[i] = still;
             }
         }
@@ -899,7 +1053,7 @@ fn correct_for_multiplicity(
             let mut k = 0;
             for (rank, &i) in order.iter().enumerate() {
                 level[i] = (rank + 1) as f64 * alpha / (m as f64 * c_m);
-                if family[i].3 <= level[i] {
+                if within(of(i), level[i]) {
                     k = rank + 1;
                 }
             }
@@ -1191,11 +1345,7 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
     }
 
     if let Some(min_level) = rule.min_level {
-        let level = check
-            .attributes
-            .get("evidence_level")
-            .and_then(|s| serde_json::from_value::<EvidenceLevel>(s.clone().into()).ok())
-            .unwrap_or_default();
+        let level = level_of(check);
         if level < min_level {
             return (
                 Unresolved,

@@ -396,7 +396,7 @@ Ran 2 tests in 0.01s
 OK
 
 === skips: unittest: control: another method was skipped
-traced @P-1
+ran @P-1
 command python3 -m unittest -v
 @@@ file pay.py
 def refund(n):
@@ -531,7 +531,7 @@ db
 2 runs, 1 assertions, 0 failures, 0 errors, 1 skips
 
 === skips: minitest: control: none was skipped
-traced @P-1
+ran @P-1
 command ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require "./" + f }' -- -v
 @@@ file pay.rb
 def refund(n)

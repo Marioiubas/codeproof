@@ -418,17 +418,7 @@ impl<'t> Idle<'t> {
                 closures(&mut found);
                 &[".join", ".await", "joinAll"]
             }
-            (Family::Java, "submit" | "execute")
-                if statement && {
-                    let r = receiver.to_ascii_lowercase();
-                    ["exec", "pool", "service", "thread"]
-                        .iter()
-                        .any(|w| r.contains(w))
-                } =>
-            {
-                closures(&mut found);
-                &[".get(", "join(", "invokeAll", "ncaughtExceptionHandler"]
-            }
+            // An executor's `submit` and `execute`: [`super::chains_jvm`].
             (Family::Java, "runAsync" | "supplyAsync") if statement => {
                 closures(&mut found);
                 &[".get(", "join("]
@@ -623,7 +613,7 @@ impl<'t> Idle<'t> {
 
     /// The spans in which no assertion can fail the test.
     pub(super) fn finish(
-        self,
+        mut self,
         body: Node<'_>,
         source: &str,
         leaves: &HashMap<&'t str, Vec<usize>>,
@@ -638,7 +628,24 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
+        let mut in_scope = std::mem::take(&mut self.handles.in_scope);
         self.handles.finish(leaves, &mut dead);
+        // The scope waits for what a thread of it starts, though nobody looks
+        // at how that thread itself ended.
+        let lost: HashSet<Span> = dead.iter().copied().collect();
+        in_scope.retain(|s| !lost.contains(s));
+        in_scope.sort_unstable();
+        for (from, to) in std::mem::take(&mut dead) {
+            let first = in_scope.partition_point(|s| s.0 < from);
+            let mut at = from;
+            for s in in_scope[first..].iter().take_while(|s| s.0 < to) {
+                if s.0 >= at {
+                    dead.push((at, s.0));
+                    at = s.1;
+                }
+            }
+            dead.push((at, to));
+        }
         if let Some(from) = self
             .scopes
             .iter()
@@ -700,6 +707,10 @@ struct Handles<'t> {
     collected: Vec<(&'t str, Span)>,
     /// `let mut set = JoinSet::new();`
     sets: HashSet<&'t str>,
+    /// `s` of `thread::scope(|s| …)`. It waits for what nobody else waits for,
+    /// and panics with that; but not for what was joined.
+    scopes: HashSet<&'t str>,
+    in_scope: Vec<Span>,
     /// Uses that only add to a collection (`hs.push(…)`).
     fills: HashSet<usize>,
     /// Handles put in a collection: where, and in which.
@@ -714,8 +725,11 @@ struct Handles<'t> {
 impl<'t> Handles<'t> {
     fn read(&mut self, n: Node<'t>, statement: bool, source: &'t str, dead: &mut Vec<Span>) {
         let kind = n.kind();
-        if spawns(n, source) {
+        if spawns(n, source, &self.scopes) {
             self.spawned.push(span(n));
+            if !spawns(n, source, &HashSet::new()) {
+                self.in_scope.push(span(n));
+            }
         }
         let mut dropped = statement.then_some(n);
         match kind {
@@ -780,7 +794,7 @@ impl<'t> Handles<'t> {
                     }
                     (Some(_), Some(body)) => {
                         if let Some(name) = bound_name(p, source)
-                            && let Some(uses) = waited(value, source, false)
+                            && let Some(uses) = waited(value, source, false, &self.scopes)
                         {
                             self.loops.push((uses, name, span(body)));
                         }
@@ -795,7 +809,7 @@ impl<'t> Handles<'t> {
     }
 
     fn bind(&mut self, name: &'t str, value: Node<'t>, source: &'t str) {
-        if spawns(value, source) {
+        if spawns(value, source, &self.scopes) {
             self.held.push((name, span(value)));
             return;
         }
@@ -826,6 +840,15 @@ impl<'t> Handles<'t> {
     /// `hs.push(spawn(…))`, `hs.push(h)`, `set.spawn(…)`,
     /// `hs.into_iter().for_each(|h| …)`.
     fn call(&mut self, n: Node<'t>, source: &'t str) {
+        let name = callee(n).and_then(|f| short(f, source)).unwrap_or("");
+        if name == "scope" || name.ends_with("::scope") {
+            let closure = named_arguments(n)
+                .into_iter()
+                .find(|a| is_closure(*a, source));
+            let given = closure.and_then(|c| short(c.child_by_field_name("parameters")?, source));
+            let given = given.map(|g| g.trim_matches('|').split(':').next().unwrap_or("").trim());
+            self.scopes.extend(given.filter(|g| *g != "_"));
+        }
         let Some(f) = callee(n).filter(|f| f.kind() == "field_expression") else {
             return;
         };
@@ -875,7 +898,7 @@ impl<'t> Handles<'t> {
 
     /// Something run for each of `over`, by the name of each.
     fn over(&mut self, over: Node<'t>, name: &'t str, body: Node<'t>, source: &'t str) {
-        let uses = waited(over, source, false)
+        let uses = waited(over, source, false, &self.scopes)
             .or_else(|| handles_in(over, source).map(|(_, at)| vec![at]));
         if let Some(uses) = uses {
             self.loops.push((uses, name, span(body)));
@@ -885,9 +908,9 @@ impl<'t> Handles<'t> {
     /// `let _ = handle.join();`, `handle.await.ok();`, `join_all(hs).await;`.
     fn drop_result(&mut self, value: Option<Node<'t>>, source: &str, dead: &mut Vec<Span>) {
         let Some(value) = value else { return };
-        if let Some(call) = waited_spawn(value, source) {
+        if let Some(call) = waited_spawn(value, source, &self.scopes) {
             dead.push(call);
-        } else if let Some(uses) = waited(value, source, true) {
+        } else if let Some(uses) = waited(value, source, true, &self.scopes) {
             self.ignored.extend(uses);
         }
     }
@@ -949,9 +972,12 @@ impl<'t> Handles<'t> {
 }
 
 /// A call that starts a thread or a task and gives its handle.
-fn spawns(n: Node<'_>, source: &str) -> bool {
+fn spawns(n: Node<'_>, source: &str, scopes: &HashSet<&str>) -> bool {
     n.kind() == "call_expression"
-        && callee(n).is_some_and(|f| short(f, source).is_some_and(is_spawn))
+        && callee(n).and_then(|f| short(f, source)).is_some_and(|f| {
+            let of = f.strip_suffix(".spawn");
+            is_spawn(f) || of.is_some_and(|s| scopes.contains(s.trim()))
+        })
 }
 
 fn is_spawn(path: &str) -> bool {
@@ -1044,7 +1070,11 @@ fn items<'t>(n: Node<'t>) -> Vec<Vec<Node<'t>>> {
 
 /// Down from what is made of a result to the call or variable that is waited
 /// for, and whether anything waits: `h.join()` of `h.join().ok()`.
-fn down_to_handle<'t>(value: Node<'t>, source: &str) -> Option<(Node<'t>, bool)> {
+fn down_to_handle<'t>(
+    value: Node<'t>,
+    source: &str,
+    scopes: &HashSet<&str>,
+) -> Option<(Node<'t>, bool)> {
     let (mut value, mut waits) = (value, false);
     for _ in 0..8 {
         value = match value.kind() {
@@ -1052,7 +1082,7 @@ fn down_to_handle<'t>(value: Node<'t>, source: &str) -> Option<(Node<'t>, bool)>
                 waits = true;
                 value.named_child(0)?
             }
-            "call_expression" if !spawns(value, source) => {
+            "call_expression" if !spawns(value, source, scopes) => {
                 let Some(f) = callee(value).filter(|f| f.kind() == "field_expression") else {
                     break;
                 };
@@ -1071,9 +1101,9 @@ fn down_to_handle<'t>(value: Node<'t>, source: &str) -> Option<(Node<'t>, bool)>
 }
 
 /// The thread that `value` starts and waits for: `spawn(…).join().ok()`.
-fn waited_spawn(value: Node<'_>, source: &str) -> Option<Span> {
-    let (on, waits) = down_to_handle(value, source)?;
-    if waits && spawns(on, source) {
+fn waited_spawn(value: Node<'_>, source: &str, scopes: &HashSet<&str>) -> Option<Span> {
+    let (on, waits) = down_to_handle(value, source, scopes)?;
+    if waits && spawns(on, source, scopes) {
         return Some(span(on));
     }
     // `tokio::join!(tokio::spawn(…), tokio::spawn(…));`
@@ -1104,8 +1134,8 @@ fn joins(n: Node<'_>, source: &str) -> bool {
 
 /// Where `value` names the handles it waits for. `one` when a variable may
 /// hold a handle itself, not only several.
-fn waited(value: Node<'_>, source: &str, one: bool) -> Option<Vec<usize>> {
-    let (on, waits) = down_to_handle(value, source)?;
+fn waited(value: Node<'_>, source: &str, one: bool, scopes: &HashSet<&str>) -> Option<Vec<usize>> {
+    let (on, waits) = down_to_handle(value, source, scopes)?;
     let places = |n| listed(n, source).into_iter().map(|(_, at)| at).collect();
     if joins(on, source) {
         return Some(places(on));
@@ -1351,7 +1381,13 @@ fn filled_elsewhere(n: Node<'_>, value: Node<'_>, source: &str) -> bool {
         "export_statement" => true,
         "field_declaration" | "property_declaration" => {
             let made = node_text(value, source);
-            !said.contains("private") && (made.starts_with("new") || made.starts_with("mutable"))
+            // C#: a field that says nothing else is private.
+            let own = said.contains("static readonly")
+                && !["public", "internal", "protected"]
+                    .iter()
+                    .any(|w| said.contains(w));
+            !own && !said.contains("private")
+                && (made.starts_with("new") || made.starts_with("mutable"))
         }
         _ => false,
     }
@@ -1367,6 +1403,36 @@ fn first_named(n: Node<'_>) -> Option<Node<'_>> {
     named(n).first().copied()
 }
 
+/// Ruby's `[].freeze`.
+fn is_frozen(n: Node<'_>, source: &str) -> bool {
+    n.kind() == "call"
+        && n.child_by_field_name("receiver").is_some()
+        && n.child_by_field_name("arguments").is_none()
+        && n.child_by_field_name("method")
+            .is_some_and(|m| matches!(node_text(m, source), "freeze" | "dup"))
+}
+
+/// What is written of a call without its comments, which put nothing in a
+/// table, and without spaces. `None` for a long one.
+fn without_comments(n: Node<'_>, source: &str) -> Option<String> {
+    const LONGEST: usize = 2_000;
+    let text = node_text(n, source);
+    if text.len() > LONGEST || !["//", "/*", "#"].iter().any(|c| text.contains(c)) {
+        return short(n, source).map(|t| t.split_whitespace().collect());
+    }
+    let mut out = String::new();
+    preorder(n, |c, _| {
+        if c.kind().contains("comment") {
+            return Visit::Skip;
+        }
+        if c.child_count() == 0 {
+            out.extend(node_text(c, source).split_whitespace());
+        }
+        Visit::Descend
+    });
+    Some(out)
+}
+
 /// A list, map or set written with nothing in it.
 fn is_empty_table(n: Node<'_>, source: &str) -> bool {
     let mut n = n;
@@ -1379,7 +1445,8 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
             | "reference_expression"
             | "expression_list"
             | "equals_value_clause"
-    ) {
+    ) || is_frozen(n, source)
+    {
         let Some(inner) = first_named(n) else {
             return false;
         };
@@ -1398,7 +1465,25 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "array_expression"
         | "array_initializer"
         | "collection_literal"
+        | "initializer_expression"
         | "collection_expression" => named(n).is_empty(),
+        // C#'s `List<Row> Rows = new();`, by the type that it is declared with.
+        "implicit_object_creation_expression" => {
+            let mut of = n.parent();
+            for _ in 0..2 {
+                of = of
+                    .filter(|p| p.kind() != "variable_declaration")
+                    .and_then(|p| p.parent())
+                    .or(of);
+            }
+            let ty = of.and_then(|d| short(d.child_by_field_name("type")?, source));
+            let ty = ty.unwrap_or("").split('<').next().unwrap_or("");
+            let ty = ty.rsplit('.').next().unwrap_or("").trim();
+            matches!(
+                ty,
+                "List" | "Dictionary" | "HashSet" | "SortedDictionary" | "LinkedList"
+            ) && without_comments(n, source).is_some_and(|t| t == "new()" || t == "new(){}")
+        }
         "composite_literal" => {
             let table = n.child_by_field_name("type").is_some_and(|t| {
                 // `[2]int{}` has two; so may one of a length that is named.
@@ -1422,8 +1507,8 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "object_creation_expression"
         | "array_creation_expression" => {
             let mut depth = 0usize;
-            let said: String = short(n, source)
-                .unwrap_or("")
+            let said: String = without_comments(n, source)
+                .unwrap_or_default()
                 .chars()
                 .filter(|c| {
                     match c {

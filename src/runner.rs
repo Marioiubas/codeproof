@@ -3,6 +3,7 @@ use crate::exec::{
 };
 use crate::model::{ExecutionMode, TestRunSummary};
 use crate::paths::PathExt as _;
+use crate::plain::plain;
 use anyhow::{Context, Result};
 use std::borrow::Cow;
 use std::io::Read;
@@ -27,11 +28,24 @@ pub struct CommandExecution {
     /// `TestRunSummary` is a breaking library-API change, so it waits for
     /// the next breaking release.
     pub broker_evidence: Option<String>,
+    /// The two outputs as every reader gets them, where that is not as they
+    /// were printed: see `crate::plain`.
+    plain: [Option<String>; 2],
     /// What the output says of failures, whatever the exit code is.
     pub(crate) failures: crate::run_outcome::Failures,
 }
 
 impl CommandExecution {
+    /// What the command printed, without what is only for a terminal: the
+    /// standard output and the standard error.
+    pub(crate) fn output(&self) -> [&str; 2] {
+        let [out, err] = &self.plain;
+        [
+            out.as_ref().unwrap_or(&self.stdout),
+            err.as_ref().unwrap_or(&self.stderr),
+        ]
+    }
+
     /// What the runner says of failures although the command exited 0.
     pub(crate) fn says_failed(&self, command: &str) -> Option<String> {
         crate::run_outcome::judge(command, &self.failures, None).failed
@@ -43,6 +57,7 @@ impl CommandExecution {
 
     /// [`CommandExecution::into_summary`] of a command that ran in `root`.
     pub fn into_summary_in(self, command: &str, root: Option<&Path>) -> TestRunSummary {
+        let [stdout, stderr] = self.output();
         TestRunSummary {
             command: command.to_string(),
             passed: self.passed,
@@ -53,14 +68,14 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
-            observed_tests: crate::observed::parse_observed_tests_in(
+            observed_tests: crate::observed::parse_plain(
                 root,
-                &whole_part(&self.stdout, self.output_truncated),
-                &whole_part(&self.stderr, self.output_truncated),
+                &whole_part(stdout, self.output_truncated),
+                &whole_part(stderr, self.output_truncated),
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
-            skips: crate::observed_match::read_skips(&self.stdout, &self.stderr),
+            skips: crate::observed_match::read_skips(stdout, stderr),
             failures: self.failures,
         }
     }
@@ -382,21 +397,28 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
+    let cleaned = [&stdout, &stderr].map(|text| match plain(text) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(text) => Some(text),
+    });
     let mut zero_tests_detected = false;
     let mut failures = crate::run_outcome::Failures::default();
     if !timed_out && exit_code == 0 {
         use crate::zero_tests::{go_named_no_test, none_ran, said};
-        let mut said = said(Some(working_dir), &stdout, &stderr);
+        let [out, err] = &cleaned;
+        let out = out.as_ref().unwrap_or(&stdout);
+        let err = err.as_ref().unwrap_or(&stderr);
+        let mut said = said(Some(working_dir), out, err);
         // The part that was left out was read for it, as far as it goes.
         for (stream, c) in cut.iter().enumerate() {
             if let Some(c) = c {
                 said.add_cut(&c.said, c.all_read);
-                said.fill(stream, &c.said);
+                said.fill(stream, &c.said, c.all_read);
             }
         }
         zero_tests_detected = none_ran(command, Some(working_dir), &said)
-            || cut.iter().all(Option::is_none) && go_named_no_test(command, &stdout, &stderr);
-        failures = said.into_failures();
+            || cut.iter().all(Option::is_none) && go_named_no_test(command, out, err);
+        failures = said.into_failures(command, Some(working_dir));
     }
 
     Ok((
@@ -410,6 +432,7 @@ pub(crate) fn run_command_leaving_out(
             stdout,
             stderr,
             broker_evidence,
+            plain: cleaned,
             failures,
         },
         isolated_workspace
@@ -872,18 +895,18 @@ fn read_output<R: Read>(pipe: Option<R>, max_bytes: usize) -> Output {
 
 /// Detects test runner outputs where zero tests actually executed despite exit code 0.
 pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
-    crate::zero_tests::no_test_ran(stdout, stderr)
+    crate::zero_tests::no_test_ran(&plain(stdout), &plain(stderr))
 }
 
 /// [`detect_zero_tests`], also by what `command` would have printed of tests.
 pub fn no_test_ran(command: &str, stdout: &str, stderr: &str) -> bool {
-    crate::zero_tests::no_test_ran_by(command, None, stdout, stderr)
+    crate::zero_tests::no_test_ran_by(command, None, &plain(stdout), &plain(stderr))
 }
 
 /// [`no_test_ran`] of a command that ran in `root`, with what the files of the
 /// project there add to it (`addopts`, a script of `package.json`).
 pub fn no_test_ran_in(root: &Path, command: &str, stdout: &str, stderr: &str) -> bool {
-    crate::zero_tests::no_test_ran_by(command, Some(root), stdout, stderr)
+    crate::zero_tests::no_test_ran_by(command, Some(root), &plain(stdout), &plain(stderr))
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

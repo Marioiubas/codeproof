@@ -63,6 +63,17 @@ pub(super) fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> 
     }
 }
 
+/// Whether a test has the name of a step before or after the others:
+/// `teardown`, `setup fixtures`.
+fn prepares(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["set up", "tear down", "clean up"].iter().any(|step| {
+        let rest = name.strip_prefix(step);
+        let rest = rest.or_else(|| name.strip_prefix(&step.replace(' ', "")));
+        rest.is_some_and(|r| r.is_empty() || r.starts_with(' '))
+    })
+}
+
 /// Classifies a call expression as a JS/TS test or suite declaration.
 ///
 /// `file` holds the root names the file binds itself (`function test()`),
@@ -115,12 +126,14 @@ pub fn js_declaration<'a>(
     } else {
         (member_parts(callee, source)?, false)
     };
-    let (written, modifiers) = parts.split_first()?;
+    let (written, _) = parts.split_first()?;
     if file.shadows(written) {
         return None;
     }
+    let plain = file.of_runner(&parts);
+    let (first, modifiers) = plain.as_deref().unwrap_or(&parts).split_first()?;
     // `const it2 = test.extend({ … })`, `import { test as it2 }`.
-    let root = file.aliases.get(written).unwrap_or(written);
+    let root = file.aliases.get(first).unwrap_or(first);
     // The project's own `test` (Playwright's and Vitest's extended ones are
     // imported from a fixtures file) declares a test when called like one.
     let own_import = file.imported.contains(written);
@@ -159,6 +172,7 @@ pub fn js_declaration<'a>(
             _ if crate::packs::is_skip("javascript", &dotted) => skip = true,
             _ if crate::packs::is_focus("javascript", &dotted) => focus = true,
             "todo" => todo = true,
+            "ignore" if written == "Deno" => skip = true,
             // Playwright's `test.describe(...)` and its modes.
             "describe" if i == 0 && root == "test" => suite = true,
             "serial" | "parallel" if suite => {}
@@ -189,6 +203,39 @@ pub fn js_declaration<'a>(
     } else {
         TestKind::Normal
     };
+
+    // `Deno.test({ name: "…", fn })`, `Deno.test(function adds() { … })`.
+    if written == "Deno"
+        && let Some(of) = named.first()
+    {
+        let value = |key: &str| {
+            let mut w = of.walk();
+            let of = of.named_children(&mut w).find(|p| {
+                p.child_by_field_name("key")
+                    .or_else(|| p.child_by_field_name("name"))
+                    .is_some_and(|k| node_text(k, source) == key)
+            })?;
+            Some(of.child_by_field_name("value").unwrap_or(of))
+        };
+        let (name, body) = match of.kind() {
+            "object" => (value("name"), value("fn")),
+            "function_expression" => (of.child_by_field_name("name"), Some(*of)),
+            _ => (None, None),
+        };
+        if let (Some(name), Some(body)) = (name, body) {
+            let ignored =
+                of.kind() == "object" && value("ignore").is_some_and(|v| v.kind() == "true");
+            return Some(JsDeclaration {
+                wrapper: None,
+                callee: parts.join("."),
+                suite: false,
+                kind: if ignored { TestKind::Skipped } else { kind },
+                table: false,
+                name: js_name_text(name, source),
+                body: Some(body),
+            });
+        }
+    }
 
     // A name is text, never a table or a number: `fit([1, 2, 3])` is a
     // call to some `fit`, not a test.
@@ -300,7 +347,9 @@ fn js_option_skips(options: Node<'_>, source: &str) -> bool {
     options.named_children(&mut w).any(|p| {
         p.kind() == "pair"
             && p.child_by_field_name("key")
-                .is_some_and(|k| node_text(k, source).trim_matches(['"', '\'']) == "skip")
+                .map(|k| node_text(k, source).trim_matches(['"', '\'']))
+                // Deno's word for it.
+                .is_some_and(|k| matches!(k, "skip" | "ignore"))
             && p.child_by_field_name("value").is_some_and(|v| {
                 v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
             })
@@ -385,6 +434,15 @@ pub(crate) fn js_escape(after: &str) -> (Option<char>, usize) {
     (Some(of), c.len_utf8())
 }
 
+/// The modules that are, or have, a function that declares a test: a name for
+/// the whole module declares one too (`const tape = require("tape");
+/// tape("…", fn)`, `import * as nt from "node:test"; nt.test("…", fn)`).
+const RUNNERS: &str = "node:test tape blue-tape tape-catch tape-promise/tape tap @tapjs/tap libtap \
+     ava uvu qunit mocha vitest @jest/globals bun:test";
+
+/// The same that no file has to import.
+const GLOBAL_RUNNERS: &[&str] = &["Deno", "QUnit"];
+
 /// The names a plain JS/TS test or suite declaration starts with; the
 /// skipping and focusing ones (`xit`, `fdescribe`) are in the packs.
 const DECLARATION_ROOTS: &[&str] = &["test", "it", "specify", "describe", "context", "suite"];
@@ -409,6 +467,9 @@ pub struct JsFile {
     /// Other names for a root: `const it2 = test.extend(…)`, and
     /// `import { test as it2 }` from any module.
     aliases: std::collections::BTreeMap<String, String>,
+    /// What it calls a whole module of [`RUNNERS`], and whether that is tape
+    /// or tap.
+    runners: std::collections::BTreeMap<String, bool>,
     /// Tables with nothing in them (see [`super::idle::empty_tables`]).
     empty_tables: std::collections::BTreeSet<String>,
     /// Root name → the byte ranges of the scopes binding it locally,
@@ -420,10 +481,12 @@ impl JsFile {
     pub fn new(root: Node<'_>, source: &str) -> Self {
         let mut local: std::collections::HashMap<String, Vec<(usize, usize)>> =
             std::collections::HashMap::new();
-        let aliases = js_root_aliases(root, source);
+        let mut aliases = js_root_aliases(root, source);
+        let runners = js_runners(root, source, &mut aliases);
         let mut bind = |name: &str, scope: Node<'_>| {
             let name = name.trim();
-            if is_declaration_root(name) || aliases.contains_key(name) {
+            if is_declaration_root(name) || aliases.contains_key(name) || runners.contains_key(name)
+            {
                 local
                     .entry(name.to_string())
                     .or_default()
@@ -490,9 +553,38 @@ impl JsFile {
             shadowed,
             imported,
             aliases,
+            runners,
             empty_tables: super::idle::empty_tables(root, source),
             local,
         }
+    }
+
+    /// `tap.test.skip` as `test.skip`, and `tape.skip` as that too, where the
+    /// first name is a whole module of [`RUNNERS`].
+    fn of_runner(&self, parts: &[String]) -> Option<Vec<String>> {
+        let (first, rest) = parts.split_first()?;
+        if !self.runners.contains_key(first) {
+            return None;
+        }
+        let own = rest.first().is_some_and(|p| is_declaration_root(p));
+        let test = (!own).then(|| "test".to_string());
+        Some(test.into_iter().chain(rest.iter().cloned()).collect())
+    }
+
+    /// Whether a test is declared by what only this file calls a module of
+    /// [`RUNNERS`] (`nt.test`, `tape`), and then whether that is tape or tap.
+    pub fn by_module(&self, test: &JsDeclaration) -> Option<bool> {
+        let first = test.callee.split('.').next()?;
+        self.runners
+            .get(first)
+            .copied()
+            .filter(|_| !is_declaration_root(first))
+    }
+
+    /// Whether a test is a hook where it checks nothing: tape has none, and
+    /// `tape("teardown", (t) => { … })` is what stands for one.
+    pub fn may_be_hook(&self, test: &JsDeclaration) -> bool {
+        self.by_module(test) == Some(true) && prepares(&test.name)
     }
 
     /// Whether `name` is `test` or the like, under its own name or another.
@@ -580,31 +672,47 @@ fn js_root_aliases(root: Node<'_>, source: &str) -> std::collections::BTreeMap<S
                 }
             }
             "import_statement" => {
-                let mut stack = vec![item];
-                while let Some(n) = stack.pop() {
-                    if n.kind() == "import_specifier"
-                        && let (Some(name), Some(alias)) = (
-                            n.child_by_field_name("name"),
-                            n.child_by_field_name("alias"),
-                        )
-                    {
-                        let name = node_text(name, source).trim();
-                        let alias = node_text(alias, source).trim();
-                        // Playwright's setup and teardown projects (`import
-                        // { test as setup }`) prepare a run; they are not
-                        // tests and need no assertion.
-                        let lower = alias.to_ascii_lowercase();
-                        let prepares = lower.contains("setup") || lower.contains("teardown");
-                        if DECLARATION_ROOTS.contains(&name) && !prepares {
-                            out.insert(alias.to_string(), name.to_string());
-                        }
-                        continue;
+                for of in crate::dataflow::js_names::from_modules(item, source) {
+                    // Playwright's setup and teardown projects (`import
+                    // { test as setup }`) prepare a run; they are not
+                    // tests and need no assertion.
+                    let lower = of.local.to_ascii_lowercase();
+                    let prepares = lower.contains("setup") || lower.contains("teardown");
+                    let name = of.path.unwrap_or_default();
+                    if DECLARATION_ROOTS.contains(&&*name) && name != of.local && !prepares {
+                        out.insert(of.local.to_string(), name);
                     }
-                    let mut w3 = n.walk();
-                    stack.extend(n.named_children(&mut w3));
                 }
             }
             _ => {}
+        }
+    }
+    out
+}
+
+/// What a file calls a whole module of [`RUNNERS`]. A function that it takes
+/// out of one under another name (`const { test: check } = require("node:test")`)
+/// goes to `aliases`.
+fn js_runners(
+    root: Node<'_>,
+    source: &str,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, bool> {
+    let global = GLOBAL_RUNNERS.iter().map(|r| (r.to_string(), false));
+    let mut out: std::collections::BTreeMap<String, bool> = global.collect();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        for of in crate::dataflow::js_names::from_modules(item, source) {
+            let runner = RUNNERS.split_whitespace().any(|r| r == of.spec);
+            match of.path.as_deref().filter(|_| runner) {
+                Some("" | "default") => {
+                    out.insert(of.local.to_string(), of.spec.contains("tap"));
+                }
+                Some(name) if name != of.local && DECLARATION_ROOTS.contains(&name) => {
+                    aliases.insert(of.local.to_string(), name.to_string());
+                }
+                _ => {}
+            }
         }
     }
     out
@@ -659,24 +767,10 @@ fn js_shadowed_roots(
                 }
             }
             "import_statement" => {
-                let relative = item.child_by_field_name("source").is_some_and(|s| {
-                    let s = node_text(s, source).trim_matches(|c| c == '"' || c == '\'');
-                    s.starts_with('.') || s.starts_with('/')
-                });
-                if relative {
-                    let mut stack = vec![item];
-                    while let Some(n) = stack.pop() {
-                        if n.kind() == "import_specifier" {
-                            if let Some(local) = n
-                                .child_by_field_name("alias")
-                                .or_else(|| n.child_by_field_name("name"))
-                            {
-                                imported.extend(known(local));
-                            }
-                            continue;
-                        }
-                        let mut w3 = n.walk();
-                        stack.extend(n.named_children(&mut w3));
+                for of in crate::dataflow::js_names::from_modules(item, source) {
+                    let named = !matches!(of.path.as_deref(), Some("" | "default"));
+                    if named && of.spec.starts_with(['.', '/']) && is_declaration_root(of.local) {
+                        imported.insert(of.local.to_string());
                     }
                 }
             }
@@ -1028,7 +1122,7 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     }
 }
 
-/// Names bound to `*testing.T` or `testing.TB` anywhere in a Go function,
+/// Names bound to `*testing.T`, `*testing.F` or `testing.TB` anywhere in a Go function,
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
@@ -1042,7 +1136,7 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            if matches!(ty.as_str(), "*testing.T" | "testing.TB") {
+            if matches!(ty.as_str(), "*testing.T" | "*testing.F" | "testing.TB") {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
                     let name = node_text(name, source).trim().to_string();

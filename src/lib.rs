@@ -91,6 +91,7 @@ pub mod doctor;
 pub mod earlier;
 #[doc(hidden)]
 pub mod exec;
+mod exit_path;
 #[doc(hidden)]
 pub mod fuzzing;
 #[doc(hidden)]
@@ -110,6 +111,7 @@ pub mod matcher;
 pub mod metrics;
 #[doc(hidden)]
 pub mod mutation;
+mod not_again;
 #[doc(hidden)]
 pub mod observed;
 pub mod observed_match;
@@ -123,18 +125,21 @@ pub mod packs;
 pub mod paths;
 #[doc(hidden)]
 pub mod perf;
+mod plain;
 #[doc(hidden)]
 pub mod results_import;
 mod results_xml;
 #[doc(hidden)]
 mod revision;
 pub(crate) mod run_config;
+pub(crate) mod run_lines;
 mod run_outcome;
 pub mod runner;
 #[doc(hidden)]
 pub mod runtime;
 #[doc(hidden)]
 pub mod sched;
+mod shell;
 #[doc(hidden)]
 pub mod telemetry;
 #[doc(hidden)]

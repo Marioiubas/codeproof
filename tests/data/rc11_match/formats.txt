@@ -1,0 +1,408 @@
+=== pytest -v: console_output_style=count (recorded)
+command python3 -m pytest -v -o console_output_style=count
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_pay.py::test_refund PASSED                                     [1/3]
+tests/test_pay.py::test_refund_in_db SKIPPED (no database)                [2/3]
+tests/test_pay.py::test_slow PASSED                                       [3/3]
+
+========================= 2 passed, 1 skipped in 0.02s =========================
+=== pytest -v: console_output_style=times (recorded)
+command python3 -m pytest -v -o console_output_style=times
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_pay.py::test_refund PASSED                                   175.6us
+tests/test_pay.py::test_refund_in_db SKIPPED (no database)              146.4us
+tests/test_pay.py::test_slow PASSED                                     126.5us
+
+========================= 2 passed, 1 skipped in 0.02s =========================
+=== pytest -v: control for an id that looks like the count
+command python3 -m pytest -v -o console_output_style=count
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+@pytest.mark.parametrize("part", ["1/3"])
+def test_refund(part):
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_pay.py::test_refund[1/3] PASSED                                [1/3]
+tests/test_pay.py::test_refund_in_db SKIPPED (no database)                [2/3]
+tests/test_pay.py::test_slow PASSED                                       [3/3]
+
+========================= 2 passed, 1 skipped in 0.02s =========================
+=== junit: a suite has skipped="1" and no test that is marked
+why could not confirm
+no @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" skipped="1">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: a suite has disabled="1" and no test that is marked
+why could not confirm
+no @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" disabled="1">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: control for a suite that marks the test
+why never observed
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" skipped="1">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"><skipped/></testcase>
+</testsuite>
+</testsuites>
+=== junit: control for a suite that counts no skip
+ran @R-1
+ran @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" skipped="0">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"></testcase>
+</testsuite>
+</testsuites>
+=== junit: control for a test that is marked twice
+why never observed
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" skipped="2">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"><skipped/><skipped/></testcase>
+</testsuite>
+</testsuites>
+=== junit: control for another suite of the file
+ran @R-1
+ran @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+# @req(S-1)
+def test_slow():
+    assert refund(4) == -4
+@@@ report o.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+<testsuite name="s" tests="2" failures="0" skipped="1">
+<testcase classname="tests.test_pay" name="test_x" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_y" time="0.01"></testcase>
+</testsuite>
+<testsuite name="s" tests="2" failures="0" skipped="0">
+<testcase classname="tests.test_pay" name="test_refund" time="0.01"></testcase>
+<testcase classname="tests.test_pay" name="test_slow" time="0.01"></testcase>
+</testsuite>
+</testsuites>

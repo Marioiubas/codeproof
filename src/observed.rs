@@ -12,6 +12,7 @@
 //! reports that limitation instead of guessing.
 
 use crate::model::{LocatedResult, ObservedTests, ResultHints};
+use crate::plain::plain;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,16 @@ pub fn parse_observed_tests(stdout: &str, stderr: &str, complete: bool) -> Optio
 /// [`parse_observed_tests`] of a command that ran in `root`, whose go.mod
 /// files and paths tell which package or file a result is from.
 pub fn parse_observed_tests_in(
+    root: Option<&Path>,
+    stdout: &str,
+    stderr: &str,
+    complete: bool,
+) -> Option<ObservedTests> {
+    parse_plain(root, &plain(stdout), &plain(stderr), complete)
+}
+
+/// [`parse_observed_tests_in`] of an output that has been cleaned.
+pub(crate) fn parse_plain(
     root: Option<&Path>,
     stdout: &str,
     stderr: &str,
@@ -149,9 +160,57 @@ struct Pytest {
     /// Results without a header before them that puts the `rootdir` at the
     /// root of the project.
     moved: bool,
+    unplaced: bool,
     /// See [`ResultHints::sessions`], and the paths of all others.
     sessions: Vec<BTreeSet<String>>,
     other_paths: BTreeSet<String>,
+}
+
+/// The `rootdir` of a run of pytest, as seen from the project.
+#[derive(Default)]
+struct RootDir {
+    /// The way to it if it is below the project: `svc/`.
+    prefix: String,
+    /// The same if it is there and beside it, `../b/`, and where it is.
+    beside: Option<(String, PathBuf)>,
+}
+
+impl RootDir {
+    fn new(root: &Path, dir: &Path) -> Self {
+        Self {
+            prefix: below(root, dir).unwrap_or_default(),
+            beside: beside(root, dir),
+        }
+    }
+
+    fn is_known(&self) -> bool {
+        !self.prefix.is_empty() || self.beside.is_some()
+    }
+
+    /// An id from the root of the project: see [`pytest_id`].
+    fn id(&self, root: Option<&Path>, id: &str) -> String {
+        if let Some((way, dir)) = &self.beside {
+            let file = id.split("::").next().unwrap_or_default();
+            if !id.starts_with("../") && dir.join(file).is_file() {
+                return format!("{way}{id}");
+            }
+        }
+        pytest_id(root, &self.prefix, id)
+    }
+}
+
+/// The way to `dir` from `root`, when it is there and neither is in the other.
+fn beside(root: &Path, dir: &Path) -> Option<(String, PathBuf)> {
+    let dir = crate::paths::canonicalize(dir).ok()?;
+    let root = crate::paths::canonicalize(root).ok()?;
+    if root.starts_with(&dir) || dir.starts_with(&root) {
+        return None;
+    }
+    let shared = root.ancestors().find(|a| dir.starts_with(a))?;
+    let up = root.strip_prefix(shared).ok()?.components().count();
+    let down = dir.strip_prefix(shared).ok()?;
+    let down = down.to_string_lossy().replace('\\', "/");
+    Some((format!("{}{down}/", "../".repeat(up)), dir))
 }
 
 /// The runs of pytest in a text, each from its header to its last line.
@@ -256,7 +315,7 @@ impl Found {
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
         let mut modules: Option<Vec<(String, String)>> = None;
         // pytest: its `rootdir`, and whether it is that of the project.
-        let mut prefix = String::new();
+        let mut from = RootDir::default();
         let mut at_root = false;
         let mut sessions = Sessions::default();
         let mut nesting = Tap::default();
@@ -328,20 +387,21 @@ impl Found {
                 self.go_package(modules, package, std::mem::take(&mut of_package));
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
-                prefix = root
-                    .and_then(|r| below(r, Path::new(dir)))
+                from = root
+                    .map(|r| RootDir::new(r, Path::new(dir)))
                     .unwrap_or_default();
                 at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
                 sessions.at_root = at_root;
             } else if let Some(sub) = parse_subtest(line) {
-                let id = sub.id.map(|id| pytest_id(root, &prefix, id));
+                let id = sub.id.map(|id| from.id(root, id));
                 if let Some(id) = id {
                     sessions.id(&id, false);
                 }
-                self.pytest_subtest(root, &prefix, &sub);
+                self.pytest_subtest(root, &from, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
-                let name = pytest_id(root, &prefix, name);
+                let name = from.id(root, name);
                 self.pytest.moved |= !at_root;
+                self.pytest.unplaced |= !at_root && !from.is_known();
                 // It counts one that was to fail apart.
                 let as_expected = !line.split_whitespace().any(|w| w == "XPASS");
                 sessions.id(&name, outcome == Outcome::Passed && as_expected);
@@ -359,7 +419,7 @@ impl Found {
                 self.pytest.named += 1;
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
-                let id = pytest_id(root, &prefix, id);
+                let id = from.id(root, id);
                 sessions.id(&id, false);
                 self.pytest.open = Some(id);
             } else if let Some(n) = pytest_skipped_modules(line) {
@@ -416,7 +476,7 @@ impl Found {
         }
     }
 
-    fn pytest_subtest(&mut self, root: Option<&Path>, prefix: &str, sub: &Subtest<'_>) {
+    fn pytest_subtest(&mut self, root: Option<&Path>, from: &RootDir, sub: &Subtest<'_>) {
         // The summary has those that failed as expected without the others.
         self.pytest.lists_all |= sub.by_line || !sub.as_expected;
         let known = sub.id.is_some() || sub.at.is_some() || sub.of_open;
@@ -425,12 +485,12 @@ impl Found {
         }
         let nowhere = Place::default();
         let id = match (sub.id, sub.at) {
-            (Some(id), _) => pytest_id(root, prefix, id),
+            (Some(id), _) => from.id(root, id),
             (None, Some((file, line))) => {
                 self.formats.insert("pytest");
                 self.skipped_at.push(LocatedResult {
                     name: format!("[subtest {}]", sub.title),
-                    file: pytest_id(root, prefix, file),
+                    file: from.id(root, file),
                     within: Vec::new(),
                     suites: Vec::new(),
                     outcome: sub.outcome.word().to_string(),
@@ -527,6 +587,7 @@ impl Found {
             hints: ResultHints {
                 without_suites: self.typed.0 > 0 && self.typed.1 == 0,
                 moved_ids: self.pytest.moved,
+                unplaced_ids: self.pytest.unplaced,
                 sessions: self.pytest.sessions,
                 other_paths: self.pytest.other_paths,
                 passed_again: self.passed_again,
@@ -880,10 +941,7 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     }
     let mut line = line.trim();
     line = without_worker(line).0;
-    let line = match line.rsplit_once('[') {
-        Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
-        _ => line,
-    };
+    let line = without_progress(line);
     for (word, outcome) in WORDS {
         if let Some(rest) = line.strip_prefix(word)
             && rest.starts_with(' ')
@@ -915,6 +973,25 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     let id = line[..at].trim_end();
     let file = id.split("::").next().unwrap_or(id);
     (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome))
+}
+
+/// A line of `pytest -v` without what `console_output_style` puts at its end:
+/// `[ 50%]`, and after the result or its reason `[1/3]` or `1.234ms`.
+fn without_progress(line: &str) -> &str {
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+        let time = r"\d+\.\d+(?:us|ms|s)|\d+m \d+s|\d+h \d+m";
+        Regex::new(&format!(
+            r"^(.* (?:PASSED|XPASS|FAILED|ERROR|SKIPPED|XFAIL)(?: \(.*\))?) +(?:\[ *\d+/\d+\]|{time})$"
+        ))
+        .expect("a pattern")
+    });
+    match line.rsplit_once('[') {
+        Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
+        _ => OTHER
+            .captures(line)
+            .and_then(|c| c.get(1))
+            .map_or(line, |m| m.as_str()),
+    }
 }
 
 /// A line of pytest-xdist without its worker, `[gw0] [ 50%] PASSED

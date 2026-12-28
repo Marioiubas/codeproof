@@ -141,7 +141,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    are shown.
 5. **Execution** (`exec` policy, then `runner`): runs the test command on the
    host or in a locked-down container. `observed` parses per-test results
-   from libtest, pytest, `go test -v` and TAP output.
+   from libtest, pytest, `go test -v` and TAP output; `plain` takes the colours
+   out first.
 6. **Runtime evidence** (`runtime`): parses coverage for CP010/CP011 and
    per-requirement line/branch coverage.
 7. **Contracts** (`contracts`): behavioural checks attached to requirements.
@@ -151,6 +152,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    gets a status (`Verified`, `Weak`, `Failed`, `Inconclusive`, `NotTested`)
    and an evidence level (`traced`, `tested`, `confirmed`). Project thresholds
    then decide the verdict. Missing evidence is INCONCLUSIVE, never PASS.
+   A test or a contract names its requirement in upper or lower case alike, so
+   two requirements whose ids differ in nothing else are a configuration error.
 10. **Output**: `artifact` hashes and optionally signs the report.
     `report`, `sarif` and `html` render it, and `render` re-renders a saved
     report.
@@ -199,6 +202,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   `[workspace]` but `[project] name` and `exclude` would apply to nothing
   and is an error. The API and the MCP server verify one
   project at a time and refuse the root of a workspace.
+  The report of the workspace has, for each member, the reasons why it did
+  not pass, how many of its requirements are verified, and its limitations
+  (1.0.0-rc.11). A directory in a member that has a `codeproof.toml` of its
+  own and is not listed is scanned as a part of that member; its settings
+  are not read, and the report does not name it.
 
 ## Symbol index (`index`)
 

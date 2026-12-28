@@ -12,6 +12,7 @@ use std::path::Path;
 use tree_sitter::Node;
 
 pub mod assertion;
+mod changed;
 mod csharp;
 pub(crate) mod defs;
 mod go;
@@ -40,6 +41,7 @@ mod ts;
 mod unclear;
 mod waited;
 
+pub(crate) use changed::GoFile;
 pub use csharp::*;
 pub use go::*;
 pub use java::*;

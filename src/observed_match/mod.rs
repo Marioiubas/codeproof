@@ -20,25 +20,33 @@
 //! - A name with a skip and a pass in one run of one suite credits nobody,
 //!   whatever the source says ([`both`]).
 
+mod advice;
 mod classes;
 mod crates;
 mod files;
+mod finished;
 mod flow;
 mod go_build;
 mod identity;
 #[cfg(test)]
 mod letters;
 mod node_spec;
+mod outside;
 mod paths;
 mod places;
 mod reporters;
 mod rows;
 mod sessions;
 mod skips;
+mod starts;
 mod subtests;
 mod titles;
 mod unread;
 
+pub(crate) use advice::{
+    Runners, is_unlisted, listed_beside, named_as_failed, names_each, not_named, skipped_beside,
+};
+pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
@@ -166,9 +174,15 @@ pub struct Matches {
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
     about: subtests::Said,
+    notes: subtests::Notes,
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
+    /// The tests that would have passed by results that were left out: these
+    /// name no file, and the runner starts outside of the project.
+    nameless: BTreeSet<usize>,
+    /// Those whose results can be of a member with the same test file.
+    beside: BTreeSet<usize>,
     /// Tests that failed, and passed when the runner ran them again.
     flaky: BTreeSet<usize>,
 }
@@ -196,6 +210,26 @@ impl Matches {
                 .index
                 .get(&(test.file.clone(), test.line, test.name.clone()))
                 .is_some_and(|i| self.flaky.contains(i))
+    }
+
+    /// Whether a pass was left out that has the name of `test` and no file, of
+    /// a run that starts outside of the project.
+    pub(crate) fn is_nameless(&self, test: &TestCase) -> bool {
+        self.has(&self.nameless, test)
+    }
+
+    /// Whether the results of `test` can be those of another member: a file of
+    /// this path is there too, and where the runner starts is not known.
+    pub(crate) fn may_be_beside(&self, test: &TestCase) -> bool {
+        self.has(&self.beside, test)
+    }
+
+    fn has(&self, some: &BTreeSet<usize>, test: &TestCase) -> bool {
+        !some.is_empty()
+            && self
+                .index
+                .get(&(test.file.clone(), test.line, test.name.clone()))
+                .is_some_and(|i| some.contains(i))
     }
 
     /// Whether `test` can be one that was skipped, for all that is known of
@@ -237,6 +271,29 @@ impl Matches {
             .min_by_key(|(said, _)| *said == Observation::Ambiguous)
             .map_or(whole, |(said, why)| (*said, Some(why.clone())))
     }
+}
+
+impl Matches {
+    /// What the results leave open of the row that a tag gives to `spec`.
+    pub(crate) fn note(&self, test: &TestCase, spec: &RequirementSpec) -> Option<&String> {
+        let key = (test.file.clone(), test.line, test.name.clone());
+        let i = self.index.get(&key).filter(|_| !self.notes.is_empty())?;
+        let ids = crate::matcher::only_tags(test, spec)?;
+        let mut ids = ids.into_iter();
+        ids.find_map(|id| self.notes.get(&(*i, id.to_ascii_lowercase())))
+    }
+}
+
+/// Whether a line of `unittest -v` or `minitest -v` shows that `test` passed
+/// for `spec`. It says nothing of the subtest that a tag is about.
+pub(crate) fn is_shown(
+    can: &CanSkip,
+    focuses: &[Focus],
+    tests: &[TestCase],
+    test: &TestCase,
+    spec: &RequirementSpec,
+) -> bool {
+    can.shown(test) && of_requirement(focuses, tests, test, spec).next().is_none()
 }
 
 /// The requirements that a tag gives to subtests that check nothing, for an
@@ -334,6 +391,8 @@ const OTHER_CRATE: &str = "several files of the project can have a test of this 
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
 const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
+const OUTSIDE_FILE: &str = "the command starts the runner outside of this project, and the path in its result is that of a file in another directory there, too. Start the runner in the directory of this project";
+const OUTSIDE_NAME: &str = "the command starts the runner outside of this project, and its result names no file, so it can be that of a test of another member. Start the runner in the directory of this project";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` or `repetition 1 of …` without the name of the test, and does not have as many that passed as the class has such tests, with those that it inherits. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`, `@RepeatedTest(value = 3, name = \"{displayName} {currentRepetition}\")`)";
 
@@ -396,6 +455,29 @@ fn match_listed(
     focuses: &[Focus],
     read_for: ReadFor,
 ) -> Matches {
+    let all = (tests, focuses, read_for);
+    let (mut out, left_out) = match_all(root, command, obs, all, true);
+    if left_out {
+        // Whose they would be, had they started here.
+        let (with, _) = match_all(root, command, obs, all, false);
+        let is_new = |i: &usize| {
+            let said = |m: &Matches| m.by_test[*i];
+            said(&out) == Observation::NotObserved && said(&with) != Observation::NotObserved
+        };
+        out.nameless = (0..tests.len()).filter(is_new).collect();
+    }
+    out
+}
+
+/// The matches, and whether passes were left out that name no file, of a run
+/// that starts outside of the project. These are kept unless it is `strict`.
+fn match_all(
+    root: Option<&Path>,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    (tests, focuses, read_for): (&[TestCase], &[Focus], ReadFor),
+    strict: bool,
+) -> (Matches, bool) {
     let for_skips = read_for != ReadFor::Results;
     let langs: Vec<Option<Language>> = tests
         .iter()
@@ -404,7 +486,41 @@ fn match_listed(
     let mut seen = all_results(obs);
     let project = Project::new(root, tests);
     seen.extend(tests_of_subtests(&project, obs, tests, &langs));
-    let tree = Tree::new(project, command, obs, &seen, tests, &langs);
+    let files = tests.iter().map(|t| t.file.as_str());
+    let outside = std::rc::Rc::new(outside::Outside::new(root, command, obs, files));
+    let python = langs.contains(&Some(Language::Python));
+    let named = langs.iter().any(|l| outside::has_whole_classes(*l));
+    // Cargo and Go name the crate or the package, and another member can have
+    // one of that name.
+    let elsewhere = [("libtest", Language::Rust), ("go-test", Language::Go)]
+        .iter()
+        .any(|(f, lang)| obs.formats.iter().any(|of| of == f) && outside.is_elsewhere(*lang));
+    // Those of another member, and passes that can be: see [`outside`].
+    let mut nameless = false;
+    let mut whose = Vec::new();
+    seen.retain(|r| {
+        let of = match elsewhere && has_place(r, &langs) {
+            true => Some(outside::Whose::Others),
+            false => outside.whose(r.file, (r.within, r.suites), python),
+        };
+        let keeps = match of {
+            Some(outside::Whose::Others) => false,
+            Some(outside::Whose::Nameless) => {
+                let of_class = named && !r.within.is_empty();
+                let passed = strict && r.outcome == Outcome::Passed;
+                let drop = passed && !of_class && !has_place(r, &langs);
+                nameless |= drop;
+                !drop
+            }
+            _ => true,
+        };
+        if keeps {
+            whose.push(of);
+        }
+        keeps
+    });
+    let places = outside.clone();
+    let tree = Tree::new(project, command, (obs, outside), &seen, tests, &langs);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_line: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut patterns: Vec<(usize, Vec<String>)> = Vec::new();
@@ -615,6 +731,13 @@ fn match_listed(
             }
             continue;
         }
+        if let Some(why) = tree.doubt(&whose[r], &seen[r], &fit, tests, &langs) {
+            for t in fit {
+                own[t].weak.push(r);
+                own[t].against = Some(why);
+            }
+            continue;
+        }
         fit = of_overload(fit, seen[r].name, tests, &langs);
         // What ran is none of those that the source says are skipped.
         if fit.len() > 1
@@ -769,8 +892,8 @@ fn match_listed(
         .filter(|_| !obs.hints.flaky.is_empty());
     let flaky = flaky.filter(|(_, o)| o.sure.iter().chain(&o.heirs).any(|r| is_flaky(&r)));
     let flaky = flaky.map(|(i, _)| i).collect();
-    let about = if focuses.is_empty() {
-        subtests::Said::new()
+    let (about, notes) = if focuses.is_empty() {
+        Default::default()
     } else {
         // What several tests share is of each of them here.
         for (members, rs) in &shared {
@@ -792,21 +915,37 @@ fn match_listed(
             paths,
             lists_all: obs.formats.iter().all(|f| f == "go-test" || f == "tap"),
             whole: read_for != ReadFor::Skips { whole: false },
+            complete: obs.complete,
         };
-        subtests::judge(focuses, &results, &own, &langs)
+        subtests::judge(focuses, &results, &own, tests, &langs)
+    };
+    // Where a result says that it is of this project, it is.
+    let of_own = |r: &usize| matches!(whose[*r], Some(outside::Whose::Own(_)));
+    let may_be_beside = |i: &usize| {
+        let told = own[*i].sure.iter().chain(&own[*i].heirs).any(of_own);
+        !told
+            && by_test[*i] == Observation::Passed
+            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i].file, l))
+    };
+    let beside = match for_skips {
+        true => BTreeSet::new(),
+        false => (0..tests.len()).filter(may_be_beside).collect(),
     };
     let index = tests
         .iter()
         .enumerate()
         .map(|(i, t)| ((t.file.clone(), t.line, t.name.clone()), i))
         .collect();
-    Matches {
+    let out = Matches {
         by_test,
         why,
         unsure,
+        nameless: BTreeSet::new(),
+        beside,
         flaky,
         index,
         about,
+        notes,
         unread: {
             let names = unknown.borrow();
             let titles = tree.titles().filter(|_| !names.is_empty());
@@ -814,7 +953,8 @@ fn match_listed(
                 t.unread(names.iter().map(String::as_str))
             })
         },
-    }
+    };
+    (out, nameless)
 }
 
 /// Whether output of these formats can have a test in `lang`: some are of
@@ -827,6 +967,13 @@ fn can_print(formats: &[String], lang: Option<Language>) -> bool {
         _ => true,
     };
     formats.is_empty() || formats.iter().any(is)
+}
+
+/// Whether a result without a file says all the same where it is from: Cargo
+/// names the crate, and Go the package.
+fn has_place(r: &Seen<'_>, langs: &[Option<Language>]) -> bool {
+    let native = |l: &Option<Language>| matches!(l, Some(Language::Rust | Language::Go));
+    !r.within.is_empty() && r.within != ["test"] && langs.iter().any(native)
 }
 
 fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
@@ -1253,7 +1400,11 @@ impl Own {
             return (Observation::Ignored, None);
         }
         // It can be another test that failed.
-        if any(&self.weak, Outcome::Failed) || any(&self.weak, Outcome::Passed) {
+        let outside = matches!(self.against, Some(OUTSIDE_FILE | OUTSIDE_NAME));
+        if any(&self.weak, Outcome::Failed)
+            || any(&self.weak, Outcome::Passed)
+            || outside && !self.weak.is_empty()
+        {
             (Observation::Ambiguous, self.against)
         } else if any(&self.weak, Outcome::Ignored) {
             (Observation::Ignored, None)
@@ -1631,9 +1782,11 @@ fn keys(name: &str, lengths: &HashSet<usize>) -> Keys {
     }
 }
 
-/// White space as one space, as XML attributes and reporters write it.
+/// White space as one space, as XML attributes and reporters write it. A title
+/// can have a code for a terminal in it, which an output has lost.
 fn squeeze(s: &str) -> String {
-    flat(s).split_whitespace().collect::<Vec<_>>().join(" ")
+    let s = crate::plain::plain(s);
+    flat(&s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A line break or a tab in a title as a space. TAP writes it as `\n`, and
@@ -1918,6 +2071,7 @@ type OtherPackages = HashMap<(String, Option<String>), Vec<(Vec<String>, String)
 /// What the project's files say about where results are from.
 struct Tree<'a> {
     project: Project<'a>,
+    outside: std::rc::Rc<outside::Outside>,
     sources: files::Files<'a>,
     /// Go modules, and the directory of each.
     modules: Vec<(String, String)>,
@@ -1963,7 +2117,7 @@ impl<'a> Tree<'a> {
     fn new(
         project: Project<'a>,
         command: Option<&str>,
-        obs: &'a ObservedTests,
+        (obs, outside): (&'a ObservedTests, std::rc::Rc<outside::Outside>),
         seen: &[Seen<'_>],
         tests: &'a [TestCase],
         langs: &[Option<Language>],
@@ -1973,7 +2127,13 @@ impl<'a> Tree<'a> {
             .iter()
             .map(|r| (r.file, r.within))
             .chain(seen.iter().map(|r| ("", r.suites)));
-        let sources = files::Files::new(root, command, &obs.hints, project.own.clone(), named);
+        let sources = files::Files::new(
+            root,
+            command,
+            (&obs.hints, outside.clone()),
+            project.own.clone(),
+            named,
+        );
         let go = langs.contains(&Some(Language::Go));
         let rust =
             langs.contains(&Some(Language::Rust)) && can_print(&obs.formats, Some(Language::Rust));
@@ -2012,6 +2172,7 @@ impl<'a> Tree<'a> {
             .collect();
         Self {
             project,
+            outside,
             sources,
             modules: if go {
                 crate::observed::go_modules(root)
@@ -2355,6 +2516,30 @@ impl<'a> Tree<'a> {
         format!(
             "its result names no file, and a test of {file}{data} can have its title. Give the test a title of its own, {instead}"
         )
+    }
+
+    /// What speaks against a result for these tests when the runner starts
+    /// outside of the project.
+    fn doubt(
+        &self,
+        whose: &Option<outside::Whose>,
+        r: &Seen<'_>,
+        fit: &[usize],
+        tests: &[TestCase],
+        langs: &[Option<Language>],
+    ) -> Option<&'static str> {
+        match whose {
+            Some(outside::Whose::Unclear) => Some(OUTSIDE_FILE),
+            Some(outside::Whose::Nameless) if !has_place(r, langs) => {
+                let is_sure = |&t: &usize| {
+                    outside::has_whole_classes(langs[t])
+                        && !r.within.is_empty()
+                        && !self.outside.is_beside(&tests[t].file)
+                };
+                (!fit.iter().all(is_sure)).then_some(OUTSIDE_NAME)
+            }
+            _ => None,
+        }
     }
 
     /// All source files of the project.
@@ -2966,7 +3151,9 @@ fn go_place(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
                 0
             };
         }
-        if crate::observed::package_dir(&tree.modules, package).is_some() {
+        // Go writes the whole path, and a report can leave out the module.
+        // Any other is of another module.
+        if !own.ends_with(&format!("/{package}")) {
             return 0;
         }
     }

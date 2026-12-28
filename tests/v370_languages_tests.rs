@@ -1172,9 +1172,19 @@ fn csharp_and_ruby_data_flow_is_linear_in_the_tests_of_a_file() {
     // much about the machine: four times the tests take four times as long
     // when linear, and sixteen times when each reads all the others.
     let grows = |language: &str, scan: &dyn Fn(usize) -> std::time::Duration| {
-        let (small, large) = (scan(1_000), scan(4_000));
+        // The best of several rounds: one alone also measures what else runs.
+        use std::time::Duration;
+        let within = |small: Duration, large: Duration| large < small * 8 + Duration::from_secs(2);
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..4 {
+            small = small.min(scan(1_000));
+            large = large.min(scan(4_000));
+            if within(small, large) {
+                break;
+            }
+        }
         assert!(
-            large < small * 8 + std::time::Duration::from_secs(2),
+            within(small, large),
             "{language}: 1,000 tests took {small:?}, 4,000 took {large:?}"
         );
     };

@@ -47,6 +47,10 @@ pub struct FileHelpers {
     /// that return one (`bail!`); one of another file as `::left`.
     #[serde(default)]
     pub by_error: BTreeSet<String>,
+    /// Ruby: the constants of the file that hold a number, a list or the
+    /// like. Per file, like `foreign`.
+    #[serde(default)]
+    pub ruby_constants: BTreeSet<String>,
     /// Rust: the modules that a file declares, and what it imports of them.
     /// Per file, like `foreign`.
     #[serde(default)]
@@ -153,7 +157,8 @@ pub struct FileHelpers {
     pub pack_focus: BTreeSet<String>,
     /// Names (classes, objects, functions, Ruby constants) that the symbol
     /// index resolved, for this file, to definitions in the repository's
-    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    /// production code (Kotlin, C#, Ruby; Go for examples alone). Per file,
+    /// like `foreign`.
     #[serde(default)]
     pub production: BTreeSet<String>,
     /// The symbol index ran for this file: `production` is then the whole
@@ -2900,8 +2905,12 @@ pub fn package_scope(
 }
 
 /// A callee as written, without whitespace (`thing\n  .check` →
-/// `thing.check`) or optional-chaining marks.
+/// `thing.check`) or optional-chaining marks. What is longer than any name
+/// is not written out: each of the calls in one another holds the rest.
 pub(crate) fn as_written(callee: &str) -> String {
+    if callee.len() > 4096 {
+        return "…".to_string();
+    }
     callee
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -3395,21 +3404,22 @@ fn java_fluent(candidates: &[(String, Vec<JavaReturn>)]) -> BTreeSet<String> {
             fluent.remove(name);
         }
     }
-    loop {
-        let drop: Vec<String> = candidates
-            .iter()
-            .filter(|(n, r)| {
-                fluent.contains(n)
-                    && r.iter()
-                        .any(|x| matches!(x, JavaReturn::Call(c) if !fluent.contains(c)))
-            })
-            .map(|(n, _)| n.clone())
-            .collect();
-        if drop.is_empty() {
-            break;
+    // Who returns a call of each: a chain of methods is followed once.
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut dropped: Vec<&str> = Vec::new();
+    for (name, r) in candidates {
+        for x in r {
+            if let JavaReturn::Call(c) = x {
+                callers.entry(c).or_default().push(name);
+                dropped.extend((!fluent.contains(c)).then_some(c.as_str()));
+            }
         }
-        for n in drop {
-            fluent.remove(&n);
+    }
+    while let Some(c) = dropped.pop() {
+        for name in callers.remove(c).unwrap_or_default() {
+            if fluent.remove(name) {
+                dropped.push(name);
+            }
         }
     }
     fluent
@@ -3947,6 +3957,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             by_itself |= reach.counts(c);
                         }
                         "call" if reach.counts(c) => {
+                            // Its text is looked through: that of each call
+                            // in one another holds the rest.
+                            crate::walk::count(c.byte_range().len() / 16);
                             if python_call_asserts(c, source, &h.py_names)
                                 && !is_chain_receiver(c, source)
                                 && checks_something(c, source, super::assertion::Family::Python)
@@ -4431,6 +4444,16 @@ fn python_stdlib_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
     out
 }
 
+/// `assert.end()`, in tape and QUnit tests that call their `t` so.
+pub(super) fn js_only_runs(fn_text: &str) -> bool {
+    fn_text.strip_prefix("assert.").is_some_and(|m| {
+        matches!(
+            m,
+            "end" | "plan" | "comment" | "expect" | "async" | "timeout" | "step" | "teardown"
+        )
+    })
+}
+
 /// True for a JavaScript/TypeScript callee that asserts: `expect(...)`,
 /// `assert`/`assert.*`, `expect.assertions`, a supertest-style
 /// `request(app)...expect(...)` chain, or a should.js chain.
@@ -4445,13 +4468,7 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
         || fn_text == "assert"
         // Jasmine's, and Jest's before 27.
         || fn_text == "fail"
-        // Not `assert.end()`, in tape and QUnit tests that call their `t` so.
-        || fn_text.strip_prefix("assert.").is_some_and(|m| {
-            !matches!(
-                m,
-                "end" | "plan" | "comment" | "expect" | "async" | "timeout" | "step" | "teardown"
-            )
-        })
+        || fn_text.starts_with("assert.") && !js_only_runs(fn_text)
         // node:test's assertions on the test's context.
         || ["t.assert.", "ctx.assert.", "context.assert.", "tc.assert."]
             .iter()
@@ -4491,10 +4508,15 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
                         | "deepLooseEqual"
                         | "doesNotMatch"
                         | "doesNotThrow"
+                        | "emits"
                         | "equals"
                         | "error"
                         | "fail"
                         | "has"
+                        | "hasOwnProp"
+                        | "hasOwnProps"
+                        | "hasProp"
+                        | "hasProps"
                         | "hasStrict"
                         | "ifErr"
                         | "ifError"
@@ -4503,18 +4525,22 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
                         | "isNot"
                         | "isNotEqual"
                         | "looseEqual"
+                        | "matchSnapshot"
                         | "notDeepEquals"
                         | "notEqual"
                         | "notEquals"
+                        | "notMatch"
                         | "notOk"
                         | "notSame"
                         | "notStrictEqual"
                         | "rejects"
                         | "resolveMatch"
+                        | "resolveMatchSnapshot"
                         | "resolves"
                         | "strictEqual"
                         | "strictNotSame"
                         | "strictSame"
+                        | "type"
                 )
         })
 }
@@ -4881,6 +4907,13 @@ pub fn js_dealias<'t>(
             return std::borrow::Cow::Owned(named);
         }
     };
+    // `require('node:assert').equal(…)`, a module that is given no name.
+    if let Some((module, rest)) = super::js_names::required_there(text) {
+        return std::borrow::Cow::Owned(match module {
+            "" => rest.trim_start().strip_prefix('.').unwrap_or(rest).into(),
+            module => format!("{module}{rest}"),
+        });
+    }
     if aliases.is_empty() {
         return std::borrow::Cow::Borrowed(text);
     }
@@ -4947,6 +4980,53 @@ pub fn python_is_unconditional_skip_marker(decorator: &str) -> bool {
     // The names come from the framework packs (`pytest.mark.skip`,
     // `unittest.skip`, ...).
     crate::packs::is_skip("python", name)
+}
+
+/// The names that a module gives a skip, and nothing else:
+/// `later = pytest.mark.skip(reason="…")`, used as `@later`. Any place of the
+/// name that is no plain use of it may give it something else.
+pub fn python_skips_by_name(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let mut names = BTreeSet::new();
+    if !source.contains("skip") || source.contains("globals()") {
+        return names;
+    }
+    let mut given = BTreeSet::new();
+    let mut w = root.walk();
+    for a in root
+        .named_children(&mut w)
+        .filter_map(|s| s.named_child(0).filter(|a| a.kind() == "assignment"))
+    {
+        if let (Some(l), Some(r)) = (
+            a.child_by_field_name("left"),
+            a.child_by_field_name("right"),
+        ) && l.kind() == "identifier"
+            && matches!(r.kind(), "attribute" | "call")
+            && python_is_unconditional_skip_marker(text(r))
+        {
+            given.insert(l.id());
+            names.insert(text(l).to_string());
+        }
+    }
+    if names.is_empty() {
+        return names;
+    }
+    crate::walk::preorder_with(root, root, |n, above| {
+        if n.kind() == "identifier" && !given.contains(&n.id()) {
+            let used = match above.kind() {
+                "argument_list" | "decorator" | "list" => true,
+                "call" => above.child(0) == Some(n),
+                "assignment" => above.child_by_field_name("right") == Some(n),
+                "keyword_argument" => above.child_by_field_name("value") == Some(n),
+                _ => false,
+            };
+            if !used {
+                names.remove(text(n));
+            }
+        }
+        Some(n)
+    });
+    names
 }
 
 /// Why a Python test function always skips, if it does: an unconditional

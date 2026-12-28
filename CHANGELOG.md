@@ -1,5 +1,71 @@
 # Changelog
 
+## [1.0.0-rc.11] - 2026-12-28
+
+Ninth audit closure. The follow-up audit of rc.10, over the same four areas and with every finding re-checked by an independent verifier, confirmed eight high-severity defects. **rc.10 did not meet the first 1.0 criterion.** All eight are fixed with regression tests, and so are two that the review of the joined fixes found in rc.10 as well; the medium and low findings are fixed or documented. None of the eight came with rc.10. Findings, method and what is not covered: [docs/AUDIT_1.0_RC10.md](docs/AUDIT_1.0_RC10.md). The fixes are new code, so the criterion stays open until an audit of rc.11 finds no high-severity issue. The soak and the external review have not started.
+
+### Changed
+These can change a verdict or an exit code.
+
+**The strict gate**
+- **A requirement counts only when each of its tests was seen to run** (level `tested`). Up to now a green exit code was enough (`traced`). `verify` and the default gate are unchanged. **Action needed:** let the runner name its tests (`pytest -v`, `python -m unittest -v -b`, `node --test --test-reporter=tap`, `go test -v`, `cargo test`, `ruby test_x.rb -v`) or configure a results file. If that is not possible, state `min_level = "traced"` in a rule about `requirement.*` of its own.
+- **A report that names no commit** is accepted only where the files are seen to be the same. **Action needed:** where git refuses the checkout, set `safe.directory`.
+- **A link that could not be read** blocks where paths are protected.
+
+**Configuration**
+- **`codeproof.toml` with two requirements whose ids are the same, or differ only in upper and lower case** (`R1`, `r1`), is refused with exit 2. The tests and contracts of one counted for the other. **Action needed:** give each its own id.
+
+**Test runs**
+- **A run that prints no summary passes by its exit code only if the command cannot lose that code.** `$(…)`, npm's `pretest`, `--silent`, `if`, loops, `eval` and others hid a crash. This also covers ctest, rake, dotnet, mix, swift, ava, prove and bats. **Action needed** where a quiet runner stands in such a command: let it print its summary, or name the runner alone in `test_command`.
+- **A run that began and has no summary is inconclusive,** and a test that its output names as failed is failed, whatever the exit code. `verify` then ends with 1.
+- **Gradle:** a failure or skip kept from an earlier run counts, and a pass kept from one has a note. `--rerun-tasks` runs the tests. Turborepo with `cache hit, suppressing logs` is inconclusive; use `--force`.
+- **Skips in coloured output** and in the newer reporters of Vitest, Mocha, .NET and Bun are seen.
+- **Tests that were left out** (`1 deselected`, `1 filtered out`) give a note.
+- **A member of a workspace is not credited with a test of another member** that has the same name, when the command starts elsewhere.
+- **A results file whose own time lies more than a day before the run** is stale, also when the command has just copied it.
+- **A row of a table is not verified** when the results show the other rows and not this one, or when its function checks nothing. This now holds for a tag above the first row as well.
+
+**Static analysis**
+- **New findings:** `Ignore` and `Explicit` on NUnit fixtures, Minitest's message in the place of a value (`assert v, 99`), an unawaited `expect(async …).not.toThrow()`, `toEqual(expect.anything())`, asserted lambdas, results dropped in Rust's `thread::scope`.
+- **Fewer false findings:** CP009 on Go and Rust tests whose values the tested code can change (Go's standard library: 181 to 9), CP008 on Express middleware, CP003 on tape and tap. A Go fake that only the test itself calls is no longer reported.
+- **Tests that were not found before:** tape, tap, `nt.test`, `Deno.test`, Go's fuzz targets and examples. The number of tests can change.
+- **A stand-in made in a fixture or a set-up method** gives a note on the requirement when nothing else is tested.
+- **A file that would take too much work** is named and not analysed; the run is inconclusive. It could end the run, and the API server.
+
+**Evaluation**
+- **`eval compare` uses another interval** (`exact-paired-restricted-estimate`). Verdicts near the margin can change in both directions: the old one passed a loss equal to the margin too often. Few differing items no longer make it inconclusive by themselves; `--min-discordant 10` brings that back. `--seed` has no effect.
+- **The contamination check also compares what a reader sees:** HTML references and tags, accents, full-width letters. A clean set can become inconclusive.
+- **`eval judge` and `eval trials`** refuse the same file twice.
+- **`golden lock`** refuses another `--name` in the same lock file. **Action needed:** one file per set.
+- **`fleet report`** takes the trend from anchored reports only, when there is an anchor.
+
+### Added
+- **A workspace report** shows for each member how many requirements are verified, and their reasons and limitations.
+- **`python -m unittest -v` and Minitest `-v`** name their tests, so they reach `tested`.
+- The MCP tools `check_dataflow` and `discover_requirements` name files that were not analysed (`unanalyzed`).
+- Requirement CP-78 and its tests: `tests/v100_rc11_{accept,log,runs,match,static,tags}_tests.rs`.
+- **Library:** new public fields in `model::FileAnalysis`, `RunSkips`, `ResultHints` and `accept::policy_layers::LayerTrust`. Code that builds these with a literal has to name them.
+
+### Fixed
+- **An edit hidden by `skip-worktree` or `assume-unchanged`** was called clean by `verify`.
+- **`go test | go-junit-report -set-exit-code`** was refused although all was well.
+- **Coloured `cargo test`** with equal test names was inconclusive.
+- **A lock file of the log that a crash left empty or cut off** is taken over after 5 seconds if its writer is certainly gone.
+- **On Windows, results whose path is written with `/`** (`C:/work/tests/a.py`) were not found for their tests: a pass gave no evidence.
+- **Time that grew with the square** of the size: chained names, nested tagged subtests, long call chains, and Kotlin and Go tests with many locals.
+- Percentages such as 99.95 in messages, and the name of a report that is missing from a fleet.
+
+### Known limits
+- **Go tests that check only a value they handed over themselves** are not reported if the code could have changed it.
+- **A quiet run in a container, over `ssh`, in a loop or a workspace** is inconclusive.
+- **Runs started by tox, just, nx, Turborepo, docker or a script in another language:** where they start is not seen, so in a repository with several members a result can be that of a namesake. A note says so where another member has the same test file.
+- **A summary without names** beside a run that names its tests gives a missing test of that language the level `traced`. The strict gate refuses it.
+- **`assert obj.method`** without its brackets is not reported.
+- **The default gate** accepts a report without a commit for changed code with a warning.
+- All others are in [docs/AUDIT_1.0_RC10.md](docs/AUDIT_1.0_RC10.md#known-limitations).
+
+Test suite growth: 731 to 1805 tests (+146.9%) in 103 binaries, almost all of it regression tests for the nine audits and the reviews of their fixes.
+
 ## [1.0.0-rc.10] - 2026-12-26
 
 Eighth audit closure. The follow-up audit of rc.9, over the same four areas and with every finding re-checked by an independent verifier, confirmed seven high-severity defects. **rc.9 did not meet the first 1.0 criterion.** All seven are fixed with regression tests; the medium and low findings are fixed or documented. One of the seven came with the fixes in rc.9, two came with them in part, four are older. Findings, method and what is not covered: [docs/AUDIT_1.0_RC9.md](docs/AUDIT_1.0_RC9.md). The fixes are new code, so the criterion stays open until an audit of rc.10 finds no high-severity issue. The soak and the external review have not started.

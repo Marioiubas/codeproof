@@ -399,7 +399,7 @@ fn is_lambda(n: Node<'_>) -> bool {
 /// `repo.Find(1).Name`, `this._repo.Find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
     let mut n = n;
-    loop {
+    while crate::walk::count(1) {
         match n.kind() {
             "identifier" => return Some(text(n, source).to_string()),
             "member_access_expression" => {
@@ -419,6 +419,7 @@ fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
             _ => return None,
         }
     }
+    None
 }
 
 /// `x` or `this.x`: the name, when `n` is exactly a local or field.
@@ -675,7 +676,8 @@ impl<'a> Cs<'a> {
         for &list in classes.iter().rev() {
             let mut w = list.walk();
             let members: Vec<Node<'_>> = list.named_children(&mut w).collect();
-            crate::walk::count(members.len());
+            // The attributes of each are read, for each test with its own mocks.
+            crate::walk::count(members.len() * 8);
             for m in &members {
                 if !matches!(m.kind(), "field_declaration" | "property_declaration") {
                     continue;

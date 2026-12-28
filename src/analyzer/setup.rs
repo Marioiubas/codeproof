@@ -38,6 +38,8 @@ pub struct FileSetup {
     /// Maven runs the tests: Surefire leaves out the classes in classes,
     /// but for those JUnit finds in them itself.
     pub maven: bool,
+    /// Bun may run the tests.
+    pub bun: bool,
 }
 
 /// What one directory's configuration files say.
@@ -47,6 +49,7 @@ struct Directory {
     jest: Vec<Project>,
     rxjs: bool,
     rxjs_ends: bool,
+    bun: bool,
     /// Runs tests that are not Jest's.
     not_jest: bool,
     /// Something may await every `async` test.
@@ -215,6 +218,7 @@ impl Setup {
         if is_js(file.language) {
             out.rxjs = any(|d| d.rxjs);
             out.rxjs_ends = any(|d| d.rxjs_ends);
+            out.bun = names_bun(&self.command) || any(|d| d.bun);
             let elsewhere = ["vitest", "mocha", "karma", "jasmine", "node:test"];
             let other_command = !self.command.contains("jest")
                 && elsewhere.iter().any(|w| self.command.contains(w));
@@ -300,8 +304,17 @@ fn imports(source: &str, module: &str) -> bool {
     })
 }
 
+fn names_bun(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "bun" | "bunx"))
+}
+
 fn javascript(dir: &Path, command: Option<&str>, d: &mut Directory) {
     let text = read(&dir.join("package.json"));
+    d.bun = text.as_deref().is_some_and(names_bun)
+        || ["bun.lock", "bun.lockb", "bunfig.toml"]
+            .iter()
+            .any(|f| earlier::is_file(&dir.join(f)));
     let json: Value = text
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
@@ -807,6 +820,7 @@ thread_local! {
             uncollected: false,
             unawaited: false,
             maven: false,
+            bun: false,
         })
     };
 }

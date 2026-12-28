@@ -140,7 +140,7 @@ pattern!(
 );
 pattern!(XFAILED, r"\b(\d+) xfailed\b");
 pattern!(XPASSED, r"\b(\d+) xpassed\b");
-pattern!(POINTS, r"^([.sxXFERuyY,-]+) +\[ *\d+%\]$");
+pattern!(POINTS, r"^([.sxXFERuyY,-]+) +\[ *(\d+)(?:%|/(\d+))\]$");
 pattern!(UNITTEST, r"^OK \((?:.*, )?expected failures=(\d+).*\)$");
 pattern!(UNITTEST_RAN, r"^Ran \d+ tests? in ");
 pattern!(UNITTEST_NAME, r"^(\w+) \([\w.<>]+\)");
@@ -156,7 +156,10 @@ pattern!(XFAIL, r"^XFAIL (\S+\.py)::(.+)$");
 pattern!(XPASS, r"^XPASS (.+?\.py)::(.+)$");
 // The line of `-v`, `tests/test_a.py::test_b XPASS (why)`,
 // is read with the results. This is its end where a test printed something.
-pattern!(STRAY, r"^(XPASS|XFAIL)(?: \(.*\))?(?: +\[ *\d+%\])?$");
+pattern!(
+    STRAY,
+    r"^(XPASS|XFAIL)(?: \(.*\))?(?: +(?:\[ *\d+(?:%|/\d+)\]|\d+\.\d+(?:us|ms|s)))?$"
+);
 pattern!(PASSED_WORD, r"XPASS\b");
 pattern!(SESSION, r"^=+ test session starts =+$");
 
@@ -164,7 +167,6 @@ impl Run {
     pub(crate) fn read(stdout: &str, stderr: &str) -> Self {
         let mut run = Self::default();
         for text in [stdout, stderr] {
-            let text = crate::term::strip_ansi(text);
             let mut last = None;
             // The points of a run that has not ended yet. Its sum counts
             // them again; `pytest -qq` prints none.
@@ -206,7 +208,8 @@ impl Run {
                     session.quiet = true;
                     session.any = true;
                     session.subtests |= c[1].contains(['u', 'y', 'Y']);
-                    points.ended = line.ends_with("[100%]");
+                    // `[100%]`, or `[3/3]`.
+                    points.ended = c[2] == *c.get(3).map_or("100", |all| all.as_str());
                     points.failed += c[1].matches(['x', 'y']).count();
                     points.passed += c[1].matches('X').count();
                     (session.failed, session.passed) = (points.failed, points.passed);

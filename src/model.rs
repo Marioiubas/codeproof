@@ -228,6 +228,10 @@ pub struct FileAnalysis {
     /// nothing in them visibly waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unwaited: Vec<usize>,
+    /// The lines of Go's examples that print something of which it is not
+    /// certain that the code gave it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsure_output: Vec<usize>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -661,12 +665,25 @@ pub struct RunSkips {
     /// The tests that it says passed, where it does: the class as it names
     /// it, `pkg.mod.TestA`, and the test's name.
     pub passed: std::collections::BTreeSet<(String, String)>,
+    /// Those of them whose own line says so in full, which is evidence. The
+    /// others can have passed: something stands between the name and `ok`.
+    pub shown: std::collections::BTreeSet<(String, String)>,
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,
     /// A summary is of unittest, which counts a class or module whose set-up
     /// skipped once.
     pub by_unittest: bool,
+    /// Its lines name each test, as those of `unittest -v` and `minitest -v`.
+    pub verbose: bool,
+    /// The languages of the runs of unittest and Minitest in it.
+    pub ran: std::collections::BTreeSet<crate::language::Language>,
+    /// The runs whose sum says that a test in them passed.
+    pub(crate) finished: crate::observed_match::Finished,
+    /// The tests that these list as failed at their end.
+    pub failed: std::collections::BTreeSet<(String, String)>,
+    /// Bun ran the tests.
+    pub by_bun: bool,
     /// Results that only tell what was skipped: those of node's `spec`
     /// reporter, or a JUnit report of node among what the run printed.
     pub listed: Option<ObservedTests>,
@@ -774,6 +791,9 @@ pub struct ResultHints {
     /// of tests outside its `rootdir` as if they were in it. Not so when it
     /// says that this is the root of the project.
     pub moved_ids: bool,
+    /// Some of them are of a `rootdir` that is above the project, not there or
+    /// not said: from where they start is not known.
+    pub unplaced_ids: bool,
     /// The paths that one run of a runner reports, for each output that is
     /// certain to be of one run: it takes all of them from one directory.
     pub sessions: Vec<std::collections::BTreeSet<String>>,
@@ -793,6 +813,9 @@ pub struct ResultHints {
     /// The passes that a report has a failure for, before the test ran again
     /// (`<flakyFailure>`): their names and classes.
     pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,
+    /// Nothing but failures and skips of an earlier run: of a test that is
+    /// not among them, it says nothing.
+    pub only_against: bool,
 }
 
 /// One test result with where the runner says the test is.

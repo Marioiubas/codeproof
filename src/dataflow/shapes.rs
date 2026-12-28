@@ -33,7 +33,9 @@ pub struct Shape {
 }
 
 /// By `py:Order` and `js:Order`; `None` for one that is not of this kind. A
-/// function `pay` is there as `py:.pay`.
+/// function `pay` is there as `py:.pay`, and a fixture `order` of a `conftest.py`
+/// that only makes an object as `py:@order`; `by_fields` says of it that the
+/// object is a mock.
 pub type Shapes = BTreeMap<String, Option<Shape>>;
 
 /// Those of the whole project. Of two classes of one name it is not known
@@ -47,6 +49,13 @@ pub fn settle(files: Vec<(String, Shapes)>) -> Shapes {
                 all.insert(name, shape);
                 continue;
             }
+            if name.contains(":@") {
+                if home == "conftest" || home.ends_with("/conftest") {
+                    let entry = all.entry(name).or_insert_with(|| shape.clone());
+                    *entry = entry.take().filter(|s| Some(s) == shape.as_ref());
+                }
+                continue;
+            }
             if let Some(shape) = &mut shape {
                 shape.home = home.to_string();
             }
@@ -55,6 +64,13 @@ pub fn settle(files: Vec<(String, Shapes)>) -> Shapes {
     }
     all.retain(|_, shape| shape.is_some());
     all
+}
+
+/// Whether the fixture `name` of a `conftest.py` only makes an object, and
+/// then whether that is a mock.
+pub(super) fn made_by_fixture(shapes: Option<&Shapes>, name: &str) -> Option<bool> {
+    let shape = shapes?.get(&format!("py:@{name}"))?.as_ref()?;
+    Some(shape.by_fields)
 }
 
 /// What a file says of classes: those it defines, and those it uses in a way
@@ -82,6 +98,16 @@ struct Reader<'t, 's> {
 pub fn python(root: Node<'_>, source: &str) -> Shapes {
     let mut r = Reader::new("py", source);
     preorder(root, |n, _| r.python(n));
+    // Fixtures for the tests of other files.
+    if source.contains("fixture") && !source.contains("def test_") {
+        for (name, made) in super::py_stand_ins::fixtures(root, source) {
+            let of = made.map(|by_fields| Shape {
+                by_fields,
+                ..Shape::default()
+            });
+            r.out.insert(format!("py:@{name}"), of);
+        }
+    }
     r.out
 }
 

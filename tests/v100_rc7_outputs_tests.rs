@@ -110,6 +110,17 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(o.status.success(), "git {args:?}: {o:?}");
 }
 
+/// The text as a runner writes it now: a report of an earlier day is stale.
+fn of_today(text: &str) -> String {
+    let now = jiff::Timestamp::now();
+    let stamp = regex::Regex::new(r#"timestamp="20[^"]*""#).unwrap();
+    let text = stamp.replace_all(text, format!("timestamp=\"{now}\""));
+    let ctrf = regex::Regex::new(r#""(start|stop)": ?\d{13}\b"#).unwrap();
+    let ms = now.as_millisecond();
+    ctrf.replace_all(&text, format!("\"$1\": {ms}"))
+        .into_owned()
+}
+
 fn write(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -126,7 +137,7 @@ fn report(case: &Case) -> Value {
     // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
-        write(dir, &format!("recorded/{i}"), text);
+        write(dir, &format!("recorded/{i}"), &of_today(text));
         if let Some((above, _)) = path.rsplit_once('/') {
             run.push(format!("mkdir -p {above}"));
         }
@@ -808,7 +819,7 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
         }
         Case {
             name: "skips",
-            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
+            tests: vec![("ran", "@X-0"), ("no", "@X-1")],
             files: vec![
                 ("a.py", "def two():\n    return 2\n".to_string()),
                 ("test_a.py", source),
@@ -1129,6 +1140,7 @@ fn what_goes_on_after_a_skip_is_skipped() {
 }
 
 // Beside a runner that names its tests, what node lists was evidence, also where the name is that of another test.
+// It is `traced` there, as it is without the other runner.
 // @req(CP-75)
 #[test]
 fn what_node_lists_beside_another_runner_is_no_evidence() {

@@ -238,7 +238,7 @@ test_b.py::TestOrders::test_save PASSED                                  [100%]
 
 ============================== 3 passed in 0.01s ===============================
 === python: control: files of one name in two packages
-traced @R-1
+ran @R-1
 no @N-1
 @@@ file pay.py
 def pay(n):

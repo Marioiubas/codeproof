@@ -24,6 +24,7 @@ use super::evidence::{
 };
 use super::links::Links;
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
+use crate::artifact::Inputs;
 use crate::git::OpenIndex;
 use crate::matcher::{Ahead, Folded, FoldedSet};
 use crate::paths::PathExt as _;
@@ -167,6 +168,8 @@ pub struct ProtectedChanges {
     only_checkout: std::collections::HashSet<String>,
     /// Those that only a link leads to, and the protected name that does.
     behind: std::collections::BTreeMap<String, String>,
+    /// Why no link of the repository was read.
+    unread: Option<String>,
     /// Why files count that no pattern and no link is known to name.
     unclear: Option<String>,
     /// Those that were no directories and are now.
@@ -192,11 +195,22 @@ impl ProtectedChanges {
     ) -> Result<Self> {
         let mut paths = protected_hits(protect, policy_repo_path, root, changed, submodules)?;
         let set = ProtectedSet::new(protect, policy_repo_path)?;
-        let here = || root.filter(|r| repo_toplevel(r).is_ok());
+        let opened = match root {
+            Some(root) => repo_toplevel(root).map_err(|e| format!("{e:#}")),
+            None => Err("no repository was given".to_string()),
+        };
+        let here = || root.filter(|_| opened.is_ok());
         let links = match here() {
             Some(root) => Links::find(root, base, changed, &set)?,
             None => Links::default(),
         };
+        // Not a word was said of it where git refuses the repository, and a
+        // change of what a protected link leads to passed (1.0.0-rc.10 audit).
+        let unread = opened.as_ref().err().filter(|_| !protect.is_empty());
+        let first = |why: &String| why.lines().next().unwrap_or_default().to_string();
+        let unread = unread.map(first).map(|why| format!(
+            "the symbolic links of the repository were not read ({why}): a change of a file that a protected path leads to is not seen"
+        ));
         let mut behind = std::collections::BTreeMap::new();
         {
             let known: std::collections::HashSet<&String> = paths.iter().collect();
@@ -273,6 +287,7 @@ impl ProtectedChanges {
             warnings: links.warnings,
             only_checkout,
             behind,
+            unread,
             unclear: links.unclear,
             links: bound,
             apart,
@@ -740,7 +755,8 @@ pub struct GateOptions {
     pub evidence: Vec<EvidenceIntegrity>,
     /// For each report, in order, why it is not shown to be about the gated
     /// commit ([`bind_evidence`]); `None` when it is, or claims no commit.
-    /// Only a strict decision reads it, and one entry per report is needed.
+    /// A strict decision leaves such a report unresolved, any other warns.
+    /// One entry per report is needed.
     pub unbound: Vec<Option<String>>,
     /// Decide strictly even if the policy does not ask for it. The pipeline
     /// sets this: a policy that is not pinned could drop its own `strict`.
@@ -1007,8 +1023,50 @@ fn check_protection(
             }
         }
         warnings = found.warnings;
+        if let Some(why) = found.unread {
+            let root = opts.repo_root.as_deref();
+            let own = opts.policy_repo_path.as_deref();
+            let there = |root| has_checkout(root, &policy.policy.protect.paths, changed, own);
+            if p.strict && root.is_some_and(there) {
+                p.reasons.push(format!("strict acceptance: {why}. Run the gate where git can open the checkout (install git, name the checkout in `safe.directory`, keep its .git)"));
+                if p.outcome == RuleOutcome::Satisfied {
+                    p.outcome = RuleOutcome::Unresolved;
+                }
+            } else {
+                warnings.push(why);
+            }
+        }
     }
     Ok((p, warnings))
+}
+
+/// Whether the files of the repository are at `root`, although git does not
+/// open it. A pipeline can also hand over a list of changed files alone, and
+/// the policy file, at `own`, with it.
+fn has_checkout(root: &Path, protect: &[String], changed: &[String], own: Option<&str>) -> bool {
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let own = own.map(|own| root.join(own));
+    let below = |path: &Path| {
+        let mut walk = ignore::WalkBuilder::new(path);
+        walk.standard_filters(false).build().flatten()
+    };
+    // A file, or a directory that has one in it. A link is one, wherever it
+    // leads.
+    let is_file = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()) && Some(path) != own.as_deref()
+    };
+    let there = |path: &Path| is_file(path) || below(path).any(|e| is_file(e.path()));
+    // `golden` for `golden/**` and `golden/v*`, and a path without a pattern.
+    let starts = protect.iter().map(|p| literal_start(p));
+    let mut starts = starts.flat_map(|s| [s[..s.rfind('/').unwrap_or(0)].to_string(), s]);
+    root.ancestors()
+        .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        || changed.iter().any(|c| there(&root.join(c)))
+        // A pattern without a beginning can protect a link anywhere.
+        || starts.any(|start| match &start[..] {
+            "" => below(&root).any(|e| e.path_is_symlink()),
+            start => there(&root.join(start)),
+        })
 }
 
 /// The changed paths that `[protect] paths` or the policy file itself
@@ -1460,6 +1518,12 @@ fn decide_inner(
             any_unbound = true;
             reasons.push(format!("strict acceptance: {why}"));
         }
+    } else {
+        // It may be about something else, and counts. Whoever reads the
+        // decision has to know.
+        let unbound = opts.unbound.iter().flatten();
+        warnings
+            .extend(unbound.map(|why| format!("not shown to be about the gated commit: {why}")));
     }
     // A high enough bound is met by any figure if the interval is narrow
     // enough, and its level is in the evidence, not in the policy.
@@ -1469,6 +1533,15 @@ fn decide_inner(
         reasons.extend(low.iter().map(|why| format!("strict acceptance: {why}")));
     } else {
         warnings.extend(low);
+    }
+    // A requirement that nobody saw a test of is met by an exit code alone.
+    let mut any_unseen = false;
+    if strict {
+        let unseen = super::policy::unseen_requirements(&policy.policy, reports);
+        any_unseen = !unseen.relied_on.is_empty();
+        let relied_on = unseen.relied_on.iter();
+        reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
+        warnings.extend(unseen.not_asked);
     }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
@@ -1482,8 +1555,10 @@ fn decide_inner(
         || evidence_violated
         || rules.iter().any(|r| r.outcome == RuleOutcome::Violated);
     let any_unresolved = reports.is_empty()
+        || protection.outcome == RuleOutcome::Unresolved
         || any_unbound
         || any_low
+        || any_unseen
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
@@ -1552,13 +1627,16 @@ pub(crate) fn is_commit_id(s: &str) -> bool {
 ///   report is evidence about this change or about nothing.
 /// - A verification report whose root lies inside the work tree must still
 ///   match the scanned source: its `source_tree_hash` is recomputed as
-///   `check-proof` does. That needs the configuration it was made with, so
-///   it is skipped when the report was made with another configuration
-///   (`verify --config`); the commit binding still applies. Other inputs
-///   (test data, scripts) are checked through the input-tree digest, but
-///   only when a file git tracks was edited: the report itself, a policy
-///   file or a decision written into the tree after `verify` is not a
-///   change to the code under test.
+///   `check-proof` does. Other inputs (test data, scripts) are checked
+///   through the input-tree digest: the report itself, a policy file or a
+///   decision written into the tree after `verify` is not a change to the
+///   code under test, and an edit of a file git tracks is.
+/// - No comparison depends on what another one gave (1.0.0-rc.11): a report
+///   made with another configuration than that here still has to have its
+///   commit without source files beside it. One that names no commit counts
+///   while the configuration, the sources and the other inputs are all seen
+///   to be those that it recorded. What is known to differ makes it stale,
+///   and what cannot be told is a reason of [`bind_evidence`].
 /// - An acceptance report whose subject `version` is a full commit id the
 ///   repository contains must name `HEAD`. One the repository does not
 ///   contain is about something else (a model, another repository) and is
@@ -1580,9 +1658,11 @@ pub fn check_evidence_freshness(
 /// [`check_evidence_freshness`], and why the report could not be compared
 /// with the gated commit, if it could not (1.0.0-rc.3): there is no
 /// repository, or git refuses it, or the repository does not contain the
-/// commit, or a verification report, an AegisQ report about code or another
-/// report about software names none. By default such a report counts, since it may be about something
-/// else; a strict decision leaves it unresolved ([`GateOptions::unbound`]).
+/// commit, or a verification report that names none is not seen to be about
+/// this tree, or an AegisQ report about code or another report about software
+/// names none. By default such a report counts, with a warning, since it may
+/// be about something else; a strict decision leaves it unresolved
+/// ([`GateOptions::unbound`]).
 /// A report that is stale is graded `broken` and needs no reason here.
 ///
 /// An acceptance report whose subject is not software (a model's `version`
@@ -1622,12 +1702,23 @@ pub fn bind_evidence(
     let software = report.subject.kind == SubjectKind::Software;
     let configuration = is_about_configuration(report, commit_id.is_some());
     let about_code = software || configuration;
+    // The directory a verification report describes, original or converted,
+    // when it lies inside the gated work tree. Then its files are compared,
+    // whatever is known of its commit.
+    let top_canon = opened.as_ref().ok().map(|top| canonical_or_same(top));
+    let root = report
+        .scanned
+        .as_ref()
+        .and_then(|s| PathBuf::from(&s.root).canonical().ok())
+        .filter(|r| top_canon.as_ref().is_some_and(|top| r.starts_with(top)));
+    // Why the commit does not say that the report is about this change.
+    let mut unplaced = None;
     if is_acceptance && commit_id.is_none() {
         let from_aegisq = report
             .sources
             .iter()
             .any(|s| super::import::aegisq::is_about_code(&s.kind));
-        return Ok(if from_aegisq {
+        unplaced = if from_aegisq {
             Some(format!(
                 "{named} does not say which commit AegisQ scanned (import it with --commit)"
             ))
@@ -1641,7 +1732,10 @@ pub fn bind_evidence(
             ))
         } else {
             None
-        });
+        };
+        if root.is_none() {
+            return Ok(unplaced);
+        }
     }
     let top = match opened {
         Ok(t) => t,
@@ -1650,112 +1744,150 @@ pub fn bind_evidence(
                 .then(|| format!("{named} cannot be compared with the gated commit: {why}")));
         }
     };
-    let top_canon = top.canonical().unwrap_or_else(|_| top.clone());
-    // The directory a verification report describes, original or converted,
-    // when it lies inside the gated work tree.
-    let root = report
-        .scanned
-        .as_ref()
-        .and_then(|s| PathBuf::from(&s.root).canonical().ok())
-        .filter(|r| r.starts_with(&top_canon));
     let mut stale = Vec::new();
     let mut commit = commit_id;
-    if is_acceptance {
-        let c = commit.clone().unwrap_or_default();
-        let Ok(resolved) = crate::git::resolve_commit(&top, &c) else {
-            return Ok(about_code.then(|| {
-                format!(
-                    "{named} is for commit {c}, which the gated repository at {} does not contain",
-                    top.display()
-                )
-            }));
-        };
-        let head = crate::git::resolve_commit(&top, "HEAD").ok();
-        if Some(&resolved) != head.as_ref() {
-            stale.push(format!(
-                "the report is for commit {c}, but the repository at {} is at {}",
-                top.display(),
-                head.as_deref().unwrap_or("no commit")
-            ));
-        }
-    } else {
-        // A verification report. A submodule has its own HEAD.
-        let owner = root
-            .as_deref()
-            .and_then(|r| repo_toplevel(r).ok())
-            .unwrap_or_else(|| top.clone());
-        let head = crate::git::resolve_commit(&owner, "HEAD").ok();
+    // A submodule has its own HEAD.
+    let owner = root.as_deref().filter(|_| !is_acceptance);
+    let owner = owner
+        .and_then(|r| repo_toplevel(r).ok())
+        .unwrap_or_else(|| top.clone());
+    let head = crate::git::resolve_commit(&owner, "HEAD").ok();
+    let at = head.as_deref().unwrap_or("no commit");
+    if !is_acceptance {
         commit = str_at("/git_commit").map(str::to_ascii_lowercase);
-        match &commit {
-            Some(c) => {
-                let resolved = crate::git::resolve_commit(&owner, c).ok();
-                if resolved.is_none() {
-                    stale.push(format!(
-                        "the report is for commit {c}, which the repository at {} (at {}) does not contain, so it cannot be confirmed as this change",
-                        owner.display(),
-                        head.as_deref().unwrap_or("no commit")
-                    ));
-                } else if resolved.as_deref() != head.as_deref() {
-                    stale.push(format!(
-                        "the report is for commit {c}, but the repository at {} is at {}",
-                        owner.display(),
-                        head.as_deref().unwrap_or("no commit")
-                    ));
+    }
+    if let Some(c) = &commit {
+        match crate::git::resolve_commit(&owner, c) {
+            Ok(resolved) if Some(&resolved) == head.as_ref() => {}
+            Ok(_) => stale.push(format!(
+                "the report is for commit {c}, but the repository at {} is at {at}",
+                owner.display()
+            )),
+            Err(_) if is_acceptance => {
+                unplaced = about_code.then(|| {
+                    format!(
+                        "{named} is for commit {c}, which the gated repository at {} does not contain",
+                        top.display()
+                    )
+                });
+                if root.is_none() {
+                    return Ok(unplaced);
                 }
             }
-            // No commit recorded (verify outside git): only a root inside
-            // the tree ties it to this change, through the source digest.
-            None if root.is_none() => {
-                return Ok(Some(format!(
-                    "{named} records no commit, and describes a directory outside the gated repository"
-                )));
-            }
-            None => {}
+            Err(_) => stale.push(format!(
+                "the report is for commit {c}, which the repository at {} (at {at}) does not contain, so it cannot be confirmed as this change",
+                owner.display()
+            )),
         }
+    } else if root.is_none() {
+        return Ok(Some(format!(
+            "{named} records no commit, and describes a directory outside the gated repository. {MAKE_GIT_USABLE}"
+        )));
     }
     // The uncommitted files of the scanned tree, if they are still as they
     // were: the tree is then the one that was scanned, with more in it.
     let mut kept = None;
     let mut same_tree = false;
     if stale.is_empty()
-        && let (Some(root), Some(scanned)) = (&root, &report.scanned)
+        && let (Some(root), Some(scanned)) = (&root, report.scanned.clone())
     {
-        let fresh = crate::artifact::compare_tree(
+        let compared = crate::artifact::compare_tree(
             root,
             None,
             &scanned.source_tree_hash,
             &scanned.config_digest,
-            scanned.input_tree_digest.as_deref(),
+            None,
         )
-        .with_context(|| {
+        .and_then(|fresh| {
+            let recorded = scanned.input_tree_digest.as_deref();
+            let inputs = crate::artifact::compare_inputs(root, recorded, report_path)?;
+            Ok((fresh, inputs))
+        });
+        let (fresh, inputs) = compared.with_context(|| {
             format!(
                 "Failed to recompute the tree digests of {} for {}",
                 root.display(),
                 report_path.display()
             )
         })?;
+        let same_inputs = matches!(inputs, Inputs::Same { .. });
+        let recorded = !matches!(inputs, Inputs::NotRecorded);
         if let (Some(files), Some(digest)) = (&scanned.uncommitted, &scanned.uncommitted_digest) {
             kept = crate::artifact::still_uncommitted(root, files, digest);
         }
-        same_tree = kept.is_some()
-            || (fresh.config_fresh && fresh.source_fresh && fresh.inputs_fresh != Some(false));
-        let commit = commit.as_deref().unwrap_or("not recorded");
+        same_tree = kept.is_some() || (fresh.config_fresh && fresh.source_fresh && same_inputs);
+        let kept = kept.as_deref().unwrap_or_default();
+        let of = commit.as_deref().unwrap_or("not recorded");
         if fresh.config_fresh && !fresh.source_fresh {
             stale.push(format!(
-                "the scanned source under {} changed since the report was written (commit {commit})",
+                "the scanned source under {} changed since the report was written (commit {of})",
                 root.display(),
             ));
-        } else if fresh.inputs_fresh == Some(false) {
-            // Other inputs (test data, scripts): only an edit to a file
-            // git tracks counts, so the report itself, a policy or a
-            // decision written into the tree afterwards does not.
-            let edited = tracked_edits(root, report_path, kept.as_deref().unwrap_or_default());
+        } else if !same_inputs && (recorded || scanned.git_dirty == Some(false)) {
+            // Other inputs (test data, scripts). What git does not track is
+            // no edit: the report itself, a policy or a decision written
+            // into the tree afterwards.
+            let edited = tracked_edits(root, report_path, kept);
             if !edited.is_empty() {
                 stale.push(format!(
-                    "tracked files under {} changed since the report was written (commit {commit}): {}",
+                    "tracked files under {} changed since the report was written (commit {of}): {}",
                     root.display(),
                     edited.join(", ")
                 ));
+            }
+        }
+        if stale.is_empty() && commit.is_none() {
+            let other_config = "its configuration is not the one here (codeproof.toml changed, or `verify --config` named another)";
+            let other_sources = "the sources that it scanned are not known to be those here";
+            let unseen = [
+                (!fresh.config_fresh).then(|| other_config.to_string()),
+                (!fresh.source_fresh).then(|| other_sources.to_string()),
+                match &inputs {
+                    Inputs::Same { .. } => None,
+                    Inputs::Differ(loose) => Some(other_files(loose)),
+                    Inputs::NotRecorded => {
+                        Some("it does not record the files that the tests may read".to_string())
+                    }
+                },
+            ];
+            let unseen: Vec<String> = unseen.into_iter().flatten().collect();
+            if !unseen.is_empty() {
+                return Ok(Some(format!(
+                    "{named} names no commit, so it counts for this tree only while nothing has changed, and that is not seen: {}. {MAKE_GIT_USABLE}",
+                    unseen.join("; ")
+                )));
+            }
+            if let Inputs::Same { unrecorded, .. } = &inputs
+                && !unrecorded.is_empty()
+            {
+                let files: Vec<&str> = unrecorded.iter().map(String::as_str).collect();
+                let what = format!(
+                    "{}, which git tracks although an ignore pattern or a default exclude (`build/`, `target/`) names it",
+                    few(&files)
+                );
+                super::evidence::limit(report, not_recorded(&what));
+            }
+            if *root != canonical_or_same(&owner) {
+                let what = format!("what lies outside of {}", root.display());
+                super::evidence::limit(report, not_recorded(&what));
+            }
+        }
+        // With another configuration it is not known which sources there
+        // were. It is, that the commit has them: so none may be beside it that
+        // the report did not have as well.
+        let seen_all = matches!(inputs, Inputs::Same { more: false, .. });
+        if stale.is_empty()
+            && unplaced.is_none()
+            && !(fresh.config_fresh || fresh.source_fresh || seen_all)
+        {
+            let beside = sources_beside(root, kept);
+            if !beside.is_empty() {
+                let beside: Vec<&str> = beside.iter().map(String::as_str).collect();
+                return Ok(Some(format!(
+                    "{named} was made with another configuration, and source files are here that its commit does not have: {}. Commit them and verify again. For generated code, list it under `[project] exclude` in {}, which is the configuration that a gate reads: it does not know the one that `verify --config` named",
+                    few(&beside),
+                    root.join("codeproof.toml").display()
+                )));
             }
         }
     }
@@ -1764,6 +1896,7 @@ pub fn bind_evidence(
     if stale.is_empty()
         && !same_tree
         && commit.is_some()
+        && unplaced.is_none()
         && let Some(scanned) = &report.scanned
         && scanned.git_dirty != Some(false)
         && scanned.uncommitted.as_ref().is_none_or(|u| !u.is_empty())
@@ -1772,14 +1905,25 @@ pub fn bind_evidence(
             Some(files) => format!(" ({})", files.join(", ").escape_debug()),
             None => String::new(),
         };
-        let since = if root.is_some() {
-            "and they are not the same any more"
-        } else {
-            "and that tree is not the one judged here"
+        let since = match (&root, &scanned.input_tree_digest) {
+            (None, _) => "and that tree is not the one judged here",
+            (_, None) => "and it does not record all of them",
+            _ => "and they are not the same any more",
         };
         return Ok(Some(format!(
             "{named} was made on a work tree with uncommitted changes{what}, {since}: commit them (or list generated code in [project].exclude) and verify again"
         )));
+    }
+    // Of a report that was made elsewhere, the commit is all that is known,
+    // and here is more than that.
+    if stale.is_empty() && root.is_none() && (!is_acceptance || about_code) {
+        let edited = tracked_edits(&canonical_or_same(&top), report_path, &[]);
+        if !edited.is_empty() {
+            return Ok(Some(format!(
+                "{named} is about the commit alone, and tracked files are edited here: {}. Commit them and verify again",
+                edited.join(", ")
+            )));
+        }
     }
     if !stale.is_empty() {
         let why = format!("stale: {}", stale.join("; "));
@@ -1789,8 +1933,51 @@ pub fn bind_evidence(
             _ => why.clone(),
         });
         super::evidence::demote(report, &why);
+        return Ok(None);
     }
-    Ok(None)
+    Ok(unplaced)
+}
+
+/// What to do about a verification report that names no commit.
+const MAKE_GIT_USABLE: &str = "Make git usable where `verify` runs (install it, or name the checkout in git's `safe.directory`) and verify again";
+
+/// What a verification report that names no commit does not show.
+fn not_recorded(what: &str) -> String {
+    format!(
+        "the report names no commit and does not record {what}: a change there is not seen. {MAKE_GIT_USABLE}"
+    )
+}
+
+/// That the files are not those of a report. Which ones it had is not known,
+/// only which of them git does not track: `loose`, the newest first.
+fn other_files(loose: &[String]) -> String {
+    let differ = "the files here are not those that it recorded".to_string();
+    if loose.is_empty() {
+        return differ;
+    }
+    let loose: Vec<&str> = loose.iter().map(String::as_str).collect();
+    format!(
+        "{differ}. Git does not track {} (the last written first): a file that each run writes again, as a log, is not the same after the next one. Have git ignore it, or name it in `[project] results` if it holds test results",
+        few(&loose)
+    )
+}
+
+fn canonical_or_same(path: &Path) -> PathBuf {
+    path.canonical().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The source files under `root` that are not in the commit, apart from
+/// those `kept`.
+fn sources_beside(root: &Path, kept: &[String]) -> Vec<String> {
+    let found = repo_toplevel(root).ok().and_then(|top| {
+        let files = crate::artifact::uncommitted_files(root, None)?;
+        Some((files, canonical_or_same(&top)))
+    });
+    let Some((mut files, top)) = found else {
+        return vec!["(git could not say which)".to_string()];
+    };
+    files.retain(|f| !kept.contains(f) && top.join(f).starts_with(root));
+    files
 }
 
 /// How the notes of [`note_directories`] begin.
@@ -1885,7 +2072,7 @@ pub fn note_directories(
             false => ("no", ""),
         };
         format!(
-            "{what} report is about the whole repository ({}): {then}what a change does elsewhere was not verified. Run `verify` at the top as well, or have the policy name what must be there (`checks = \"requirement.ID\"`)",
+            "{what} report is about the whole repository ({}): {then}what a change does elsewhere was not verified. Have the policy name what must be there (`checks = \"requirement.ID\"`)",
             few(&only)
         )
     })

@@ -108,6 +108,9 @@ pub(super) struct Values<'s> {
     /// Functions that are run for each element of something, by where they
     /// start: `cases.forEach(c => …)`.
     each: HashMap<usize, Expr<'s>>,
+    /// The same where each element is a list of what the parameters are:
+    /// `test.each([[1, 2]])("…", (a, b) => …)`.
+    spread: HashMap<usize, Expr<'s>>,
 }
 
 /// What a name comes to at a place.
@@ -254,6 +257,24 @@ impl<'s> Values<'s> {
 
     /// `cases.forEach((c) => …)`: the first parameter is each of them.
     fn note_each(&mut self, n: Node<'_>, source: &'s str) {
+        if let Some((table, to)) = each_table(n, source) {
+            let over = read(Language::JavaScript, table, source, 0);
+            let is_list = |e: &Expr<'_>| matches!(e, Expr::List(l) if l.items.iter().all(|(_, k, _)| k.is_none()));
+            let lists = match &over {
+                Expr::List(l) => l.items.iter().filter(|(_, _, e)| is_list(e)).count(),
+                _ => 0,
+            };
+            match &over {
+                Expr::List(l) if lists == l.items.len() => {
+                    self.spread.insert(to.start_byte(), each(over));
+                }
+                Expr::List(_) if lists == 0 => {
+                    self.each.insert(to.start_byte(), each(over));
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(f) = callee(n).filter(|f| f.kind() == "member_expression") else {
             return;
         };
@@ -273,15 +294,19 @@ impl<'s> Values<'s> {
     /// The parameters of a function of JavaScript's, or of a lambda.
     fn parameters(&mut self, n: Node<'_>, source: &'s str) {
         let mut first = self.each.remove(&n.start_byte());
+        let spread = self.spread.remove(&n.start_byte());
         let one = n.child_by_field_name("parameter");
         let all = n.child_by_field_name("parameters").map(|p| match p.kind() {
             "identifier" => vec![p],
             _ => named(p),
         });
-        for p in one.into_iter().chain(all.into_iter().flatten()) {
+        for (i, p) in one.into_iter().chain(all.into_iter().flatten()).enumerate() {
             // TypeScript has them in a node of their own.
             let p = p.child_by_field_name("pattern").unwrap_or(p);
-            let value = first.take().unwrap_or(self.param());
+            let part =
+                |of: &Expr<'s>| Expr::Index(Box::new(of.clone()), Some(i.to_string().into()));
+            let value = spread.as_ref().map(part).or_else(|| first.take());
+            let value = value.unwrap_or(self.param());
             self.take_apart(p, Some(value), source);
         }
     }
@@ -443,6 +468,32 @@ impl<'s> Values<'s> {
     }
 }
 
+/// The table of `test.each([…])("…", (row) => …)`, and the function that is run
+/// for each row of it.
+pub(super) fn each_table<'t>(n: Node<'t>, source: &str) -> Option<(Node<'t>, Node<'t>)> {
+    if n.kind() != "call_expression" {
+        return None;
+    }
+    let inner = callee(n).filter(|f| f.kind() == "call_expression")?;
+    let of = callee(inner).filter(|f| f.kind() == "member_expression")?;
+    if brief(of.child_by_field_name("property")?, source) != "each" {
+        return None;
+    }
+    let mut table = named(inner.child_by_field_name("arguments")?)
+        .into_iter()
+        .next()?;
+    // `[…] as const`
+    while matches!(
+        table.kind(),
+        "as_expression" | "satisfies_expression" | "parenthesized_expression"
+    ) {
+        table = named(table).into_iter().next()?;
+    }
+    let args = named(n.child_by_field_name("arguments")?);
+    let to = args.into_iter().find(|a| is_closure(*a, source))?;
+    (table.kind() == "array").then_some((table, to))
+}
+
 fn opens_scope(kind: &str) -> bool {
     (kind.contains("function") && !kind.contains("type") && !kind.contains("parameters")
         || kind.starts_with("for") && !kind.starts_with("formal"))
@@ -466,7 +517,7 @@ fn opens_scope(kind: &str) -> bool {
         )
 }
 
-fn is_script(language: Language) -> bool {
+pub(super) fn is_script(language: Language) -> bool {
     matches!(
         language,
         Language::JavaScript | Language::TypeScript | Language::Tsx
@@ -753,6 +804,17 @@ pub(super) struct Runs<'c> {
     pub outer: Vec<&'c str>,
     /// It can be something else too.
     pub open: bool,
+    /// It is one of what is in a table, or what a function was given.
+    pub of_row: bool,
+    /// Not each of them runs for the row, or one is of another row.
+    pub doubt: bool,
+}
+
+impl Runs<'_> {
+    /// Whether it is no function for certain.
+    pub fn is_data(&self) -> bool {
+        !self.open && self.here.is_empty() && self.named.is_empty() && self.called.is_empty()
+    }
 }
 
 /// Works out what an expression stands for, in the file with `code`.
@@ -765,6 +827,11 @@ pub(super) struct Follow<'c, 's> {
     params: Option<usize>,
     left: usize,
     out: Runs<'c>,
+}
+
+/// Whether the element at `at` of a table is in the row that is asked about.
+fn row_is(at: Span, row: Span) -> bool {
+    row.0 < at.1 && at.0 < row.1
 }
 
 fn is_struct(own: &Type<'_>, of: Option<&Type<'_>>) -> bool {
@@ -832,6 +899,64 @@ impl<'c, 's> Follow<'c, 's> {
         Some(f.out)
     }
 
+    /// What a call of `whole`, or of `member` of `name`, runs where that is a
+    /// function of a table's row, or one that was given: `c.run()`, `run()`
+    /// after `const { run } = c`, `cases[i].run()`. `None` for anything else.
+    pub fn row(
+        code: &'c Code<'s>,
+        row: Option<Span>,
+        params: Option<usize>,
+        (name, member, at): (&'c str, Option<&str>, usize),
+        whole: Option<&'c Expr<'s>>,
+    ) -> Option<Runs<'c>> {
+        let mut f = Follow {
+            code,
+            row,
+            params,
+            left: MOST_ROWS,
+            out: Runs::default(),
+        };
+        let found = match (whole, code.values.at(name, at)) {
+            (Some(whole), _) => {
+                f.follow(whole, false, 0);
+                // `({ ...c }).run()`
+                if let Expr::Member(of, ..) = whole
+                    && let Expr::List(l) = &**of
+                {
+                    f.out.of_row |= l.more;
+                }
+                true
+            }
+            (None, Known::Is(is, outer)) => {
+                f.out.outer.extend(outer.then_some(name));
+                match member {
+                    None => {
+                        f.follow(is, false, 0);
+                        true
+                    }
+                    Some(m) => match f.elements(is, 0).and_then(|on| f.members(on, m)) {
+                        Some(of) => {
+                            f.follow_each(of, false, 0);
+                            true
+                        }
+                        None => false,
+                    },
+                }
+            }
+            _ => return None,
+        };
+        f.out.open |= !found;
+        // `const d = { ...c }; d.run()`
+        if let (false, Known::Is(is, _)) = (found, code.values.at(name, at)) {
+            match is {
+                Expr::List(l) => f.out.of_row |= l.more,
+                Expr::Call(..) => f.follow(is, true, 0),
+                _ => {}
+            }
+        }
+        f.out.of_row.then_some(f.out)
+    }
+
     fn follow_each(&mut self, of: Vec<Element<'c, 's>>, given: bool, depth: usize) {
         for (e, _) in of {
             self.follow(e, given, depth + 1);
@@ -848,7 +973,10 @@ impl<'c, 's> Follow<'c, 's> {
         match e {
             Expr::Function(at) => self.out.here.push(*at),
             Expr::Data => {}
-            Expr::Param(of) => self.out.open |= self.params != Some(*of),
+            Expr::Param(of) => {
+                self.out.of_row = true;
+                self.out.open |= self.params != Some(*of);
+            }
             Expr::Open => self.out.open = true,
             // The handle that a helper is given is no function.
             Expr::Name(name, _)
@@ -888,6 +1016,7 @@ impl<'c, 's> Follow<'c, 's> {
                 None => self.out.open = true,
             },
             Expr::Either(all) => {
+                self.out.doubt = true;
                 for e in all {
                     self.follow(e, given, depth + 1);
                 }
@@ -924,6 +1053,7 @@ impl<'c, 's> Follow<'c, 's> {
                 _ => None,
             },
             Expr::Each(of) => {
+                self.out.of_row = true;
                 let mut out = Vec::new();
                 for (l, t) in self.elements(of, depth + 1)? {
                     match l {
@@ -955,8 +1085,16 @@ impl<'c, 's> Follow<'c, 's> {
                 }
                 let on = self.elements(of, depth + 1)?;
                 if let Some(key) = key {
+                    // `cases[1].run()`, whatever row runs.
+                    if let (Some(row), [(Expr::List(l), _)]) = (self.row, &on[..])
+                        && let Some(i) = l.items.iter().position(|(at, ..)| at.0 == row.0)
+                    {
+                        self.out.of_row = true;
+                        self.out.doubt |= key.parse() != Ok(i);
+                    }
                     return self.members(on, key);
                 }
+                self.out.of_row = true;
                 let mut out = Vec::new();
                 for (l, _) in on {
                     let Expr::List(l) = l else { return None };
@@ -965,6 +1103,7 @@ impl<'c, 's> Follow<'c, 's> {
                 Some(out)
             }
             Expr::Either(all) => {
+                self.out.doubt = true;
                 let mut out = Vec::new();
                 for e in all {
                     out.extend(self.elements(e, depth + 1)?);
@@ -980,7 +1119,7 @@ impl<'c, 's> Follow<'c, 's> {
     fn rows(&mut self, l: &'c List<'s>) -> Option<Vec<Element<'c, 's>>> {
         if let Some(row) = self.row {
             let i = l.items.partition_point(|(at, ..)| at.1 <= row.0);
-            let item = l.items.get(i).filter(|(at, ..)| at.0 < row.1);
+            let item = l.items.get(i).filter(|(at, ..)| row_is(*at, row));
             if let Some((_, _, e)) = item {
                 return Some(vec![(e, Some(&l.of))]);
             }
@@ -997,6 +1136,7 @@ impl<'c, 's> Follow<'c, 's> {
         let mut out = Vec::new();
         for (e, of) in on {
             if let Expr::Param(_) = e {
+                self.out.of_row = true;
                 out.push((e, of));
                 continue;
             }

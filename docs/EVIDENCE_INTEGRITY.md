@@ -61,9 +61,11 @@ By default the gate only warns when it was not given the means to protect itself
 | A pinned policy digest (`--policy-digest`) | warning | block |
 | The changed paths (`--diff` or `--changed-files`) | warning | block |
 | A signature by `--evidence-key` on every report | warning, or none for a sealed report | block |
-| A way to compare a report about code with the gated commit (below) | counts without comment | unresolved: the policy's `on_inconclusive` decides |
+| A way to compare a report about code with the gated commit (below) | warning (since 1.0.0-rc.11; before, it counted without comment) | unresolved: the policy's `on_inconclusive` decides |
+| The symbolic links of the repository, where `[protect]` has paths (1.0.0-rc.11, [below](#links)) | warning | unresolved: the policy's `on_inconclusive` decides. Where there is no checkout at all, a warning |
 | A current report, not a stale one (above) | inconclusive | block, as with `require_signed_evidence` |
 | An interval with a confidence of 80% or more, or a rule about it that sets `min_confidence` (1.0.0-rc.9) | warning | unresolved: the policy's `on_inconclusive` decides |
+| Requirements whose mapped tests were seen to run (evidence level `tested`), or a rule about them that sets `min_level` (1.0.0-rc.11, [below](#requirements-that-count)) | counts without comment | unresolved: the policy's `on_inconclusive` decides |
 | A version 2 approval, where one is needed | version 1 if the policy accepts it | version 2 only |
 
 Switch it on in either place:
@@ -73,6 +75,10 @@ Switch it on in either place:
 name = "release"
 schema_version = "2"   # required with `strict`, so an older CodeProof refuses the file
 strict = true
+
+[[rules]]
+id = "verified"
+checks = "{software.verification,requirement.*}"
 ```
 
 ```bash
@@ -90,10 +96,11 @@ A report about code cannot be compared when:
 
 - the gated repository does not contain its commit, as in a shallow clone. Without strict acceptance an earlier signed report counts there, because the commit might belong to another repository;
 - there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
-- it is a verification report that records no commit, about a directory outside the repository;
+- it is a verification report that records no commit, and is about a directory outside the repository, or is not seen to be about the files here (1.0.0-rc.11, [below](#a-report-that-names-no-commit));
 - it is any other report about software that names no commit: an AegisQ scan, policy check or diff, or since 1.0.0-rc.5 a formal log or the report of another tool;
 - it is about configuration in files and names no commit (1.0.0-rc.6): a Terraform plan or Kubernetes manifests, or conftest, OPA or Kyverno results over files. Results observed in a cluster need none, nor do objects that a cluster returned (`kubectl get -o json`: each has a `uid` and a `resourceVersion`);
-- it was made on a work tree with uncommitted changes, and that tree is not the one the gate judges (1.0.0-rc.6, below).
+- it was made on a work tree with uncommitted changes, and that tree is not the one the gate judges (1.0.0-rc.6, below);
+- it was made with another configuration than the one here, and source files lie beside its commit, or it was made in another checkout, and tracked files are edited here (1.0.0-rc.11).
 
 `--commit` of `import aegisq`, `import formal`, `import opa`, `import kyverno` and `infra manifests` states the commit; `remote` records it.
 
@@ -102,6 +109,33 @@ Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc
 So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
 
 *Limits.* The commit is the word of whoever ran the import. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+
+### Requirements that count
+
+Where the output of a test runner names no test, a requirement is `traced`: tests are mapped to it, and the suite exited with 0. That says nothing of a test that was never collected. Since 1.0.0-rc.11 a strict gate counts a requirement of a verification report, raw or converted, only from the level `tested` on: each mapped test was seen to run and to pass. Below that, or without a level, it is unresolved, and the reason says what to do:
+
+- use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v` for Minitest), or give a JUnit file in `[project] results`;
+- or say in the policy that less is enough. The rule above then becomes two, so that the verdict of the verification is still asked for:
+
+```toml
+[[rules]]
+id = "verified"
+checks = "software.verification"
+
+[[rules]]
+id = "requirements"
+checks = "requirement.*"
+min_level = "traced"
+```
+
+A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every prefix that the policy relies on. The evidence of `verify` has `software.*`, `tests.*`, `static.*`, `contract.*` and `mutation`, and evidence from other tools has its own; what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.
+
+What else rests on requirements goes by the same rule:
+
+- `software.verification` is the verdict that all requirements are met. A rule about it relies on each requirement that no rule is about, and so does `require_all_checks_pass`. They are unresolved until those tests were seen to run, or a rule about `requirement.*` states the level that is enough.
+- `tests.suite` says that the suite passed and nothing of requirements. It counts, and where no rule asks for the requirements, the decision has a warning that names those whose tests were not seen to run.
+
+A requirement is not refused when one of its behavioural contracts held in the run (`--run-contracts`), when it is `confirmed`, or when the evidence is formal or statistical. Mutants that were killed are not enough without a runner that names its tests: they show that some test failed, and the report does not say which. The default gate and `verify` do not change: to have `verify` ask for a level, set `[thresholds] min_evidence_level`. Under strict acceptance, a policy layer cannot state a level below `tested` where the layers above it are silent ([OPERATIONS.md](OPERATIONS.md#which-layer-wins)).
 
 ### AegisQ reports
 
@@ -122,17 +156,41 @@ codeproof seal aegisq.json --sign-key ci.pem
 A seal shows a report was not edited; it does not show the report is about the change being gated. The gate binds each report to the repository it judges (`gate --repo`, default `.`; `repo_root` in the API) when the report is about that repository: its recorded root lies inside the work tree, or the commit it records is one of the repository's commits.
 
 - A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`. A verification report naming a commit the repository does not have (a shallow clone, another branch not fetched) cannot be confirmed as this change and is stale too. For a report rooted in a submodule, the submodule's own repository is used.
-- A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. The recorded `manifest.input_tree_digest` counts only when tracked files have uncommitted edits (the stale note names them), so a report or policy written into the tree after `verify` is not mistaken for a change.
+- A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. Where the recorded `manifest.input_tree_digest` differs, uncommitted edits of tracked files make the report stale, and the note names them. A report or policy written into the tree after `verify` is not mistaken for a change.
 - A report made with `evidence --from` keeps what the verification report records of its tree (`scanned`) and is compared in the same way (1.0.0-rc.6). One converted by an earlier release has only its commit.
 - A verification report records whether its tree had uncommitted changes, and which of them bear on the result: edits of tracked files, and source files that git does not track (`manifest.uncommitted`, 1.0.0-rc.6). Its commit then does not name what was scanned. When those files are not here with the same content (the gate runs in another checkout, or an edit was taken back), a strict gate leaves the report unresolved. Commit first, then verify.
-  - Files that `[project].exclude` or the built-in excludes name do not count, nor do other untracked files, such as the results of other tools. List generated or vendored code that you do not commit in `[project].exclude`; the gate can then run in a clean checkout.
+  - Files that `[project].exclude` or the built-in excludes name do not count, nor do other untracked files, such as the results of other tools. List generated or vendored code that you do not commit in `[project].exclude`; the gate can then run in a clean checkout. The gate reads `codeproof.toml` at the root that was verified. It does not know the file that `verify --config` named, only whether the source files beside the commit are those that the report recorded: when they are not, it names them, and `exclude` in `codeproof.toml` is where to list them.
   - Files in submodules count, and all source files of a git repository that lies in the tree without being a submodule.
+  - An edit counts also where git was told not to look (`git update-index --skip-worktree`, `--assume-unchanged`; 1.0.0-rc.11). Such a file is compared like any other: other line ends than those that a checkout writes are an edit, and so is a file that is gone.
+  - A file that a sparse checkout leaves out is no edit. The commit has it, though, and the tests ran without it: `verify` says among its limitations how many there are and names one, and the gate has that among its warnings.
 
 Stale evidence is graded `broken`, with a note `stale: the report is for commit <A>, but the repository at <path> is at <B>` (or naming the tree that changed). Like a broken seal, every passing or informational check becomes inconclusive, so the policy's `on_inconclusive` decides; with `require_signed_evidence` it blocks. It is never silently accepted.
 
 The grade reuses `broken` rather than adding a `stale` value: the decision schema enumerates the grades, and a new value would need a new decision schema version ([DEPRECATION.md](../DEPRECATION.md) rule 4). Read the note to tell the two apart.
 
 Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report about software or configuration without a commit id, and a `--repo` that is not a git work tree. Reports about a model, an agent, a dataset or a running system are never bound to a commit. Re-run `verify` (or the producer) at the commit you gate.
+
+### A report that names no commit
+
+Where `verify` cannot use git, because it is not installed or refuses the checkout ("dubious ownership", in some containers), its report names no commit. `verify` says so among its limitations (1.0.0-rc.11). Make git usable there: install it, or name the checkout in `safe.directory`.
+
+Such a report counts for the gated tree only as far as everything that it recorded is seen to be the same now: the configuration, the sources, and the other files that the tests could read. Until 1.0.0-rc.10 the sources were compared only while `codeproof.toml` was the same, and other files only while an edit was not committed, so that an old report could pass for other code.
+
+| Here, compared with the report | Default | Strict |
+|---|---|---|
+| Everything is the same, but for files that git does not track and that came later, such as the report itself, or that the run wrote as `[project] results` | counts | counts |
+| The sources differ under the same configuration, or tracked files have uncommitted edits | stale | stale: a block |
+| The configuration differs, or another file was changed, added or removed in a commit, or one that git does not track was there before the run and is another now | warning | unresolved |
+
+A log that each run writes again is of the last kind from the second run on. The message names the files that git does not track, the last written first: have git ignore such a file.
+
+What the report did not record cannot be compared. The gate warns of it, and refuses nothing, also with `--strict`:
+
+- a tracked file that `.gitignore` or a built-in exclude names (`build/`, `dist/`, `target/`), which `verify` cannot tell from an untracked one without git;
+- a tracked file in `.codeproof/`, and whether a file is executable. Of these the gate cannot see a change: the limitation says so;
+- what lies outside the directory that `verify` was run on.
+
+A report with a commit has none of these gaps.
 
 ### Which directory a report is about (1.0.0-rc.10)
 
@@ -148,11 +206,11 @@ When no verification report is about the top of the repository, the decision has
 ["codeproof-approval:v2", <policy digest>, <changes digest>, <approved_by>, <expires_at>]
 ```
 
-The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, `path<TAB>link:sha256:<target><TAB>leads:<path>` for a symbolic link, or for a submodule `path<TAB>gitlink:<commit>`. A path that is checked out in another way than at the base ([below](#how-a-protected-file-is-checked-out)) has `checkout:sha256:<how>` there, after its content if that changed too. For links there is a line more for each file that they [lead to](#links), with its mode and its object in git. A Git LFS file has the SHA-256 and the size of its content, whether that was fetched or not (1.0.0-rc.10). A link or a submodule that a directory took the place of is `deleted`, and the files in that directory have lines of their own; so is a file. Where they are not protected themselves (`**/a`, and `golden/a` is a directory now), nobody would see what is added there later, and no approval can cover it: `approve` says that it is a directory. Protect `**/a/**` as well then. A name with a control character, such as a line end, is written escaped. The gate recomputes it from the work tree, so an approval:
+The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, `path<TAB>link:sha256:<target><TAB>leads:<path>` for a symbolic link, or for a submodule `path<TAB>gitlink:<commit>`. A path that is checked out in another way than at the base ([below](#how-a-protected-file-is-checked-out)) has `checkout:sha256:<how>` there, after its content if that changed too. For links there is a line more for each file that they [lead to](#links) and that the change does not touch itself, with its mode and its object in git. One that the change touches has the line of any other file, with its content alone. A Git LFS file has the SHA-256 and the size of its content, whether that was fetched or not (1.0.0-rc.10). A link or a submodule that a directory took the place of is `deleted`, and the files in that directory have lines of their own; so is a file. Where they are not protected themselves (`**/a`, and `golden/a` is a directory now), nobody would see what is added there later, and no approval can cover it: `approve` says that it is a directory. Protect `**/a/**` as well then. A name with a control character, such as a line end, is written escaped. The gate recomputes it from the work tree, so an approval:
 
 - covers the approved bytes only: changing a protected file again after approval blocks. So does changing what a protected link leads to (1.0.0-rc.10; before, an approval bound where a link points and not what is there). `approve` says where each link leads;
 - names its approver under the signature: editing `approved_by` breaks it;
-- covers content, not permissions: a changed executable bit is not seen;
+- covers content, not permissions: when a file that the change touches gets or loses its executable bit in a later commit, the approval still holds, also for a file that a protected link leads to. `git diff` shows the mode;
 - is refused for a submodule with uncommitted edits, which its commit does not describe (1.0.0-rc.2);
 - is refused for a protected path whose name is not valid UTF-8, because it could not name the file (1.0.0-rc.2);
 - comes from someone other than the gate: `gate` refuses an `--approver-key` that is its own `--sign-key` (1.0.0-rc.2);
@@ -215,6 +273,8 @@ A protected path stands for the bytes that someone who opens it gets (1.0.0-rc.1
 - for each link on the way, and for what the last one leads to: a file, a directory with all that is in it and all that links in it lead to, or a submodule;
 - when a directory above the protected name is the link (`golden` leads to `shared`, `golden/v.json` is protected). A pattern then counts for the names that the files have through the link;
 - for what was reached at the base as well as for what is reached now, in the commit, the index and the work tree. With a list of changed files, and without its base, the links are those there are now.
+
+Where git does not let the gate read the links (it refuses the checkout, or there are only the files, without `.git`), the output, the warnings of the decision and the answer of the API say so (1.0.0-rc.11). With strict acceptance the protection is then unresolved. Where there is no checkout at all, as in a job that has only the list of changed files and the policy file, it is a warning there too.
 
 The links are resolved from what git tracks, as a system does it, and letter case is not regarded. What is not followed gives a warning and refuses nothing:
 

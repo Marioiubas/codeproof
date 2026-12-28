@@ -14,12 +14,7 @@ pub const SRCROOT: &str = "%SRCROOT%";
 /// (1.0.0-rc.1 audit).
 pub fn render_sarif(report: &VerificationReport) -> Result<String> {
     let prefix = repo_prefix(std::path::Path::new(&report.root_path));
-    let unanalyzed: Vec<(String, String)> = report
-        .inconclusive_gates
-        .iter()
-        .filter_map(|g| g.split_once(": not analysed: "))
-        .map(|(file, reason)| (file.to_string(), reason.to_string()))
-        .collect();
+    let unanalyzed = crate::verifier::unanalyzed_of(report);
     let text = render_sarif_scan(
         &report.findings,
         report.mutation.as_ref(),

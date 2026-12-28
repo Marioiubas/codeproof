@@ -601,17 +601,31 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn is_tested(r: &crate::model::RequirementResult) -> bool {
+    use crate::model::EvidenceLevel::{Confirmed, Tested};
+    matches!(r.evidence_level, Confirmed | Tested)
+}
+
 /// One line naming the evidence classes this report actually collected, so a
 /// PASS can never be read as stronger than what backs it.
 pub fn evidence_summary(report: &VerificationReport) -> String {
     let mut parts = vec!["static analysis".to_string()];
     match &report.test_run {
         Some(tr) => match &tr.observed_tests {
+            // Gradle kept them, and they count against a test only.
+            Some(obs) if obs.formats.is_empty() => parts.push(
+                "test suite exit code, and the failures and skips in the results of an earlier run"
+                    .to_string(),
+            ),
             Some(obs) => parts.push(format!(
                 "per-test results ({}, {} passed)",
                 crate::term::md_text(&obs.formats.join("+")),
                 obs.passed_count()
             )),
+            // `unittest -v` and `minitest -v` are read for single tests.
+            None if report.requirements.iter().any(is_tested) => {
+                parts.push("per-test lines of the runner".to_string());
+            }
             None => parts.push("test suite exit code only".to_string()),
         },
         None => parts.push("tests: not run".to_string()),

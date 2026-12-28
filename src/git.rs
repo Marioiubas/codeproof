@@ -440,8 +440,7 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
         return true;
     }
     let git = hardened_git_in_submodule;
-    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
-    if !fields(git(dir), &args).is_ok_and(|s| edited_paths(dir, git, &s).is_empty()) {
+    if !edited_paths(dir, git, &[]).is_ok_and(|edited| edited.is_empty()) {
         return true;
     }
     dirty_submodules_at(dir, hardened_git_in_submodule(dir), depth + 1)
@@ -452,15 +451,24 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
 /// `--assume-unchanged` or `--skip-worktree` git never looks at, and calls
 /// unchanged whatever it holds.
 pub(crate) struct OpenIndex {
+    /// Makes a command that runs in the repository.
+    git: fn(&Path) -> Command,
     copy: Option<tempfile::TempDir>,
     /// The files that had one.
     marked: HashSet<String>,
+    /// Those that are marked to be skipped and are not there.
+    absent: Vec<String>,
 }
 
 impl OpenIndex {
     /// The index of the repository at `top`, or a copy without these marks if
     /// it has any. A file that a sparse checkout leaves out keeps its own.
     pub(crate) fn new(top: &Path) -> Result<Self> {
+        Self::with(top, hardened_git)
+    }
+
+    /// [`OpenIndex::new`] for a repository that `git` makes commands for.
+    fn with(top: &Path, git: fn(&Path) -> Command) -> Result<Self> {
         let run = |git: &mut Command| -> Result<Vec<u8>> {
             let out = git.output().context("git could not be run")?;
             if !out.status.success() {
@@ -471,8 +479,8 @@ impl OpenIndex {
             }
             Ok(out.stdout)
         };
-        let listed = run(hardened_git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
-        let mut marked = Vec::new();
+        let listed = run(git(top).args(["ls-files", "-v", "-z", "--full-name"]))?;
+        let (mut marked, mut absent) = (Vec::new(), Vec::new());
         for entry in listed.split(|b| *b == 0) {
             // `<mark>` SPACE `<path>`
             let [mark, b' ', path @ ..] = entry else {
@@ -483,34 +491,51 @@ impl OpenIndex {
                 path.is_none_or(|p| std::fs::symlink_metadata(p).is_ok())
             };
             let skipped = mark.eq_ignore_ascii_case(&b'S');
-            if (skipped && there()) || (!skipped && mark.is_ascii_lowercase()) {
+            if skipped && !there() {
+                absent.push(String::from_utf8_lossy(path).into_owned());
+            } else if skipped || mark.is_ascii_lowercase() {
                 marked.extend_from_slice(path);
                 marked.push(0);
             }
         }
         if marked.is_empty() {
             return Ok(Self {
+                git,
                 copy: None,
                 marked: HashSet::new(),
+                absent,
             });
         }
-        let index = run(hardened_git(top).args(["rev-parse", "--git-path", "index"]))?;
+        let index = run(git(top).args(["rev-parse", "--git-path", "index"]))?;
         let index = index.strip_suffix(b"\n").unwrap_or(&index);
         let index = exact_os_string(index).context("the index has no name on this system")?;
         let names = marked.split(|b| *b == 0).filter(|n| !n.is_empty());
         let copy = Self {
+            git,
             copy: Some(tempfile::tempdir()?),
             marked: names
                 .map(|n| String::from_utf8_lossy(n).into_owned())
                 .collect(),
+            absent,
         };
-        std::fs::copy(top.join(index), copy.path().context("no copy")?)?;
+        let (index, path) = (top.join(index), copy.path().context("no copy")?);
+        // Git compares the content of a file that was written when the index
+        // was, or later: its time and size alone may be those of before. Every
+        // file is older than a copy, and than what `update-index` writes, so
+        // the time of the index itself is put back on each.
+        let written = std::fs::metadata(&index)?.modified()?;
+        let as_old = || -> Result<()> {
+            let file = std::fs::File::options().write(true).open(&path)?;
+            Ok(file.set_modified(written)?)
+        };
+        std::fs::write(&path, std::fs::read(&index)?)?;
+        as_old()?;
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
-            let mut git = hardened_git(top);
-            copy.use_in(&mut git);
-            run(git
+            run(copy
+                .git(top)
                 .args(["update-index", mark, "-z", "--stdin"])
                 .stdin(input(&marked)?))?;
+            as_old()?;
         }
         Ok(copy)
     }
@@ -524,12 +549,109 @@ impl OpenIndex {
         self.marked.contains(path)
     }
 
+    /// A command that runs at `top` and reads it.
+    fn git(&self, top: &Path) -> Command {
+        let mut git = (self.git)(top);
+        self.use_in(&mut git);
+        git
+    }
+
     /// Makes `git` read it.
     pub(crate) fn use_in(&self, git: &mut Command) {
         if let Some(path) = self.path() {
             git.env("GIT_INDEX_FILE", path);
         }
     }
+}
+
+/// Splits `absent`, files of the work tree at `top` that git was told to skip
+/// and that are not there, into those that a sparse checkout leaves out and
+/// the others. The mark alone says nothing: whoever deletes a file can set it.
+fn left_out(
+    top: &Path,
+    git: fn(&Path) -> Command,
+    absent: Vec<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let ask = |args: &[&str]| -> Result<Vec<u8>> {
+        Ok(git(top).args(args).output()?.stdout.trim_ascii().to_vec())
+    };
+    if absent.is_empty() || ask(&["config", "--bool", "core.sparseCheckout"])? != b"true" {
+        return Ok((vec![], absent));
+    }
+    let mut names = absent.join("\0").into_bytes();
+    names.push(0);
+    let rules = git(top)
+        .args(["sparse-checkout", "check-rules", "-z"])
+        .stdin(input(&names)?)
+        .output()?;
+    if rules.status.success() {
+        let there: HashSet<&[u8]> = rules.stdout.split(|b| *b == 0).collect();
+        // A name that is not UTF-8 is not the one that git was asked about.
+        let out = |p: &String| !there.contains(p.as_bytes()) && !p.contains('\u{fffd}');
+        return Ok(absent.into_iter().partition(out));
+    }
+    // Git before 2.41 does not say.
+    let file = ask(&["rev-parse", "--git-path", "info/sparse-checkout"])?;
+    let file = exact_os_string(&file).context("git named no file of patterns")?;
+    let any_case = ask(&["config", "--bool", "core.ignoreCase"])? == b"true";
+    let cone = ask(&["config", "--bool", "core.sparseCheckoutCone"])? == b"true";
+    let patterns = std::fs::read_to_string(top.join(file)).ok();
+    let Some(patterns) = patterns.and_then(|text| sparse_patterns(&text, any_case)) else {
+        return Ok((vec![], absent));
+    };
+    let out = |path: &String| {
+        // A cone has every file at the top, whatever its patterns say.
+        !(cone && !path.contains('/'))
+            && !patterns
+                .matched_path_or_any_parents(path, false)
+                .is_ignore()
+    };
+    Ok(absent.into_iter().partition(out))
+}
+
+/// The patterns of a sparse checkout. They are those of a `.gitignore`, only
+/// that what matches is there, and that a directory decides for what lies in it
+/// unless the file is named itself. `None` where one has more than `*` and `?`
+/// in it, which git may read in another way.
+fn sparse_patterns(text: &str, any_case: bool) -> Option<ignore::gitignore::Gitignore> {
+    let mut patterns = ignore::gitignore::GitignoreBuilder::new("");
+    patterns.case_insensitive(any_case).ok()?;
+    for line in text.lines() {
+        if line.contains(['\\', '[', '\u{feff}']) {
+            return None;
+        }
+        // Git knows no alternatives.
+        let line = line.replace('{', "\\{").replace('}', "\\}");
+        patterns.add_line(None, &line).ok()?;
+    }
+    patterns.build().ok()
+}
+
+/// The files that git tracks in the work tree at `top` and in its submodules,
+/// and that a sparse checkout leaves out.
+pub fn not_checked_out(top: &Path) -> Result<Vec<String>> {
+    fn at(
+        dir: &Path,
+        git: fn(&Path) -> Command,
+        prefix: &str,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) -> Result<()> {
+        let absent = OpenIndex::with(dir, git)?.absent;
+        let left_out = left_out(dir, git, absent)?.0;
+        out.extend(left_out.iter().map(|path| format!("{prefix}{path}")));
+        for rel in submodules_in(dir, git)? {
+            let sub = dir.join(&rel);
+            if depth < MAX_SUBMODULE_DEPTH && is_own_work_tree(&sub) {
+                let prefix = format!("{prefix}{rel}/");
+                at(&sub, hardened_git_in_submodule, &prefix, depth + 1, out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    at(top, hardened_git, "", 0, &mut out)?;
+    Ok(out)
 }
 
 /// The attributes that decide which bytes a checkout writes for a file. The
@@ -816,10 +938,16 @@ pub(crate) fn lfs_contents(top: &Path, paths: &[String]) -> Result<HashMap<Strin
         .collect()
 }
 
-/// The paths in the output of `git status --porcelain=v1 -z` that differ from
-/// `HEAD`, without those that are [`as_checked_out`].
-fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+/// The paths that `git status` with the options `more` names at `top`, without
+/// those that are [`as_checked_out`]. Files that git was told not to look at
+/// are looked at like any other ([`OpenIndex`]): with an edit hidden from it,
+/// `verify` called a tree clean that was not its commit (1.0.0-rc.10 audit).
+/// One that is not there is an edit too, unless it is [`left_out`].
+fn edited_paths(top: &Path, git: fn(&Path) -> Command, more: &[&str]) -> Result<Vec<String>> {
+    let mut index = OpenIndex::with(top, git)?;
+    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
+    let status = fields(index.git(top), &[&args[..], more].concat())?;
+    let mut out = left_out(top, git, std::mem::take(&mut index.absent))?.1;
     let mut maybe = HashMap::new();
     let mut entries = status.iter();
     while let Some(e) = entries.next() {
@@ -835,10 +963,10 @@ fn edited_paths(top: &Path, git: fn(&Path) -> Command, status: &[String]) -> Vec
         out.push(path.to_string());
     }
     if !maybe.is_empty() {
-        let same = as_checked_out(top, git, None, &maybe);
+        let same = as_checked_out(top, git, Some(&index), &maybe);
         out.retain(|p| !same.contains(p));
     }
-    out
+    Ok(out)
 }
 
 /// The files of the work tree at `top` that git tracks and that differ from
@@ -900,14 +1028,7 @@ fn edits_at(
     depth: usize,
     out: &mut Vec<String>,
 ) -> Result<()> {
-    let args = [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=no",
-        IGNORE_SUBMODULE_TREES,
-    ];
-    let edited = edited_paths(dir, git, &fields(git(dir), &args)?);
+    let edited = edited_paths(dir, git, &["--untracked-files=no"])?;
     out.extend(edited.iter().map(|path| format!("{prefix}{path}")));
     for rel in submodules_in(dir, git)? {
         let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
@@ -960,9 +1081,7 @@ fn untracked_at(
 /// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {
     let (top, _) = top_and_prefix(root)?;
-    let args = ["status", "--porcelain=v1", "-z", IGNORE_SUBMODULE_TREES];
-    let status = fields(hardened_git(&top), &args).ok()?;
-    if !edited_paths(&top, hardened_git, &status).is_empty() {
+    if !edited_paths(&top, hardened_git, &[]).ok()?.is_empty() {
         return Some(true);
     }
     // `git status` answered for the whole work tree; the submodules must be

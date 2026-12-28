@@ -21,10 +21,11 @@
 //! at its word.
 
 use crate::listing::{Plan, plan_at};
+use crate::not_again::{self, Tasks, Tool};
 use crate::run_config::{self, Place};
 use crate::run_outcome::{Failures, Sums};
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -80,8 +81,13 @@ pub(crate) struct Said {
     /// of them is read: see `run_outcome`.
     sums: [Sums; 2],
     stream: usize,
-    /// The command of the one script that ran.
-    script: Option<String>,
+    /// The scripts that were printed, with their names where they have one.
+    scripts: Vec<(String, String)>,
+    /// What was not run again, and whether Gradle named a task.
+    cached: Tasks,
+    names_tasks: bool,
+    /// Of these, the tests that Turborepo does not show.
+    unseen: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -116,20 +122,31 @@ impl Said {
         self.cargo.started |= part.cargo.started;
         self.cargo.result |= part.cargo.result;
         self.done.extend(part.done.iter().cloned());
+        self.cached.extend(part.cached.iter().cloned());
+        self.names_tasks |= part.names_tasks;
+        self.unseen.extend(part.unseen.iter().cloned());
         self.unread = true;
     }
 
     /// Puts the sums of the part that is not kept in their place. `stream` is
     /// 0 for the standard output.
-    pub(crate) fn fill(&mut self, stream: usize, part: &Said) {
-        self.sums[stream].fill(&part.sums[0]);
+    pub(crate) fn fill(&mut self, stream: usize, part: &Said, all_read: bool) {
+        self.sums[stream].fill(&part.sums[0], all_read);
     }
 
     /// What this says of failures, for `run_outcome::judge`.
-    pub(crate) fn into_failures(self) -> Failures {
+    pub(crate) fn into_failures(self, command: &str, root: Option<&Path>) -> Failures {
+        let started = crate::exit_path::read(command, root, &self.scripts);
+        let mut cached = self.cached;
+        if !self.names_tasks {
+            cached.extend(not_again::asked_quietly(&started.runs));
+        }
         Failures {
+            started,
             sums: self.sums,
-            script: self.script,
+            cached,
+            not_again: Vec::new(),
+            unseen: self.unseen,
         }
     }
 
@@ -142,7 +159,8 @@ impl Said {
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
-            self.sums[self.stream].read(line);
+            let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);
+            self.sums[self.stream].read(line, is_indented);
         }
         if !WORDS.is_match(line) {
             debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
@@ -153,6 +171,7 @@ impl Said {
         if let Some(says) = self.around.says(line) {
             self.add(says);
         }
+        self.read_cached(line);
         // The logs of a task that ran before are not shown again.
         self.ran |= line.contains("cache hit, suppressing logs");
         self.surefire |= SUREFIRE_GOAL.is_match(line);
@@ -171,6 +190,29 @@ impl Said {
             }
         }
         NODE.is_match(line)
+    }
+
+    /// The tests that did not run, as their result was there.
+    fn read_cached(&mut self, line: &str) {
+        self.names_tasks |= line.starts_with("> Task :");
+        const FROM: &[(&LazyLock<Regex>, Tool)] = &[
+            (&GRADLE_CACHED, Tool::Gradle),
+            (&TURBO_CACHED, Tool::Turbo),
+            (&NX_CACHED, Tool::Nx),
+            (&CTEST_SKIPPED, Tool::Ctest),
+        ];
+        for (pattern, tool) in FROM {
+            if let Some(c) = pattern.captures(line)
+                && self.cached.len() < not_again::MAX_TASKS
+                && !GRADLE_BUILDS.is_match(&c[1])
+            {
+                let is_test = ["test", "spec", "e2e"].iter().any(|t| c[1].contains(t));
+                if *tool == Tool::Turbo && is_test && line.contains("suppressing logs") {
+                    self.unseen.insert(c[1].to_string());
+                }
+                self.cached.insert((*tool, c[1].to_string()));
+            }
+        }
     }
 
     /// What Cargo and make say of what they start.
@@ -242,7 +284,9 @@ impl Said {
     }
 
     fn echo(&mut self, name: &str, command: &str) {
-        self.script = self.echoes.is_empty().then(|| command.to_string());
+        if self.scripts.len() < MAX_SCRIPTS {
+            self.scripts.push((name.to_string(), command.to_string()));
+        }
         *self.echoes.entry(name.to_string()).or_default() += 1;
         let mut nowhere = Place::new(None);
         self.echoed
@@ -326,6 +370,10 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
 /// Reads whole lines of an output that are not kept. Only those are looked
 /// at that hold a word some rule needs. Returns how many that were.
 pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
+    // They have not been cleaned with the rest: see `crate::plain`.
+    let text = String::from_utf8_lossy(lines);
+    let text = crate::plain::plain(&text);
+    let lines = text.as_bytes();
     let mut looked_at = 0;
     let mut from = 0;
     while let Some(m) = WORDS_BYTES.find_at(lines, from) {
@@ -336,7 +384,6 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
         // No runner writes a sum that long.
         let line = &lines[start..end.min(start + MAX_LINE)];
         let line = String::from_utf8_lossy(line);
-        let line = crate::term::strip_ansi(&line);
         said.read(&line, None);
         // Which of the points is a suite's is not told here: in doubt, none.
         said.may_have_run |= TAP_POINT.is_match(&line) && !TAP_NO_RUN.is_match(&line);
@@ -347,6 +394,8 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
 }
 
 pub(crate) const MAX_LINE: usize = 64 * 1024;
+/// How many scripts are looked at that the output names.
+const MAX_SCRIPTS: usize = 200;
 
 /// What a line says, also behind the name of a package: with several, that
 /// may stand before it.
@@ -369,7 +418,6 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     let mut node = NodeFiles::new(root);
     for (stream, text) in [stdout, stderr].into_iter().enumerate() {
         said.stream = stream;
-        let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
         let mut echo = Echo::default();
         said.around = Around::default();
@@ -738,7 +786,6 @@ pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> boo
     }
     let mut passed = false;
     for text in [stdout, stderr] {
-        let text = crate::term::strip_ansi(text);
         for line in text.lines() {
             let line = line.trim();
             let from_go = go_json(line);
@@ -884,7 +931,7 @@ pattern!(
 pattern!(GO_TASK, r#"^task: Task "([^"]+)" is up to date$"#);
 // The points of `pytest -qq`, which prints no sum. `,`, `u` and `-` are of
 // subtests.
-pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+%\]$");
+pattern!(PYTEST_POINTS, r"^([.sxXFERu,-]+) +\[ *\d+(?:%|/\d+)\]$");
 // `test_a.py::test_a PASSED [100%]`, below the same name without a result
 // if the test has subtests.
 pattern!(
@@ -931,6 +978,16 @@ pattern!(
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
 pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
+pattern!(GRADLE_CACHED, r"^> Task (:\S+) +(?:UP-TO-DATE|FROM-CACHE)$");
+pattern!(TURBO_CACHED, r"^([\w@/.:#-]+): cache hit,");
+pattern!(
+    NX_CACHED,
+    r"nx run ([\w@/.-]+:[\w.-]+)\S*(?: .*)? +\[(?:local cache|remote cache|existing outputs match the cache.*)\]"
+);
+pattern!(
+    CTEST_SKIPPED,
+    r"^\d+/\d+ Test +#\d+: (\S+) \.*\*\*\*(?:Skipped|Not Run \(Disabled\)) "
+);
 pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
 // Of any other, a build may well be the one that runs its tests (`smoke`).
 pattern!(
@@ -993,7 +1050,6 @@ const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"
 
 /// A word of each rule there is, so that most lines need no other look.
 const WORDS_OF_RULES: &[&str] = &[
-    "\u{1b}[",
     // Of the lines around one, too: see `Around`.
     "Running ",
     "PHPUnit ",
@@ -1039,6 +1095,7 @@ const WORDS_OF_RULES: &[&str] = &[
     "--- PASS",
     "--- FAIL",
     "cache hit",
+    "nx run ",
     " in 0",
     " in 1",
     " in 2",

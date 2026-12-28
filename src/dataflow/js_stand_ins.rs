@@ -70,6 +70,11 @@ pub(super) struct FileStandIns<'t, 's> {
     pub(super) modules: BTreeSet<String>,
     /// Whether a hook runs the code.
     set_up_runs: bool,
+    /// Whether one does more with it than to make objects, once that is asked.
+    set_up_uses: OnceCell<bool>,
+    hooks: Vec<Node<'t>>,
+    /// How many mocks in one another are being read.
+    within: Cell<usize>,
     /// What is known to be the test's own (see [`own`]), by node.
     owns: RefCell<BTreeMap<usize, Option<bool>>>,
     /// Where such a value makes an object of the project.
@@ -414,6 +419,7 @@ impl<'t, 's> FileStandIns<'t, 's> {
             }
             leaves(range, scope.index, &mut links);
         }
+        out.hooks = hooks.iter().map(|(h, ..)| *h).collect();
         out.set_up_runs = hooks.iter().any(|(h, ..)| out.runs_code(*h));
         // `beforeAll` goes first, else they run as they are written.
         hooks.sort_by_key(|(_, _, each)| *each);
@@ -1412,6 +1418,18 @@ impl<'t, 's> FileStandIns<'t, 's> {
     /// What a mock made on its own stands for: `jest.fn(() => 1)`,
     /// `mock<RateLimiter>()`.
     fn kind_of_mock(&self, n: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
+        // `jest.fn(jest.fn(…))`: each asks for what is in it.
+        let within = self.within.get();
+        if within > DEEP {
+            return None;
+        }
+        self.within.set(within + 1);
+        let kind = self.kind_of_made(n, scope, at);
+        self.within.set(within);
+        kind
+    }
+
+    fn kind_of_made(&self, n: Node<'t>, scope: &Scope<'t, 's>, at: usize) -> Option<Kind> {
         let source = self.source;
         let (base, links) = chain(n, source);
         let f = base
@@ -1800,6 +1818,11 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 
     fn asks(&self, n: Node<'t>, ask: Ask) -> Option<Says> {
+        self.asks_after(n, ask, self.file.set_up_runs)
+    }
+
+    /// `ran`: whether the code ran before the test begins.
+    fn asks_after(&self, n: Node<'t>, ask: Ask, ran: bool) -> Option<Says> {
         if self.is_empty() {
             return None;
         }
@@ -1811,16 +1834,16 @@ impl<'t> TestStandIns<'_, 't, '_> {
             Some(Says::Lost) => {
                 let class = place.class.clone();
                 let class = class.filter(|_| self.scope.index.is_new(&place, at));
-                let class = class.and_then(|c| self.outside(&Place::of(c), at, ask));
-                class.or_else(|| self.outside(&place, at, ask).map(|_| Says::No))
+                let class = class.and_then(|c| self.outside(&Place::of(c), at, ask, ran));
+                class.or_else(|| self.outside(&place, at, ask, ran).map(|_| Says::No))
             }
-            None => self.outside(&place, at, ask),
+            None => self.outside(&place, at, ask, ran),
             here => here,
         }
     }
 
     /// The same by what was in place before the test.
-    fn outside(&self, place: &Place, at: usize, ask: Ask) -> Option<Says> {
+    fn outside(&self, place: &Place, at: usize, ask: Ask, ran: bool) -> Option<Says> {
         let hooks = ask(&self.file.everywhere, place, at);
         let module = || ask(&self.file.mocked, place, at).filter(|s| *s != Says::Lost);
         let all = match hooks {
@@ -1832,7 +1855,7 @@ impl<'t> TestStandIns<'_, 't, '_> {
         let restored = self.scope.restored.is_some_and(|r| r <= at);
         Some(match all {
             _ if restored => Says::No,
-            Says::Since(_) if self.file.set_up_runs => Says::No,
+            Says::Since(_) if ran => Says::No,
             Says::Since(_) => Says::Since(0),
             says => says,
         })
@@ -2002,23 +2025,64 @@ impl<'t> TestStandIns<'_, 't, '_> {
     }
 }
 
-impl<'t> super::unclear::Names<'t> for TestStandIns<'_, 't, '_> {
+/// What is known of the names of a test, for the note that nothing is known of
+/// the code from what it asserts.
+pub(super) struct Known<'a, 'f, 't, 's> {
+    test: &'a TestStandIns<'f, 't, 's>,
+    /// Whether a hook runs the code, and does not only make things.
+    ran: bool,
+}
+
+impl<'a, 'f, 't, 's> Known<'a, 'f, 't, 's> {
+    pub(super) fn new(test: &'a TestStandIns<'f, 't, 's>, defines: &dyn Fn(&str) -> bool) -> Self {
+        let file = test.file;
+        let ran = file.set_up_runs
+            && *file.set_up_uses.get_or_init(|| {
+                file.hooks.iter().any(|hook| {
+                    let body = hook.child_by_field_name("body").unwrap_or(*hook);
+                    let test = file.test(*hook);
+                    let names = Known {
+                        test: &test,
+                        ran: false,
+                    };
+                    !super::unclear::only_makes(body, file.source, &names, defines)
+                })
+            });
+        Self { test, ran }
+    }
+
+    fn asks(&self, n: Node<'t>, ask: Ask) -> Option<Says> {
+        self.test.asks_after(n, ask, self.ran)
+    }
+}
+
+impl<'t> super::unclear::Names<'t> for Known<'_, '_, 't, '_> {
     fn is_replaced(&self, callee: Node<'t>) -> bool {
         let says = self.asks(callee, Index::answers);
         matches!(says, Some(Says::Yes | Says::Since(_)))
     }
 
     fn is_own(&self, n: Node<'t>) -> bool {
-        self.is_mock(n) || self.holds(n)
+        self.asks(n, Index::answers).is_some_and(|s| s != Says::No)
+            || self.test.is_mock(n)
+            || self
+                .asks(n, Index::holds)
+                .is_some_and(|says| self.test.certain(says))
     }
 
     fn is_code(&self, name: &str) -> bool {
-        self.file.code.contains(name)
+        self.test.file.code.contains(name)
+    }
+
+    /// What a hook made is in a variable of the file, which is no code.
+    fn is_made(&self, _: Node<'t>) -> bool {
+        false
     }
 
     fn is_tool(&self, callee: Node<'t>) -> bool {
-        let root = self.file.root(callee);
-        self.file.is_a_tool(root, &self.scope) && !self.file.functions.contains_key(root)
+        let file = self.test.file;
+        let root = file.root(callee);
+        file.is_a_tool(root, &self.test.scope) && !file.functions.contains_key(root)
     }
 
     fn of_text(&self) -> &'static [&'static str] {

@@ -172,9 +172,11 @@ fn walk<'t>(
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let attrs = collect_preceding_attributes(node, fam, source);
+            // `#[tokio::test]` below `#[test_case(…)]`: it has a table.
             let test_kind = attrs
                 .iter()
-                .find_map(|a| super::decl::rust_test_attribute(a));
+                .filter_map(|a| super::decl::rust_test_attribute(a))
+                .max_by_key(|k| *k == crate::model::TestKind::Parameterised);
             let is_test_fn = test_kind.is_some();
             let ignored = super::decl::rust_ignored(&attrs);
             let is_ignored = ignored == RustIgnored::All;
@@ -775,9 +777,10 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
     if !source.contains("Err(") && !source.contains("mod ") && !source.contains("bail") {
         return;
     }
+    let fam = crate::walk::Links::new(root);
     let has_tests = |n: Node<'_>| {
         n.kind() == "mod_item" && n.child_by_field_name("body").is_some() && {
-            let mut before = n.prev_sibling();
+            let mut before = fam.prev_sibling(n);
             let mut found = false;
             for _ in 0..8 {
                 let Some(b) = before.filter(|b| b.kind().contains("attribute")) else {
@@ -785,7 +788,7 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
                 };
                 let text = node_text(b, source);
                 found |= text.contains("cfg(") && text.contains("test");
-                before = b.prev_sibling();
+                before = fam.prev_sibling(b);
             }
             found
         }

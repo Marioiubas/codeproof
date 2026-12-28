@@ -241,6 +241,7 @@ const MAKES: &[&str] = &[
 ];
 
 const SCHEDULES: &[&str] = &[
+    "execute",
     "schedule",
     "scheduleAtFixedRate",
     "scheduleWithFixedDelay",
@@ -350,6 +351,8 @@ struct Chains<'t, 's> {
     /// What a `subscribe` drops is kept: a hook of Reactor or RxJava that
     /// the file sets takes it, or RxJava 1 throws it.
     hooked: bool,
+    /// The names that were asked about, and whether each is an executor.
+    executors: RefCell<HashMap<&'s str, bool>>,
 }
 
 /// How many variables deep a value is followed, and in how many lambdas a
@@ -402,6 +405,7 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> (Vec<Span>, Unsettled) {
                 .strip_prefix("import ")
                 .is_some_and(|i| i.trim_start().starts_with("rx."))
         }),
+        executors: RefCell::default(),
     };
     let mut lost = Vec::new();
     let mut unsettled = Vec::new();
@@ -455,6 +459,18 @@ fn evident(ty: &str) -> Option<&str> {
     ty.starts_with(char::is_uppercase).then_some(ty)
 }
 
+/// Whether a type is one of `java.util.concurrent` that runs what it is given
+/// on another thread, or a value is made by one: `Executors.newFixedThreadPool(2)`.
+fn is_executor_type(text: &str) -> bool {
+    const EXECUTORS: &str = "AbstractExecutorService CompletionService ExecutorCompletionService \
+         ExecutorService Executors ForkJoinPool ScheduledExecutorService \
+         ScheduledThreadPoolExecutor ThreadPoolExecutor Timer";
+    let text = text.strip_prefix("new ").unwrap_or(text);
+    let text = text.strip_prefix("java.util.concurrent.").unwrap_or(text);
+    let name = text.split(|c: char| !c.is_alphanumeric()).next();
+    EXECUTORS.split_whitespace().any(|e| Some(e) == name)
+}
+
 /// `Mono<Integer>` and `reactor.core.publisher.Mono<Integer>` are `Mono`.
 fn base_type(ty: &str) -> &str {
     let ty = ty.split(['<', '(', '?']).next().unwrap_or(ty).trim();
@@ -474,7 +490,7 @@ impl<'t, 's> Chains<'t, 's> {
             match n.kind() {
                 "identifier" => self.names.entry(node_text(n, source)).or_default().push(n),
                 // Java. `var m = Mono.just(1)` tells its type by its value.
-                "variable_declarator" | "formal_parameter" => {
+                "variable_declarator" | "formal_parameter" | "resource" => {
                     if let Some(name) = n.child_by_field_name("name") {
                         let ty = n
                             .child_by_field_name("type")
@@ -792,11 +808,94 @@ impl<'t, 's> Chains<'t, 's> {
         if MAKES.contains(&call.name) {
             return TYPES.contains(&base_type(object));
         }
-        SCHEDULES.contains(&call.name) && {
-            let r = object.to_ascii_lowercase();
-            ["exec", "pool", "service", "scheduler", "timer"]
-                .iter()
-                .any(|w| r.contains(w))
+        SCHEDULES.contains(&call.name)
+            // A handler of what no thread caught sees what `execute` runs.
+            && !(call.name == "execute" && self.hooked)
+            && call.object.is_some_and(|o| self.is_executor(o))
+    }
+
+    /// Whether an object runs what it is given on another thread: by its type
+    /// where the file declares it, else by its name. Not where the file gives
+    /// it something that runs it at once.
+    fn is_executor(&self, o: Node<'t>) -> bool {
+        let text = self.text(o);
+        let by_name = || {
+            let text = text.to_ascii_lowercase();
+            let words = ["exec", "pool", "service", "scheduler", "timer"];
+            words.iter().any(|w| text.contains(w))
+        };
+        if self.is_direct(o) {
+            return false;
+        }
+        if is_executor_type(text) {
+            return true;
+        }
+        if self.call(o).is_some() {
+            return self.own_type(o).map_or_else(by_name, is_executor_type);
+        }
+        let Some(name) = self.root(o) else {
+            return false;
+        };
+        let Some(all) = self.declared.get(name) else {
+            return by_name();
+        };
+        if let Some(known) = self.executors.borrow().get(name) {
+            return *known;
+        }
+        let given = self.names.get(name).into_iter().flatten();
+        let given = given.filter_map(|n| {
+            let mut of = self.links.parent(*n)?;
+            if matches!(
+                of.kind(),
+                "field_access" | "navigation_expression" | "variable_declaration"
+            ) {
+                of = self.links.parent(of)?;
+            }
+            let sets = matches!(
+                of.kind(),
+                "assignment_expression"
+                    | "assignment"
+                    | "variable_declarator"
+                    | "resource"
+                    | "property_declaration"
+            );
+            named(of)
+                .last()
+                .copied()
+                .filter(|v| sets && v.start_byte() >= n.end_byte())
+        });
+        let given: Vec<_> = given.collect();
+        let is_one = |v: &Node<'t>| {
+            is_executor_type(self.text(*v)) || self.own_type(*v).is_some_and(is_executor_type)
+        };
+        let is = !given.iter().any(|v| self.is_direct(*v))
+            && (all.iter().any(|d| is_executor_type(d.ty)) || given.iter().any(is_one));
+        self.executors.borrow_mut().insert(name, is);
+        is
+    }
+
+    /// The type of what a call of a method of the file gives.
+    fn own_type(&self, call: Node<'t>) -> Option<&'s str> {
+        let call = self.call(call).filter(|c| c.object.is_none())?;
+        self.returns.get(call.name).copied()
+    }
+
+    /// `Runnable::run`, a lambda, an object of a class of the project's own,
+    /// Guava's `directExecutor()`.
+    fn is_direct(&self, value: Node<'t>) -> bool {
+        let text = self.text(value);
+        match value.kind() {
+            "lambda_expression" | "method_reference" | "lambda_literal" | "callable_reference"
+            | "object_literal" => true,
+            "object_creation_expression" => {
+                named(value).iter().any(|c| c.kind() == "class_body") || !is_executor_type(text)
+            }
+            // `SyncExecutor()` in Kotlin.
+            "call_expression" if text.starts_with(char::is_uppercase) => {
+                let name = text.split('(').next().unwrap_or(text);
+                !name.contains('.') && !is_executor_type(name)
+            }
+            _ => text.contains("irectExecutor"),
         }
     }
 
@@ -1014,7 +1113,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 "lambda_expression" => self.lambda_value(p),
                 "lambda_literal" => {
-                    if named(p).last() == Some(&n) {
+                    if self.is_last(n) {
                         self.lambda_value(p)
                     } else {
                         Err(Value::Dropped)
@@ -1022,7 +1121,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 // Kotlin: a statement, or the value of what is around it.
                 "block" => {
-                    let last = named(p).last() == Some(&n);
+                    let last = self.is_last(n);
                     match self.links.parent(p) {
                         Some(q)
                             if last
@@ -1049,6 +1148,13 @@ impl<'t, 's> Chains<'t, 's> {
             self.known.extend(path.into_iter().map(|k| (k, v)));
         }
         v
+    }
+
+    /// Whether nothing but comments comes after `n` in its block. Not by the
+    /// list of what is there: each of its statements may ask.
+    fn is_last(&self, n: Node<'t>) -> bool {
+        let next = |n: &Node<'t>| self.links.next_sibling(*n);
+        !std::iter::successors(next(&n), next).any(|s| s.is_named() && !s.is_extra())
     }
 
     /// What calling a method on a pipeline does with its failure: `Ok` when
@@ -1239,6 +1345,20 @@ impl<'t, 's> Chains<'t, 's> {
             })
     }
 
+    /// Whether a call works out what an assertion is given, and so comes
+    /// before it: `assertEquals(3, Calc.add(1, 2))`. A function that is given
+    /// to one (`assertDoesNotThrow(() -> …)`) tells what it tells.
+    fn is_asserted(&self, node: Node<'t>) -> bool {
+        let around = self.links.ancestors(node);
+        around
+            .take_while(|p| {
+                // Kotlin's calls stand in their block without a statement.
+                let ends = ["statement", "statements", "block", "body", "declaration"];
+                !is_lambda(*p) && !ends.iter().any(|e| p.kind().ends_with(e))
+            })
+            .any(|p| p != node && self.call(p).is_some_and(|c| c.name.starts_with("assert")))
+    }
+
     /// Where in `lambda` it last tells the test something.
     fn last_tell(&self, lambda: Node<'t>) -> Option<usize> {
         let (start, end) = (lambda.start_byte(), lambda.end_byte());
@@ -1260,6 +1380,7 @@ impl<'t, 's> Chains<'t, 's> {
                         .ancestors(t.node)
                         .take_while(|p| *p != lambda)
                         .any(|p| matches!(p.kind(), "finally_clause" | "finally_block"))
+                    || self.is_asserted(t.node)
                 {
                     return false;
                 }

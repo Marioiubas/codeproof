@@ -678,6 +678,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.record_calls(&name, s.callees.clone());
         }
     }
+    h.ruby_constants = super::hollow::ruby_constants(root, source);
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h.defs = crate::dataflow::defs::Defs::read(Family::Ruby, root, source, judged);
     h

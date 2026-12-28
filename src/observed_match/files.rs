@@ -1,6 +1,7 @@
 //! The project's source files, and which of them a result names.
 
 use super::classes::dotted;
+use super::outside::Outside;
 use super::parts;
 use super::paths::{Meant, Paths, Starts, starts_of};
 use crate::language::Language;
@@ -8,6 +9,7 @@ use crate::model::ResultHints;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 /// A configuration of Vitest, which can put the root of all paths elsewhere.
 fn is_vite_config(name: &str) -> bool {
@@ -31,6 +33,7 @@ pub(super) struct Files<'a> {
     root: Option<&'a Path>,
     command: String,
     hints: Option<&'a ResultHints>,
+    outside: Rc<Outside>,
     /// The files of the tests in the list.
     own: BTreeSet<&'a str>,
     /// The paths and Python modules that the results of the run name.
@@ -50,12 +53,27 @@ struct Read {
     settled: HashMap<String, usize>,
 }
 
+/// What is left of a whole path below `root`. On Windows a runner can write
+/// `c:/x` for `C:\x`.
+fn without_root<'p>(path: &'p str, root: &str) -> Option<&'p str> {
+    let is_sep = |b: u8| b == b'/' || b == b'\\';
+    let same = |a: u8, b: u8| {
+        a == b || cfg!(windows) && (a.eq_ignore_ascii_case(&b) || is_sep(a) && is_sep(b))
+    };
+    let begins =
+        path.len() >= root.len() && path.bytes().zip(root.bytes()).all(|(a, b)| same(a, b));
+    // Bytes that are the same end a character at the same place.
+    begins
+        .then(|| path.get(root.len()..))??
+        .strip_prefix(['/', '\\'])
+}
+
 impl<'a> Files<'a> {
     /// `named` are the file and the class of each result.
     pub fn new<'r>(
         root: Option<&'a Path>,
         command: Option<&str>,
-        hints: &'a ResultHints,
+        (hints, outside): (&'a ResultHints, Rc<Outside>),
         own: BTreeSet<&'a str>,
         named: impl Iterator<Item = (&'r str, &'r [String])>,
     ) -> Self {
@@ -63,6 +81,7 @@ impl<'a> Files<'a> {
             root,
             command: command.unwrap_or_default().to_string(),
             hints: Some(hints),
+            outside,
             own,
             ..Self::default()
         };
@@ -88,13 +107,13 @@ impl<'a> Files<'a> {
         let drive = path.as_bytes().get(1) == Some(&b':');
         let below = |root: &Path| {
             let root = root.to_str().filter(|_| root.is_absolute())?;
-            path.strip_prefix(root)?.strip_prefix(['/', '\\'])
+            without_root(path, root)
         };
         // It can have the path without the links in it: `/private/tmp/x`.
         let below = self
             .root
             .filter(|_| path.starts_with('/') || drive)
-            .and_then(|r| below(r).or_else(|| below(&r.canonicalize().ok()?)));
+            .and_then(|r| below(r).or_else(|| below(&crate::paths::canonicalize(r).ok()?)));
         match below {
             Some(p) => (p, false),
             None => (path, path.starts_with(['/', '\\']) || drive),
@@ -149,8 +168,8 @@ impl<'a> Files<'a> {
                 dirs.iter().map(at).collect::<Vec<_>>()
             });
             for path in named {
-                let inside = !path.is_empty() && !path.split('/').any(|p| p == "..");
-                if inside
+                // One with a drive leads to itself wherever it is joined.
+                if crate::runtime::stays_in_root(&path)
                     && !all.contains(&path)
                     && Language::from_path(Path::new(&path)).is_some()
                     && self.root.is_some_and(|r| r.join(&path).is_file())
@@ -167,11 +186,12 @@ impl<'a> Files<'a> {
                 super::sessions::settled(r, &whole, &split, &h.sessions, &h.other_paths)
             });
             let paths = Paths::new(&split, starts.clone(), whole.clone());
+            let paths = paths.beside(self.outside.clone());
             let python: Vec<usize> = (0..all.len())
                 .filter(|&i| all[i].ends_with(".py"))
                 .collect();
             let split: Vec<Vec<&str>> = python.iter().map(|&i| dotted(&all[i])).collect();
-            let modules = Paths::new(&split, starts, whole);
+            let modules = Paths::new(&split, starts, whole).beside(self.outside.clone());
             Read {
                 numbers: all.iter().cloned().zip(0..).collect(),
                 all,
@@ -208,6 +228,9 @@ impl<'a> Files<'a> {
         if let Some(i) = self.number(path).filter(|_| of_jvm || is_whole) {
             return vec![i].into();
         }
+        if let Some(own) = self.outside.own(reported) {
+            return self.number(&own).into_iter().collect::<Vec<_>>().into();
+        }
         let read = self.read();
         let of = read.paths.meant(&parts(path), absolute, report);
         // One of those that the path alone leaves.
@@ -219,6 +242,9 @@ impl<'a> Files<'a> {
 
     /// The files that a dotted name of a Python module can name.
     pub fn modules_meant(&self, name: &[&str]) -> Vec<usize> {
+        if let Some(own) = self.outside.own(&format!("{}.py", name.join("/"))) {
+            return self.number(&own).into_iter().collect();
+        }
         let read = self.read();
         let of = read.modules.meant(name, false, true);
         of.iter().map(|&i| read.python[i]).collect()

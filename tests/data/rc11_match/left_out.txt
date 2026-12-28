@@ -1,0 +1,782 @@
+=== pytest: `N deselected` where nothing names the tests (recorded)
+command python3 -m pytest --deselect tests/test_pay.py::test_refund
+noted @R-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 3 items / 2 deselected / 1 selected
+
+tests/test_pay.py .                                                      [100%]
+
+======================= 1 passed, 2 deselected in 0.03s ========================
+=== pytest: the same in colour (recorded)
+command python3 -m pytest -m "not slow" --color=yes
+noted @R-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+␛[1m============================= test session starts ==============================␛[0m
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 3 items / 1 deselected / 2 selected
+
+tests/test_pay.py ␛[32m.␛[0m␛[33ms␛[0m␛[32m                                                     [100%]␛[0m
+
+␛[32m================== ␛[32m␛[1m1 passed␛[0m, ␛[33m1 skipped␛[0m, ␛[33m1 deselected␛[0m␛[32m in 0.02s␛[0m␛[32m ==================␛[0m
+=== pytest -v: a mapped test that was deselected (recorded)
+command python3 -m pytest -v --deselect tests/test_pay.py::test_refund
+why never observed running
+no @R-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items / 2 deselected / 1 selected
+
+tests/test_pay.py::test_slow PASSED                                      [100%]
+
+======================= 1 passed, 2 deselected in 0.02s ========================
+=== pytest -v: control for one that was not (recorded)
+command python3 -m pytest -v -m "not slow"
+ran @R-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 3 items / 1 deselected / 2 selected
+
+tests/test_pay.py::test_refund PASSED                                    [ 50%]
+tests/test_pay.py::test_refund_in_db SKIPPED (no database)               [100%]
+
+================== 1 passed, 1 skipped, 1 deselected in 0.03s ==================
+=== pytest: control for JUnit XML beside `N deselected`
+command python3 -m pytest --deselect tests/test_pay.py::test_refund_in_db --junitxml=r.xml
+why never observed running
+ran @R-1
+no @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    if not os.environ.get("PAY_DB"):
+        pytest.skip("no database")
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ report r.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2" time="0.02" timestamp="2026-12-27T09:33:04+00:00" hostname="ci"><testcase classname="tests.test_pay" name="test_refund" time="0.001" /><testcase classname="tests.test_pay" name="test_slow" time="0.001" /></testsuite></testsuites>
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0
+rootdir: /w/py
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 3 items / 1 deselected / 2 selected
+
+tests/test_pay.py ..                                                     [100%]
+
+======================= 2 passed, 1 deselected in 0.02s ========================
+=== cargo test -q: `N filtered out` (recorded)
+command cargo test --lib -q -- --skip slow --include-ignored
+noted @R-1
+noted @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== cargo test -q: the same in colour (recorded)
+command cargo test --lib -q -- --include-ignored --skip slow --color=always
+noted @R-1
+noted @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+running 2 tests
+␛[32m.␛(B␛[m␛[32m.␛(B␛[m
+test result: ␛[32mok␛(B␛[m. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s
+=== cargo test: a filter by a name that has the mapped tests (recorded)
+command cargo test --lib refunds
+ran @R-1
+failed @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    #[ignore = "no database"]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+    Finished `test` profile [unoptimized] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/build/pay/dd661d66f005bd28/out/pay-dd661d66f005bd28)
+
+running 2 tests
+test tests::refunds ... ok
+test tests::refunds_in_db ... ignored, no database
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.00s
+=== cargo test: a mapped test that was filtered out (recorded)
+command cargo test --lib -- --skip tests::refunds
+why never observed running
+no @R-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    #[ignore = "no database"]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+    Finished `test` profile [unoptimized] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/build/pay/dd661d66f005bd28/out/pay-dd661d66f005bd28)
+
+running 1 test
+test tests::slow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+=== bun: ` N filtered out` where the output names the test (recorded format)
+command bun test -t slow
+noted @R-1
+noted @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+ 1 pass
+ 2 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [18.00ms]
+=== bun: ` N filtered out` where the output lists the test as passed (recorded format)
+command bun test -t database
+noted @R-1
+traced @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+pay.test.ts:
+(pass) pay > refunds in the database [0.08ms]
+
+ 1 pass
+ 2 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [18.00ms]
+=== bun: control when nothing was left out
+command bun test
+traced @R-1
+traced @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay.test.ts
+import { describe, expect, test } from "bun:test";
+import { refund } from "./pay";
+
+describe("pay", () => {
+  // @req(R-1)
+  test("refunds", () => {
+    expect(refund(2)).toBe(-2);
+  });
+  // @req(S-1)
+  test("refunds in the database", () => {
+    expect(refund(3)).toBe(-3);
+  });
+  test("is slow", () => {
+    expect(refund(4)).toBe(-4);
+  });
+});
+@@@ console
+bun test v1.4.4 (38afee6c8)
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [18.00ms]
+=== deno: `N filtered out`, by hand
+command deno test --quiet --filter database
+noted @R-1
+noted @S-1
+
+@@@ file pay.ts
+export const refund = (n: number) => -n;
+@@@ file pay_test.ts
+import { expect } from "@std/expect";
+import { it } from "@std/testing/bdd";
+import { refund } from "./pay.ts";
+
+// @req(R-1)
+it("refunds", () => {
+  expect(refund(2)).toBe(-2);
+});
+// @req(S-1)
+it("refunds in the database", () => {
+  expect(refund(3)).toBe(-3);
+});
+@@@ console
+ok | 1 passed | 0 failed | 1 filtered out (5ms)
+=== pytest -s: control for a test that prints `3 deselected`
+command pytest -s
+traced @R-1
+traced @S-1
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ console
+============================= test session starts ==============================
+collected 3 items
+
+tests/test_pay.py 3 deselected
+1 passed, 3 deselected in 0.01s
+...                                                    [100%]
+
+============================== 3 passed in 0.03s ===============================
+=== cargo test -q: control when nothing was filtered out
+command cargo test -q
+traced @R-1
+traced @S-1
+
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-1)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-1)
+    #[test]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+running 3 tests
+...
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== go test -run: control for a runner that prints no count (recorded)
+command go test -run "TestRefund$" ./...
+traced @R-1
+traced @S-1
+
+@@@ file go.mod
+module example.com/shop
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return -n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+// @req(R-1)
+func TestRefund(t *testing.T) {
+	if Refund(2) != -2 {
+		t.Fatal("no refund")
+	}
+}
+
+// @req(S-1)
+func TestRefundInDb(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("no database")
+	}
+	if Refund(3) != -3 {
+		t.Fatal("no refund")
+	}
+}
+
+func TestSlow(t *testing.T) {
+	if Refund(4) != -4 {
+		t.Fatal("no refund")
+	}
+}
+@@@ console
+ok  	example.com/shop/pay	0.005s
+=== go test -v -skip: the output names what ran (recorded)
+command go test -v -skip "TestRefund$" ./...
+no @R-1
+no @S-1
+
+@@@ file go.mod
+module example.com/shop
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Refund(n int) int { return -n }
+@@@ file pay/pay_test.go
+package pay
+
+import (
+	"os"
+	"testing"
+)
+
+// @req(R-1)
+func TestRefund(t *testing.T) {
+	if Refund(2) != -2 {
+		t.Fatal("no refund")
+	}
+}
+
+// @req(S-1)
+func TestRefundInDb(t *testing.T) {
+	if os.Getenv("PAY_DB") == "" {
+		t.Skip("no database")
+	}
+	if Refund(3) != -3 {
+		t.Fatal("no refund")
+	}
+}
+
+func TestSlow(t *testing.T) {
+	if Refund(4) != -4 {
+		t.Fatal("no refund")
+	}
+}
+@@@ console
+=== RUN   TestRefundInDb
+    pay_test.go:18: no database
+--- SKIP: TestRefundInDb (0.00s)
+=== RUN   TestSlow
+--- PASS: TestSlow (0.00s)
+PASS
+ok  	example.com/shop/pay	0.003s
+=== two runs: control when the filter is of tests in another language
+command pytest && cargo test -q -- --skip slow
+traced @R-1
+noted @R-2
+
+@@@ file src/pay.py
+def refund(n):
+    return -n
+@@@ file pytest.ini
+[pytest]
+markers = slow
+@@@ file tests/test_pay.py
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, "src")
+from pay import refund
+
+
+# @req(R-1)
+def test_refund():
+    assert refund(2) == -2
+
+
+# @req(S-1)
+def test_refund_in_db():
+    assert refund(3) == -3
+
+
+@pytest.mark.slow
+def test_slow():
+    assert refund(4) == -4
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn refund(n: i32) -> i32 {
+    -n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(R-2)
+    #[test]
+    fn refunds() {
+        assert_eq!(refund(2), -2);
+    }
+
+    // @req(S-2)
+    #[test]
+    fn refunds_in_db() {
+        assert_eq!(refund(3), -3);
+    }
+
+    #[test]
+    fn slow() {
+        assert_eq!(refund(4), -4);
+    }
+}
+@@@ console
+============================= test session starts ==============================
+collected 3 items
+
+tests/test_pay.py ...                                                    [100%]
+
+============================== 3 passed in 0.03s ===============================
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s

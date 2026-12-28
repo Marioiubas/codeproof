@@ -22,7 +22,7 @@
 //! documentation is not.
 
 use crate::config::WorkspaceConfig;
-use crate::model::Verdict;
+use crate::model::{EvidenceStatus, Verdict, VerificationReport};
 use crate::verifier::{VerifyOptions, verify_project};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -47,6 +47,16 @@ pub struct MemberOutcome {
     /// their findings are unknown, whatever the counts above say.
     #[serde(default)]
     pub unanalysed: usize,
+    /// How many of the requirements are verified; `None` in a report from
+    /// before 1.0.0-rc.11, and of a member that was not verified.
+    #[serde(default)]
+    pub verified: Option<usize>,
+    /// Why the verdict is not PASS.
+    #[serde(default)]
+    pub not_passed: Vec<String>,
+    /// What the member's own report says that it does not cover.
+    #[serde(default)]
+    pub limitations: Vec<String>,
 }
 
 /// The aggregate report of a workspace verification.
@@ -427,6 +437,9 @@ pub fn verify_workspace(
                         findings: 0,
                         requirements: 0,
                         unanalysed: 0,
+                        verified: None,
+                        not_passed: Vec::new(),
+                        limitations: Vec::new(),
                     });
                     continue;
                 }
@@ -449,6 +462,9 @@ pub fn verify_workspace(
                 .iter()
                 .filter(|g| g.contains(": not analysed: "))
                 .count(),
+            verified: Some(verified_in(&report)),
+            not_passed: not_passed(&report),
+            limitations: crate::limitations::of_report(&report),
         });
     }
     let verdicts: Vec<Verdict> = members.iter().filter_map(|m| m.verdict).collect();
@@ -476,6 +492,33 @@ pub fn verify_workspace(
     })
 }
 
+fn verified_in(report: &VerificationReport) -> usize {
+    let all = report.requirements.iter();
+    all.filter(|r| r.status == EvidenceStatus::Verified).count()
+}
+
+/// Why a member did not pass: its gates, and what its requirements lack.
+fn not_passed(report: &VerificationReport) -> Vec<String> {
+    if report.verdict == Verdict::Pass {
+        return Vec::new();
+    }
+    let gates = report.threshold_failures.iter();
+    let mut out: Vec<String> = gates.chain(&report.inconclusive_gates).cloned().collect();
+    let good = [EvidenceStatus::Verified, EvidenceStatus::NotApplicable];
+    let lacking = report.requirements.iter();
+    for r in lacking.filter(|r| !good.contains(&r.status)) {
+        let why = r
+            .reasons
+            .first()
+            .map_or("no reason is given", |w| w.as_str());
+        out.push(format!("{} is {}: {why}", r.id, r.status.label()));
+    }
+    out
+}
+
+/// How many reasons and limitations of a member are shown.
+const NOTES_SHOWN: usize = 20;
+
 /// Renders a workspace report as a Markdown/terminal table.
 pub fn render_workspace(report: &WorkspaceReport) -> String {
     let mut out = format!("Workspace verdict: {}\n", report.verdict.label());
@@ -494,7 +537,9 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
             });
         }
     }
-    out.push_str("\n| Member | Verdict | Tests | Findings | Requirements | Not analysed | Why |\n");
+    out.push_str(
+        "\n| Member | Verdict | Tests | Findings | Requirements verified | Not analysed | Why |\n",
+    );
     out.push_str("|---|---|---:|---:|---:|---:|---|\n");
     for m in &report.members {
         out.push_str(&format!(
@@ -503,10 +548,31 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
             m.verdict.map_or("skipped", |v| v.label()),
             m.tests,
             m.findings,
-            m.requirements,
+            match m.verified {
+                Some(n) => format!("{n} of {}", m.requirements),
+                None => m.requirements.to_string(),
+            },
             m.unanalysed,
             crate::term::md_text(&m.reason)
         ));
+    }
+    for m in &report.members {
+        for (what, notes) in [
+            ("why it did not pass", &m.not_passed),
+            ("limitations", &m.limitations),
+        ] {
+            if notes.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("\n{}, {what}:\n", crate::term::md_text(&m.member)));
+            for note in notes.iter().take(NOTES_SHOWN) {
+                out.push_str(&format!("- {}\n", crate::term::md_text(note)));
+            }
+            if notes.len() > NOTES_SHOWN {
+                let more = notes.len() - NOTES_SHOWN;
+                out.push_str(&format!("- … and {more} more, in the JSON report\n"));
+            }
+        }
     }
     if report.unowned_files > 0 {
         out.push_str(&format!(

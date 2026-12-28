@@ -1024,9 +1024,9 @@ func TestAdd(t *testing.T) {
 {"Time":"2026-12-26T11:19:59.244564295Z","Action":"output","Package":"example.com/pay/shop/store","Output":"ok  \texample.com/pay/shop/store\t(cached)\n"}
 {"Time":"2026-12-26T11:19:59.24456832Z","Action":"pass","Package":"example.com/pay/shop/store","Elapsed":0}
 
-=== bun names: Bun names it, and that is only counted
-noted @R-1
-noted @R-2
+=== bun names: Bun names it, and what passed
+no @R-1
+traced @R-2
 
 @@@ file src/calc.js
 exports.add = (a, b) => a + b;
