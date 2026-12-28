@@ -1911,6 +1911,20 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        // Python's `super(Base, self)`: what comes after that class.
+        let after = receiver.strip_prefix("super(").and_then(|r| {
+            let (of, me) = r.trim_end_matches(')').split_once(',')?;
+            matches!(me.trim(), "self" | "cls").then_some(of.trim())
+        });
+        if let Some(of) = after.filter(|_| family == Family::Python) {
+            let of = self.find_type(from.at, of);
+            return match self.own(from).zip(of) {
+                Some((t, of)) if self.line_of(t.at).at.contains_key(&of.at) => {
+                    self.member_after(t, name, args, Some(of.at))
+                }
+                _ => Named::default(),
+            };
+        }
         match receiver {
             "this" | "self" | "cls" | "Self" if family != Family::Rust || width == 1 => {
                 return match self.own(from) {

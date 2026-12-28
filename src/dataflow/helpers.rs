@@ -254,6 +254,10 @@ pub struct FileHelpers {
     /// Python: classes that a test class extends, so that pytest runs what
     /// they have for it.
     pub test_mixins: BTreeSet<String>,
+    /// Python: classes that are `TestCase`s by what they extend, though not by
+    /// a name: see [`python_test_cases`].
+    #[serde(default)]
+    pub test_cases: BTreeSet<String>,
     /// Where an assertion of this file fails without the test seeing it: in
     /// a promise nobody waits for. Per file.
     #[serde(default)]
@@ -354,6 +358,9 @@ pub struct PyClass {
     /// What it sets `__test__` to.
     #[serde(default)]
     pub collected: Option<bool>,
+    /// Its module deletes its name: `del Base`.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// The standard library's `TestCase`, in [`PyClass::bases`].
@@ -748,6 +755,7 @@ impl FileHelpers {
         self.throws.extend(other.throws.iter().cloned());
         self.plain_cases.extend(other.plain_cases.iter().cloned());
         self.test_mixins.extend(other.test_mixins.iter().cloned());
+        self.test_cases.extend(other.test_cases.iter().cloned());
         self.collection
             .extended
             .extend(other.collection.extended.iter().cloned());
@@ -1100,6 +1108,7 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.plain_cases.is_empty()
             && self.test_mixins.is_empty()
+            && self.test_cases.is_empty()
             && self.coroutines.is_empty()
             && self.used.is_empty()
             && self.collection.bare.is_empty()
@@ -3440,7 +3449,8 @@ pub fn java_counts_as_assertion(call: Node<'_>, source: &str, helpers: &FileHelp
 /// True if pytest or unittest would collect this `function_definition` as
 /// a test: named `test_*`, not a fixture, not in `conftest.py`, not nested
 /// in another function, and, for a method, inside a test class (named
-/// `Test*`, or deriving from a `*TestCase`/`Test*` base). This keeps
+/// `Test*`, deriving from a `*TestCase`/`Test*` base, or one of `cases`,
+/// [`python_test_cases`]). This keeps
 /// `Flask.test_client()` or a `test_apps` fixture from counting as tests.
 pub fn python_is_test_function<'t>(
     node: Node<'t>,
@@ -3448,6 +3458,7 @@ pub fn python_is_test_function<'t>(
     source: &str,
     file: &str,
     mixins: &BTreeSet<String>,
+    cases: &BTreeSet<String>,
 ) -> bool {
     let Some(name) = node.child_by_field_name("name") else {
         return false;
@@ -3491,6 +3502,7 @@ pub fn python_is_test_function<'t>(
                     .unwrap_or("");
                 let test_class = names_a_test(class_name)
                     || bases.contains("Test")
+                    || in_test_file && cases.contains(class_name)
                     || mixins.contains(class_name) && !takes_away(node);
                 // A bare `test` prefix (`testFoo`) is collected from a
                 // `unittest.TestCase`, or by pytest from a test file; in a
@@ -3526,14 +3538,16 @@ fn names_a_test(class: &str) -> bool {
 /// The classes that are no test classes by their own names and that one
 /// extends: `class TestCard(RefundContract)`. One of several classes of a name
 /// is not known to be meant.
-pub fn python_test_mixins(classes: &[PyClass]) -> BTreeSet<String> {
+pub fn python_test_mixins(classes: &[PyClass], cases: &BTreeSet<String>) -> BTreeSet<String> {
     let mut by_name: BTreeMap<&str, Vec<&PyClass>> = BTreeMap::new();
     for c in classes {
         by_name.entry(&c.name).or_default().push(c);
     }
     let of_tests = |c: &&PyClass| {
         c.collected != Some(false)
-            && (c.name.starts_with("Test") || c.bases.iter().any(|b| b.contains("TestCase")))
+            && (c.name.starts_with("Test")
+                || c.bases.iter().any(|b| b.contains("TestCase"))
+                || cases.contains(&c.name))
     };
     // pytest leaves such a class out: `class TestClient(Client)` of a library.
     let made = |c: &PyClass| {
@@ -3555,6 +3569,48 @@ pub fn python_test_mixins(classes: &[PyClass]) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// The classes that unittest and pytest collect for what they extend, however
+/// far up: `class Refunds(ShopCase)` where `class ShopCase(TestCase)`. A base
+/// that no file defines is a `TestCase` if it is called one. Left out are a
+/// class that says `__test__ = False` or inherits it, one that its module
+/// deletes, and a name that several classes have, unless all of them are one.
+pub fn python_test_cases(classes: &[PyClass]) -> BTreeSet<String> {
+    let mut by_name: BTreeMap<&str, Vec<&PyClass>> = BTreeMap::new();
+    let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in classes {
+        by_name.entry(&c.name).or_default().push(c);
+        for b in &c.bases {
+            extends.entry(b).or_default().push(&c.name);
+        }
+    }
+    // What is found for a class is asked again of what extends it, until
+    // nothing is added.
+    let grown = |from: &dyn Fn(&PyClass, &BTreeSet<&str>) -> bool| {
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        let mut asked: Vec<&str> = by_name.keys().copied().collect();
+        while let Some(name) = asked.pop() {
+            let all = by_name.get(name).into_iter().flatten();
+            if !out.contains(name) && all.clone().all(|c| from(c, &out)) {
+                out.insert(name);
+                asked.extend(extends.get(name).into_iter().flatten());
+            }
+        }
+        out
+    };
+    let cases = grown(&|c, known| {
+        c.bases.iter().any(|b| {
+            let named = b.ends_with("TestCase") && !by_name.contains_key(b.as_str());
+            named || known.contains(b.as_str())
+        })
+    });
+    let off = grown(&|c, known| match c.collected {
+        Some(on) => !on,
+        None => c.bases.iter().any(|b| known.contains(b.as_str())),
+    });
+    let kept = |n: &&str| !off.contains(n) && !by_name[n].iter().any(|c| c.deleted);
+    cases.into_iter().filter(kept).map(str::to_string).collect()
 }
 
 /// The classes a Python file defines.
@@ -3596,6 +3652,14 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
         if local.starts_with("Test") && !testcase.contains(*local) {
             out.push(also(local, vec![(*what).to_string()]));
         }
+    }
+    let mut deleted: BTreeSet<&str> = BTreeSet::new();
+    let mut w = root.walk();
+    for d in root
+        .named_children(&mut w)
+        .filter(|d| d.kind() == "delete_statement")
+    {
+        deleted.extend(text(d).trim_start_matches("del").split(',').map(str::trim));
     }
     let mut stack = vec![(root, false)];
     while let Some((n, decorated)) = stack.pop() {
@@ -3701,6 +3765,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 opaque,
                 mentions,
                 collected,
+                deleted: deleted.contains(text(name)),
             });
         }
         let decorated = n.kind() == "decorated_definition";
@@ -3890,23 +3955,29 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.py_names = super::py_names::imported(root, source);
     h.mocks = super::py_names::mocks(root, source);
     let fam = crate::walk::Links::new(root);
-    let none = FileHelpers {
+    let none = BTreeSet::new();
+    let own = FileHelpers {
         py_names: h.py_names.clone(),
         mocks: h.mocks.clone(),
         ..FileHelpers::default()
     };
-    let mut bodies = Vec::new();
+    let (mut bodies, mut tests) = (Vec::new(), Vec::new());
     crate::walk::preorder(root, |n, _| {
-        if n.kind() == "function_definition"
-            && !python_is_test_function(n, &fam, source, "", &BTreeSet::new())
-        {
-            bodies.extend(n.child_by_field_name("body"));
-            return crate::walk::Visit::Skip;
+        if n.kind() != "function_definition" {
+            return crate::walk::Visit::Descend;
         }
-        crate::walk::Visit::Descend
+        let body = n.child_by_field_name("body");
+        if python_is_test_function(n, &fam, source, "", &none, &none) {
+            tests.extend(body);
+            return crate::walk::Visit::Descend;
+        }
+        bodies.extend(body);
+        crate::walk::Visit::Skip
     });
+    let of_tests =
+        crate::analyzer::inert::Reach::new(tests, source, super::assertion::Family::Python, &own);
     let reach =
-        crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &none);
+        crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &own);
     let mut called_plainly = BTreeSet::new();
     let mut judged = BTreeMap::new();
     let mut stack = vec![root];
@@ -3931,7 +4002,14 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             } else {
                 called_plainly.insert(called);
             }
-            if !python_is_test_function(n, &fam, source, "", &BTreeSet::new()) {
+            // A test method is judged as well: `super().test_total()` earns what
+            // the test above does. One that is skipped checks nothing.
+            let test = python_is_test_function(n, &fam, source, "", &none, &none);
+            let skipped = test && python_unconditional_skip(n, &fam, source).is_some();
+            if skipped {
+                judged.insert(body.start_byte(), Judged::default());
+            } else if !test || python_enclosing_class(n, &fam, source).is_some() {
+                let reach = if test { &of_tests } else { &reach };
                 let mut asserts = false;
                 // By more than what the class may define itself.
                 let (mut by_itself, mut named) = (false, BTreeSet::new());
@@ -4018,6 +4096,11 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         ..Judged::plain(by_itself, sites.clone())
                     },
                 );
+                if test {
+                    let mut w = n.walk();
+                    stack.extend(n.children(&mut w));
+                    continue;
+                }
                 // What it returns: nothing, its receiver, or a value.
                 match python_returns(body, source) {
                     PyReturns::Nothing => {

@@ -23,7 +23,9 @@ pub(crate) fn analyze(
     let classes = hp::python_classes(root, source);
     h.overridden.extend(hp::python_overridden(&classes));
     h.plain_cases.extend(hp::python_plain_cases(&classes));
-    h.test_mixins.extend(hp::python_test_mixins(&classes));
+    h.test_cases.extend(hp::python_test_cases(&classes));
+    h.test_mixins
+        .extend(hp::python_test_mixins(&classes, &h.test_cases));
     analyze_with(root, source, file, is_test_file, &h, out);
 }
 
@@ -73,6 +75,7 @@ fn walk<'t>(
                 source,
                 file,
                 &h.test_mixins,
+                &h.test_cases,
             );
             let skip_reason = if is_test_fn {
                 crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(
@@ -403,10 +406,19 @@ fn python_assertions_at(
     match node.kind() {
         "assert_statement" => {
             let text = node_text(node, source).trim();
-            // `assert lambda: …`: a function is true.
-            let function =
-                crate::dataflow::asserted(node, source).is_some_and(|e| e.kind() == "lambda");
-            if function || assertion::is_tautological(Family::Python, text) {
+            // `assert lambda: …`: a function is true, and so are a generator
+            // and a list with something in it.
+            let object = crate::dataflow::asserted(node, source).is_some_and(|e| match e.kind() {
+                "lambda" | "generator_expression" => true,
+                "list" | "tuple" | "dictionary" | "set" => {
+                    let mut w = e.walk();
+                    e.named_children(&mut w).any(|c| {
+                        !c.is_extra() && !matches!(c.kind(), "list_splat" | "dictionary_splat")
+                    })
+                }
+                _ => false,
+            });
+            if object || assertion::is_tautological(Family::Python, text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
