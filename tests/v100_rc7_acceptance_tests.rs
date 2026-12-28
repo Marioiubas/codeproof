@@ -3,8 +3,10 @@
 //! 1.0.0-rc.6 audit). Every refusal is checked beside a control.
 
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Mutex;
 
 struct Dir(tempfile::TempDir);
 
@@ -61,6 +63,7 @@ impl Dir {
         let o = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(self.path(dir))
             .output()
@@ -77,11 +80,36 @@ impl Dir {
     fn commit_in(&self, dir: &str) -> String {
         self.git_in(dir, &["add", "-A"]);
         self.git_in(dir, &["commit", "-qm", "c"]);
-        self.git_in(dir, &["rev-parse", "HEAD"])
+        // Read where git has just written it, which takes no process.
+        let git = self.path(dir).join(".git");
+        let read = |name: &str| std::fs::read_to_string(git.join(name)).ok();
+        let id = read("HEAD").and_then(|head| match head.trim().strip_prefix("ref: ") {
+            Some(branch) => read(branch),
+            None => Some(head),
+        });
+        id.map_or_else(
+            || self.git_in(dir, &["rev-parse", "HEAD"]),
+            |id| id.trim().to_string(),
+        )
     }
 
-    /// A fresh key pair: the public key's text and its id.
+    /// A key pair of that name: the public key's text and its id. It is made
+    /// once, since each takes six processes and is as good for another test.
     fn key(&self, name: &str) -> (String, String) {
+        static MADE: Mutex<BTreeMap<String, [String; 3]>> = Mutex::new(BTreeMap::new());
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some([secret, text, id]) = made.get(name) {
+            self.write(&private(name), secret)
+                .write(&public(name), text);
+            return (text.clone(), id.clone());
+        }
+        let (text, id) = self.new_key(name);
+        let secret = std::fs::read_to_string(self.path(&private(name))).unwrap();
+        made.insert(name.into(), [secret, text.clone(), id.clone()]);
+        (text, id)
+    }
+
+    fn new_key(&self, name: &str) -> (String, String) {
         self.ok(&["keygen", "--out-dir", name]);
         let text = std::fs::read_to_string(self.path(&public(name))).unwrap();
         self.write("empty.txt", "x").ok(&[
