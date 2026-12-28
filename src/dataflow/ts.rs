@@ -1416,6 +1416,8 @@ fn eval_step<'t>(
         | "satisfies_expression" => {
             if let Some(obj) = cur.child_by_field_name("object") {
                 work.push(obj);
+                // `want[name]`, of a name that the code gave.
+                work.extend(cur.child_by_field_name("index"));
                 return ValueOrigin::LocalPure;
             }
             let mut w = cur.walk();

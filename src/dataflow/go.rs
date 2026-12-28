@@ -937,9 +937,10 @@ fn eval_go_step<'t>(
         }
         "identifier" => state.local(node, false, source),
         "selector_expression" | "index_expression" => match node.child_by_field_name("operand") {
-            Some(op) if op.kind() == "identifier" => state.local(op, false, source),
             Some(op) => {
                 work.push(op);
+                // `want[name]`, of a name that the code gave.
+                work.extend(node.child_by_field_name("index"));
                 ValueOrigin::LocalPure
             }
             None => ValueOrigin::Unknown,
