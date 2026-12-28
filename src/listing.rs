@@ -431,7 +431,8 @@ pub(crate) fn unwrapped<T: AsRef<str>>(mut words: &[T]) -> &[T] {
                 || is_setting(w)
                 || is_number(w)
                 || matches!(w, "run" | "exec" | "x" | "dlx");
-            if !passes {
+            // `python3 -mpytest`: see `name_of`.
+            if !passes || w.len() > 2 && w.starts_with("-m") {
                 break;
             }
             let taken = if values.contains(&w) { 2 } else { 1 };
@@ -865,9 +866,14 @@ fn handed_on(w: &Word) -> String {
     }
 }
 
-/// `./node_modules/.bin/jest` and `jest.cmd` are `jest`.
+/// `./node_modules/.bin/jest` and `jest.cmd` are `jest`, and so is `-mpytest`
+/// `pytest`.
 pub(crate) fn name_of(word: &str) -> &str {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name
+        .strip_prefix("-m")
+        .filter(|n| !n.is_empty())
+        .unwrap_or(name);
     match name.rsplit_once('.') {
         Some((stem, "js" | "mjs" | "cjs" | "cmd" | "exe" | "bat" | "phar")) => stem,
         _ => name,

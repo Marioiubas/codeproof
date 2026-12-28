@@ -425,7 +425,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 let mut read = t.observed_tests.iter().flat_map(|o| &o.formats);
                 let is_read = read.any(|f| crate::results_import::is_file_format(f));
                 let is_read = is_read && runs.clone().count() == 1;
-                !is_read && runs.clone().any(|r| r.away && r.fate != Fate::Own)
+                !is_read && runs.clone().any(|r| r.is_away() && r.fate != Fate::Own)
             }),
             also,
             failed,

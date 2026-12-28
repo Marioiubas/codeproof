@@ -944,8 +944,8 @@ fn silent<'a>(
     let is_lost = |run: &&Run| match &run.fate {
         Fate::Own => false,
         _ if run.keeps && !is_one && any => false,
-        Fate::Unread(_) if is_one => (!any || run.gone) && !has_file,
-        _ if run.gone || run.away && !is_alone => true,
+        Fate::Unread(_) if is_one => (!any || run.is_gone()) && !has_file,
+        _ if run.is_gone() || run.is_away() && !is_alone => true,
         _ if run.by.has_many_sums() && started(run.by) > 1 => true,
         _ => missing(run.by),
     };
@@ -982,15 +982,10 @@ fn silent<'a>(
 
 /// What to say of a run whose exit code is all that shows how it ended, as it
 /// has no sum to print, or prints it to a file.
-fn only_by_code(
-    runs: &[Run],
-    told: &[Vec<Sum>; 2],
-    plans: usize,
-    has_file: bool,
-) -> Option<String> {
-    let has_sum = plans > 0 || told.iter().flatten().any(|s| s.kind == Kind::Whole);
+fn only_by_code(runs: &[Run], told: &[Vec<Sum>; 2], has_other: bool) -> Option<String> {
+    let has_sum = told.iter().flatten().any(|s| s.kind == Kind::Whole);
     let run = runs.iter().find(|r| r.fate == Fate::Own)?;
-    (!has_sum && !has_file).then(|| {
+    (!has_sum && !has_other).then(|| {
         format!(
             "`{}` printed no sum of its tests: the pass is by its exit code alone, which is 0 also if a test ends the process itself (as by `exit(0)`). Let it print its sum, or write a results file (`[project] results`).",
             shown(run)
@@ -1359,9 +1354,10 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
+    let has_other = plans > 0 || has_file || streams.iter().any(|s| s.ends > 0);
     let of_pass = of_pass
         .into_iter()
-        .chain(only_by_code(&runs, &told, plans, has_file));
+        .chain(only_by_code(&runs, &told, has_other));
     // What limits a pass is not said without one.
     let of_pass = of_pass.filter(|_| failed.is_none());
     let limits = of_pass.chain(said.not_again.iter().cloned()).collect();
@@ -1445,7 +1441,7 @@ fn advice_for(run: &Run, started: &Started, has_sum: bool) -> String {
     };
     if has_sum {
         // There are fewer than runs, or nobody knows how many there should be.
-        return match run.away || run.by.has_many_sums() {
+        return match run.is_away() || run.by.has_many_sums() {
             true => what.to_string(),
             false => format!("{what}; or let each run print its sum"),
         };

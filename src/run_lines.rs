@@ -20,7 +20,7 @@
 
 use crate::exit_path::{Fate, Run};
 use crate::listing::{name_of, unwrapped};
-use crate::run_outcome::{By, taken};
+use crate::run_outcome::{By, runner_of, taken};
 use crate::zero_tests::PYTEST;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +55,7 @@ pub(crate) static ROWS: LazyLock<Vec<(By, How, Regex)>> = LazyLock::new(|| {
         (Unittest, Own, r"^test\w* \(\w+(?:\.\w+)+\)$"),
         (Unittest, Points, r"^[.sx]*(?P<red>[uFE])?[.sxuFE]*$"),
         // At the end of a line, how much of the run is done.
-        (Pytest, Sure, r"^[.sxXFERu,-]+ +\[ *(?P<at>\d+)(?:%|/(?P<of>\d+))\]$"),
+        (Pytest, Sure, r"^[.sxXR,-]*(?P<red>[FEu])?[.sxXFERu,-]* +\[(?P<at> *\d+)(?:%|/(?P<of>\d+))\]$"),
         (Pytest, Points, r"^[.sxXR,-]*(?P<red>[FEu])?[.sxXFERu,-]*(?: {2,}\d[\d.]*[a-z]+)?$"),
         (Ruby, Sure, r"^\S.*#test_\S.* = \d+\.\d+ s = (?:[.S]|(?P<red>[FE]))$"),
         (Ruby, Sure, r"^Run options: (?:.* )?--seed \d+$"),
@@ -94,19 +94,33 @@ pub(crate) static NO_TEST: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The end of a run of pytest in other words than its sum has: that there was
-/// no test, a count with words of a plugin, and the sum of pytest-sugar.
+/// no test, a count of some that did not run, or one with words of a plugin
+/// beside its `own`. If there is none of these in it, it is that of a plugin
+/// that takes the place of the sum (pytest-sugar), or of any program: `3 files
+/// checked in 0.12s`.
 static PYTEST_ENDS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(?:=+ )?(?:(?:no tests ran|\d+ \S.*) in \d+\.\d+(?:s| seconds)\b.*|Results \(\d.*\):)$",
-    )
+    Regex::new(concat!(
+        r"^(?:=+ )?(?:(?:(?P<own>no tests ran|(?:.*, )?[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+|tests? collected)\b.*)|\d+ \S.*)",
+        r" in \d+\.\d+(?:s| seconds)\b.*|Results \(\d.*\):)$",
+    ))
     .expect("a pattern")
 });
 
-/// The command that starts pytest, as `make` shows it before it runs it, and
-/// `sh -x`.
-static STARTS_PYTEST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[+>$] )?(?:\S*python\S* -m )?(?:\S*/)?pytest(?: [^|>]*)?$").expect("a pattern")
-});
+/// Whether a line is a command that starts pytest, as it is shown before it
+/// runs: by `make`, `sh -x`, npm, tox and nox.
+fn starts_pytest(line: &str) -> bool {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[+]+ |[>$] |\S+: commands\[\d+\]> |nox > )").expect("a pattern")
+    });
+    let line = &line[MARK.find(line).map_or(0, |m| m.end())..];
+    line.split(['|', '&', ';']).any(|command| {
+        let words = command
+            .split_whitespace()
+            .map(|w| w.trim_matches(['(', ')']));
+        let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+        runner_of(&words) == Some(By::Pytest)
+    })
+}
 
 /// A line, and whether it names a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,9 +169,19 @@ pub(crate) struct Lines {
     /// How many runs said that they had no test.
     empty: usize,
     /// How many runs of pytest ended with other words than those of its sum.
-    ends: usize,
+    pub ends: usize,
+    /// How many times its points went up to 100 % without a failure.
+    full: usize,
     /// Whether it shows a command that starts pytest.
     starts_pytest: bool,
+    /// Whether it shows the header of one that did not end.
+    has_header: bool,
+    /// Whether the last that is known of pytest is a sum, and not a start:
+    /// here, and before the part that was left out.
+    is_over: Option<bool>,
+    was_over: Option<bool>,
+    /// The last line is `OK`.
+    is_ok: bool,
     /// Not all of the output was read: sums can be in the rest.
     is_part: bool,
 }
@@ -175,10 +199,14 @@ impl Lines {
         let is_red = c.name("red").is_some();
         let count = |name: &str| c.name(name).map(|n| n.as_str());
         let mut how = *how;
-        if let Some(at) = count("at")
-            && at == count("of").unwrap_or("100")
-        {
+        let all = count("of").unwrap_or("100");
+        // It has the same width in each line. So `[30%]` is of another program.
+        if count("at").is_some_and(|at| at.len() != all.len()) {
+            return;
+        }
+        if count("at") == Some(all) {
             how = How::Full;
+            self.full += usize::from(!is_red);
             self.open.remove(&(*by, How::Sure));
             self.open
                 .retain(|(b, h), l| (*b, *h) != (*by, How::Points) || l.is_red);
@@ -211,21 +239,48 @@ impl Lines {
             self.end(By::Vitest);
             self.end(By::Phpunit);
         }
-        self.starts_pytest |= line.contains("pytest") && STARTS_PYTEST.is_match(line);
+        self.is_ok = line == "OK";
+        let starts = line.contains("pytest") && line.len() < 2000 && starts_pytest(line);
+        self.starts_pytest |= starts;
+        // pytest-sugar has no frame around it.
+        self.has_header |= line.contains("est session starts");
+        if starts || self.has_header && self.is_over == Some(true) {
+            if self.is_over == Some(true) {
+                self.open.retain(|(by, _), _| *by != By::Pytest);
+            }
+            self.is_over = Some(false);
+        }
         let may_end = line.starts_with(|c: char| c.is_ascii_digit() || "=nR".contains(c));
-        if may_end && PYTEST_ENDS.is_match(line) && !PYTEST.is_match(line) {
+        if may_end
+            && let Some(c) = PYTEST_ENDS.captures(line)
+            && !PYTEST.is_match(line)
+            && (c.name("own").is_some() || self.has_come_to_its_end())
+            && !line.contains(" failed")
+        {
             self.ends += 1;
             self.end(By::Pytest);
         }
     }
 
+    /// Whether a run of pytest shows here that is at its end and has no sum yet:
+    /// it had points up to 100 %, or a header and others than those of pytest.
+    fn has_come_to_its_end(&self) -> bool {
+        let full = self.open.get(&(By::Pytest, How::Full));
+        self.has_header || full.is_some_and(|line| !line.is_red)
+    }
+
     /// A run of this runner ended with its sum.
     pub(crate) fn end(&mut self, by: By) {
+        if by == By::Pytest {
+            self.is_over = Some(true);
+            self.has_header = false;
+        }
         self.open.retain(|(b, _), _| !ends(by, *b));
         self.before_cut.retain(|(b, _), _| !ends(by, *b));
     }
 
     pub(crate) fn cut_here(&mut self) {
+        self.was_over = self.is_over.take();
         self.before_cut.append(&mut self.open);
     }
 
@@ -239,12 +294,15 @@ impl Lines {
         ended: impl Iterator<Item = By>,
         is_after: impl Fn(By) -> bool,
     ) {
+        let is_over = self.is_over.or(part.is_over).or(self.was_over);
         self.empty += part.empty;
         self.ends += part.ends;
+        self.full += part.full;
         self.starts_pytest |= part.starts_pytest;
         self.is_part |= !all_read;
         if !all_read {
             self.before_cut.clear();
+            self.is_over = is_over;
             return;
         }
         let mut open = std::mem::take(&mut self.open);
@@ -263,6 +321,7 @@ impl Lines {
             }
         }
         self.open = open;
+        self.is_over = is_over;
     }
 }
 
@@ -452,7 +511,7 @@ pub(crate) fn without_sum(
     let sums = |by: By| ended(0, by) + ended(1, by) + empty(by);
     let is_done = |by: By| {
         let of = || runs.iter().filter(|r| r.by == by);
-        let started = taken(of().filter(|r| !r.again && !is_told_none(r)));
+        let started = taken(of().filter(|r| !r.again && !r.is_gone() && !is_told_none(r)));
         // Of each module Maven has one, and one of the build.
         let end = if by.ignores_failures() { By::Build } else { by };
         started > 0 && !of().any(Run::is_several) && sums(end) >= started
@@ -477,38 +536,53 @@ pub(crate) fn without_sum(
     let mut found = Vec::new();
     // Else it may be what a test of another runner started.
     let may_be_any = |r: &Run| matches!(r.by, By::Unittest | By::Ruby | By::Tap | By::Named);
+    // What looks like points of pytest is none if all the runners that the
+    // command names have ended, or pytest has, and no other run of it is seen.
+    let shows_start = streams.iter().any(|s| s.starts_pytest);
+    let mut named = runs.iter().filter(|r| r.by != By::Named).peekable();
+    let is_over = named.peek().is_some() && named.all(|r| is_done(r.by)) && !shows_start
+        || streams.iter().any(|s| s.is_over == Some(true));
     for by in [By::Unittest, By::Ruby, By::Pytest] {
+        if by == By::Pytest && is_over {
+            continue;
+        }
         // A file of tests may start pytest: `pytest.main()`.
         let is_its = |r: &Run| r.by == by || r.by == By::Named || by == By::Pytest;
         if runs.iter().all(may_be_any) && (runs.is_empty() || runs.iter().any(is_its)) {
             found.extend(of(&[How::Sure], by));
             // The points are of pytest, if the output says that it was started.
-            if by == By::Pytest && streams.iter().any(|s| s.starts_pytest) {
+            if by == By::Pytest && shows_start {
                 let points = of(&[How::Points], by).into_iter();
                 found.extend(points.filter(|(_, l)| l.is_red));
             }
         }
     }
     let mut counted = BTreeSet::new();
-    for run in runs.iter().filter(|r| !r.is_several() && !r.gone) {
+    for run in runs.iter().filter(|r| !r.is_several() && !r.is_gone()) {
         let by = run.by;
         if !has_sum(run) {
             // It has none to print. The points of pytest tell all the same; of
-            // others, a test may have printed the line.
-            if by == By::Pytest {
+            // others, a test may have printed the line, and also of pytest if
+            // the points of each run went up to 100 %.
+            let full: usize = streams.iter().map(|s| s.full).sum();
+            if by == By::Pytest && full < taken(runs.iter().filter(|r| r.by == by)) {
                 let points = of(&[How::Points], by).into_iter();
-                found.extend(points.filter(|(_, l)| l.is_red && !run.away));
+                found.extend(points.filter(|(_, l)| l.is_red));
                 found.extend(of(&[How::Sure], by));
             }
             continue;
         }
-        found.extend(of(&[How::Sure, How::Own, How::Indented, How::Full], by));
-        if !run.away {
+        found.extend(of(&[How::Sure, How::Own, How::Indented], by));
+        // A filter may leave out the sum, but it adds no points.
+        if run.is_shown() || by == By::Pytest {
             found.extend(of(&[How::Points], by));
+        }
+        if run.is_shown() {
+            found.extend(of(&[How::Full], by));
         }
         // Its titles are any text. That it was asked for them says enough.
         let words: Vec<&str> = run.text.split_whitespace().collect();
-        let tells = by == By::Rspec && !run.away && reporters(by, &words) == Some(true);
+        let tells = by == By::Rspec && !run.is_away() && reporters(by, &words) == Some(true);
         let first = streams.iter().find_map(|s| s.first.clone());
         if let Some(text) = first.filter(|_| tells && sums(by) == 0) {
             found.push((
@@ -522,7 +596,8 @@ pub(crate) fn without_sum(
         }
         // Each that surely ran has a sum.
         let is_due = |r: &Run| {
-            r.fate == Fate::Own && r.asked.is_none() && r.way.is_none() && !r.again && !r.away
+            let is_sure = r.fate == Fate::Own && r.asked.is_none() && r.way.is_none();
+            is_sure && !r.again && r.is_shown()
         };
         let due = runs
             .iter()
@@ -531,6 +606,8 @@ pub(crate) fn without_sum(
             && !by.has_many_sums()
             && !streams.iter().any(|s| s.is_part)
             && due.clone().count() > sums(by)
+            // `| tail -1` shows no more of the sum than that.
+            && !(due.clone().all(|r| r.is_cut) && streams.iter().any(|s| s.is_ok))
         {
             let mut seen = streams.iter().flat_map(|s| &s.seen);
             let seen = seen.find(|((b, _), _)| *b == by).map(|(_, l)| l.clone());

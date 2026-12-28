@@ -25,6 +25,8 @@ pub(crate) struct Place {
     dir: PathBuf,
     /// The variables that the command itself sets.
     pub vars: BTreeMap<String, String>,
+    /// It may set more, in a way that is not read: `set -a`.
+    pub may_set_more: bool,
     /// How much may still be read, in all: scripts can call each other.
     left: Rc<Cell<usize>>,
     depth: usize,
@@ -43,6 +45,7 @@ impl Place {
             dir: root.clone().unwrap_or_default(),
             root,
             vars: BTreeMap::new(),
+            may_set_more: false,
             left: Rc::new(Cell::new(BUDGET)),
             depth: 0,
             is_lost: false,
@@ -65,6 +68,15 @@ impl Place {
         let sets = words.iter().filter_map(crate::listing::setting);
         self.vars
             .extend(sets.map(|(name, value)| (name.to_string(), value.to_string())));
+    }
+
+    /// The same of `A=1` alone: it is handed on only if `A` was before.
+    pub(crate) fn set_again(&mut self, words: &[Word]) {
+        for (name, value) in words.iter().filter_map(crate::listing::setting) {
+            if let Some(known) = self.vars.get_mut(name) {
+                *known = value.to_string();
+            }
+        }
     }
 
     pub(crate) fn is_at(&self, other: &Self) -> bool {
@@ -116,7 +128,7 @@ impl Place {
 /// files that may configure it only list tests. Which of them does is not
 /// asked, nor anything if the command says so itself (`-c`, `-o`).
 pub(crate) fn pytest_words(words: &[Word], place: &Place) -> Vec<Word> {
-    let mut all = place.var("PYTEST_ADDOPTS");
+    let mut all = place.var(PYTEST_ADDOPTS);
     all.extend(configured(words.iter().chain(&all), place).unwrap_or_default());
     all
 }
@@ -168,95 +180,127 @@ fn configured<'a>(words: impl Iterator<Item = &'a Word>, place: &Place) -> Optio
 
 /// How much pytest prints: one less for each `-q`, one more for each `-v`. From
 /// 0 on it has a frame around its sum, at -1 it has none, and below that it
-/// prints no sum, nor with `-p no:terminal`.
+/// prints no sum, nor with `-p no:terminal`. `None` if that cannot be told: a
+/// variable among its words, a file that is not read, a place that is not
+/// known.
 ///
 /// `addopts`, `PYTEST_ADDOPTS` and the command add up. Which of the files that
 /// may configure it does is not asked: the one that makes it print the least
 /// counts, as a run that prints nothing by such a file is no crash.
-pub(crate) fn pytest_level(words: &[Word], place: &Place) -> i32 {
-    let mut given = place.var("PYTEST_ADDOPTS");
+pub(crate) fn pytest_level(words: &[Word], place: &Place) -> Option<i32> {
+    if place.may_set_more && !place.vars.contains_key(PYTEST_ADDOPTS) {
+        return None;
+    }
+    let mut given = place.var(PYTEST_ADDOPTS);
     given.extend(words.iter().cloned());
-    let mut dirs: BTreeSet<PathBuf> = place.above(&place.dir).map(Path::to_path_buf).collect();
-    let mut files = Vec::new();
-    let mut own = None;
-    for (i, word) in given.iter().enumerate() {
-        let w = word.text.as_str();
-        let before = i.checked_sub(1).map_or("", |i| given[i].text.as_str());
-        let is_file = matches!(before, "-c" | "--config-file");
-        let file = (w.strip_prefix("--config-file=")).or(is_file.then_some(w));
-        files.extend(file.map(|f| place.dir.join(f)));
-        // `-o addopts=`
-        let set = w.strip_prefix("--override-ini=").unwrap_or(w);
-        let set = set.strip_prefix("-o").unwrap_or(set);
-        if let Some(value) = set.strip_prefix("addopts=") {
-            own = Some(words_of(value));
-        }
-        let path = place.dir.join(w.split("::").next().unwrap_or(w));
-        if !w.starts_with('-')
-            && let Ok(real) = crate::paths::canonicalize(&path)
-        {
-            dirs.extend(place.above(&real).map(Path::to_path_buf));
+    let told = Told::by(&given)?;
+    let mut all: Vec<Vec<Word>> = Vec::new();
+    if let Some(own) = told.addopts {
+        all.push(words_of(&own));
+    } else if let Some(file) = told.file {
+        let path = place.dir.join(file);
+        all.extend(addopts_in(&path, &place.read(&path)?));
+    } else {
+        place.root.as_ref()?;
+        let mut dirs: BTreeSet<&Path> = place.above(&place.dir).collect();
+        let named = given.iter().filter(|w| !w.text.starts_with('-'));
+        let named = named.filter_map(|w| {
+            let path = w.text.split("::").next().unwrap_or(&w.text);
+            crate::paths::canonicalize(place.dir.join(path)).ok()
+        });
+        let named: Vec<PathBuf> = named.collect();
+        dirs.extend(named.iter().flat_map(|path| place.above(path)));
+        let files = dirs
+            .iter()
+            .flat_map(|d| CONFIGURES_PYTEST.map(|f| d.join(f)));
+        for path in files.filter(|p| p.exists()) {
+            all.extend(addopts_in(&path, &place.read(&path)?));
         }
     }
-    if files.is_empty() {
-        let all = dirs.iter();
-        files.extend(all.flat_map(|d| CONFIGURES_PYTEST.map(|f| d.join(f))));
-    }
-    let configured = |path: &PathBuf| addopts_in(path, &place.read(path)?);
-    let mut all: Vec<Vec<Word>> = match own {
-        Some(own) => vec![own],
-        None => files.iter().filter_map(configured).collect(),
-    };
     if all.is_empty() {
         all.push(Vec::new());
     }
-    let levels = all.into_iter().map(|mut all| {
-        all.extend(given.iter().cloned());
-        level_of(&all)
-    });
-    levels.min().unwrap_or(0)
+    let mut least = i32::MAX;
+    for mut words in all {
+        words.extend(given.iter().cloned());
+        least = least.min(Told::by(&words)?.level);
+    }
+    Some(least)
 }
 
-/// The same by these words alone.
-fn level_of(words: &[Word]) -> i32 {
-    let mut level = 0;
-    let mut words = words.iter().map(|w| w.text.as_str());
-    while let Some(word) = words.next() {
-        match word {
-            "--" => break,
-            "--quiet" => level -= 1,
-            "--verbose" => level += 1,
-            "--verbosity" => level = words.next().and_then(|n| n.parse().ok()).unwrap_or(0),
-            _ => {}
-        }
-        if let Some(n) = word.strip_prefix("--verbosity=") {
-            level = n.parse().unwrap_or(0);
-        }
-        let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
-            continue;
-        };
-        for (i, letter) in letters.char_indices() {
-            match letter {
-                'q' => level -= 1,
-                'v' => level += 1,
-                // These take the rest, or else the next word.
-                'c' | 'k' | 'm' | 'n' | 'o' | 'p' | 'r' | 'W' => {
-                    let rest = &letters[i + 1..];
-                    let value = match rest {
-                        "" => words.next().unwrap_or(""),
-                        rest => rest,
-                    };
-                    if letter == 'p' && value.starts_with("no:terminal") {
-                        return i32::MIN;
-                    }
-                    break;
+/// What the words of pytest say of how much it prints.
+#[derive(Default)]
+struct Told {
+    level: i32,
+    /// `-c FILE`
+    file: Option<String>,
+    /// `-o addopts=…`
+    addopts: Option<String>,
+}
+
+impl Told {
+    /// `None` if one of them can stand for others.
+    fn by(words: &[Word]) -> Option<Self> {
+        let mut told = Self::default();
+        let mut is_mute = false;
+        let mut words = words.iter().map(|w| w.text.as_str());
+        while let Some(word) = words.next().filter(|w| *w != "--") {
+            if word.starts_with(['$', '`', '@']) {
+                return None;
+            }
+            if let Some(long) = word.strip_prefix("--") {
+                let (name, value) = match long.split_once('=') {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (long, None),
+                };
+                match name {
+                    "quiet" => told.level -= 1,
+                    "verbose" => told.level += 1,
+                    "verbosity" => told.level = value.or_else(|| words.next())?.parse().ok()?,
+                    "config-file" => told.file = Some(value.or_else(|| words.next())?.into()),
+                    "override-ini" => told.set(value.or_else(|| words.next())?),
+                    _ => {}
                 }
-                _ => {}
+                continue;
+            }
+            let letters = word.strip_prefix('-').unwrap_or("");
+            for (i, letter) in letters.char_indices() {
+                match letter {
+                    'q' => told.level -= 1,
+                    'v' => told.level += 1,
+                    '$' | '`' => return None,
+                    // These take the rest, or else the next word.
+                    'c' | 'k' | 'm' | 'n' | 'o' | 'p' | 'r' | 'W' => {
+                        let value = match &letters[i + 1..] {
+                            "" => words.next()?,
+                            rest => rest,
+                        };
+                        match letter {
+                            'c' => told.file = Some(value.into()),
+                            'o' => told.set(value),
+                            'p' => is_mute |= value.starts_with("no:terminal"),
+                            _ => {}
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
             }
         }
+        if is_mute {
+            told.level = i32::MIN;
+        }
+        Some(told)
     }
-    level
+
+    fn set(&mut self, value: &str) {
+        let own = value.strip_prefix("addopts=").map(str::to_string);
+        self.addopts = own.or(self.addopts.take());
+    }
 }
+
+/// The options of pytest in a variable.
+pub(crate) const PYTEST_ADDOPTS: &str = "PYTEST_ADDOPTS";
 
 const CONFIGURES_PYTEST: [&str; 7] = [
     "pytest.toml",
@@ -274,11 +318,10 @@ fn addopts_in(path: &Path, text: &str) -> Option<Vec<Word>> {
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".toml") {
         let table: toml::Table = text.parse().ok()?;
-        let own = if name == "pyproject.toml" {
-            let tool = table.get("tool")?.get("pytest")?;
-            tool.get("ini_options").unwrap_or(tool)
-        } else {
-            table.get("pytest")?
+        let tool = table.get("tool").and_then(|tool| tool.get("pytest"));
+        let own = match tool {
+            Some(tool) => tool.get("ini_options").unwrap_or(tool),
+            None => table.get("pytest").filter(|_| name != "pyproject.toml")?,
         };
         return Some(match own.get("addopts") {
             Some(toml::Value::String(s)) => words_of(s),
