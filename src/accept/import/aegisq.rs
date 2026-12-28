@@ -412,8 +412,8 @@ fn staleness(generated: Option<&str>, max_age_days: Option<u64>) -> Option<Strin
 pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
     let bytes =
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    let v: Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not JSON", path.display()))?;
+    let v = crate::schemas::foreign_json(&bytes)
+        .with_context(|| format!("{} is not JSON that can be read", path.display()))?;
     let kind = detect(&v)?;
     check_schema_version(&v)?;
     let mut report = match kind {
@@ -513,6 +513,38 @@ fn is_suppressed(f: &Value) -> bool {
         // In a form not known, the finding counts.
         _ => false,
     }
+}
+
+/// Where the summary of a scan says something else than its findings, whose
+/// number may be the same. Only what no way of counting explains: with or
+/// without the suppressed ones, and whatever AegisQ takes for an action.
+fn summary_contradicts(v: &Value, open: &BTreeMap<&str, usize>, findings: &[Value]) -> Vec<String> {
+    let count = |at: &str| v.pointer(at).and_then(Value::as_f64);
+    let mut out = Vec::new();
+    for p in PRIORITIES {
+        let is = |f: &&Value| s(f, "/assessment/priority") == Some(p);
+        let all = findings.iter().filter(is).count();
+        if let Some(said) = count(&format!("/summary/by_priority/{p}"))
+            && said != open[p] as f64
+            && said != all as f64
+        {
+            out.push(format!(
+                "AegisQ's summary counts {said} finding(s) of priority {p}, and the document lists {all}"
+            ));
+        }
+    }
+    let urgent = open["critical"] + open["high"];
+    match count("/summary/action_required") {
+        Some(said) if said > findings.len() as f64 => out.push(format!(
+            "AegisQ's summary says that {said} finding(s) require action, and the document lists {}",
+            findings.len()
+        )),
+        Some(0.0) if urgent > 0 => out.push(format!(
+            "AegisQ's summary says that nothing requires action, and the document lists {urgent} finding(s) of priority high or critical"
+        )),
+        _ => {}
+    }
+    out
 }
 
 fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
@@ -647,6 +679,12 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     }
     for w in warnings.iter().take(10) {
         summary = summary.reason(format!("warning: {w}"));
+    }
+    for why in summary_contradicts(v, &by_priority, findings) {
+        let mark = crate::limitations::MARK;
+        summary = summary.reason(format!(
+            "{mark}{why}; the counts here are those of the findings"
+        ));
     }
     let (mut summary, coverage_limits) = record_scope(v, summary);
     let mut checks = Vec::new();

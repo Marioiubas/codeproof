@@ -87,9 +87,23 @@ fn msgs(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
+/// The list `of` holds under `field`; none where there is no such field, or
+/// `null`, as Go writes an empty one. Anything else was read as an empty list,
+/// and `"failures": 2` passed (1.0.0-rc.12).
+fn list<'a>(of: &'a Value, field: &str) -> Result<&'a [Value]> {
+    match of.get(field) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(a)) => Ok(a),
+        Some(_) => bail!("`{field}` is not a list, so what it says is not known"),
+    }
+}
+
+fn conftest(v: &[Value], kind: EvidenceKind) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
     for file in v {
+        for field in ["failures", "warnings", "exceptions"] {
+            list(file, field)?;
+        }
         let named = |field: &str, or: &'static str| {
             let given = file.get(field).and_then(Value::as_str);
             given.unwrap_or(or).to_string()
@@ -133,7 +147,7 @@ fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
         };
         checks.push(c.verdict(verdict));
     }
-    checks
+    Ok(checks)
 }
 
 /// What the name of the rule a query asks for says about its value.
@@ -474,17 +488,12 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
     Ok(checks)
 }
 
-fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
+fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Result<Vec<Check>> {
     // (policy, rule) -> (pass, fail, warn, error, skip, messages)
     let mut rules: BTreeMap<(String, String), [usize; 5]> = BTreeMap::new();
     let mut why: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for rep in reports {
-        for r in rep
-            .get("results")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        for r in list(rep, "results")? {
             let policy = r.get("policy").and_then(Value::as_str).unwrap_or("?");
             let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?");
             let key = (policy.to_string(), rule.to_string());
@@ -559,7 +568,7 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
     }
     part_namesakes(&mut checks, rules.keys());
     withhold_for_summary(reports, kind, &mut checks);
-    checks
+    Ok(checks)
 }
 
 /// Policy `a.b` with rule `c` and policy `a` with rule `b.c` read the same as
@@ -600,6 +609,12 @@ fn withhold_for_summary(reports: &[&Value], kind: EvidenceKind, checks: &mut Vec
             let listed = listed.filter(|r| r.get("result").and_then(Value::as_str) == Some(what));
             let listed = listed.count() as u64;
             let counted = rep.pointer(&format!("/summary/{what}"));
+            let counted = counted.filter(|c| !c.is_null());
+            if counted.is_some_and(|c| !c.is_u64()) {
+                missing.push(format!(
+                    "`summary.{what}` of the report is not a count, so it is not known whether results are missing"
+                ));
+            }
             let counted = counted.and_then(Value::as_u64).unwrap_or(0);
             if counted > listed {
                 failed |= what == "fail";
@@ -636,8 +651,8 @@ fn withhold_for_summary(reports: &[&Value], kind: EvidenceKind, checks: &mut Vec
 /// Imports one policy-engine result file.
 pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceReport> {
     let raw = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    let v: Value =
-        serde_json::from_slice(&raw).with_context(|| format!("{} is not JSON", path.display()))?;
+    let v = crate::schemas::foreign_json(&raw)
+        .with_context(|| format!("{} is not JSON that can be read", path.display()))?;
     let forced = opts.evidence.map(|e| match e {
         EvidenceOverride::Static => EvidenceKind::Static,
         EvidenceOverride::Observed => EvidenceKind::Observed,
@@ -647,7 +662,7 @@ pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceRepor
             let kind = forced.unwrap_or(EvidenceKind::Static);
             if let Some(arr) = v.as_array() {
                 (
-                    conftest(arr, kind),
+                    conftest(arr, kind)?,
                     "conftest",
                     "Covers the Rego policies conftest loaded, over the files it was given",
                 )
@@ -679,7 +694,7 @@ pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceRepor
                 EvidenceKind::Static
             });
             (
-                kyverno(&reports, kind),
+                kyverno(&reports, kind)?,
                 "kyverno",
                 "Covers the Kyverno policies that ran and the resources they reported on; a resource no policy matched is not in the report",
             )
