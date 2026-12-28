@@ -19,8 +19,9 @@
 //! - Where it does more than that, or something that is not known (`make
 //!   test`), each sum counts, but those between the first and the last line of
 //!   a run that marks both (Cargo, pytest).
-//! - A run that marks its begin and prints no sum did not end: it crashed. So
-//!   may one whose exit code the command hides, if it printed no sum.
+//! - A run that marks its begin, by a header, the line of a test or points
+//!   (`..F`), and prints no sum did not end: it crashed. So may one whose exit
+//!   code the command hides, if it printed no sum. See `run_lines`.
 //! - The mark of a crash, or of a single test, is made good only by the sum of
 //!   the run it is in, not by that of a later one.
 //! - A failure is only taken back by what shows that this very test was run
@@ -979,6 +980,24 @@ fn silent<'a>(
     (lost, notes)
 }
 
+/// What to say of a run whose exit code is all that shows how it ended, as it
+/// has no sum to print, or prints it to a file.
+fn only_by_code(
+    runs: &[Run],
+    told: &[Vec<Sum>; 2],
+    plans: usize,
+    has_file: bool,
+) -> Option<String> {
+    let has_sum = plans > 0 || told.iter().flatten().any(|s| s.kind == Kind::Whole);
+    let run = runs.iter().find(|r| r.fate == Fate::Own)?;
+    (!has_sum && !has_file).then(|| {
+        format!(
+            "`{}` printed no sum of its tests: the pass is by its exit code alone, which is 0 also if a test ends the process itself (as by `exit(0)`). Let it print its sum, or write a results file (`[project] results`).",
+            shown(run)
+        )
+    })
+}
+
 /// What is found of a run that exited 0.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
@@ -1193,6 +1212,12 @@ pub(crate) fn judge(
     };
     let runs = run_lines::with_tests(&said.started.runs);
     let open = run_lines::without_sum(&runs, streams, ended);
+    let (missing, open) = match open {
+        Some((_, line)) if line.is_missing => (Some(line.text), None),
+        open => (None, open),
+    };
+    // A whole results file stands in for it.
+    let missing = missing.filter(|_| !has_file || said.started.programs > 1);
     let open = open.map(|(by, line)| Sum {
         by,
         failed: if line.is_red { 1 } else { LOST },
@@ -1264,6 +1289,12 @@ pub(crate) fn judge(
             // Of a script it is not known what is printed by a test.
             None => format!("{IN_OUTPUT}: `{line}`{names}"),
         })
+    } else if let Some(run) = &missing {
+        advice = Some(NO_SUM.into());
+        Some(format!(
+            "`{}` printed no sum, with which each run of it ends: a test may have ended the process itself (as by `os._exit(0)`)",
+            shown_text(run)
+        ))
     } else if !said.unseen.is_empty() {
         let tasks: Vec<&String> = said.unseen.iter().collect();
         advice = Some("Run them now (`turbo run test --force`), or let it show the logs that it has (`--output-logs=full`)".into());
@@ -1283,8 +1314,11 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
+    let of_pass = of_pass
+        .into_iter()
+        .chain(only_by_code(&runs, &told, plans, has_file));
     // What limits a pass is not said without one.
-    let of_pass = of_pass.into_iter().filter(|_| failed.is_none());
+    let of_pass = of_pass.filter(|_| failed.is_none());
     let limits = of_pass.chain(said.not_again.iter().cloned()).collect();
     Outcome {
         failed,
@@ -1296,8 +1330,15 @@ pub(crate) fn judge(
 
 /// The command of a run, for a report.
 fn shown(run: &Run) -> String {
-    crate::term::sanitize(&crate::exec::redact_secrets(&run.text))
+    shown_text(&run.text)
 }
+
+fn shown_text(command: &str) -> String {
+    crate::term::sanitize(&crate::exec::redact_secrets(command))
+}
+
+/// What to do of a run that had to print a sum.
+const NO_SUM: &str = "Start it by hand and look at how it ends. If a plugin takes the place of the sum, let the run also write a results file (`--junitxml=results.xml`, named in `[project] results`)";
 
 fn why_unread(fate: &Fate) -> String {
     match fate {

@@ -60,6 +60,13 @@ impl Place {
         }
     }
 
+    /// Takes the variables that these words set.
+    pub(crate) fn set(&mut self, words: &[Word]) {
+        let sets = words.iter().filter_map(crate::listing::setting);
+        self.vars
+            .extend(sets.map(|(name, value)| (name.to_string(), value.to_string())));
+    }
+
     pub(crate) fn is_at(&self, other: &Self) -> bool {
         (&self.root, &self.dir) == (&other.root, &other.dir)
     }
@@ -157,6 +164,98 @@ fn configured<'a>(words: impl Iterator<Item = &'a Word>, place: &Place) -> Optio
         }
     }
     found
+}
+
+/// How much pytest prints: one less for each `-q`, one more for each `-v`. From
+/// 0 on it has a frame around its sum, at -1 it has none, and below that it
+/// prints no sum, nor with `-p no:terminal`.
+///
+/// `addopts`, `PYTEST_ADDOPTS` and the command add up. Which of the files that
+/// may configure it does is not asked: the one that makes it print the least
+/// counts, as a run that prints nothing by such a file is no crash.
+pub(crate) fn pytest_level(words: &[Word], place: &Place) -> i32 {
+    let mut given = place.var("PYTEST_ADDOPTS");
+    given.extend(words.iter().cloned());
+    let mut dirs: BTreeSet<PathBuf> = place.above(&place.dir).map(Path::to_path_buf).collect();
+    let mut files = Vec::new();
+    let mut own = None;
+    for (i, word) in given.iter().enumerate() {
+        let w = word.text.as_str();
+        let before = i.checked_sub(1).map_or("", |i| given[i].text.as_str());
+        let is_file = matches!(before, "-c" | "--config-file");
+        let file = (w.strip_prefix("--config-file=")).or(is_file.then_some(w));
+        files.extend(file.map(|f| place.dir.join(f)));
+        // `-o addopts=`
+        let set = w.strip_prefix("--override-ini=").unwrap_or(w);
+        let set = set.strip_prefix("-o").unwrap_or(set);
+        if let Some(value) = set.strip_prefix("addopts=") {
+            own = Some(words_of(value));
+        }
+        let path = place.dir.join(w.split("::").next().unwrap_or(w));
+        if !w.starts_with('-')
+            && let Ok(real) = crate::paths::canonicalize(&path)
+        {
+            dirs.extend(place.above(&real).map(Path::to_path_buf));
+        }
+    }
+    if files.is_empty() {
+        let all = dirs.iter();
+        files.extend(all.flat_map(|d| CONFIGURES_PYTEST.map(|f| d.join(f))));
+    }
+    let configured = |path: &PathBuf| addopts_in(path, &place.read(path)?);
+    let mut all: Vec<Vec<Word>> = match own {
+        Some(own) => vec![own],
+        None => files.iter().filter_map(configured).collect(),
+    };
+    if all.is_empty() {
+        all.push(Vec::new());
+    }
+    let levels = all.into_iter().map(|mut all| {
+        all.extend(given.iter().cloned());
+        level_of(&all)
+    });
+    levels.min().unwrap_or(0)
+}
+
+/// The same by these words alone.
+fn level_of(words: &[Word]) -> i32 {
+    let mut level = 0;
+    let mut words = words.iter().map(|w| w.text.as_str());
+    while let Some(word) = words.next() {
+        match word {
+            "--" => break,
+            "--quiet" => level -= 1,
+            "--verbose" => level += 1,
+            "--verbosity" => level = words.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            _ => {}
+        }
+        if let Some(n) = word.strip_prefix("--verbosity=") {
+            level = n.parse().unwrap_or(0);
+        }
+        let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+            continue;
+        };
+        for (i, letter) in letters.char_indices() {
+            match letter {
+                'q' => level -= 1,
+                'v' => level += 1,
+                // These take the rest, or else the next word.
+                'c' | 'k' | 'm' | 'n' | 'o' | 'p' | 'r' | 'W' => {
+                    let rest = &letters[i + 1..];
+                    let value = match rest {
+                        "" => words.next().unwrap_or(""),
+                        rest => rest,
+                    };
+                    if letter == 'p' && value.starts_with("no:terminal") {
+                        return i32::MIN;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    level
 }
 
 const CONFIGURES_PYTEST: [&str; 7] = [

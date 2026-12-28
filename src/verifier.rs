@@ -1797,7 +1797,7 @@ fn evaluate_single_requirement(
             let names = names.join(", ");
             reasons.push(match beside.outcome.is_silent() {
                 true => format!(
-                    "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
+                    "A runner in the command printed no sum where only that would tell how it ended, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",

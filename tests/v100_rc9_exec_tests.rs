@@ -1254,7 +1254,9 @@ fn remote_asks_the_command_too() {
         ("cd sub && ../pytest", 3),
         ("PATH=.:$PATH npm run chk", 3),
         ("PATH=.:$PATH npm run go", 0),
-        ("./pytest -q", 0),
+        // It prints no sum, and has to (1.0.0-rc.12). Quieter it has none.
+        ("./pytest -q", 3),
+        ("./pytest -qq", 0),
         ("./run", 0),
         ("echo start && sh run", 0),
     ] {
@@ -1282,6 +1284,10 @@ fn check_expected(cases: &[Expected<'_>]) {
     let mut wrong = Vec::new();
     for (file, test, runner, output, status, needle) in cases {
         let d = project(file, test, runner, output);
+        // pytest prints no sum only if it is told to (1.0.0-rc.12).
+        if *runner == "pytest" && !output.contains(" in 0.0") {
+            d.write("pytest.ini", "[pytest]\naddopts = -qq\n");
+        }
         let (got, why) = d.requirement();
         if got != *status || !why.contains(needle) {
             wrong.push(format!(

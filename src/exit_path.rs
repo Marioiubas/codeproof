@@ -63,6 +63,9 @@ pub(crate) struct Run {
     pub keeps: bool,
     /// What decides whether it runs.
     pub asked: Option<String>,
+    /// pytest prints no sum, as it is told to by its options, those in its
+    /// configuration included.
+    pub is_mute: bool,
 }
 
 impl Run {
@@ -77,6 +80,7 @@ impl Run {
             way: None,
             keeps: true,
             asked: None,
+            is_mute: false,
         }
     }
 
@@ -104,6 +108,7 @@ pub(crate) struct Started {
     pub alone: Option<By>,
 }
 
+const ESCAPED: &str = "a `\\` in the name of a program";
 const NAMED: &str = "it names a runner, and no run of it is seen";
 const SEVERAL: &str = "scripts of several packages, or several at once";
 /// Programs that get others: they start none of what they name.
@@ -520,6 +525,7 @@ impl Walk<'_> {
                 state.gone |= self.is_gone(all);
             }
             Some("cd") => state.place.go(texts.get(1).copied()),
+            Some("export") => state.place.set(&words),
             Some("pushd" | "popd") => state.place.go(None),
             Some("set") => {
                 let mut given = texts[1..].iter();
@@ -620,6 +626,16 @@ impl Walk<'_> {
             place.go(Some(dir));
         }
         let place = &place;
+        // To a shell `py\test` is `pytest`; as it stands it may be a path of
+        // Windows.
+        if bare[0].text.trim_start_matches('\\').contains('\\') {
+            let plain: Vec<String> = bare.iter().map(|w| w.text.replace('\\', "")).collect();
+            if let Some(by) = tests_of(&plain) {
+                let run = Run::unread(by, ESCAPED, plain.join(" "));
+                self.sites.push(Site::new(run));
+                return;
+            }
+        }
         if let Some((Some(script), _)) = in_shell(bare) {
             // It stands below the options.
             let is_it = |w: &&Word| script.ends_with(&format!("\n{}", w.text));
@@ -692,7 +708,14 @@ impl Walk<'_> {
         let is_named = known.is_none() && !texts.windows(2).any(installs);
         let run = is_named.then(named).flatten();
         let own = || Run::new(known.unwrap_or(By::Other), Fate::Own, text.clone());
-        self.sites.push(Site::new(run.unwrap_or_else(own)));
+        let mut run = run.unwrap_or_else(own);
+        if run.by == By::Pytest {
+            let mut place = place.clone();
+            place.set(before);
+            let given = bare.get(1..).unwrap_or_default();
+            run.is_mute = run_config::pytest_level(given, &place) < -1;
+        }
+        self.sites.push(Site::new(run));
     }
 }
 
@@ -735,9 +758,11 @@ impl Tail {
 
     fn list(&mut self, list: &[Chain]) {
         for chain in list {
-            self.pipes(&chain.pipes, None);
+            // It ends another shell, and this one goes on: `exit $rc &`.
             if chain.beside && !self.left {
                 self.ended = Some(true);
+            } else {
+                self.pipes(&chain.pipes, None);
             }
         }
     }
