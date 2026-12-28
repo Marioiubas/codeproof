@@ -14,46 +14,120 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-/// A `codeproof api`; it ends when its input does, so with the tests.
+/// A `codeproof api`; it ends when its input does.
 struct Server {
-    _process: Child,
-    asks: ChildStdin,
+    process: Child,
+    asks: Option<ChildStdin>,
     says: BufReader<ChildStdout>,
+    /// `run`, which is empty and where it runs: a command that ran here and
+    /// not in its project must not write into the checkout. And `stderr`.
+    dir: tempfile::TempDir,
 }
 
 impl Server {
     fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("run")).unwrap();
+        let stderr = std::fs::File::create(dir.path().join("stderr")).unwrap();
         let mut process = quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")))
             .args(["api", "--allow-exec"])
+            .current_dir(dir.path().join("run"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         Server {
-            asks: process.stdin.take().unwrap(),
+            asks: process.stdin.take(),
             says: BufReader::new(process.stdout.take().unwrap()),
-            _process: process,
+            process,
+            dir,
         }
+    }
+
+    /// The answer to a request, or what is wrong with it.
+    fn answer(&mut self, request: &Value) -> Result<Value, String> {
+        // When it has crashed, that shows in the answer.
+        let _ = writeln!(self.asks.as_ref().unwrap(), "{request}");
+        let mut line = String::new();
+        let read = self.says.read_line(&mut line);
+        read.map_err(|e| e.to_string())?;
+        let mut answer: Value =
+            serde_json::from_str(&line).map_err(|e| format!("{e}: {line:?}"))?;
+        if answer["ok"] != true {
+            return Err(answer["error"].to_string());
+        }
+        let mut left = std::fs::read_dir(self.dir.path().join("run")).unwrap();
+        match left.next() {
+            Some(file) => Err(format!("{file:?} is not in the project")),
+            None => Ok(answer["result"].take()),
+        }
+    }
+
+    /// Ends it: how it ended, and the last that it said on stderr.
+    fn end(&mut self) -> String {
+        self.asks = None;
+        let how = match self.process.wait() {
+            Ok(status) => status.to_string(),
+            Err(e) => e.to_string(),
+        };
+        let said = std::fs::read(self.dir.path().join("stderr")).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
+        let from = said.lines().count().saturating_sub(40);
+        let last: Vec<&str> = said.lines().skip(from).collect();
+        format!("{how}, stderr:\n{}", last.join("\n"))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // On Windows its directory cannot be removed before. No thread may be
+        // waited for here: the thread that ends holds a lock that others need
+        // to end, too.
+        self.end();
     }
 }
 
 /// Those that nobody is using.
 static IDLE: Mutex<Vec<Server>> = Mutex::new(Vec::new());
 
+/// A thread that asks. The last one to end ends the servers, as nothing is
+/// dropped when the tests are over.
+struct User;
+
+static USERS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static USER: User = {
+        USERS.fetch_add(1, Ordering::SeqCst);
+        User
+    };
+}
+
+impl Drop for User {
+    fn drop(&mut self) {
+        if USERS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+            drop(idle);
+        }
+    }
+}
+
 fn ask(method: &str, dir: &Path) -> Value {
+    USER.with(|_| ());
     let idle = IDLE.lock().unwrap().pop();
     let mut server = idle.unwrap_or_else(Server::start);
     let request = json!({"id": 1, "method": method, "params": {"path": dir}});
-    writeln!(server.asks, "{request}").unwrap();
-    let mut line = String::new();
-    server.says.read_line(&mut line).unwrap();
-    let mut answer: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
-    assert_eq!(answer["ok"], true, "{method}: {}", answer["error"]);
-    IDLE.lock().unwrap().push(server);
-    answer["result"].take()
+    match server.answer(&request) {
+        Ok(result) => {
+            IDLE.lock().unwrap().push(server);
+            result
+        }
+        Err(why) => panic!("{method}: {why}\n`codeproof api`: {}", server.end()),
+    }
 }
 
 /// The report of `verify` on the project in `dir`.
@@ -87,7 +161,7 @@ pub fn is_without_git() -> bool {
 
 /// Runs the test `name` of this file again, alone, in a process with no git
 /// on its `PATH`: for one that asks the library about hundreds of projects,
-/// which starts git twice for each. All that it says is said again here.
+/// which starts git twice for each. What it says is shown when it fails.
 #[allow(dead_code, reason = "not every user of this file has it")]
 pub fn again_without_git(name: &str) {
     let o = quiet(Command::new(std::env::current_exe().unwrap()))
