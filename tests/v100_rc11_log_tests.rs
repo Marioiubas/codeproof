@@ -1306,7 +1306,7 @@ fn trend_and_change_are_those_of_the_reports_that_have_a_place() {
     software(&d, "r/8.json", 1, "8");
     let (r, text) = of(true);
     assert!(
-        text.contains(newer) && text.contains("r/8.json (2026-12-22T08:00:00Z)"),
+        text.contains(newer) && text.contains("8.json (2026-12-22T08:00:00Z)"),
         "{text}"
     );
     assert_eq!(r.latest.unwrap().log_seq, Some(1));
@@ -1525,6 +1525,12 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         cut("os-l"),
         nul(cut("2026-12-2"), 60),
     ];
+    // Windows is not asked whether a process is gone: there a part of a name
+    // stays until somebody removes the file.
+    let (free, stays): (Vec<_>, Vec<_>) = free
+        .into_iter()
+        .partition(|text| !cfg!(windows) || text.starts_with('\0'));
+    assert_eq!(free.len(), if cfg!(windows) { 3 } else { 12 });
     std::thread::scope(|all| {
         for text in &free {
             all.spawn(move || {
@@ -1558,7 +1564,7 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
         "do not write\n".into(),
         "\0\0 do not write".into(),
     ];
-    for text in &held {
+    for text in held.iter().chain(&stays) {
         d.write("a.jsonl.lock", text);
         let (ok, _, said) = append(&d, "0");
         assert!(
@@ -1614,7 +1620,14 @@ fn a_lock_file_that_a_crash_left_stops_nobody() {
             "it holds white space only). If no writer is at work, remove",
         ),
         ("\0", "If no writer is at work, wait longer"),
-        (&cut("2026-12-2"), "CODEPROOF_LOG_LOCK_WAIT_SECS"),
+        (
+            &cut("2026-12-2"),
+            if cfg!(windows) {
+                "by hand"
+            } else {
+                "CODEPROOF_LOG_LOCK_WAIT_SECS"
+            },
+        ),
         (
             &name.replace(HOST, "there").replace(" os-lock", ""),
             "was on another host",
