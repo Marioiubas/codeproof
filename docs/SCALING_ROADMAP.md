@@ -1073,13 +1073,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The fixes are large:** more than 10,000 lines of source. New code is where a part of each audit's findings came from.
 - **T4 is fixed in part.** Whether anything waits for a Rust task cannot be told from the text; there is a note where nothing visibly does.
 - **Behaviour that is stricter than in rc.9** is listed under "Changed" in the changelog. The ones most likely to need action: commands that hide the exit code of a failing runner, approvals of links, and reports that merge several projects into one suite.
-- **Follow-up audit of rc.10, soak and external review:** not started.
+- **Follow-up audit of rc.10:** done; it did not meet criterion 1 either (rc.11). Soak and external review: not started.
+
+### v1.0.0-rc.11: Ninth audit closure
+
+**Theme.** Close the follow-up audit of rc.10 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.10, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of each set of fixes, and of all of them together.
+
+**Acceptance criteria.** Requirement CP-78 and [AUDIT_1.0_RC10.md](AUDIT_1.0_RC10.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.10 did not meet criterion 1.** Eight highs were confirmed; all are older than rc.10.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9, 7, 8,** and the reviews found two more that rc.10 has. Another audit should be expected to find more.
+- **The fixes are large again:** about 10,000 lines of source. New code is where a part of each audit's findings came from.
+- **Two lows are open and documented** (A4, A5), and eleven findings are closed with a limit that the audit document names.
+- **Behaviour that is stricter than in rc.10** is listed under "Changed" in the changelog. The ones most likely to need action: the level that the strict gate asks for, two requirements with the same id, and quiet runners in commands that can lose an exit code.
+- **Follow-up audit of rc.11, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11) and rc.9 (9); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7) and rc.11 (8); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |
