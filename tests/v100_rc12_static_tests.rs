@@ -417,6 +417,31 @@ const helper = { ignore() {} };
                 "test('x', async (t) => { await new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(console.error); }); });\n",
             ),
             (
+                "resolve_of_a_returned",
+                Quiet,
+                "test('x', async (t) => { return new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); });\n",
+            ),
+            (
+                "resolve_of_a_dropped",
+                EMPTY,
+                "test('x', async (t) => { new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); });\n",
+            ),
+            (
+                "resolve_of_a_void",
+                EMPTY,
+                "test('x', async (t) => { void new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); });\n",
+            ),
+            (
+                "resolve_of_a_variable",
+                EMPTY,
+                "test('x', async (t) => { const q = new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); await price(1); });\n",
+            ),
+            (
+                "resolve_twice",
+                EMPTY,
+                "test('x', async (t) => { return new Promise((resolve) => { price(2).then(v => { if (v > 5) resolve(); assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); });\n",
+            ),
+            (
                 "assert_fail",
                 Quiet,
                 "test('x', async (t) => { await price(2).then(v => { assert.strictEqual(v, 4); }).catch(assert.fail); });\n",
@@ -1159,6 +1184,46 @@ import java.util.concurrent.*;
                 "class CASETest {\n  @Test void x() { assertEquals(6, new PriceService(null).price(3)); assertAll(); }\n}\n",
             ),
             (
+                "keyword_of_a_constant",
+                Is("disconnected_assertion"),
+                "class CASETest {\n  @Test void x() { String s = \"a\"; assert s.equals(\"a\"); }\n}\n",
+            ),
+            (
+                "keyword_of_a_new_object",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p != null; }\n}\n",
+            ),
+            (
+                "keyword_of_a_type",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p instanceof PriceService; }\n}\n",
+            ),
+            (
+                "keyword_of_itself",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p.equals(p); }\n}\n",
+            ),
+            (
+                "keyword_of_a_value",
+                Quiet,
+                "class CASETest {\n  @Test void x() { Integer got = new PriceService(null).price(3); assert got != null; }\n}\n",
+            ),
+            (
+                "keyword_after_a_return",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { if (new PriceService(null).price(3) > 0) return; assert new PriceService(null).price(3) == 6; }\n}\n",
+            ),
+            (
+                "keyword_in_a_class",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { new Object() { void never() { assert new PriceService(null).price(3) == 6; } }; }\n}\n",
+            ),
+            (
+                "keyword_in_a_local_class",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { class L { void never() { assert new PriceService(null).price(3) == 6; } } }\n}\n",
+            ),
+            (
                 "keyword_in_try",
                 EMPTY,
                 "class CASETest {\n  @Test void x() { try { assert new PriceService(null).price(3) == 6; } catch (AssertionError e) { } }\n}\n",
@@ -1197,6 +1262,75 @@ import java.util.concurrent.*;
     );
 }
 
+// The keyword `assert` does nothing in a build that switches it off.
+// @req(CP-79)
+#[test]
+fn a_build_switches_the_keyword_assert_off() {
+    let shop =
+        "package shop;\npublic class PriceService { public int price(int n) { return n * 2; } }\n";
+    let test = "package shop;\nimport org.junit.jupiter.api.Test;\nclass PriceTest {\n  @Test void x() { assert new PriceService().price(3) == 6; }\n}\n";
+    let pom = |inside: &str| {
+        format!(
+            "<project><build><plugins><plugin><configuration>{inside}</configuration></plugin></plugins></build></project>\n"
+        )
+    };
+    let cases = [
+        ("pom.xml", pom(""), false),
+        (
+            "pom.xml",
+            pom("<enableAssertions>true</enableAssertions>"),
+            false,
+        ),
+        (
+            "pom.xml",
+            pom("<!-- <enableAssertions>false</enableAssertions> -->"),
+            false,
+        ),
+        ("pom.xml", pom("<argLine>-Dname=-day</argLine>"), false),
+        (
+            "pom.xml",
+            pom("<enableAssertions> false </enableAssertions>"),
+            true,
+        ),
+        ("pom.xml", pom("<argLine>-Xmx1g -da</argLine>"), true),
+        (
+            "build.gradle",
+            "test { enableAssertions = true }\n".into(),
+            false,
+        ),
+        (
+            "build.gradle",
+            "test { enableAssertions = false }\n".into(),
+            true,
+        ),
+        (
+            "build.gradle",
+            "test { enableAssertions false }\n".into(),
+            true,
+        ),
+        (
+            "build.gradle.kts",
+            "tasks.test { jvmArgs(\"-da\") }\n".into(),
+            true,
+        ),
+    ];
+    for (file, text, off) in &cases {
+        let path = "src/test/java/shop/PriceTest.java".to_string();
+        let repo = Repo::new(&[
+            ("src/main/java/shop/PriceService.java", shop),
+            (&path, test),
+            (file, text),
+        ]);
+        let report = repo.verify(std::slice::from_ref(&path));
+        let got = found(&report, &path);
+        assert_eq!(
+            got.contains(&"assertionless_test"),
+            *off,
+            "{file}: {text}: {got:?}"
+        );
+    }
+}
+
 // `super().test_total()` in an override was a test without an assertion. It
 // earns what the test above does: nothing, if that is hollow or skipped, or if
 // its failure is caught.
@@ -1213,11 +1347,15 @@ fn an_override_earns_what_the_test_above_does() {
 ",
             ),
             ("tests/__init__.py", r""),
+            ("tests/wrap.py", "def quiet(f):\n    return f\n"),
             (
                 "tests/base.py",
                 r#"import unittest
+import pytest
 from unittest import TestCase as Case
+from unittest import mock
 from shop.core import price
+from tests.wrap import quiet
 
 
 class ImportedBase(unittest.TestCase):
@@ -1239,6 +1377,61 @@ class ImportedBase(unittest.TestCase):
 
     def check(self, n):
         self.assertEqual(price(2), n)
+
+    def test_of_rows(self):
+        for n in self.rows():
+            self.assertEqual(price(n), 4)
+
+    def rows(self):
+        return []
+
+    def test_of_its_own(self):
+        n = 4
+        self.assertEqual(n, 4)
+
+    def test_of_a_mock(self):
+        m = mock.Mock(return_value=4)
+        self.assertEqual(m(), 4)
+
+    async def test_async(self):
+        self.assertEqual(price(2), 4)
+
+    def test_generator(self):
+        self.assertEqual(price(2), 4)
+        yield
+
+    @quiet
+    def test_quiet(self):
+        self.assertEqual(price(2), 4)
+
+    @unittest.skipIf(price(1), "maybe")
+    def test_maybe(self):
+        self.assertEqual(price(2), 4)
+
+    def test_replaced(self):
+        self.assertEqual(price(2), 4)
+
+    def test_given(self):
+        self.assertEqual(self.wanted(), 4)
+
+    def wanted(self):
+        return price(2)
+
+    def test_in_with(self):
+        got = price(2)
+        with self.subTest("a"):
+            self.assertEqual(got, 4)
+
+    def test_raises(self):
+        with self.assertRaises(TypeError):
+            price()
+
+    @pytest.mark.slow
+    def test_marked(self):
+        self.assertEqual(price(2), 4)
+
+
+ImportedBase.test_replaced = lambda self: None
 
 
 class Aliased(Case):
@@ -1269,6 +1462,8 @@ class Off(unittest.TestCase):
 from tests import base
 from tests.base import ImportedBase
 from shop.core import price
+from unittest import mock
+import pytest
 
 
 class Shared:
@@ -1384,6 +1579,91 @@ class Shared:
                 "class TestShared(Shared):\n    def test_x(self):\n        assert [] == [n for n in [1] if price(n) == 5]\n",
             ),
             (
+                "above_of_rows",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_of_rows()\n",
+            ),
+            (
+                "above_of_its_own",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_of_its_own()\n",
+            ),
+            (
+                "above_of_a_mock",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_of_a_mock()\n",
+            ),
+            (
+                "above_async",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_async()\n",
+            ),
+            (
+                "above_generator",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_generator()\n",
+            ),
+            (
+                "above_quiet",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_quiet()\n",
+            ),
+            (
+                "above_maybe",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_maybe()\n",
+            ),
+            (
+                "above_replaced",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_replaced()\n",
+            ),
+            (
+                "above_given",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_given()\n",
+            ),
+            (
+                "above_in_with",
+                Quiet,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_in_with()\n",
+            ),
+            (
+                "above_raises",
+                Quiet,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_raises()\n",
+            ),
+            (
+                "above_marked",
+                Quiet,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_marked()\n",
+            ),
+            (
+                "in_a_branch",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        if price(1) == 5:\n            super().test_total()\n",
+            ),
+            (
+                "in_a_with",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        with mock.patch(__name__ + \".price\"):\n            super().test_total()\n",
+            ),
+            (
+                "expected",
+                EMPTY,
+                "class TestX(ImportedBase):\n    @unittest.expectedFailure\n    def test_x(self):\n        super().test_total()\n",
+            ),
+            (
+                "checks_nothing",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_x(self):\n        self.assertEqual = print\n        super().test_total()\n",
+            ),
+            (
+                "marked",
+                Quiet,
+                "class TestX(ImportedBase):\n    @pytest.mark.slow\n    def test_x(self):\n        super().test_total()\n",
+            ),
+            (
                 "later",
                 EMPTY,
                 "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_later()\n",
@@ -1456,6 +1736,11 @@ class Harness:
 
 class Off(unittest.TestCase):
     __test__ = False
+
+
+# As a class of the standard library is called.
+class TopologicalSorter(unittest.TestCase):
+    pass
 "#,
             ),
         ],
@@ -1638,6 +1923,91 @@ class Mid(LocalBase):
                 "deleted",
                 Unseen,
                 "class PriceR(LocalBase):\n    def test_x(self):\n        price(2)\n\n\ndel PriceR\n",
+            ),
+            (
+                "renamed_away",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n\n\nPriceR = None\n",
+            ),
+            (
+                "deleted_later",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n\n\nif price(1):\n    del PriceR\n",
+            ),
+            (
+                "from_globals",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n\n\nglobals().pop(\"PriceR\")\n",
+            ),
+            (
+                "set_from_outside",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n\n\nPriceR.__test__ = False\n",
+            ),
+            (
+                "set_by_name",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n\n\nsetattr(PriceR, \"test_x\", None)\n",
+            ),
+            (
+                "set_inside",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n    test_x = None\n",
+            ),
+            (
+                "in_a_function",
+                Unseen,
+                "def make():\n    class PriceR(LocalBase):\n        def test_x(self):\n            assert price(2) == 4\n",
+            ),
+            (
+                "in_a_class",
+                Unseen,
+                "class Outer:\n    class PriceR(LocalBase):\n        def test_x(self):\n            assert price(2) == 4\n",
+            ),
+            (
+                "in_a_branch",
+                Unseen,
+                "if False:\n    class PriceR(LocalBase):\n        def test_x(self):\n            assert price(2) == 4\n",
+            ),
+            (
+                "own_run",
+                Unseen,
+                "class PriceR(LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n    def run(self, result=None):\n        return result\n",
+            ),
+            (
+                "run_above",
+                Unseen,
+                "class Runs(LocalBase):\n    def run(self, result=None):\n        return result\n\n\nclass PriceS(Runs):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "run_beside",
+                Unseen,
+                "class Runs:\n    def run(self, result=None):\n        return result\n\n\nclass PriceS(Runs, LocalBase):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "skipped_above",
+                Unseen,
+                "@unittest.skip(\"later\")\nclass Later(unittest.TestCase):\n    pass\n\n\nclass PriceS(Later):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "marked_above",
+                Unseen,
+                "class Later(unittest.TestCase):\n    pytestmark = [1]\n\n\nclass PriceS(Later):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "changed_above",
+                Unseen,
+                "class Later(unittest.TestCase):\n    pass\n\n\nLater.__test__ = False\n\n\nclass PriceS(Later):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "of_a_library",
+                Unseen,
+                "from graphlib import TopologicalSorter\n\n\nclass PriceS(TopologicalSorter):\n    def test_x(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "base_deleted",
+                Quiet,
+                "class Gone(unittest.TestCase):\n    pass\n\n\nclass PriceS(Gone):\n    def test_x(self):\n        assert price(2) == 4\n\n\ndel Gone\n",
             ),
         ],
     );
