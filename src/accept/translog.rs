@@ -828,45 +828,54 @@ pub fn verify_parsed(entries: &[Entry], opts: &VerifyOptions) -> Result<LogVerdi
                 c.key_id
             )));
         }
-        if opts.witnesses > 0 {
-            // A key counts once, and the log's own never, however its file
-            // spells it: a signature verifies only under the one id of its
-            // key, so that id stands for the key.
-            let own = c.key_id.to_ascii_lowercase();
-            let mut trusted = std::collections::BTreeMap::new();
-            for k in opts.witness_keys {
-                let pem =
-                    std::fs::read(k).with_context(|| format!("Failed to read {}", k.display()))?;
-                trusted.insert(crate::artifact::compute_public_key_id(&pem), k);
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for w in &c.witnesses {
-                let Some(k) = trusted.get(&w.key_id) else {
-                    continue;
-                };
-                if w.key_id == own || seen.contains(&w.key_id) || revoked.contains_key(&w.key_id) {
-                    continue;
-                }
-                if crate::artifact::verify_message_ed25519(
-                    witness_message(c.size, &c.head, &w.signed_at).as_bytes(),
-                    &w.key_id,
-                    &w.signature_hex,
-                    k,
-                )? {
-                    seen.insert(w.key_id.clone());
-                }
-            }
-            if seen.len() < opts.witnesses {
-                return Ok(fail(format!(
-                    "{} of the {} required witnesses countersigned the checkpoint",
-                    seen.len(),
-                    opts.witnesses
-                )));
-            }
+        // The keys are read whether or not a number is required: one that
+        // cannot be read was never looked at (1.0.0-rc.11 audit).
+        let (signed, _) = countersigned(entries, c, opts.witness_keys)?;
+        if signed < opts.witnesses {
+            return Ok(fail(format!(
+                "{signed} of the {} required witnesses countersigned the checkpoint",
+                opts.witnesses
+            )));
         }
         verdict.checkpoint = Some(format!("{}@{}", c.size, c.head));
     }
     Ok(verdict)
+}
+
+/// How many of the witnesses with these keys countersigned `c`, and how many
+/// keys that are. A key counts once, and the log's own never, however its file
+/// spells it: a signature verifies only under the one id of its key, so that
+/// id stands for the key. One that the log revoked before `c` does not count.
+pub fn countersigned(
+    entries: &[Entry],
+    c: &Checkpoint,
+    witness_keys: &[std::path::PathBuf],
+) -> Result<(usize, usize)> {
+    let mut trusted = std::collections::BTreeMap::new();
+    for k in witness_keys {
+        trusted.insert(super::keys::public_key_id(k)?, k);
+    }
+    let own = c.key_id.to_ascii_lowercase();
+    let revoked = revocations(entries);
+    let mut seen = std::collections::BTreeSet::new();
+    for w in &c.witnesses {
+        let Some(k) = trusted.get(&w.key_id) else {
+            continue;
+        };
+        let gone = revoked.get(&w.key_id).is_some_and(|at| *at < c.size);
+        if w.key_id == own || seen.contains(&w.key_id) || gone {
+            continue;
+        }
+        if crate::artifact::verify_message_ed25519(
+            witness_message(c.size, &c.head, &w.signed_at).as_bytes(),
+            &w.key_id,
+            &w.signature_hex,
+            k,
+        )? {
+            seen.insert(w.key_id.clone());
+        }
+    }
+    Ok((seen.len(), trusted.len()))
 }
 
 /// One flat object per entry, for a SIEM.

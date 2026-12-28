@@ -145,7 +145,7 @@ The HTTP server can run as an organisation-wide service. See [OPERATIONS.md](OPE
   - Every entry hashes the previous one, so edits, deletions, insertions and reordering are detected.
   - Truncation of the tail, and wholesale replacement, are detected only against a signed checkpoint kept outside the writer's reach.
   - Appends verify the chain first and are serialised on one host by a lock of the operating system.
-  - *Residual:* the log is not a public transparency log (no gossip). Since 0.33, witnesses countersign checkpoints after checking their own copies; a writer that controls every stored checkpoint and every witness can still rewrite history.
+  - *Residual:* the log is not a public transparency log (no gossip). Since 0.33, witnesses countersign checkpoints after checking their own copies; a writer that controls every stored checkpoint and every witness can still rewrite history. `verify-log` requires witnesses only with `--witnesses N`, and `gate --log-checkpoint` does not look at them.
   - *Residual:* integrity holds only up to the last checkpoint stored out of the writer's reach. Entries after it can be rewritten, with the chain recomputed, without detection.
 - **Revocation.** Tests: `tests/v320_enterprise_tests.rs::gate_applies_signed_layers_refuses_revoked_keys_and_logs_its_decision`, `tests/v320_enterprise_tests.rs::a_signed_checkpoint_catches_truncation_and_a_revoked_key_is_refused`, `tests/v330_keys_tests.rs::revocation_in_the_log_stops_a_key_from_that_entry_on`.
   - The gate refuses a run in which any configured key (evidence, approver, layer, signing) is revoked.

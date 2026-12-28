@@ -2809,7 +2809,8 @@ pub enum AuditCommand {
         /// signed by (or relying on) a revoked key fails
         #[arg(long)]
         revoked: Option<PathBuf>,
-        /// Public key of a trusted witness; repeatable
+        /// Public key of a trusted witness; repeatable. How many of them
+        /// signed is said; how many must is set with --witnesses
         #[arg(long = "witness-key", requires = "checkpoint")]
         witness_keys: Vec<PathBuf>,
         /// How many distinct trusted witnesses must have countersigned the
@@ -2982,15 +2983,28 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 }
             }
             if v.valid {
-                say!(
-                    "VALID: {} entries{}",
-                    v.entries,
-                    v.checkpoint
-                        .map(|c| format!(", checkpoint {c} holds"))
-                        .unwrap_or_default()
-                );
-                // Of a release that logged what `append` refuses now.
                 let entries = translog::read(&log)?;
+                let mut held = v
+                    .checkpoint
+                    .map(|c| format!(", checkpoint {c} holds"))
+                    .unwrap_or_default();
+                if let Some(c) = cp.as_ref().filter(|_| !witness_keys.is_empty()) {
+                    let (signed, given) = translog::countersigned(&entries, c, &witness_keys)?;
+                    let required = match witnesses {
+                        0 => "none".to_string(),
+                        n => n.to_string(),
+                    };
+                    held.push_str(&format!(
+                        ", {signed} of {given} given witnesses signed; {required} required"
+                    ));
+                    if witnesses == 0 && signed < given {
+                        note!(
+                            "warning: a missing witness changes nothing here: give --witnesses N to require some"
+                        );
+                    }
+                }
+                say!("VALID: {} entries{held}", v.entries);
+                // Of a release that logged what `append` refuses now.
                 let revoked = translog::revocations(&entries).into_keys();
                 let revoked = revoked.filter(|id| keys::is_key_id(id)).collect();
                 for e in entries.iter().filter(|e| e.kind == "revocation") {
