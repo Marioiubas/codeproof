@@ -164,6 +164,11 @@ struct Pytest {
     /// See [`ResultHints::sessions`], and the paths of all others.
     sessions: Vec<BTreeSet<String>>,
     other_paths: BTreeSet<String>,
+    /// See [`ResultHints::rootdirs`] and [`ResultHints::passes`].
+    rootdirs: BTreeSet<PathBuf>,
+    passes: BTreeMap<String, u32>,
+    /// Ids with a skip and a pass in one run, and none with a pass alone.
+    both: BTreeSet<String>,
 }
 
 /// The `rootdir` of a run of pytest, as seen from the project.
@@ -231,6 +236,14 @@ struct Sessions {
     /// Results outside a run, or a run in another: the lines of two can stand
     /// among each other.
     mixed: bool,
+    /// How often each id passed in this run, by its line and in the summary at
+    /// the end, and those that were skipped.
+    counts: BTreeMap<String, [u32; 2]>,
+    skipped: BTreeSet<String>,
+    /// Those that passed in a run without a skip.
+    clean: BTreeSet<String>,
+    both: BTreeSet<String>,
+    passes: BTreeMap<String, u32>,
 }
 
 impl Sessions {
@@ -239,9 +252,11 @@ impl Sessions {
             self.mixed |= self.open;
             self.open = true;
             self.at_root = false;
+            self.settle();
         } else if let Some(passed) = pytest_end(line) {
             self.mixed |= !self.open;
             self.open = false;
+            self.settle();
             let paths = std::mem::take(&mut self.paths);
             // It lists all that it counts, and no other one's.
             let all = std::mem::take(&mut self.passed).len() == passed;
@@ -261,7 +276,36 @@ impl Sessions {
         }
     }
 
+    /// `-v -rA` has each result on two lines.
+    fn result(&mut self, line: &str, id: &str, outcome: Outcome) {
+        let of_summary = |w: &&str| line.trim_start().starts_with(w);
+        let listed = ["PASSED ", "XPASS "].iter().any(of_summary);
+        if outcome == Outcome::Passed {
+            self.counts.entry(id.to_string()).or_default()[usize::from(listed)] += 1;
+        } else if outcome == Outcome::Ignored {
+            self.skipped.insert(id.to_string());
+        }
+    }
+
+    fn settle(&mut self) {
+        let skipped = std::mem::take(&mut self.skipped);
+        for (id, [by_line, listed]) in std::mem::take(&mut self.counts) {
+            *self.passes.entry(id.clone()).or_default() += by_line.max(listed);
+            match skipped.contains(&id) {
+                true => self.both.insert(id),
+                false => self.clean.insert(id),
+            };
+        }
+    }
+
     fn end(mut self, found: &mut Pytest) {
+        self.settle();
+        if !self.mixed {
+            self.passes.retain(|_, n| *n > 1);
+            found.passes.append(&mut self.passes);
+        }
+        let both = self.both.difference(&self.clean).cloned();
+        found.both.extend(both);
         self.others.append(&mut self.paths);
         match self.mixed || self.open {
             true => self.others.extend(self.done.into_iter().flatten()),
@@ -391,6 +435,8 @@ impl Found {
                     .map(|r| RootDir::new(r, Path::new(dir)))
                     .unwrap_or_default();
                 at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
+                let there = root.and_then(|_| crate::paths::canonicalize(Path::new(dir)).ok());
+                self.pytest.rootdirs.extend(there);
                 sessions.at_root = at_root;
             } else if let Some(sub) = parse_subtest(line) {
                 let id = sub.id.map(|id| from.id(root, id));
@@ -405,6 +451,7 @@ impl Found {
                 // It counts one that was to fail apart.
                 let as_expected = !line.split_whitespace().any(|w| w == "XPASS");
                 sessions.id(&name, outcome == Outcome::Passed && as_expected);
+                sessions.result(line, &name, outcome);
                 // pytest does not count an expected failure as a skip.
                 let expected = line.split_whitespace().any(|w| w == "XFAIL");
                 if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") && !expected {
@@ -461,6 +508,11 @@ impl Found {
             .map(|(n, _)| n.clone())
             .collect();
         results.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
+        let passed = results.iter().filter(|(_, o)| *o == Outcome::Passed);
+        for name in passed.map(|(n, _)| n).collect::<BTreeSet<_>>() {
+            let key = format!("{package}::{name}");
+            *self.pytest.passes.entry(key).or_default() += 1;
+        }
         // A package that is tested again has the same tests again. Two lines
         // of one run are two tests: of `package a` and of `package a_test`.
         let before: Vec<bool> = results
@@ -563,7 +615,19 @@ impl Found {
                 !again
             });
         }
-        let both = self.with_a_skip();
+        let mut both = self.with_a_skip();
+        both.extend(self.pytest.both.into_iter().map(|name| {
+            let key = LocatedResult {
+                name,
+                file: String::new(),
+                within: Vec::new(),
+                suites: Vec::new(),
+                outcome: Outcome::Passed.word().to_string(),
+                line: None,
+                times: 1,
+            };
+            (key, u32::MAX)
+        }));
         Some(ObservedTests {
             formats: self.formats.into_iter().map(str::to_string).collect(),
             complete,
@@ -588,6 +652,8 @@ impl Found {
                 without_suites: self.typed.0 > 0 && self.typed.1 == 0,
                 moved_ids: self.pytest.moved,
                 unplaced_ids: self.pytest.unplaced,
+                rootdirs: self.pytest.rootdirs,
+                passes: self.pytest.passes,
                 sessions: self.pytest.sessions,
                 other_paths: self.pytest.other_paths,
                 passed_again: self.passed_again,
@@ -971,6 +1037,11 @@ fn pytest_word(line: &str) -> Option<(&str, &str, Outcome)> {
     }
     let (at, word, outcome) = last?;
     let id = line[..at].trim_end();
+    // `-vv` says where the test is, if that is not the file of the id: one
+    // outside of the `rootdir`, or one that a decorator or a base gives.
+    let from = id.rsplit_once(" <- ");
+    let from = from.filter(|(_, file)| file.ends_with(".py") && !file.contains(' '));
+    let id = from.map_or(id, |(id, _)| id.trim_end());
     let file = id.split("::").next().unwrap_or(id);
     (id.contains("::") && !file.contains(' ')).then_some((id, word, outcome))
 }

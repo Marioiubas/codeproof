@@ -374,7 +374,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let command = config.project.test_command.as_deref();
-    let runners = Runners::read(&root, command);
+    let runners = Runners::read(&root, command, &tests);
     let can_skip = |s| {
         crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
     };
@@ -1813,7 +1813,7 @@ fn evaluate_single_requirement(
             if nameless || beside.skips.is_some() && beside.runners.is_outside() {
                 let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
                 limitations.push(format!(
-                    "The test command starts the runner outside of this project, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, with {way_out}.",
+                    "The test command starts the runner outside of this project or gives it files that are none of its own, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, give it only the tests of the project, and use {way_out}.",
                     names.join(", ")
                 ));
             } else {

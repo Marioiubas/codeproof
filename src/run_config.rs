@@ -149,7 +149,7 @@ fn configured<'a>(words: impl Iterator<Item = &'a Word>, place: &Place) -> Optio
         if !path.exists() {
             continue;
         }
-        if let Some(own) = addopts_in(&path, &place.read(&path)?) {
+        if let Some(own) = pytest_setting(&path, &place.read(&path)?, "addopts") {
             if !only_lists("pytest", &own) {
                 return None;
             }
@@ -159,7 +159,7 @@ fn configured<'a>(words: impl Iterator<Item = &'a Word>, place: &Place) -> Optio
     found
 }
 
-const CONFIGURES_PYTEST: [&str; 7] = [
+pub(crate) const CONFIGURES_PYTEST: [&str; 7] = [
     "pytest.toml",
     ".pytest.toml",
     "pytest.ini",
@@ -169,9 +169,10 @@ const CONFIGURES_PYTEST: [&str; 7] = [
     "setup.cfg",
 ];
 
-/// The words of `addopts` in a file, or `None` if it has no section for
-/// pytest, and pytest would go on to the next.
-fn addopts_in(path: &Path, text: &str) -> Option<Vec<Word>> {
+/// The words of a setting of pytest (`addopts`, `testpaths`) in a file, or
+/// `None` if that has no section for pytest, and pytest would go on to the
+/// next.
+pub(crate) fn pytest_setting(path: &Path, text: &str, setting: &str) -> Option<Vec<Word>> {
     let name = path.file_name()?.to_string_lossy();
     if name.ends_with(".toml") {
         let table: toml::Table = text.parse().ok()?;
@@ -181,7 +182,7 @@ fn addopts_in(path: &Path, text: &str) -> Option<Vec<Word>> {
         } else {
             table.get("pytest")?
         };
-        return Some(match own.get("addopts") {
+        return Some(match own.get(setting) {
             Some(toml::Value::String(s)) => words_of(s),
             Some(toml::Value::Array(all)) => {
                 let all = all.iter().filter_map(toml::Value::as_str);
@@ -213,7 +214,7 @@ fn addopts_in(path: &Path, text: &str) -> Option<Vec<Word>> {
                 value.push_str(line.trim());
             }
         } else if inside && let Some((key, v)) = line.split_once(['=', ':']) {
-            taken = key.trim() == "addopts";
+            taken = key.trim() == setting;
             if taken {
                 value = v.trim().to_string();
             }

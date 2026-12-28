@@ -10,10 +10,10 @@ use crate::run_outcome::{By, tests_of};
 use crate::shell::{Chain, Command, Word, commands};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// A runner that a command starts, or a program that can start one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Start {
     /// The directory it starts in, `None` if that cannot be told.
     pub dir: Option<PathBuf>,
@@ -23,7 +23,12 @@ pub(super) struct Start {
     pub sure: bool,
     pub by: Option<By>,
     /// The files and directories that it is given, as far as they are there.
-    given: Vec<PathBuf>,
+    pub given: Vec<PathBuf>,
+    /// The directories that a path in its results can start in. Of pytest it
+    /// is the `rootdir`: see [`super::rootdir`].
+    pub from: Vec<PathBuf>,
+    /// One that it is given has files of the project under other paths.
+    pub copies: bool,
     /// It runs all that is there, and that alone.
     pub is_whole: bool,
 }
@@ -48,7 +53,7 @@ pub(super) fn starts_of(command: &str, root: &Path) -> Vec<Start> {
 impl Start {
     /// Whether it has tests outside of `root`, as far as that is certain.
     pub fn is_outside(&self, root: &Path) -> bool {
-        (self.known || self.sure) && self.leaves(root)
+        (self.known || self.sure) && (self.copies || self.leaves(root))
     }
 
     /// Whether it starts outside of `root`, going by what it is given.
@@ -66,6 +71,8 @@ struct Walk {
     starts: Vec<Start>,
     /// The packages of each workspace: their names and directories.
     packages: HashMap<PathBuf, Vec<(String, PathBuf)>>,
+    /// The variables that the command sets for all that comes after.
+    vars: BTreeMap<String, String>,
 }
 
 type Dir = Option<PathBuf>;
@@ -80,14 +87,7 @@ const NO_TESTS: &[&str] = &[
 
 impl Walk {
     fn unknown(&mut self) {
-        self.starts.push(Start {
-            dir: None,
-            known: false,
-            sure: false,
-            by: None,
-            given: Vec::new(),
-            is_whole: false,
-        });
+        self.starts.push(Start::default());
     }
 
     fn text(&mut self, text: &str, is_bash: bool, here: Dir, depth: usize) {
@@ -154,6 +154,12 @@ impl Walk {
                 *here = None;
                 return;
             }
+            Some("export") => {
+                let of = own.iter().filter_map(setting);
+                let of = of.map(|(name, value)| (name.to_string(), value.to_string()));
+                self.vars.extend(of);
+                return;
+            }
             _ => {}
         }
         let bare = unwrapped(&words);
@@ -201,15 +207,31 @@ impl Walk {
                 return self.other(at);
             }
         }
+        // `go -C ../b test`
+        let mut sorted = Vec::new();
+        if name == "go" && bare.get(1).is_some_and(|w| w.text.starts_with("-C")) {
+            let len = if bare[1].text == "-C" { 2 } else { 1 };
+            sorted = bare.to_vec();
+            sorted[1..(len + 2).min(bare.len())].rotate_left(len.min(bare.len() - 1));
+        }
+        let bare = if sorted.is_empty() { bare } else { &sorted[..] };
         if let Some(by) = tests_of(bare) {
-            let (dir, given) = self.given(by, bare, at);
+            let var = |name: &str| {
+                let mut own = words[..words.len() - bare.len()].iter().filter_map(setting);
+                let own = own.rfind(|(n, _)| *n == name);
+                let set = self.vars.get(name).map(String::as_str);
+                own.map(|(_, value)| value).or(set).unwrap_or_default()
+            };
+            let start = at.and_then(|dir| match by {
+                By::Pytest => super::rootdir::start(&dir, &bare[1..], var("PYTEST_ADDOPTS")),
+                By::Unittest => of_unittest(&dir, bare, var("PYTHONPATH")),
+                _ => given(by, bare, dir),
+            });
             return self.starts.push(Start {
-                known: dir.is_some(),
-                sure: false,
+                known: start.is_some(),
                 by: Some(by),
-                dir,
-                given,
                 is_whole: is_whole(by, bare),
+                ..start.unwrap_or_default()
             });
         }
         // `find .. -name b -exec sh -c '…' {} \;`
@@ -234,11 +256,7 @@ impl Walk {
     fn other(&mut self, dir: Dir) {
         self.starts.push(Start {
             dir,
-            known: false,
-            sure: false,
-            by: None,
-            given: Vec::new(),
-            is_whole: false,
+            ..Start::default()
         });
     }
 
@@ -419,89 +437,169 @@ impl Walk {
             self.text(&line, false, Some(dir.clone()), depth + 1);
         }
     }
+}
 
-    /// The directory that a runner starts in, and which of its words are files
-    /// or directories. `None` where a word could be any.
-    fn given(&self, by: By, words: &[Word], here: Dir) -> (Dir, Vec<PathBuf>) {
-        /// What stands behind these is no test.
-        const VALUES: &[&str] = &[
-            "-c",
-            "-k",
-            "-m",
-            "-o",
-            "-p",
-            "-t",
-            "-n",
-            "-r",
-            "-I",
-            "-e",
-            "-W",
-            "-X",
-            "-u",
-            "-g",
-            "--config",
-            "--import",
-            "--require",
-            "--loader",
-            "--junitxml",
-            "--ignore",
-            "--deselect",
-            "--basetemp",
-            "--reporter",
-            "--test-reporter",
-            "--test-reporter-destination",
-            "--outputFile",
-            "--out",
-            "--format",
-            "--package",
-            "--testNamePattern",
-            "--test-name-pattern",
-            "--grep",
-            "--top-level-directory",
-            "--pattern",
-            "--timeout",
-            "--workers",
-            "--maxWorkers",
-            "--project",
-            "--manifest-path",
-        ];
-        const MOVES: &[&str] = &["--root", "--rootDir", "--dir", "--cwd"];
-        let Some(mut dir) = here else {
-            return (None, Vec::new());
+/// A runner in `dir`, and which of its words are files or directories. `None`
+/// where a word could be any.
+fn given(by: By, words: &[Word], mut dir: PathBuf) -> Option<Start> {
+    /// What stands behind these is no test.
+    const VALUES: &[&str] = &[
+        "-c",
+        "-k",
+        "-m",
+        "-o",
+        "-p",
+        "-t",
+        "-n",
+        "-r",
+        "-I",
+        "-e",
+        "-W",
+        "-X",
+        "-u",
+        "-g",
+        "--config",
+        "--import",
+        "--require",
+        "--loader",
+        "--reporter",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--outputFile",
+        "--out",
+        "--format",
+        "--package",
+        "--testNamePattern",
+        "--test-name-pattern",
+        "--grep",
+        "--pattern",
+        "--timeout",
+        "--workers",
+        "--maxWorkers",
+        "--project",
+    ];
+    // Of those of packages, the other words are names of packages and tasks.
+    let (moves, by_package): (&[&str], bool) = match by {
+        By::Go => (&["-C"], true),
+        By::Cargo | By::Nextest => (&["-C", "--manifest-path"], true),
+        By::Surefire => (&["-f", "--file"], true),
+        By::Gradle => (&["-p", "--project-dir"], true),
+        _ => (&["--root", "--rootDir", "--dir", "--cwd"], false),
+    };
+    let mut given = Vec::new();
+    let is_file = [".py", ".rb"].iter().any(|e| words[0].text.ends_with(e));
+    let mut i = usize::from(!is_file);
+    while i < words.len() && !(by_package && words[i].text == "--") {
+        let w = &words[i];
+        i += 1;
+        let (flag, value) = match w.text.split_once('=') {
+            Some((flag, value)) => (flag, Some(Word::new(value))),
+            None => (w.text.as_str(), None),
         };
-        // Their words are names of packages and tasks.
-        if matches!(
-            by,
-            By::Cargo | By::Nextest | By::Go | By::Surefire | By::Gradle
-        ) {
-            return (Some(dir), Vec::new());
-        }
-        let mut given = Vec::new();
-        let mut i = usize::from(!words[0].text.ends_with(".py") && !words[0].text.ends_with(".rb"));
-        while i < words.len() {
-            let w = &words[i];
-            i += 1;
-            let (flag, value) = match w.text.split_once('=') {
-                Some((flag, value)) => (flag, Some(Word::new(value))),
-                None => (w.text.as_str(), None),
+        if moves.contains(&flag) {
+            i += usize::from(value.is_none());
+            let to = value.or_else(|| words.get(i - 1).cloned())?;
+            // A manifest is in the directory that is meant.
+            dir = match go(&dir, &to) {
+                None if !to.expands => {
+                    let file = crate::paths::canonicalize(dir.join(&to.text)).ok()?;
+                    file.parent().filter(|_| by_package)?.to_path_buf()
+                }
+                to => to?,
             };
-            if MOVES.contains(&flag) {
-                let to = value.or_else(|| words.get(i).cloned());
-                let Some(to) = to.and_then(|to| go(&dir, &to)) else {
-                    return (None, Vec::new());
-                };
-                dir = to;
-                i += 1;
-            } else if VALUES.contains(&flag) {
-                i += usize::from(value.is_none());
-            } else if w.expands && !w.text.starts_with('-') {
-                return (None, Vec::new());
-            } else if !w.text.starts_with('-') {
-                given.extend(file_or_dir(&dir, &w.text, by));
-            }
+        } else if by_package || VALUES.contains(&flag) {
+            i += usize::from(value.is_none() && !by_package);
+        } else if w.expands && !w.text.starts_with('-') {
+            return None;
+        } else if !w.text.starts_with('-') {
+            given.extend(files_or_dirs(&dir, &w.text));
         }
-        (Some(dir), given)
     }
+    Some(Start {
+        from: vec![dir.clone()],
+        dir: Some(dir),
+        given,
+        ..Start::default()
+    })
+}
+
+/// unittest, or what takes its options: the names of its modules start in the
+/// directory that it looks from (`-t`, or else `-s`), and without one where it
+/// is started.
+fn of_unittest(dir: &Path, words: &[Word], paths: &str) -> Option<Start> {
+    let name = name_of(&words[0].text);
+    let looks = name == "nose2" || words.get(1).is_some_and(|w| w.text == "discover");
+    let (mut given, mut plain) = (Vec::new(), Vec::new());
+    let (mut from, mut top) = (None, None);
+    let mut left = words[usize::from(!name.ends_with(".py") || name == "manage.py")..].iter();
+    while let Some(w) = left.next() {
+        let long = w.text.split_once('=').filter(|(f, _)| f.starts_with("--"));
+        let (flag, value) = long.map_or((w.text.as_str(), None), |(f, v)| (f, Some(v)));
+        let short = |f: &str| flag.strip_prefix(f).filter(|v| !v.is_empty() && looks);
+        let value = value.or(short("-s")).or(short("-t")).map(Word::new);
+        let to = match flag {
+            "--start-directory" => &mut from,
+            "--top-level-directory" => &mut top,
+            f if f.starts_with("-s") && looks => &mut from,
+            f if f.starts_with("-t") && looks => &mut top,
+            "-k" | "-p" | "--pattern" | "--settings" | "--tag" | "--verbosity" => {
+                left.next().filter(|_| value.is_none());
+                continue;
+            }
+            f if f.starts_with('-') => continue,
+            _ if w.expands => return None,
+            _ => {
+                plain.push(w);
+                continue;
+            }
+        };
+        *to = Some(value.or_else(|| left.next().cloned())?);
+    }
+    if looks {
+        // `discover start pattern top`
+        let mut plain = plain.iter().skip(usize::from(name != "nose2"));
+        let from = from.as_ref().or_else(|| plain.next().copied());
+        // The start can be the name of a package.
+        let is_there = |w: &&Word| w.expands || dir.join(&w.text).exists();
+        let from = from
+            .filter(is_there)
+            .map_or(Some(dir.into()), |w| go(dir, w))?;
+        let top = top.as_ref().or_else(|| plain.nth(1).copied());
+        let top = top.map_or(Some(from.clone()), |w| go(dir, w))?;
+        return Some(Start {
+            dir: Some(dir.to_path_buf()),
+            given: vec![from],
+            from: vec![top],
+            ..Start::default()
+        });
+    }
+    let mut from = vec![dir.to_path_buf()];
+    if name.ends_with(".py") && name != "manage.py" {
+        given = files_or_dirs(dir, &words[0].text);
+    }
+    let paths = std::env::split_paths(paths).filter(|p| !p.as_os_str().is_empty());
+    let paths = paths.filter_map(|p| go(dir, &Word::new(&p.to_string_lossy())));
+    let paths: Vec<PathBuf> = std::iter::once(dir.to_path_buf()).chain(paths).collect();
+    for w in plain {
+        let is = |at: &&PathBuf| module(at, &w.text).is_some();
+        let found = files_or_dirs(dir, &w.text);
+        if !found.is_empty() {
+            // Django takes the names from above the package.
+            let is_in = |d: &&Path| !d.join("__init__.py").is_file();
+            let tops = found.iter().filter_map(|f| f.ancestors().find(is_in));
+            from.extend(tops.filter(|t| t.is_dir()).map(Path::to_path_buf));
+            given.extend(found);
+        } else if let Some(at) = paths.iter().find(is) {
+            given.extend(module(at, &w.text));
+            from.push(at.clone());
+        }
+    }
+    Some(Start {
+        dir: Some(dir.to_path_buf()),
+        given,
+        from,
+        ..Start::default()
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,25 +737,18 @@ fn is_whole(by: By, words: &[Word]) -> bool {
                 "-cpu",
                 "-parallel",
                 "-coverprofile",
+                "-C",
             ];
             let mut before = "";
             of.skip(1).all(|w| {
                 let value = VALUE
                     .contains(&std::mem::replace(&mut before, &w.text).trim_start_matches("--"));
-                let is_flag = w.text.starts_with('-') && !w.text.starts_with("-C");
-                value || is_flag || matches!(w.text.as_str(), "." | "./...")
+                value || w.text.starts_with('-') || matches!(w.text.as_str(), "." | "./...")
             })
         }
         By::Cargo | By::Nextest => of.into_iter().all(|w| {
             let flag = w.text.split('=').next().unwrap_or_default();
-            let named = [
-                "-p",
-                "--package",
-                "--manifest-path",
-                "--workspace",
-                "--all",
-                "-C",
-            ];
+            let named = ["-p", "--package", "--workspace", "--all"];
             !w.expands && !named.contains(&flag) && !flag.starts_with("-p")
         }),
         _ => false,
@@ -689,7 +780,7 @@ fn is_plain_program(word: &str) -> bool {
     word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("/bin/")
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(super) fn read(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return None;
@@ -699,7 +790,7 @@ fn read(path: &Path) -> Option<String> {
 }
 
 /// The directory that `cd to` leads to.
-fn go(here: &Path, to: &Word) -> Dir {
+pub(super) fn go(here: &Path, to: &Word) -> Dir {
     if to.expands || to.text.is_empty() || to.text.starts_with('-') {
         return None;
     }
@@ -710,34 +801,62 @@ fn go(here: &Path, to: &Word) -> Dir {
     dir.is_dir().then_some(dir)
 }
 
-/// What a word names below `dir`: a file, a directory, the one that a pattern
-/// begins with, or a Python module.
-fn file_or_dir(dir: &Path, word: &str, by: By) -> Option<PathBuf> {
+/// What a word names below `dir`: a file, a directory, or all that a pattern
+/// of the shell finds.
+pub(super) fn files_or_dirs(dir: &Path, word: &str) -> Vec<PathBuf> {
     let word = word.split("::").next().unwrap_or(word);
-    let is_pattern = |c: Component<'_>| {
-        let part = c.as_os_str().to_string_lossy();
-        part.contains(['*', '?', '[', '{'])
-    };
-    let whole = Path::new(word);
-    let plain: PathBuf = whole.components().take_while(|c| !is_pattern(*c)).collect();
-    if plain.as_os_str().is_empty() {
-        return None;
-    }
     let real = |p: PathBuf| crate::paths::canonicalize(p).ok();
-    if let Some(found) = real(dir.join(&plain)) {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    if let Some(found) = real(dir.join(word)) {
+        return vec![found];
+    }
+    if !word.contains(['*', '?', '[', '{']) {
         // `tests:12` of RSpec has a line behind it.
-        return Some(found);
+        let file = word
+            .rsplit_once(':')
+            .filter(|(_, n)| n.parse::<usize>().is_ok());
+        return file
+            .and_then(|(f, _)| real(dir.join(f)))
+            .into_iter()
+            .collect();
     }
-    if by == By::Unittest && !word.contains('/') && word.contains('.') {
-        let of: Vec<&str> = word.split('.').collect();
-        return (1..=of.len()).rev().find_map(|n| {
-            let path = of[..n].join("/");
-            real(dir.join(format!("{path}.py"))).or_else(|| real(dir.join(path)))
-        });
+    let mut found = vec![dir.to_path_buf()];
+    let mut left = MAX_BESIDE;
+    for part in Path::new(word).components() {
+        let name = part.as_os_str().to_string_lossy();
+        // A runner that reads `**` itself is given all that is below.
+        if name == "**" {
+            break;
+        }
+        if !name.contains(['*', '?', '[', '{']) {
+            found = found.iter().map(|d| d.join(part)).collect();
+            continue;
+        }
+        let Ok(is) = globset::Glob::new(&name).map(|g| g.compile_matcher()) else {
+            return Vec::new();
+        };
+        let below = found
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten());
+        let below = below.take(left).filter(|e| is.is_match(e.file_name()));
+        found = below.map(|e| e.path()).collect();
+        left = left.saturating_sub(found.len());
     }
-    let (file, line) = word.rsplit_once(':')?;
-    line.parse::<usize>().ok()?;
-    real(dir.join(file))
+    found.into_iter().filter_map(real).collect()
+}
+
+/// The file or package of a dotted name of Python, which can have a class and
+/// a test behind it.
+fn module(dir: &Path, name: &str) -> Option<PathBuf> {
+    let of: Vec<&str> = name.split('.').collect();
+    (1..=of.len()).rev().find_map(|n| {
+        let path = dir.join(of[..n].join("/"));
+        let file = path.with_extension("py");
+        let found = if file.is_file() { file } else { path };
+        crate::paths::canonicalize(found).ok()
+    })
 }
 
 /// A Makefile with the text of those that it includes, where these are named.

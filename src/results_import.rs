@@ -502,6 +502,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.without_suites |= b.hints.without_suites;
             hints.moved_ids |= b.hints.moved_ids;
             hints.unplaced_ids |= b.hints.unplaced_ids;
+            hints.rootdirs.extend(b.hints.rootdirs);
             hints.sessions.extend(b.hints.sessions);
             hints.flaky.extend(b.hints.flaky);
             hints.other_paths.extend(b.hints.other_paths);
@@ -510,6 +511,10 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.flaky_in_files += b.hints.flaky_in_files;
             for (key, n) in b.hints.both {
                 let most = hints.both.entry(key).or_default();
+                *most = n.max(*most);
+            }
+            for (key, n) in b.hints.passes {
+                let most = hints.passes.entry(key).or_default();
                 *most = n.max(*most);
             }
             for (key, n) in b.hints.first_cases {

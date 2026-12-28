@@ -676,6 +676,8 @@ pub struct RunSkips {
     pub by_unittest: bool,
     /// Its lines name each test, as those of `unittest -v` and `minitest -v`.
     pub verbose: bool,
+    /// How many runs say so of those in `shown` that several do.
+    pub shown_again: std::collections::BTreeMap<(String, String), u32>,
     /// The languages of the runs of unittest and Minitest in it.
     pub ran: std::collections::BTreeSet<crate::language::Language>,
     /// The runs whose sum says that a test in them passed.
@@ -794,6 +796,12 @@ pub struct ResultHints {
     /// Some of them are of a `rootdir` that is above the project, not there or
     /// not said: from where they start is not known.
     pub unplaced_ids: bool,
+    /// The `rootdir` of each run of pytest that says so and is there.
+    pub rootdirs: std::collections::BTreeSet<std::path::PathBuf>,
+    /// How many tests passed under one id of pytest, where these are several:
+    /// it writes those of two directories as if they were in one. And how many
+    /// runs of a package of Go a test of it passed in.
+    pub passes: std::collections::BTreeMap<String, u32>,
     /// The paths that one run of a runner reports, for each output that is
     /// certain to be of one run: it takes all of them from one directory.
     pub sessions: Vec<std::collections::BTreeSet<String>>,

@@ -25,8 +25,9 @@ pub(crate) struct Runners {
 }
 
 impl Runners {
-    pub(crate) fn read(root: &Path, command: Option<&str>) -> Self {
-        let outside = Outside::of_command(Some(root), command);
+    pub(crate) fn read(root: &Path, command: Option<&str>, tests: &[TestCase]) -> Self {
+        let mut outside = Outside::of_command(Some(root), command);
+        outside.look_at(tests.iter().map(|t| t.file.as_str()));
         let (of, all) = outside.runners();
         Self {
             root: root.to_path_buf(),
