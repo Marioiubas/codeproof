@@ -975,32 +975,28 @@ fn count_passes(
     if !whose.iter().any(is_unclear) {
         return;
     }
-    let mut of: HashMap<(&str, &[String], &str), (usize, bool)> = HashMap::new();
-    for r in seen {
-        let (passed, other) = of.entry((r.file, r.within, r.name)).or_default();
-        let at = r.within.first().map_or(r.file, String::as_str);
-        let several = obs.hints.passes.get(&format!("{at}::{}", r.name));
-        match r.outcome {
-            Outcome::Passed => *passed += several.map_or(r.times, |n| *n as usize),
-            _ => *other = true,
-        }
-    }
+    // Those of several runs or files can be one test, shown twice.
+    let is_other = |r: &&Seen<'_>| r.outcome != Outcome::Passed;
+    let others = seen.iter().filter(is_other);
+    let others: HashSet<_> = others.map(|r| (r.file, r.within, r.name)).collect();
     for (r, w) in seen.iter().zip(whose) {
         let Some(outside::Whose::Unclear(doubt)) = w else {
             continue;
         };
         // The class that it is in, or else the function: a module is no class.
         let function = r.name.split("::").next().unwrap_or(r.name);
-        let own = doubt.own().unwrap_or_default();
+        let own = doubt.own.clone().unwrap_or_default();
         let module = Path::new(&own).file_stem().and_then(|m| m.to_str());
         let class = r.within.last().and_then(|w| w.rsplit('.').next());
         let class = class.filter(|c| Some(*c) != module);
         let name = class.unwrap_or(function).split('[').next();
         let name = name.unwrap_or_default();
-        let (passed, other) = of[&(r.file, r.within, r.name)];
+        let at = r.within.first().map_or(r.file, String::as_str);
+        let passed = obs.hints.passes.get(&format!("{at}::{}", r.name));
+        let passed = passed.map_or(1, |n| *n as usize);
+        let other = others.contains(&(r.file, r.within, r.name));
         if !other && outside.passed_here(doubt, name, passed) {
-            let file = doubt.own().filter(|f| !f.is_empty());
-            *w = file.map(outside::Whose::Own);
+            *w = doubt.own.clone().map(outside::Whose::Own);
         }
     }
 }

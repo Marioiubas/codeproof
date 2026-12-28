@@ -266,13 +266,7 @@ impl Run {
         let mut run = std::mem::take(self);
         let whole = std::mem::take(&mut run.whole).into_iter();
         let is_sure = |t: &At| !run.mixed && !run.listed.contains(t);
-        for t in whole.filter(is_sure) {
-            if out.shown.contains(&t) {
-                *out.shown_again.entry(t).or_insert(1) += 1;
-            } else {
-                out.shown.insert(t);
-            }
-        }
+        out.shown.extend(whole.filter(is_sure));
         run.tell(out);
     }
 
@@ -429,14 +423,9 @@ fn read_into(text: &str, believed: bool, out: &mut RunSkips) {
         } else if let Some(c) = MINITEST_AT.captures(line).filter(|_| after_skip) {
             run.listed.insert((c[1].to_string(), c[2].to_string()));
         } else if let Some(c) = RAN.captures(line) {
-            let before = (!believed).then(|| {
-                let again = std::mem::take(&mut out.shown_again);
-                (std::mem::take(&mut out.shown), again)
-            });
+            let before = (!believed).then(|| std::mem::take(&mut out.shown));
             run.sum(number(&c[1]), None, out);
-            if let Some(before) = before {
-                (out.shown, out.shown_again) = before;
-            }
+            out.shown = before.unwrap_or_else(|| std::mem::take(&mut out.shown));
             out.ran.insert(Language::Python);
             ran = true;
         } else if !run.minitest && run.text(line, after_name) {
@@ -948,10 +937,7 @@ impl CanSkip {
         let can = |by: &By| *by == By::Unittest || super::outside::languages(*by).is_empty();
         let by_unittest = !all || by.iter().any(can);
         let shown = skips.shown.iter();
-        let shown = shown.map(|of @ (class, name)| LocatedResult {
-            times: skips.shown_again.get(of).copied().unwrap_or(1),
-            ..result(class.clone(), name, "passed")
-        });
+        let shown = shown.map(|(class, name)| result(class.clone(), name, "passed"));
         out.shown = of(shown.collect(), Observation::Passed);
         let can = |t: &Test| by_unittest || !t.0.ends_with(".py");
         out.shown.retain(|t| !out.notes.contains_key(t) && can(t));

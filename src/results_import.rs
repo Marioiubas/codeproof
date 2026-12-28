@@ -239,6 +239,8 @@ pub fn import_new(
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, Option<usize>), u32> =
                     BTreeMap::new();
+                // By name and place in one run that it reports.
+                let mut passes: BTreeMap<(String, Option<usize>), u32> = BTreeMap::new();
                 let paths = parsed.results.iter().map(|r| r.place.file.clone());
                 let paths: BTreeSet<String> = paths.collect();
                 let of_one_run =
@@ -282,11 +284,17 @@ pub fn import_new(
                         *first.entry(key).or_default() += 1;
                     }
                     let is_placed = r.place != Place::default();
+                    let suite = r.suite;
                     let flaky = r.flaky && outcome == "passed";
                     let key = r.located(outcome);
                     if flaky {
                         let of = (key.name.clone(), key.within.clone());
                         hints.flaky.insert(of);
+                    }
+                    if outcome == "passed" {
+                        let at = key.within.first().unwrap_or(&key.file);
+                        let of = (format!("{at}::{}", key.name), suite);
+                        *passes.entry(of).or_default() += 1;
                     }
                     if both {
                         *hints.both.entry(key.clone()).or_default() += 1;
@@ -294,6 +302,10 @@ pub fn import_new(
                     if is_placed {
                         *located.entry(key).or_default() += 1;
                     }
+                }
+                for ((of, _), n) in passes.into_iter().filter(|(_, n)| *n > 1) {
+                    let most = hints.passes.entry(of).or_default();
+                    *most = n.max(*most);
                 }
                 for ((file, class, _), n) in first {
                     let most = hints.first_cases.entry((file, class)).or_default();

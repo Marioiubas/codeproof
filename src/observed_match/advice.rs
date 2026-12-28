@@ -47,6 +47,16 @@ impl Runners {
         language(test).is_some_and(|lang| self.outside.may_be_beside(&test.file, lang))
     }
 
+    /// See [`Outside::may_be_elsewhere`].
+    pub(crate) fn may_be_elsewhere(&self, test: &TestCase) -> bool {
+        language(test).is_some_and(|lang| self.outside.may_be_elsewhere(lang))
+    }
+
+    /// See [`Outside::copy_of`].
+    pub(crate) fn copy_of(&self, test: &TestCase) -> Option<String> {
+        self.outside.copy_of(&test.file)
+    }
+
     fn has(&self, by: By) -> bool {
         self.of.contains(&by)
     }

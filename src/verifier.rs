@@ -1783,12 +1783,29 @@ fn evaluate_single_requirement(
             // Lines of `unittest -v` or `minitest -v` are what credits it.
             _ => beside.runners.may_be_beside(t),
         };
-        let others = active_tests.iter().filter(|t| is_of_others(t));
-        let others: Vec<String> = others.map(|t| format!("{} ({})", t.name, t.file)).collect();
-        if confirmed && !others.is_empty() {
+        let listed = |is: &dyn Fn(&TestCase) -> bool| {
+            let of = active_tests.iter().filter(|t| confirmed && is(t));
+            let of: Vec<String> = of.map(|t| format!("{} ({})", t.name, t.file)).collect();
+            of.join(", ")
+        };
+        let others = listed(&is_of_others);
+        let open = listed(&|t| beside.runners.may_be_elsewhere(t));
+        if !others.is_empty() {
             limitations.push(format!(
-                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths.",
-                others.join(", ")
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths."
+            ));
+        } else if !open.is_empty() {
+            limitations.push(format!(
+                "What the test command gives the runner is put together when it runs, so nothing shows that it is given no tests outside of this project, and these results may be of such: {open}. Write the directories in `test_command` itself."
+            ));
+        }
+        let copies = active_tests.iter().filter(|_| confirmed);
+        let copies: BTreeSet<String> = copies.filter_map(|t| beside.runners.copy_of(t)).collect();
+        if !copies.is_empty() {
+            let copies: Vec<String> = copies.into_iter().collect();
+            limitations.push(format!(
+                "The test command runs `{}`, which has test file(s) named like those of this requirement and is not among the files of the project (git ignores it). If they are built from the tests that are mapped, build them in `test_command` each time: these results are those of an old copy otherwise.",
+                copies.join("`, `")
             ));
         }
         if let Some(failed) = beside.outcome.failed.as_ref().filter(|_| confirmed) {

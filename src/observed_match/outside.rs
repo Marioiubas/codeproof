@@ -12,16 +12,17 @@
 //!   then a path can lead to a file from each: the runner writes some from the
 //!   directory that it was given ([`Outside::places`]). It is of the project
 //!   only if no other file can have it, or if more tests passed under the name
-//!   than the other files have ([`Outside::passed_here`]).
+//!   in one run than that one has other files ([`Outside::passed_here`]).
 //! - **A path that leads nowhere** can still be the project's in another place
 //!   (a container): what is dropped at its start has to lead to the project
 //!   ([`Outside::leads_here`]).
 //! - **A result without a path** (TAP, Minitest, unittest) credits nobody.
 //!
 //! Where a command starts its runners is read from the command, and from the
-//! Makefiles, scripts and `package.json` that it runs. What cannot be read
-//! says nothing, and then the results are taken as before: a program that is
-//! not known can go anywhere, wherever it is started.
+//! Makefiles, scripts and `package.json` that it runs. A program that is not
+//! known says nothing, and takes nothing from what the others say. A runner
+//! that can be given anything makes a path unclear that is there twice, and
+//! else leaves a remark ([`Outside::may_be_elsewhere`]).
 
 use super::parts;
 use super::starts::{MAX_BESIDE, Start, starts_of};
@@ -45,19 +46,14 @@ pub(super) enum Whose {
     Nameless,
 }
 
-/// The files that a path can be of, each as often as it is run.
+/// The files that a path can be of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Doubt {
     /// That of the project, if it is one.
-    own: Option<String>,
-    /// Those outside, if these are all.
-    others: Option<Vec<PathBuf>>,
-}
-
-impl Doubt {
-    pub fn own(&self) -> Option<String> {
-        self.own.clone()
-    }
+    pub own: Option<String>,
+    /// Those outside that each run has, if these are all and it runs none
+    /// twice.
+    others: Option<Vec<Vec<PathBuf>>>,
 }
 
 /// What a result says of its file.
@@ -70,7 +66,8 @@ enum Said {
     Module,
 }
 
-/// How many directories a run is given of which each path is looked for.
+/// How many directories a run is given of which each path is looked for. With
+/// more, all are unclear.
 const MAX_GIVEN: usize = 64;
 
 #[derive(Default)]
@@ -85,8 +82,6 @@ pub(super) struct Outside {
     rootdirs: BTreeSet<PathBuf>,
     /// The results are from a file that the runner wrote.
     in_file: bool,
-    /// Each id of pytest is of a run whose `rootdir` is the project.
-    at_root: bool,
     /// Each is of a run whose `rootdir` tells which project it is of.
     placed: bool,
     /// The files of the tests.
@@ -104,9 +99,8 @@ pub(super) struct Outside {
     /// Which of them have a directory of this path: few do, and a project has
     /// many files in each.
     beside_with: RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
-    /// The directories that a start is given which are not below a `rootdir`,
-    /// and no more than one over [`MAX_GIVEN`].
-    away: RefCell<HashMap<(usize, PathBuf), Vec<PathBuf>>>,
+    /// What a run is given in the project that has none of its tests.
+    inside: BTreeSet<PathBuf>,
     /// A path from the root of a machine has the project's name before one of
     /// its files.
     is_told: OnceCell<bool>,
@@ -125,11 +119,8 @@ impl Outside {
         if out.root.is_none() {
             return out;
         }
-        let formats = &obs.formats;
-        out.in_file = formats
-            .iter()
-            .any(|f| crate::results_import::is_file_format(f));
-        out.at_root = !obs.hints.moved_ids && formats.iter().any(|f| f == "pytest");
+        let mut formats = obs.formats.iter();
+        out.in_file = formats.any(|f| crate::results_import::is_file_format(f));
         out.placed = !obs.hints.unplaced_ids;
         out.rootdirs = obs.hints.rootdirs.clone();
         out.look_at(own);
@@ -157,7 +148,12 @@ impl Outside {
         let Some(root) = root.and_then(|r| crate::paths::canonicalize(r).ok()) else {
             return Self::default();
         };
-        let starts = command.map_or_else(Vec::new, |c| starts_of(c, &root));
+        let mut starts = command.map_or_else(Vec::new, |c| starts_of(c, &root));
+        for s in &mut starts {
+            let away = s.given.iter();
+            let away = away.filter(|g| !g.starts_with(&root) && g.is_dir());
+            s.away = away.take(MAX_GIVEN + 1).cloned().collect();
+        }
         let git = root.ancestors().find(|d| d.join(".git").exists());
         let above = root.parent().map(Path::to_path_buf);
         let leaves = starts.iter().any(|s| s.leaves(&root));
@@ -203,19 +199,10 @@ impl Outside {
         }
     }
 
-    /// A test file that the project does not list, for git ignores it, is none
-    /// of its own: a run that is given one by name, or a directory of them, can
-    /// have the results of a copy.
     fn look_inside(&mut self) {
         let Some(root) = &self.root else { return };
-        let mut names: HashMap<&str, Vec<&str>> = HashMap::new();
-        for f in &self.own {
-            let name = f.rsplit('/').next().unwrap_or(f);
-            names.entry(name).or_default().push(f);
-        }
         let own = &self.own;
-        let mut left = MAX_GIVEN;
-        let mut is_copy = |given: &PathBuf| {
+        let has_none = |given: &&PathBuf| {
             let Ok(path) = given.strip_prefix(root) else {
                 return false;
             };
@@ -223,25 +210,26 @@ impl Outside {
             let below = format!("{path}/");
             let next = own.partition_point(|f| *f < below);
             let has_own = own.get(next).is_some_and(|f| f.starts_with(&below));
-            if path.is_empty() || has_own || own.binary_search(&path).is_ok() {
-                return false;
-            }
-            if !given.is_dir() {
-                let name = path.rsplit('/').next().unwrap_or(&path);
-                return names.contains_key(name);
-            }
-            // A few directories: each is looked at for each file.
-            left = left.saturating_sub(1);
-            let ends = |f: &String| {
-                let at = f.match_indices('/').map(|(i, _)| i + 1);
-                let mut ends = std::iter::once(0).chain(at).map(|i| &f[i..]);
-                ends.any(|end| given.join(end).is_file())
-            };
-            left > 0 && own.iter().any(ends)
+            !path.is_empty() && !has_own && own.binary_search(&path).is_err()
         };
-        for s in &mut self.starts {
-            s.copies = s.given.iter().any(&mut is_copy);
-        }
+        let given = self.starts.iter().flat_map(|s| &s.given);
+        self.inside = given.filter(has_none).cloned().collect();
+    }
+
+    /// What the command gives a runner that has a test file named like `file`
+    /// and that the project does not list, for git ignores it: `dist/test`. It
+    /// can be built from `file`, or be an old copy: nothing here tells.
+    pub fn copy_of(&self, file: &str) -> Option<String> {
+        let root = self.root.as_ref()?;
+        let at = file.match_indices('/').map(|(i, _)| i + 1);
+        let ends: Vec<&str> = std::iter::once(0).chain(at).map(|i| &file[i..]).collect();
+        let is_one = |g: &&PathBuf| {
+            g.file_name().and_then(|n| n.to_str()) == ends.last().copied()
+                || ends.iter().any(|end| g.join(end).is_file())
+        };
+        let found = self.inside.iter().take(MAX_GIVEN).find(is_one);
+        let more = self.inside.iter().nth(MAX_GIVEN);
+        Some(slashed(found.or(more)?.strip_prefix(root).ok()?))
     }
 
     /// Whether a runner starts outside of the project, or can be given tests
@@ -293,16 +281,12 @@ impl Outside {
             return Some(Whose::Others);
         }
         let root = self.root.as_ref()?;
-        let runs = |s: &&Start| s.by.is_some_and(|by| languages(by).contains(&lang));
-        let dirs = self
-            .starts
-            .iter()
-            .filter(runs)
-            .filter_map(|s| s.dir.as_ref());
-        let beside = dirs.filter(|d| !root.starts_with(d) && !d.starts_with(root));
+        let beside = |d: &&PathBuf| !root.starts_with(d) && !d.starts_with(root);
+        let dirs = self.starts.iter().filter(|s| s.runs(lang));
+        let mut dirs = dirs.filter_map(|s| s.dir.as_ref()).filter(beside);
         let mut names = self.names.borrow_mut();
-        let has = |d: &&PathBuf| {
-            let of = names.entry((*d).clone()).or_insert_with(|| match lang {
+        let mut has = |d: &PathBuf| {
+            let of = names.entry(d.clone()).or_insert_with(|| match lang {
                 Language::Go => {
                     let all = crate::observed::go_modules(Some(d));
                     all.into_iter().map(|(name, _)| name).collect()
@@ -312,39 +296,34 @@ impl Outside {
             let below = |n: &String| name.strip_prefix(&**n).is_some_and(|r| r.starts_with('/'));
             of.iter().any(|n| n == name || below(n))
         };
-        let others: Vec<PathBuf> = beside.filter(has).cloned().collect();
-        let own = Some(String::new());
-        let others = Some(others).filter(|o| !o.is_empty())?;
-        Some(Whose::Unclear(Doubt {
-            own,
-            others: Some(others),
-        }))
+        let is_there = dirs.any(&mut has);
+        is_there.then(|| Whose::Unclear(Doubt::default()))
     }
 
     /// Whether a runner of `lang` starts in a place that cannot be told, or
     /// may be started by what is not read, and none is known to start here.
     fn is_unsure(&self, lang: Language) -> bool {
         let Some(root) = &self.root else { return false };
-        let of = |s: &&Start| s.by.is_some_and(|by| languages(by).contains(&lang));
-        if self.starts.iter().filter(of).any(|s| s.dir.is_none()) {
+        let mut of = self.starts.iter().filter(|s| s.runs(lang));
+        if of.clone().any(|s| s.dir.is_none()) {
             return true;
         }
-        let here = |s: &Start| s.known && !s.is_outside(root);
-        !self.starts.iter().filter(of).any(here) && self.starts.iter().any(|s| s.by.is_none())
+        let is_here = of.any(|s| s.known && !s.is_outside(root));
+        !is_here && self.starts.iter().any(|s| s.by.is_none())
     }
 
     /// Whether what is said of a test in `file` can be of one in a directory
     /// beside the project, for all that the command says.
     pub fn may_be_beside(&self, file: &str, lang: Language) -> bool {
-        // Its `rootdir` says whose they are, unless it can be given any other
-        // directory: see `rootdir`.
-        let can_be_any = |s: &Start| s.by == Some(By::Pytest) && s.dir.is_none();
-        let by_rootdir = lang == Language::Python && self.at_root && self.placed;
-        let by_rootdir = by_rootdir && !self.starts.iter().any(can_be_any);
-        !by_rootdir
-            && !matches!(lang, Language::Rust | Language::Go)
+        !matches!(lang, Language::Rust | Language::Go)
             && self.is_unsure(lang)
             && self.is_beside(file)
+    }
+
+    /// Whether a runner of `lang` can be given anything: it is put together
+    /// when the command runs.
+    pub fn may_be_elsewhere(&self, lang: Language) -> bool {
+        self.starts.iter().any(|s| s.open && s.runs(lang))
     }
 
     /// Whose a result is that names `file`, or is `within` these packages,
@@ -413,17 +392,19 @@ impl Outside {
         of
     }
 
-    /// The files that a path can be of, once for each run that can have it.
-    /// `None` if a runner starts, or is given, more than can be looked at.
-    fn places(&self, path: &[&str], said: Said, root: &Path) -> Option<Vec<PathBuf>> {
-        let lang = Language::from_path(Path::new(path.last()?));
-        let mut out = Vec::new();
-        for (at, s) in self.starts.iter().enumerate() {
+    /// The files that a path can be of, for each run that is known, and
+    /// whether these are all.
+    fn places(&self, path: &[&str], said: Said) -> (Vec<Vec<PathBuf>>, bool) {
+        let lang = path.last().and_then(|f| Language::from_path(Path::new(f)));
+        let (mut out, mut all) = (Vec::new(), true);
+        for s in &self.starts {
             let of = s.by.map(languages).unwrap_or_default();
-            if !of.is_empty() && lang.is_some_and(|l| !of.contains(&l)) {
+            let is_other = !of.is_empty() && lang.is_some_and(|l| !of.contains(&l));
+            if is_other || s.by.is_none() && !s.sure {
                 continue;
             }
-            let dir = s.dir.as_ref()?;
+            all &= !s.open || !self.is_beside(&path.join("/"));
+            let Some(dir) = &s.dir else { continue };
             let mut found = BTreeSet::new();
             match (&s.from[..], s.by) {
                 ([from], Some(By::Pytest)) => {
@@ -433,7 +414,7 @@ impl Outside {
                         false => vec![from],
                     };
                     for from in from {
-                        self.of_pytest((path, said), (at, dir, from), root, &mut found)?;
+                        all &= self.of_pytest((path, said), (s, dir, from), &mut found);
                     }
                 }
                 ([_, ..], Some(By::Unittest)) if said == Said::Module => {
@@ -441,23 +422,26 @@ impl Outside {
                 }
                 _ => found.extend(lexical(dir, path)),
             }
-            out.extend(found.into_iter().filter(|f| f.is_file()));
+            out.push(found.into_iter().filter(|f| f.is_file()).collect());
         }
-        Some(out)
+        (out, all)
     }
 
-    /// The same of one run of pytest in `dir`, with this `rootdir`.
+    /// The same of one run of pytest in `dir`, with this `rootdir`: `false`
+    /// if it is given more than can be looked at.
     fn of_pytest(
         &self,
         (path, said): (&[&str], Said),
-        (start, dir, from): (usize, &PathBuf, &PathBuf),
-        root: &Path,
+        (s, dir, from): (&Start, &PathBuf, &PathBuf),
         found: &mut BTreeSet<PathBuf>,
-    ) -> Option<()> {
+    ) -> bool {
+        let Some(root) = self.root.as_deref() else {
+            return false;
+        };
         // `file` of a report is as it says.
         if said == Said::File {
             found.extend(lexical(from, path));
-            return Some(());
+            return true;
         }
         // The console has the ids from where pytest starts. Those of a
         // `rootdir` that is known were put right, see `crate::observed`.
@@ -468,33 +452,29 @@ impl Outside {
             Said::Module => &[from],
             _ if self.placed && below => &[root],
             _ if self.placed && beside && goes_up => &[root, dir],
-            _ if self.placed && beside && from.join(path.join("/")).is_file() => return Some(()),
+            _ if self.placed && beside && from.join(path.join("/")).is_file() => return true,
             _ => &[dir],
         };
-        let mut away = self.away.borrow_mut();
-        let given = away.entry((start, from.clone())).or_insert_with(|| {
-            let given = self.starts[start].given.iter();
-            let away = given.filter(|g| !g.starts_with(from) && g.is_dir());
-            away.take(MAX_GIVEN + 1).cloned().collect()
-        });
         for full in bases.iter().filter_map(|b| lexical(b, path)) {
             // What is not below the `rootdir` is written as if it were.
             if let Ok(id) = full.strip_prefix(from) {
-                found.extend(given.iter().map(|g| g.join(id)));
+                let own = s.given.iter().filter(|g| beside && g.starts_with(root));
+                let given = own.take(MAX_GIVEN).chain(&s.away);
+                found.extend(given.map(|g| g.join(id)));
             }
             found.insert(full);
         }
-        (given.len() <= MAX_GIVEN).then_some(())
+        s.away.len() <= MAX_GIVEN
     }
 
-    /// Whether the test of the project is among those that passed as `name`:
-    /// more did than there are others which can have that name.
+    /// Whether the test of the project is among those that passed as `name` in
+    /// one run: more did than that has others which can have that name.
     pub fn passed_here(&self, doubt: &Doubt, name: &str, passed: usize) -> bool {
         let Some(others) = &doubt.others else {
             return false;
         };
-        let can = others.iter().filter(|f| self.can_have(f, name));
-        doubt.own.is_some() && passed > can.count()
+        let can = |of: &Vec<PathBuf>| of.iter().filter(|f| self.can_have(f, name)).count();
+        doubt.own.is_some() && others.iter().all(|of| passed > can(of))
     }
 
     /// Whether a file outside can have a test in a class or function `name`:
@@ -503,7 +483,9 @@ impl Outside {
         let mut words = self.words.borrow_mut();
         let words = words.entry(file.to_path_buf()).or_insert_with(|| {
             let text = super::starts::read(file)?;
-            let is_open = ["import *", "globals(", "setattr(", "exec("];
+            let is_open = [
+                "import *", "globals(", "locals(", "vars(", "__dict__", "setattr(", "exec(",
+            ];
             let word = |c: char| !c.is_alphanumeric() && c != '_';
             let words = || text.split(word).map(String::from).collect();
             (!is_open.iter().any(|w| text.contains(w))).then(words)
@@ -565,35 +547,33 @@ impl Outside {
     }
 
     fn of_a_start(&self, path: &[&str], said: Said, root: &Path) -> Option<Whose> {
-        let is_id = !self.in_file && path.last().is_some_and(|f| f.ends_with(".py"));
+        let is_id = said == Said::Id;
         let goes_up = path.first() == Some(&"..");
         let all_known = self.starts.iter().all(|s| s.known);
-        // pytest says that it is the project that it took these from.
-        if self.at_root && is_id && !all_known && self.is_own(path) {
-            return None;
-        }
-        let outside = self.starts.iter().any(|s| s.is_outside(root));
-        if (outside || goes_up)
-            && let Some(there) = self.places(path, said, root)
-        {
-            let (own, others): (Vec<PathBuf>, Vec<PathBuf>) =
-                there.into_iter().partition(|f| f.starts_with(root));
-            let own: BTreeSet<PathBuf> = own.into_iter().collect();
+        let runs = |s: &Start| s.open || s.is_outside(root);
+        if goes_up || self.starts.iter().any(runs) {
+            let (mut others, all) = self.places(path, said);
+            let mut own = BTreeSet::new();
+            for of in &mut others {
+                own.extend(of.extract_if(.., |f| f.starts_with(root)));
+            }
             let mut files = own.iter().filter_map(|f| f.strip_prefix(root).ok());
             let one = files.next().filter(|_| own.len() == 1).map(slashed);
-            match (one, own.is_empty(), others.is_empty()) {
-                (_, true, false) => return Some(Whose::Others),
-                (Some(one), _, true) => return Some(Whose::Own(one)),
-                (None, false, true) => return None,
-                (own, false, false) => {
-                    let others = Some(others);
-                    return Some(Whose::Unclear(Doubt { own, others }));
-                }
-                // The `rootdir` is here, and this is in none of the places.
-                _ if said == Said::Id && self.placed && !self.rootdirs.is_empty() && all_known => {
-                    return Some(Whose::Unclear(Doubt::default()));
-                }
-                _ => {}
+            let has_others = others.iter().any(|of| !of.is_empty());
+            let is_sure = all && !self.starts.iter().any(|s| s.repeats);
+            // What is not known can run that of the project.
+            let is_one = !own.is_empty() || !all_known && self.is_own(path);
+            // The `rootdir` is here, and this is in none of the places.
+            let is_lost = self.placed && !self.rootdirs.is_empty() && all_known;
+            if !all || has_others && is_one || !has_others && own.is_empty() && is_id && is_lost {
+                let others = (is_sure && has_others).then_some(others);
+                return Some(Whose::Unclear(Doubt { own: one, others }));
+            }
+            if has_others {
+                return Some(Whose::Others);
+            }
+            if !own.is_empty() {
+                return one.map(Whose::Own);
             }
         }
         if goes_up {

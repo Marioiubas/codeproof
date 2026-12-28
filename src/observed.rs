@@ -252,11 +252,11 @@ impl Sessions {
             self.mixed |= self.open;
             self.open = true;
             self.at_root = false;
-            self.settle();
+            self.settle(None);
         } else if let Some(passed) = pytest_end(line) {
             self.mixed |= !self.open;
             self.open = false;
-            self.settle();
+            self.settle(Some(passed));
             let paths = std::mem::take(&mut self.paths);
             // It lists all that it counts, and no other one's.
             let all = std::mem::take(&mut self.passed).len() == passed;
@@ -287,10 +287,19 @@ impl Sessions {
         }
     }
 
-    fn settle(&mut self) {
+    /// A run is over. Its passes count if they are as many as its last line
+    /// says: a log that is printed again has more, and what follows has none.
+    fn settle(&mut self, passed: Option<usize>) {
         let skipped = std::mem::take(&mut self.skipped);
-        for (id, [by_line, listed]) in std::mem::take(&mut self.counts) {
-            *self.passes.entry(id.clone()).or_default() += by_line.max(listed);
+        let counts = std::mem::take(&mut self.counts);
+        let all: u32 = counts.values().map(|[a, b]| a.max(b)).sum();
+        let is_whole = passed == Some(all as usize);
+        for (id, [by_line, listed]) in counts {
+            let n = by_line.max(listed);
+            if n > 1 && is_whole {
+                let most = self.passes.entry(id.clone()).or_default();
+                *most = n.max(*most);
+            }
             match skipped.contains(&id) {
                 true => self.both.insert(id),
                 false => self.clean.insert(id),
@@ -299,11 +308,8 @@ impl Sessions {
     }
 
     fn end(mut self, found: &mut Pytest) {
-        self.settle();
-        if !self.mixed {
-            self.passes.retain(|_, n| *n > 1);
-            found.passes.append(&mut self.passes);
-        }
+        self.settle(None);
+        found.passes.append(&mut self.passes);
         let both = self.both.difference(&self.clean).cloned();
         found.both.extend(both);
         self.others.append(&mut self.paths);
@@ -508,11 +514,6 @@ impl Found {
             .map(|(n, _)| n.clone())
             .collect();
         results.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
-        let passed = results.iter().filter(|(_, o)| *o == Outcome::Passed);
-        for name in passed.map(|(n, _)| n).collect::<BTreeSet<_>>() {
-            let key = format!("{package}::{name}");
-            *self.pytest.passes.entry(key).or_default() += 1;
-        }
         // A package that is tested again has the same tests again. Two lines
         // of one run are two tests: of `package a` and of `package a_test`.
         let before: Vec<bool> = results
