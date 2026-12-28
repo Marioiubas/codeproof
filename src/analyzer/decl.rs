@@ -283,8 +283,9 @@ pub fn js_declaration<'a>(
         return None;
     }
     // Prefixed roots, and suites (`context`, `suite` are common names
-    // too), declare something only with a function to run.
-    if (prefixed || suite || own_import) && function.is_none() {
+    // too), declare something only with a function to run. `describe.todo("x")`
+    // says itself that it has none.
+    if (prefixed || suite && !todo || own_import) && function.is_none() {
         return None;
     }
     // `it("x", checkAdd)` and `it("x", { timeout }, checkAdd)`: a function

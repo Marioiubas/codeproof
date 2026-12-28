@@ -1914,6 +1914,32 @@ fn evaluate_single_requirement(
         }
     }
 
+    // One rule for each way to leave a test out: the source says that it is
+    // skipped, and no result says that it passed all the same. What is found
+    // about that (nothing, for a sibling of `.only`; or it is suppressed, or
+    // fits the budget) decides whether the run fails, never what was seen.
+    if !(hard_failed || force_not_tested || force_inconclusive) {
+        let passed = |t: &TestCase| {
+            observed.is_some_and(|(_, m)| m.for_requirement(t, spec).0 == Observation::Passed)
+        };
+        let idle = matched.iter().filter(|t| t.skipped && !passed(t));
+        let mut idle: Vec<String> = idle
+            .map(|t| format!("{} ({}:{})", t.name, t.file, t.line))
+            .collect();
+        if !idle.is_empty() {
+            let more = idle.len().saturating_sub(20);
+            if more > 0 {
+                idle.truncate(20);
+                idle.push(format!("and {more} more"));
+            }
+            per_test_confirmed = false;
+            limitations.push(format!(
+                "Mapped test(s) that are skipped in the source (by a skip or `todo` mark on the test, its suite or its set-up, or by `.only` on another test), and that no result shows passing: {}. The other tests do not speak for them, so the evidence level is `traced` at most. Let them run, or take the requirement off them.",
+                idle.join(", ")
+            ));
+        }
+    }
+
     for t in &active_tests {
         let note = observed.and_then(|(_, m)| m.note(t, spec));
         if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {

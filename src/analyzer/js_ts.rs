@@ -255,6 +255,18 @@ fn suite_scope(
             format!("Test suite skipped via `{callee}`"),
             source,
         )),
+        TestKind::Todo => out.findings.push(make_finding(
+            FindingKind::SkippedTest,
+            Severity::High,
+            file,
+            node,
+            callee,
+            format!(
+                "Test suite `{}` is a placeholder (`{callee}`): what is in it does not run, or cannot fail",
+                decl.name
+            ),
+            source,
+        )),
         TestKind::Focused => {
             focus.any = true;
             out.findings.push(make_finding(
