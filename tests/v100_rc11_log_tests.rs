@@ -1428,13 +1428,15 @@ fn a_judge_is_not_compared_with_itself() {
         let files = ["--judge", judge, "--human", human, "--output", "o.json"];
         d.run(&[&who[..], &files].concat())
     };
-    let mut same = vec!["j.jsonl", "./j.jsonl"];
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("j.jsonl", d.path("link.jsonl")).unwrap();
         std::fs::hard_link(d.path("j.jsonl"), d.path("hard.jsonl")).unwrap();
-        same.extend(["link.jsonl", "hard.jsonl"]);
     }
+    let same: &[&str] = match cfg!(unix) {
+        true => &["j.jsonl", "./j.jsonl", "link.jsonl", "hard.jsonl"],
+        false => &["j.jsonl", "./j.jsonl"],
+    };
     for human in same {
         let (code, out) = run("j.jsonl", human);
         assert_eq!(code, 2, "{human}: {out}");
