@@ -4,7 +4,7 @@
 //! beside a control.
 
 use codeproof::accept::eval::{judge, model, serving};
-use codeproof::accept::evidence::{AcceptanceReport, Check, CheckVerdict};
+use codeproof::accept::evidence::{AcceptanceReport, Check, CheckVerdict, EvidenceKind};
 use codeproof::accept::policy::{Policy, RuleOutcome, evaluate};
 use codeproof::accept::{attest, monitor, pack, stats, translog};
 use serde_json::{Value, json};
@@ -74,7 +74,9 @@ impl Dir {
 }
 
 /// Answers of two models: how many items, the candidate's, the baseline's.
-/// `r` is right, `w` wrong, `e` an error, `-` no line at all.
+/// `r` is right, `w` wrong, `e` an error, `-` no line at all, `n` null; `c` is
+/// wrong and cut off, `l` and `f` are empty and cut off by the length limit and
+/// by a filter, and `0` is empty.
 type Answers = &'static [(usize, char, char)];
 
 fn info() -> model::ModelInfo {
@@ -99,6 +101,11 @@ fn files(d: &Dir, answers: Answers) -> (model::Dataset, model::Predictions, mode
                 'r' => json!({"id": i, "output": "1"}),
                 'w' => json!({"id": i, "output": "x"}),
                 'e' => json!({"id": i, "error": "HTTP 429"}),
+                'n' => json!({"id": i, "output": null}),
+                'c' => json!({"id": i, "output": "x", "finish_reason": "length"}),
+                'l' => json!({"id": i, "output": "", "finish_reason": "length"}),
+                'f' => json!({"id": i, "output": " ", "finish_reason": "content_filter"}),
+                '0' => json!({"id": i, "output": "", "finish_reason": "stop"}),
                 _ => continue,
             };
             *file += &format!("{line}\n");
@@ -199,7 +206,8 @@ fn an_error_of_the_baseline_does_not_speak_for_the_candidate() {
         let e = c.estimate.as_ref().unwrap();
         assert!(e.defects().is_empty() && e.lower <= e.value && e.value <= e.upper);
     }
-    // The difference is that of the items with an answer of the baseline.
+    // The difference is over all items, and one without an answer of the
+    // baseline counts for neither side in it.
     let r = compared(cases[0].0, &margin(0.02));
     let e = r.checks[0].estimate.clone().unwrap();
     assert_eq!((e.value, e.n), (-0.05, 1000), "{e:?}");
@@ -398,26 +406,259 @@ fn errors_in_the_baseline_report_do_not_hide_a_drop() {
     }
 
     // A report that does not say is compared as before, and named. One of an
-    // earlier release has the errors of the whole, and of no slice.
-    for (answers, silent, named) in [
-        (cases[0].0, "", true),
-        (cases[0].0, ".slice", true),
-        (cases[5].0, ".slice", false),
-        (cases[5].0, "", true),
+    // earlier release has the errors of the whole, and of no slice: each may
+    // have them all, but for its right answers.
+    for (answers, silent, errors, named, want) in [
+        (cases[0].0, "", None, true, PASS),
+        (cases[0].0, ".slice", None, false, OPEN),
+        (cases[5].0, ".slice", None, false, PASS),
+        (cases[5].0, ".slice", Some(800.0), false, PASS),
+        (cases[5].0, "", None, true, PASS),
     ] {
         let [mut base, current] = evaluated(answers, true);
         let older = |c: &&mut Check| c.id.contains(silent) || c.id.contains("worst");
         base.checks.iter_mut().filter(older).for_each(|c| {
             c.measurements.remove("errors");
         });
+        if let Some(errors) = errors {
+            base.checks[0].measurements.insert("errors".into(), errors);
+        }
         let r = drift(&base, &current, 0.02);
+        let limits = r.limitations.join("\n");
+        assert_eq!(limits.contains(UNKNOWN), named, "{silent:?}: {limits}");
+        let slice = r.checks.iter().find(|c| c.id.contains("slice.lang.en"));
+        let (verdict, why) = (slice.unwrap().verdict, &slice.unwrap().reasons[0]);
+        assert_eq!(verdict, want, "{silent:?}: {why}");
+        assert_eq!(
+            why.contains("no answer for up to 640 of 8000"),
+            want == OPEN
+        );
+    }
+}
+
+// An empty answer that a limit or a filter cut off is no wrong answer of the
+// baseline either: as one, 80 of them hid the loss of 50 (rc.12 review). A
+// candidate has only itself to blame for its own.
+// @req(CP-79)
+#[test]
+fn an_empty_answer_of_the_baseline_that_was_cut_off_is_none() {
+    let cases: &[(Answers, CheckVerdict, &str)] = &[
+        (
+            &[(80, 'r', 'l'), (50, 'w', 'r'), (870, 'r', 'r')],
+            OPEN,
+            "80 of 1000 item(s) (80 of",
+        ),
+        (
+            &[(80, 'r', 'f'), (50, 'w', 'r'), (870, 'r', 'r')],
+            OPEN,
+            "80 of 1000 item(s) (80 of",
+        ),
+        (
+            &[
+                (40, 'r', 'e'),
+                (40, 'r', 'l'),
+                (50, 'w', 'r'),
+                (870, 'r', 'r'),
+            ],
+            OPEN,
+            "80 of 1000 item(s) (40 of",
+        ),
+        (
+            &[(80, 'r', 'l'), (920, 'r', 'r')],
+            PASS,
+            "80 of 1000 item(s) (80 of",
+        ),
+        // An answer, cut off or not, and an empty one that nothing explains.
+        (&[(80, 'r', 'c'), (50, 'w', 'r'), (870, 'r', 'r')], PASS, ""),
+        (&[(80, 'r', 'w'), (50, 'w', 'r'), (870, 'r', 'r')], PASS, ""),
+        (&[(80, 'r', '0'), (50, 'w', 'r'), (870, 'r', 'r')], PASS, ""),
+        // As missing as no line at all.
+        (&[(80, 'r', 'n'), (50, 'w', 'r'), (870, 'r', 'r')], OPEN, ""),
+        // Of the candidate.
+        (&[(80, 'l', 'r'), (920, 'r', 'r')], FAIL, ""),
+        (&[(80, 'f', 'r'), (920, 'r', 'r')], FAIL, ""),
+    ];
+    for (answers, want, said) in cases {
+        let base: String = answers.iter().map(|(_, _, b)| *b).collect();
+        let r = compared(answers, &margin(0.02));
+        let c = &r.checks[0];
+        assert_eq!(c.verdict, *want, "{answers:?}: {:?}", c.reasons);
+        let none = c.reasons[0].contains("the baseline did not answer");
+        assert_eq!(none, !said.is_empty(), "{answers:?}: {:?}", c.reasons);
+        assert!(c.reasons[0].contains(said), "{answers:?}: {:?}", c.reasons);
+        let e = c.reasons[0].contains("80 answer(s) of the baseline are empty");
+        let warned = c.reasons.iter().any(|r| {
+            r.starts_with("Limitation: 80 answer(s) of the baseline are empty, nothing says why")
+        });
+        assert_eq!(
+            (e, warned),
+            (base.contains('0'), base.contains('0')),
+            "{:?}",
+            c.reasons
+        );
+        let scored = c
+            .reasons
+            .join("\n")
+            .contains("are taken either way, the others");
+        assert_eq!(scored, base.contains(['l', 'f']), "{:?}", c.reasons);
+
+        // And from the reports, over one trial, its slices and several trials.
+        let [base_report, current] = evaluated(answers, true);
+        // Independent samples: a loss of 50 in 1000 is only just one of 0.02.
+        let one = drift(&base_report, &current, 0.02);
+        let (set, cand, base_file) = files(&Dir::new(), answers);
+        let several = |p: &model::Predictions| {
+            let trials = [p.clone(), p.clone()];
+            model::evaluate_trials(&info(), &set, &trials, &model::TrialOptions::default())
+        };
+        let trials = drift(&several(&base_file), &several(&cand), 0.02);
+        for c in one.checks.iter().chain(&trials.checks) {
+            let either_way = base.contains(['e', 'l', 'f', 'n']);
+            let why = c.reasons.join("\n");
+            let said = why.contains("the baseline has no answer for");
+            assert_eq!(said, either_way, "{answers:?} {}: {why}", c.id);
+            if either_way && answers.len() > 2 {
+                assert_eq!(c.verdict, OPEN, "{answers:?} {}: {why}", c.id);
+            }
+        }
+        for r in [&one, &trials] {
+            let why = r.checks[0].reasons.join("\n");
+            let cut = why.contains("of the baseline were cut off");
+            assert_eq!(cut, base.contains(['l', 'f', 'c']), "{answers:?}: {why}");
+            let empty = why.contains("of the baseline are empty");
+            assert_eq!(empty, base.contains('0'), "{answers:?}: {why}");
+            // What the terminal shows.
+            let limits = r.limitations.join("\n");
+            let shown = limits.contains("the baseline has answers that were cut off or are empty");
+            assert_eq!(shown, cut || empty, "{answers:?}: {limits}");
+        }
+    }
+}
+
+// One more win can lower the lower bound at a level like 99.9%: with the
+// error of the baseline taken as right, 47 items passed; had it been wrong,
+// they would not have (rc.12 review).
+// @req(CP-79)
+#[test]
+fn the_bounds_are_the_outermost_of_all_that_could_have_been() {
+    let strict = |confidence: f64| model::CompareOptions {
+        confidence,
+        ..margin(0.15)
+    };
+    let cases: &[(Answers, f64, CheckVerdict)] = &[
+        (&[(1, 'r', 'e'), (46, 'r', 'r')], 0.999, OPEN),
+        (&[(1, 'r', 'w'), (46, 'r', 'r')], 0.999, OPEN),
+        (&[(47, 'r', 'r')], 0.999, PASS),
+        (&[(1, 'r', 'e'), (46, 'r', 'r')], 0.99, PASS),
+    ];
+    for (answers, confidence, want) in cases {
+        let c = &compared(answers, &strict(*confidence)).checks[0];
+        assert_eq!(
+            c.verdict, *want,
+            "{answers:?} {confidence}: {:?}",
+            c.reasons
+        );
+    }
+    let mut lowered = 0;
+    for confidence in [0.8, 0.95, 0.999, 0.9999] {
+        for n in [34, 47, 90] {
+            for (b, or_b) in [(0, 0), (0, 2), (3, 1)] {
+                for (c, or_c) in [(0, 0), (0, 6), (2, 9)] {
+                    let of = |b, c| stats::paired_difference_interval(b, c, n, confidence);
+                    let all = (b..=b + or_b).flat_map(|b| (c..=c + or_c).map(move |c| (b, c)));
+                    let all: Vec<_> = all.map(|(b, c)| of(b, c)).collect();
+                    let least = all.iter().map(|x| x.1).fold(1.0, f64::min);
+                    let most = all.iter().map(|x| x.2).fold(-1.0, f64::max);
+                    let (lo, hi) =
+                        stats::paired_difference_bounds((b, or_b), (c, or_c), n, confidence);
+                    let near = (lo - least).abs() < 1e-8 && (hi - most).abs() < 1e-8;
+                    assert!(
+                        near,
+                        "{confidence} {n} {b}+{or_b} {c}+{or_c}: {lo} {least} {hi} {most}"
+                    );
+                    lowered += usize::from(least < of(b + or_b, c).1 - 1e-8);
+                }
+            }
+        }
+    }
+    assert!(lowered > 0, "some of these need the search");
+}
+
+// The labels of a judge are no requests, but `monitor` warned that nobody
+// knows how many of them failed.
+// @req(CP-79)
+#[test]
+fn a_judge_has_no_failed_requests() {
+    let report = |kind| {
+        let [mut r, _] = evaluated(&[(100, 'r', 'r')], false);
+        r.checks[0].kind = kind;
+        r.checks[0].measurements.remove("errors");
+        r
+    };
+    for (kind, warned) in [
+        (EvidenceKind::Judgment, false),
+        (EvidenceKind::Statistical, true),
+    ] {
+        let r = report(kind);
+        let r = drift(&r, &r, 0.2);
+        assert_eq!(r.checks[0].verdict, PASS);
         assert_eq!(
             r.limitations.join("\n").contains(UNKNOWN),
-            named,
-            "{silent:?}"
+            warned,
+            "{kind:?}"
         );
-        let slice = r.checks.iter().find(|c| c.id.contains("slice.lang.en"));
-        assert_eq!(slice.unwrap().verdict, PASS, "{silent:?}");
+    }
+}
+
+// `fetching https://user:password@host/… failed` was printed, in a log of CI
+// for example.
+// @req(CP-79)
+#[test]
+fn a_message_does_not_show_who_is_named_in_a_url() {
+    // Nobody listens on this port.
+    for (location, shown) in [
+        (
+            "https://bob:open-sesame@127.0.0.1:9/i.json",
+            "https://***@127.0.0.1:9/i.json",
+        ),
+        (
+            "https://open-sesame@127.0.0.1:9/i.json",
+            "https://***@127.0.0.1:9/i.json",
+        ),
+        (
+            "https://bob:p@open-sesame@127.0.0.1:9/i",
+            "https://***@127.0.0.1:9/i",
+        ),
+        // The user is the host then, so nothing is asked of the right one.
+        ("https://127.0.0.1:open/sesame@h/i", "https://***@h/i"),
+        (
+            "https://bob:open-sesame@[::1/i.json",
+            "https://***@[::1/i.json",
+        ),
+        ("http://bob:open-sesame@h/i.json", "http://***@h/i.json"),
+        (
+            "https://127.0.0.1:9/@open/i.json",
+            "https://127.0.0.1:9/@open/i.json",
+        ),
+        (
+            "https://[::1]:9/@open/i.json",
+            "https://[::1]:9/@open/i.json",
+        ),
+        ("none/bob@open", "none/bob@open"),
+    ] {
+        let said = format!("{:#}", pack::load_index(location).unwrap_err());
+        assert!(said.contains(shown), "{location}: {said}");
+        assert!(!said.contains("sesame") && !said.contains("bob:"), "{said}");
+    }
+    for (url, refused) in [
+        ("https://bob:open-sesame@h/v1", true),
+        ("https://bob:open/sesame@h/v1", true),
+        ("https://h:1/v1/@m", false),
+    ] {
+        let got = serving::chat_url(url);
+        assert_eq!(got.is_err(), refused, "{url}");
+        let said = got.map_or_else(|e| format!("{e:#}"), |_| String::new());
+        assert!(!said.contains("sesame"), "{said}");
     }
 }
 
