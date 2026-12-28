@@ -417,7 +417,7 @@ pub(super) fn fuzz_targets(file: &super::ScannedFile) -> std::collections::BTree
                                 let is_harmless = part("function").is_some_and(|f| {
                                     harmless.contains(node_text(f, source).trim())
                                 });
-                                !is_harmless && part("arguments").is_some_and(&is_given)
+                                !is_harmless && part("arguments").is_some_and(is_given)
                             }
                             _ => false,
                         };
