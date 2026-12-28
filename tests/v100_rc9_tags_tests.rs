@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "support/served.rs"]
+mod served;
+
 fn write(root: &Path, files: &Value) {
     for (path, text) in files.as_object().unwrap() {
         let p = root.join(path);
@@ -52,6 +55,7 @@ fn strings(v: &Value) -> Vec<&str> {
 fn each(cases: Vec<(&String, &Value)>, check: impl Fn(&str, &Value) -> Option<String> + Sync) {
     let next = AtomicUsize::new(0);
     let wrong = Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
@@ -82,11 +86,7 @@ fn subtests(language: &str, at_least: usize) {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), &all["common"][language]);
         write(repo.path(), &case["files"]);
-        let o = codeproof(
-            repo.path(),
-            &["verify", ".", "--no-cache", "--format", "json"],
-        );
-        let report = json(&o);
+        let report = served::verify(repo.path());
         let r = &report["requirements"][0];
         let status = r["status"].as_str().unwrap();
         let has = |of: &str, text: &str| strings(&r[of]).iter().any(|l| l.contains(text));
@@ -215,8 +215,7 @@ impl Handed {
     fn wrong(&self) -> (Vec<String>, usize) {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), &Value::Object(self.files.clone()));
-        let args = ["verify", ".", "--no-cache", "--format", "json"];
-        let report = json(&codeproof(repo.path(), &args));
+        let report = served::verify(repo.path());
         let all = report["requirements"].as_array().unwrap();
         assert_eq!(all.len(), self.names.len());
         let (mut wrong, mut refused) = (Vec::new(), 0);
@@ -254,6 +253,7 @@ fn handed(language: &str, refused: usize) {
     let all: Vec<_> = single.chain([(vec![0, 1], ways.clone())]).collect();
     let next = AtomicUsize::new(0);
     let sum = Mutex::new((Vec::new(), 0));
+    served::hold();
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
@@ -341,11 +341,7 @@ fn a_check_counts_in_a_subtest_as_it_does_in_a_test() {
     each(cases, |_, case| {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), &case["files"]);
-        let o = codeproof(
-            repo.path(),
-            &["verify", ".", "--no-cache", "--format", "json"],
-        );
-        let report = json(&o);
+        let report = served::verify(repo.path());
         let findings: Vec<_> = report["findings"]
             .as_array()
             .unwrap()
@@ -416,8 +412,7 @@ fn verified(helpers: &str, tests: &[&str]) -> Vec<(String, bool)> {
         "codeproof.toml": toml,
     });
     write(repo.path(), &files);
-    let args = ["verify", ".", "--no-cache", "--format", "json"];
-    let report = json(&codeproof(repo.path(), &args));
+    let report = served::verify(repo.path());
     let all = report["requirements"].as_array().unwrap().iter();
     all.map(|r| {
         let notes = strings(&r["limitations"]);
@@ -519,10 +514,23 @@ fn an_object_of_a_jvm_test_holds_no_check_only_for_certain() {
     handed("kotlin", 294);
 }
 
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+}
+
 fn git(root: &Path, args: &[&str]) {
     let o = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(root)
         .output()
@@ -542,10 +550,13 @@ fn a_finding_was_there_before_only_if_the_base_has_it() {
     let all: Value = serde_json::from_str(text).unwrap();
     let cases: Vec<_> = all.as_object().unwrap().iter().collect();
     assert!(cases.len() >= 34, "{} cases", cases.len());
+    // One empty repository, copied for each case.
+    let empty = tempfile::tempdir().unwrap();
+    git(empty.path(), &["init", "-q", "-b", "main", "--template="]);
     each(cases, |_, case| {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        git(root, &["init", "-q", "-b", "main"]);
+        copy(empty.path(), root);
         write(root, &case["base"]);
         git(root, &["add", "-A"]);
         git(root, &["commit", "-qm", "base"]);
@@ -631,10 +642,11 @@ fn item(id: &str, at_least: usize) {
     each(cases, |_, case| {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), &case["files"]);
-        let o = codeproof(
-            repo.path(),
-            &["scan", ".", "--format", "json", "--no-cache"],
-        );
+        // The exit code counts too, so by the command, though without git.
+        let mut scan = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")));
+        scan.args(["scan", ".", "--format", "json", "--no-cache"])
+            .current_dir(repo.path());
+        let o = scan.output().unwrap();
         let report = json(&o);
         let all = report["findings"].as_array().unwrap();
         let mut got: Vec<String> = all
@@ -954,10 +966,11 @@ fn what_is_followed_is_linear_in_the_size_of_a_repository() {
         });
         write(repo.path(), &files);
         let start = Instant::now();
-        let o = codeproof(
-            repo.path(),
-            &["verify", ".", "--no-cache", "--format", "json"],
-        );
+        let mut verify = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")));
+        verify
+            .args(["verify", ".", "--no-cache", "--format", "json"])
+            .current_dir(repo.path());
+        let o = verify.output().unwrap();
         assert_eq!(json(&o)["requirements"].as_array().unwrap().len(), n);
         start.elapsed()
     };
