@@ -765,6 +765,13 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
 }
 
 pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
+    // Here only: an approval that was given goes on to count.
+    if let Some(why) = codeproof::accept::evidence::unreadable_name(&a.approved_by) {
+        anyhow::bail!(
+            "--approved-by {:?} {why}: name who approves the change",
+            a.approved_by
+        );
+    }
     let changed = changed_paths_since(&a.repo, &a.diff)?;
     let root = gate::repo_toplevel(&a.repo)?;
     let trust = TrustFiles::new(Some(&root), Some(&changed), Some(&a.diff))?;
