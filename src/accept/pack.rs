@@ -31,7 +31,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 pub const BUNDLE_SCHEMA: &str = "codeproof-pack/1";
 /// The `pack.toml` format version (`[pack].schema_version`, optional).
@@ -435,7 +434,7 @@ fn is_url(s: &str) -> bool {
 /// size-capped). Plain `http://` and other schemes are refused.
 pub fn fetch(location: &str) -> Result<Vec<u8>> {
     if is_url(location) {
-        let out = Command::new("curl")
+        let out = super::curl(location)
             .args([
                 "--proto",
                 "=https",

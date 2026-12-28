@@ -240,7 +240,8 @@ pub struct EvalRunInputs {
 
 /// The in-toto Statement for one evaluation report: its subject is the
 /// report file's bytes; the predicate names the datasets, predictions and
-/// contracts the report recorded, the runner's digest and the seeds.
+/// contracts the report recorded, the runner's digest and the seeds: those
+/// given, and the one that the report says was sent to an endpoint.
 /// A report produced on ComputeMesh is marked `worker_attested: false`:
 /// the worker that ran it signed nothing.
 pub fn eval_run_statement(report: &Path, inputs: &EvalRunInputs) -> Result<serde_json::Value> {
@@ -275,6 +276,13 @@ pub fn eval_run_statement(report: &Path, inputs: &EvalRunInputs) -> Result<serde
                 .get("execution_mode")
                 .is_some_and(|m| m == "remote")
         });
+    // What the caller states, and what `eval model --endpoint` recorded.
+    let mut seeds = inputs.seeds.clone();
+    for c in &r.checks {
+        let recorded = c.attributes.get("sampling_seed");
+        let recorded = recorded.filter(|s| s.parse::<u64>().is_ok() && !seeds.contains(s));
+        seeds.extend(recorded.cloned());
+    }
     let name = report
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -294,7 +302,7 @@ pub fn eval_run_statement(report: &Path, inputs: &EvalRunInputs) -> Result<serde
             "evidence_kinds": r.checks.iter().map(|c| c.kind.label()).collect::<std::collections::BTreeSet<_>>(),
             "materials": materials,
             "runner": runners,
-            "seeds": inputs.seeds,
+            "seeds": seeds,
             "tool_version": r.tool_version,
             "generated_at": r.generated_at.to_string(),
             "remote": {

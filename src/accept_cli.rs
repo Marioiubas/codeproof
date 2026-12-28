@@ -1580,6 +1580,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             a.scorer.check(&ds)?;
             let preds_out = || predictions_path(a.output.as_deref(), &a.id.model);
             let mut endpoint_run = None;
+            let by_runner = a.predictions.is_none() && a.runner.is_some();
             let (preds_path, runner_completed) = match (&a.predictions, &a.runner) {
                 (None, None) if a.endpoint.endpoint.is_some() => {
                     let e = &a.endpoint;
@@ -1657,6 +1658,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     &run,
                     a.endpoint.endpoint_model.as_deref().unwrap_or_default(),
                 ),
+                None if by_runner => serving::annotate_runner(report),
                 None => report,
             };
             finish(&report, a.output.as_deref())

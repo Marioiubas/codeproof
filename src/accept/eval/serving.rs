@@ -12,9 +12,14 @@
 //! - Sampling is pinned: `temperature` defaults to 0 and `seed` is sent
 //!   when given. Servers may still be non-deterministic, so repeated
 //!   trials (`eval trials`) remain the way to measure variance.
+//! - The report says what was sent: temperature, seed, token limit, and of a
+//!   system prompt the SHA-256 and the length, never the text. Without that,
+//!   a prompt that holds the answers left no trace (1.0.0-rc.11 audit).
 //! - The API key is read from an environment variable named on the command
 //!   line and handed to `curl` through its standard input, so it appears
-//!   neither in process arguments nor in any file or report.
+//!   neither in process arguments nor in any file or report. The user's own
+//!   `~/.curlrc` is not read, and a server on this machine is asked without a
+//!   proxy, which would read the key.
 //! - Plain `http://` is accepted only for loopback hosts; anything else
 //!   must be `https://`.
 //! - Every response's `model` field is recorded. A server that answers as
@@ -24,10 +29,10 @@
 use super::model::Dataset;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
@@ -75,6 +80,31 @@ pub struct EndpointRun {
     pub unnamed: usize,
     /// The URL actually called, without credentials.
     pub url: String,
+    /// What every request said beside the question, as [`annotate`] records it.
+    pub sent: BTreeMap<String, String>,
+}
+
+/// What `opts` sends with every item. A setting that is left to the server is
+/// said to be.
+fn sent(opts: &EndpointOptions) -> BTreeMap<String, String> {
+    let number = |n: Option<u64>| n.map_or("not sent".to_string(), |n| n.to_string());
+    let mut sent = BTreeMap::from([
+        ("temperature".to_string(), opts.temperature.to_string()),
+        ("sampling_seed".to_string(), number(opts.seed)),
+        ("max_tokens".to_string(), number(opts.max_tokens)),
+        ("system_prompt".to_string(), "not sent".to_string()),
+    ]);
+    if let Some(system) = &opts.system {
+        let digest = crate::accept::evidence::sha256_hex(system.as_bytes());
+        for (key, value) in [
+            ("system_prompt", "sent".to_string()),
+            ("system_prompt_sha256", format!("sha256:{digest}")),
+            ("system_prompt_bytes", system.len().to_string()),
+        ] {
+            sent.insert(key.into(), value);
+        }
+    }
+    sent
 }
 
 impl EndpointRun {
@@ -178,7 +208,7 @@ fn post(url: &str, body: &[u8], key: Option<&str>, timeout: u64) -> Result<(u16,
     let req = dir.path().join("request.json");
     let resp = dir.path().join("response.json");
     std::fs::write(&req, body)?;
-    let mut child = Command::new("curl")
+    let mut child = crate::accept::curl(url)
         .args(["-sS", "--proto", "=https,http", "--max-time"])
         .arg(timeout.to_string())
         .args(["-X", "POST", "-H", "Content-Type: application/json"])
@@ -218,18 +248,35 @@ fn post(url: &str, body: &[u8], key: Option<&str>, timeout: u64) -> Result<(u16,
     Ok((code, text))
 }
 
+/// The key in the environment variable `var`. A line end after it is of the
+/// file it was read from; any other control character would end the header, or
+/// begin another. No message shows the value.
+fn api_key(var: &str) -> Result<String> {
+    let key = match std::env::var(var) {
+        Ok(key) => key,
+        Err(std::env::VarError::NotPresent) => {
+            bail!("environment variable {var} (API key) is not set")
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("the API key in {var} is not text (UTF-8)")
+        }
+    };
+    let key = key.trim_end_matches(['\r', '\n']);
+    if key.contains(char::is_control) {
+        bail!(
+            "the API key in {var} has a line end or another control character inside it: set the variable to the key alone"
+        );
+    }
+    Ok(key.to_string())
+}
+
 /// Calls the endpoint for every item and writes prediction JSONL.
 pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<EndpointRun> {
     let url = chat_url(&opts.base_url)?;
-    let key = match &opts.api_key_env {
-        Some(var) => Some(
-            std::env::var(var)
-                .with_context(|| format!("environment variable {var} (API key) is not set"))?,
-        ),
-        None => None,
-    };
+    let key = opts.api_key_env.as_deref().map(api_key).transpose()?;
     let mut run = EndpointRun {
         url: url.clone(),
+        sent: sent(opts),
         ..Default::default()
     };
     let mut lines = String::new();
@@ -269,6 +316,11 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
                     if let Some(m) = named {
                         run.served_models.insert(m.to_string());
                     }
+                    let ended = v.pointer("/choices/0/finish_reason");
+                    let ended = ended.and_then(Value::as_str);
+                    if let Some(why) = ended {
+                        pred["finish_reason"] = why.into();
+                    }
                     match v
                         .pointer("/choices/0/message/content")
                         .and_then(Value::as_str)
@@ -288,7 +340,10 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
                             }
                             None
                         }
-                        None => Some("response has no choices[0].message.content".into()),
+                        None => Some(format!(
+                            "response has no choices[0].message.content{}",
+                            ended.map_or(String::new(), |e| format!(" (finish_reason {e:?})"))
+                        )),
                     }
                 }
             },
@@ -302,6 +357,21 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
     }
     crate::output::write_file(out, lines)?;
     Ok(run)
+}
+
+/// Says that a command of the user made the predictions: what it asked the
+/// model for is known to nobody but that command.
+pub fn annotate_runner(
+    mut report: crate::accept::evidence::AcceptanceReport,
+) -> crate::accept::evidence::AcceptanceReport {
+    for c in &mut report.checks {
+        c.attributes
+            .insert("predictions_from".into(), "runner".into());
+    }
+    report.limitations.push(
+        "predictions were made by the command given with --runner: what it sent to the model (temperature, seed, token limit, system prompt) is not recorded here".into(),
+    );
+    report
 }
 
 /// Records the endpoint on every check and refuses to pass a report whose
@@ -332,7 +402,26 @@ pub fn annotate(
     } else {
         None
     };
+    let sent = |key: &str| run.sent.get(key).map_or("not recorded", String::as_str);
+    let prompt = match run.sent.get("system_prompt_sha256") {
+        Some(digest) => format!(
+            "the system prompt {digest} ({} bytes)",
+            sent("system_prompt_bytes")
+        ),
+        None => format!("system prompt {}", sent("system_prompt")),
+    };
+    // The first is the score. The gate shows a reason with this mark as a
+    // warning.
+    if let Some(c) = report.checks.first_mut()
+        && run.sent.contains_key("system_prompt_sha256")
+    {
+        c.reasons.push(format!(
+            "{}every request had {prompt} before the question: the score is of the model with that prompt, and its text is not in the report, so ask for it",
+            crate::limitations::MARK
+        ));
+    }
     for c in &mut report.checks {
+        c.attributes.extend(run.sent.clone());
         c.attributes.insert("endpoint".into(), run.url.clone());
         c.attributes
             .insert("endpoint_model".into(), requested.to_string());
@@ -349,8 +438,11 @@ pub fn annotate(
         }
     }
     report.limitations.push(format!(
-        "predictions were generated by calling {} with temperature and seed as recorded; the model identity is as reported by the server",
-        run.url
+        "predictions were generated by calling {} with temperature {}, seed {}, token limit {} and {prompt}, as recorded; the model identity is as reported by the server",
+        run.url,
+        sent("temperature"),
+        sent("sampling_seed"),
+        sent("max_tokens")
     ));
     report.refresh_verdict();
     report
