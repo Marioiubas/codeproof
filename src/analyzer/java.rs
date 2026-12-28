@@ -302,6 +302,7 @@ fn prod_issues_at(
 
 /// Counts the assertions in a test body: library assertions (any
 /// `assert*`, `fail`, Mockito-style `verify`, fluent chains rooted in one),
+/// the keyword `assert`,
 /// and calls to helpers that assert, from this file or its package. A
 /// fluent chain (`assertThat(x).isEqualTo(y)`) counts once.
 fn count_java_assertions(
@@ -345,11 +346,17 @@ fn java_assertions_at(
             && p.child_by_field_name("object")
                 .is_some_and(|o| o.id() == node.id())
     });
-    if node.kind() == "method_invocation"
-        && !is_chain_inner
-        && (crate::dataflow::helpers::java_counts_as_assertion(node, source, h)
-            || java_calls_imported_asserting(node, source, h))
-    {
+    // Surefire and Gradle run tests with the keyword `assert` switched on.
+    let counts = match node.kind() {
+        "assert_statement" => true,
+        "method_invocation" => {
+            !is_chain_inner
+                && (crate::dataflow::helpers::java_counts_as_assertion(node, source, h)
+                    || java_calls_imported_asserting(node, source, h))
+        }
+        _ => false,
+    };
+    if counts {
         let full = node_text(node, source);
         if crate::dataflow::assertion::is_tautological(
             crate::dataflow::assertion::Family::Java,

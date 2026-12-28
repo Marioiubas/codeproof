@@ -404,6 +404,10 @@ pub(super) fn visit_java_tests(
     void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
+    let mut classes = java_mocks::Classes::default();
+    let mut unclear = BTreeSet::new();
+    // The classes around the node that is read.
+    let mut around: Vec<Node<'_>> = Vec::new();
     // (in an interface, in a class skipped as a whole)
     crate::walk::preorder_with(
         root,
@@ -413,6 +417,8 @@ pub(super) fn visit_java_tests(
                 return Some((true, class_skipped));
             }
             if node.kind() == "class_declaration" {
+                around.retain(|c| c.end_byte() > node.start_byte());
+                around.push(node);
                 let skipped = class_skipped
                     || crate::analyzer::decl::jvm_annotations(node, source)
                         .iter()
@@ -446,6 +452,17 @@ pub(super) fn visit_java_tests(
                             void_methods,
                             out,
                         );
+                        around.retain(|c| c.end_byte() > node.start_byte());
+                        match classes.judge(node, body, &around, source, helpers) {
+                            Some(java_mocks::Of::Only(at, asks)) => {
+                                out.findings
+                                    .push(only_mocks(at, asks, method_name, file, source));
+                            }
+                            Some(java_mocks::Of::Unclear) => {
+                                unclear.insert(node.start_position().row + 1);
+                            }
+                            None => {}
+                        }
                     }
                     return None;
                 }
@@ -453,6 +470,30 @@ pub(super) fn visit_java_tests(
             Some((in_interface, class_skipped))
         },
     );
+    super::unclear::note(&unclear, out);
+}
+
+fn only_mocks(
+    at: Node<'_>,
+    asks: bool,
+    test: &str,
+    file: &str,
+    source: &str,
+) -> crate::model::Finding {
+    let mut finding = make_finding(
+        FindingKind::CriticalBehaviorHiddenBehindMocks,
+        Severity::High,
+        file,
+        at,
+        test,
+        format!(
+            "Java test `{test}` {}: call the real code, and mock only what it depends on",
+            super::plain::what(asks)
+        ),
+        source,
+    );
+    finding.confidence = Confidence::High;
+    finding
 }
 
 pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) -> Vec<String> {
@@ -684,6 +725,20 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
                     _ => {}
                 }
             }
+        }
+        // `assert total == 6 : "total";`
+        "assert_statement" => {
+            let Some(asked) = stmt.named_child(0) else {
+                return;
+            };
+            let mut ids = Vec::new();
+            collect_java_identifiers(asked, source, &mut ids);
+            state.asserted_identifiers.extend(ids);
+            state.assertions.push(AssertionRecord {
+                node: stmt,
+                origin: eval_java_expr(asked, source, state),
+                text: node_text(stmt, source).trim(),
+            });
         }
         "if_statement"
         | "for_statement"

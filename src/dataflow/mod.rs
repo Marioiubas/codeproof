@@ -19,6 +19,7 @@ mod go;
 pub(crate) mod go_tables;
 pub mod helpers;
 mod java;
+mod java_mocks;
 pub mod js_names;
 mod js_stand_ins;
 mod kotlin;

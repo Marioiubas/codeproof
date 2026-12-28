@@ -3168,7 +3168,10 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
             } else if c.kind() == "throw_statement" && reach.counts(c) {
                 s.throws(c, &guards, source);
-            } else if c.kind() == "assert_statement" && reach.counts(c) {
+            } else if c.kind() == "assert_statement"
+                && checks_something(c, source, super::assertion::Family::Java)
+                && reach.counts(c)
+            {
                 s.fails();
             }
         },
