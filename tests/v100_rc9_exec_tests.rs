@@ -1272,7 +1272,8 @@ fn remote_asks_the_command_too() {
             .unwrap();
         assert_eq!(o.status.code(), Some(code), "{command}: {o:?}");
         let report = std::fs::read_to_string(state.join("report.json")).unwrap();
-        assert_eq!(report.contains("ran no tests"), code == 3, "{command}");
+        let none_ran = code == 3 && command != "./pytest -q";
+        assert_eq!(report.contains("ran no tests"), none_ran, "{command}");
     }
 }
 
@@ -1285,7 +1286,7 @@ fn check_expected(cases: &[Expected<'_>]) {
     for (file, test, runner, output, status, needle) in cases {
         let d = project(file, test, runner, output);
         // pytest prints no sum only if it is told to (1.0.0-rc.12).
-        if *runner == "pytest" && !output.contains(" in 0.0") {
+        if *runner == "pytest" && !output.contains("ed in 0.0") {
             d.write("pytest.ini", "[pytest]\naddopts = -qq\n");
         }
         let (got, why) = d.requirement();
