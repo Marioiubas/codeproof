@@ -191,6 +191,7 @@ pub fn calibrate(
     let mut pairs = Vec::new();
     let mut queue = Vec::new();
     let mut human_pairs = Vec::new();
+    let mut unjudged = 0usize;
     for (id, labels) in &by_human {
         let hl: Vec<String> = labels.iter().map(|(_, l)| l.clone()).collect();
         if labels.len() >= 2 {
@@ -216,7 +217,7 @@ pub fn calibrate(
                     });
                 }
             }
-            (Some(_), None) => {}
+            (Some(_), None) => unjudged += 1,
         }
     }
     let kappa = cohen_kappa(&pairs);
@@ -343,6 +344,12 @@ pub fn calibrate(
             .verdict(CheckVerdict::Pass)
             .reason(format!("κ={k:.3} meets {min}")),
     };
+
+    if unjudged > 0 {
+        cal = cal.reason(format!(
+            "{unjudged} item(s) that people labelled have no label of the judge: the agreement is of the others only, and a judge that failed on hard items looks better than it is"
+        ));
+    }
 
     let passes = judge.iter().filter(|l| l.label == pass_label).count();
     let mut verdicts = tag(Check::new(

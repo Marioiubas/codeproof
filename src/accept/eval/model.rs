@@ -7,10 +7,11 @@
 //!
 //! Dataset lines: `{"id": …, "input": …, "expected": …}`.
 //! Prediction lines: `{"id": …, "output": …, "error"?: "…",
-//! "latency_ms"?: n, "cost_usd"?: n}`. A missing or errored prediction
+//! "latency_ms"?: n, "cost_usd"?: n, "finish_reason"?: "…"}`. A missing or errored prediction
 //! counts as a failure and is also reported separately as an error.
 //! Latency and cost of a run in which only some items have one are
-//! inconclusive: the slow ones may be those that have none.
+//! inconclusive: the slow ones may be those that have none. An answer whose
+//! `finish_reason` says that it was cut off is scored as it is, and named.
 
 use super::numbers;
 use crate::accept::evidence::{
@@ -250,6 +251,8 @@ pub struct Prediction {
     pub error: Option<String>,
     pub latency_ms: Option<f64>,
     pub cost_usd: Option<f64>,
+    /// Why the answer ended, as the server said: `stop`, `length`, ….
+    pub finish_reason: Option<String>,
 }
 
 /// Predictions by id, plus the file digest.
@@ -302,6 +305,10 @@ pub fn load_predictions(path: &Path) -> Result<Predictions> {
             }),
             latency_ms: amount(&v, "latency_ms").with_context(at)?,
             cost_usd: amount(&v, "cost_usd").with_context(at)?,
+            finish_reason: v
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         };
         if by_id.insert(id.clone(), p).is_some() {
             bail!(
@@ -348,6 +355,29 @@ fn outcomes(
             Some(scorer.score(&it.expected, out, tolerance))
         })
         .collect()
+}
+
+/// What to say of answers of `who` that the length limit or a content filter
+/// cut off. They are what the model gave, so they are scored as they are; but
+/// a limit that is too low is no fault of the model, and one that a baseline
+/// had makes the candidate look better.
+fn cut_off(ds: &Dataset, preds: &Predictions, who: &str) -> Option<(usize, String)> {
+    let ended = |why: &[&str]| {
+        let answers = ds.items.iter().filter_map(|it| preds.by_id.get(&it.id));
+        let ended = answers.filter(|p| p.error.is_none() && p.output.is_some());
+        ended
+            .filter_map(|p| p.finish_reason.as_deref())
+            .filter(|r| why.contains(r))
+            .count()
+    };
+    let (length, filter) = (ended(&["length", "max_tokens"]), ended(&["content_filter"]));
+    (length + filter > 0).then(|| {
+        let text = format!(
+            "{} answer(s){who} were cut off ({length} by the length limit, {filter} by a content filter) and are scored as they are",
+            length + filter
+        );
+        (length + filter, text)
+    })
 }
 
 /// Model identity and task.
@@ -518,6 +548,10 @@ pub fn evaluate_model(
             "{unknown_ids} prediction(s) name ids that are not in the dataset and were ignored"
         ));
     }
+    if let Some((cut, why)) = cut_off(ds, preds, "") {
+        c = c.measure("cut_off", cut as f64);
+        c = c.reason(format!("{}{why}", crate::limitations::MARK));
+    }
 
     let mut checks = vec![c];
 
@@ -653,7 +687,7 @@ pub fn slice_checks(
     for field in &slices.fields {
         // `None` is the items without the field, kept apart from a real
         // value that happens to read "(missing)".
-        let mut groups: BTreeMap<Option<String>, (usize, usize)> = BTreeMap::new();
+        let mut groups: BTreeMap<Option<String>, (usize, usize, usize)> = BTreeMap::new();
         for (it, o) in ds.items.iter().zip(&outs) {
             let key = it.attributes.get(field).cloned();
             let g = groups.entry(key).or_default();
@@ -661,6 +695,7 @@ pub fn slice_checks(
             if *o == Some(true) {
                 g.0 += 1;
             }
+            g.2 += usize::from(o.is_none());
         }
         // A misspelt field, or one the dataset renamed: the one slice is then
         // the whole dataset, which says nothing about any part of it.
@@ -668,12 +703,12 @@ pub fn slice_checks(
             .keys()
             .all(Option::is_none)
             .then(|| format!("no item of the dataset has a field {field:?} to slice by"));
-        let mut worst: Option<(String, Estimate)> = None;
+        let mut worst: Option<(String, Estimate, usize)> = None;
         let mut small = Vec::new();
         let mut any_fail = false;
         let mut all_pass = true;
         let field_id = slice_id(field);
-        for (key, (s, n)) in &groups {
+        for (key, (s, n, errors)) in &groups {
             let value = key.as_deref().unwrap_or(MISSING_SLICE);
             let value_id = key
                 .as_deref()
@@ -698,6 +733,7 @@ pub fn slice_checks(
             )
             .measure("n", *n as f64)
             .measure("successes", *s as f64)
+            .measure("errors", *errors as f64)
             .measure("score", score)
             .attr("slice_field", field.clone())
             .attr("slice_value", value.to_string());
@@ -732,12 +768,14 @@ pub fn slice_checks(
                 ))
                 .verdict(v);
             c.estimate = Some(est.clone());
-            if worst.as_ref().is_none_or(|(_, w)| est.lower < w.lower) {
-                worst = Some((value.to_string(), est));
+            if worst.as_ref().is_none_or(|(_, w, _)| est.lower < w.lower) {
+                worst = Some((value.to_string(), est, *errors));
             }
             checks.push(model_attrs(c, model, ds));
         }
-        let Some((wv, west)) = worst else { continue };
+        let Some((wv, west, errors)) = worst else {
+            continue;
+        };
         let mut g = Check::new(
             format!("model.{metric}.worst_slice.{field_id}"),
             format!("{} worst slice of {metric} by {field}", model.name),
@@ -745,6 +783,7 @@ pub fn slice_checks(
         )
         .measure("slices", groups.len() as f64)
         .measure("min_slice_n", slices.min_slice_n as f64)
+        .measure("errors", errors as f64)
         .attr("slice_field", field.clone())
         .attr("worst_slice", wv.clone())
         .reason(format!(
@@ -822,8 +861,17 @@ impl Default for CompareOptions {
     }
 }
 
-/// Candidate versus baseline on the same items. A prediction that reports
-/// an error counts as a failure for its model. A dataset item that either
+/// What the method of an interval says beside its name where errors of the
+/// baseline are in it ([`compare_models`], [`crate::accept::monitor`]).
+pub(crate) const ERRORS_EITHER_WAY: &str = ", baseline errors either way";
+
+/// Candidate versus baseline on the same items. An error of the candidate
+/// counts as its failure. What the baseline would have answered where it
+/// reports an error is not known, and to count that as a failure too made a
+/// candidate look better the more often the baseline had failed (1.0.0-rc.11
+/// audit). So the lower bound takes each such answer as right and the upper
+/// one as wrong: a pass and a fail hold whatever it would have been, and the
+/// difference itself is that of the other items. A dataset item that either
 /// prediction file does not cover at all makes the comparison INCONCLUSIVE:
 /// the two models were not scored on the same items. The check
 /// `model.regression.<metric>` carries the interval of the difference
@@ -840,26 +888,16 @@ pub fn compare_models(
     let metric = opts.scorer.metric_name();
     let c_out = outcomes(ds, cand, opts.scorer, opts.tolerance);
     let b_out = outcomes(ds, base, opts.scorer, opts.tolerance);
-    let cv: Vec<f64> = c_out
-        .iter()
-        .map(|o| f64::from(u8::from(*o == Some(true))))
-        .collect();
-    let bv: Vec<f64> = b_out
-        .iter()
-        .map(|o| f64::from(u8::from(*o == Some(true))))
-        .collect();
-    let n = cv.len();
+    let n = c_out.len();
+    let right = |out: &[Option<bool>]| out.iter().filter(|o| **o == Some(true)).count();
+    let pairs = || c_out.iter().map(|o| *o == Some(true)).zip(&b_out);
+    let count = |cand: bool, base: Option<bool>| pairs().filter(|p| *p == (cand, &base)).count();
     // b: baseline right, candidate wrong; c: candidate right, baseline wrong.
-    let b = cv
-        .iter()
-        .zip(&bv)
-        .filter(|(c, b)| **b == 1.0 && **c == 0.0)
-        .count();
-    let c = cv
-        .iter()
-        .zip(&bv)
-        .filter(|(c, b)| **c == 1.0 && **b == 0.0)
-        .count();
+    let b = count(false, Some(true));
+    let c = count(true, Some(false));
+    // Without an answer of the baseline: the candidate wrong, and right.
+    let (or_b, or_c) = (count(false, None), count(true, None));
+    let unanswered = or_b + or_c;
     // A line that carries neither an output nor an error says nothing about
     // the item: it is as missing as an absent line.
     let missing = |p: &Predictions| -> Vec<&str> {
@@ -882,22 +920,21 @@ pub fn compare_models(
     let cand_missing = missing(cand);
     let base_missing = missing(base);
     let exact = b + c < opts.min_discordant;
-    let (delta, lo, hi) = if exact {
-        paired_difference_exact_interval(b, c, n, opts.confidence)
-    } else {
-        paired_difference_interval(b, c, n, opts.confidence)
+    let interval = |b: usize, c: usize| {
+        if exact {
+            paired_difference_exact_interval(b, c, n, opts.confidence)
+        } else {
+            paired_difference_interval(b, c, n, opts.confidence)
+        }
     };
+    let (delta, mut lo, mut hi) = interval(b, c);
+    if unanswered > 0 {
+        lo = interval(b + or_b, c).1;
+        hi = interval(b, c + or_c).2;
+    }
     let p = mcnemar_exact_p(b, c);
-    let base_score = if n == 0 {
-        0.0
-    } else {
-        bv.iter().sum::<f64>() / n as f64
-    };
-    let cand_score = if n == 0 {
-        0.0
-    } else {
-        cv.iter().sum::<f64>() / n as f64
-    };
+    let share = |k: usize| if n == 0 { 0.0 } else { k as f64 / n as f64 };
+    let (base_score, cand_score) = (share(right(&b_out)), share(right(&c_out)));
 
     let mut check = Check::new(
         format!("model.regression.{metric}"),
@@ -917,10 +954,7 @@ pub fn compare_models(
         "candidate_errors",
         c_out.iter().filter(|o| o.is_none()).count() as f64,
     )
-    .measure(
-        "baseline_errors",
-        b_out.iter().filter(|o| o.is_none()).count() as f64,
-    )
+    .measure("baseline_errors", unanswered as f64)
     .measure("candidate_missing", cand_missing.len() as f64)
     .measure("baseline_missing", base_missing.len() as f64)
     .measure("min_samples", opts.min_samples as f64)
@@ -934,11 +968,19 @@ pub fn compare_models(
         confidence: opts.confidence,
         n,
         trials: 1,
-        method: if exact {
-            "exact-paired-clopper-pearson".into()
-        } else {
-            "exact-paired-restricted-estimate".into()
-        },
+        method: format!(
+            "{}{}",
+            if exact {
+                "exact-paired-clopper-pearson"
+            } else {
+                "exact-paired-restricted-estimate"
+            },
+            if unanswered > 0 {
+                ERRORS_EITHER_WAY
+            } else {
+                ""
+            }
+        ),
         dataset_digest: Some(format!("sha256:{}", ds.sha256)),
     });
     if exact && n > 0 {
@@ -962,6 +1004,11 @@ pub fn compare_models(
         .as_ref()
         .map(Estimate::defects)
         .unwrap_or_default();
+    let either_way = (unanswered > 0).then(|| {
+        format!(
+            "the baseline did not answer {unanswered} of {n} item(s): the lower bound takes it to have been right on them, the upper bound wrong"
+        )
+    });
     let verdict = if n == 0 {
         check = check.reason("the dataset has no items");
         CheckVerdict::Inconclusive
@@ -989,20 +1036,40 @@ pub fn compare_models(
         check = check.reason(format!("unusable interval: {}", defects.join("; ")));
         CheckVerdict::Inconclusive
     } else if let Some(r) = opts.max_regression {
-        check = check.measure("max_regression", r).reason(format!(
-            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant pairs)",
-            percent(opts.confidence)
-        ));
-        if lo >= -r {
+        let verdict = if lo >= -r {
             CheckVerdict::Pass
         } else if hi < -r {
             CheckVerdict::Fail
         } else {
             CheckVerdict::Inconclusive
+        };
+        let mut why = format!(
+            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant pairs)",
+            percent(opts.confidence)
+        );
+        if let Some(either_way) = &either_way {
+            why = format!("{why}; {either_way}");
+            if verdict == CheckVerdict::Inconclusive {
+                why.push_str(". Run it again for these items");
+            }
         }
+        check = check.measure("max_regression", r).reason(why);
+        verdict
     } else {
+        if let Some(either_way) = either_way {
+            check = check.reason(either_way);
+        }
         CheckVerdict::Info
     };
+    for (key, who, preds) in [
+        ("candidate_cut_off", " of the candidate", cand),
+        ("baseline_cut_off", " of the baseline", base),
+    ] {
+        if let Some((cut, why)) = cut_off(ds, preds, who) {
+            check = check.measure(key, cut as f64);
+            check = check.reason(format!("{}{why}", crate::limitations::MARK));
+        }
+    }
     check = check.verdict(verdict);
 
     let mut report = AcceptanceReport::new(model_subject(candidate), vec![check]);
@@ -1181,6 +1248,14 @@ pub fn evaluate_trials(
     if unstable > 0 {
         c = c.reason(format!(
             "{unstable} of {n} item(s) gave different outcomes across trials"
+        ));
+    }
+    let cut = trials.iter().filter_map(|p| cut_off(ds, p, ""));
+    let cut: usize = cut.map(|(n, _)| n).sum();
+    if cut > 0 {
+        c = c.measure("cut_off", cut as f64).reason(format!(
+            "{}{cut} answer(s) over all trials were cut off by the length limit or a content filter and are scored as they are",
+            crate::limitations::MARK
         ));
     }
     let verdict = if t < 2 {

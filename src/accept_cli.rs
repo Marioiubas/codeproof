@@ -2201,7 +2201,7 @@ pub fn run_monitor(a: MonitorArgs) -> Result<ExitCode> {
         );
     }
     for l in &out.report.limitations {
-        if l.starts_with("the baseline is about") {
+        if l.starts_with("the baseline ") {
             note!("warning: {l}");
         }
     }

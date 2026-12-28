@@ -22,6 +22,11 @@
 //!   higher-is-better.
 //! - An estimate with a defect (zero-width interval, n = 0, …) on either
 //!   side makes the drift check INCONCLUSIVE.
+//! - Failed requests count as wrong answers in both reports. In the baseline
+//!   that hides a drop, so what `errors` of its check says is taken both
+//!   ways, as in `eval compare`: the lower bound of the difference takes
+//!   those answers as right, the upper one as wrong. A baseline that does not
+//!   say how many failed is compared as it is, and the limitations name it.
 //! - With `look = Some(k)` the k-th monitoring run of a series spends only
 //!   its share of the error rate ([`sequential_confidence`]), so repeated
 //!   monitoring does not inflate false alarms.
@@ -30,6 +35,7 @@
 //! - A check that is missing from the current report is inconclusive: the
 //!   monitor cannot see it.
 
+use crate::accept::eval::model::ERRORS_EITHER_WAY;
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
@@ -105,6 +111,45 @@ fn proportion(e: &Estimate) -> Option<(f64, usize)> {
     (e.method == "wilson" && e.n > 0 && (0.0..=1.0).contains(&e.value)).then_some((e.value, e.n))
 }
 
+/// The share of the answers behind the estimate of `c` that are errors, if
+/// the report says so. Slices do since 1.0.0-rc.12; before, only their whole
+/// did, and a whole without errors has no slice with one.
+fn share_of_errors(report: &AcceptanceReport, c: &Check, e: &Estimate) -> Option<f64> {
+    // Those of an agent's harness are in no estimate, and with one the check
+    // is inconclusive.
+    if c.measurements.contains_key("harness_errors") {
+        return Some(0.0);
+    }
+    let stated = |c: &Check| {
+        let errors = c.measurements.get("errors").copied();
+        errors.filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let errors = stated(c).or_else(|| {
+        let whole = [".slice.", ".worst_slice."]
+            .iter()
+            .find_map(|part| Some(c.id.split_once(part)?.0))?;
+        let whole = report.checks.iter().find(|x| x.id == whole)?;
+        stated(whole).filter(|n| *n == 0.0)
+    })?;
+    Some((errors / (e.n.max(1) * e.trials.max(1)) as f64).min(1.0))
+}
+
+/// `e` as if the `share` of its answers that are errors had been right.
+fn as_if_right(e: &Estimate, share: f64) -> Estimate {
+    let value = (e.value + share).min(1.0);
+    // As wide as it was, or as that of this rate, whichever is wider; and
+    // still a rate.
+    let (lo, hi) = wilson_interval_of(value, e.n, e.confidence);
+    let upper = hi.max(value + (e.upper - e.value)).min(1.0);
+    let lower = lo.min(upper - (e.upper - e.lower)).max(0.0);
+    Estimate {
+        value,
+        lower,
+        upper,
+        ..e.clone()
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Incident {
     pub schema: &'static str,
@@ -171,6 +216,7 @@ pub fn monitor(
         None => opts.confidence,
     };
     let mut checks = Vec::new();
+    let mut errors_unknown: Vec<&str> = Vec::new();
     for (b, c) in pairs(baseline, current) {
         if b.verdict == CheckVerdict::Info && b.estimate.is_none() {
             continue;
@@ -208,19 +254,37 @@ pub fn monitor(
         }
         let stat = match (&b.estimate, &c.estimate) {
             (Some(be), Some(ce)) if be.metric == ce.metric => {
-                if let (Some(was), Some(is)) = (proportion(be), proportion(ce)) {
-                    let (d, lo, hi) = newcombe_difference_of(is, was, confidence);
-                    Some((be, ce, d, lo, hi, "newcombe"))
-                } else if is_rate(be) && is_rate(ce) {
-                    let (d, lo, hi) = se_difference(be, ce, confidence);
-                    Some((be, ce, d, lo, hi, "interval-se-difference"))
-                } else {
-                    None
-                }
+                let difference = |be: &Estimate| {
+                    if let (Some(was), Some(is)) = (proportion(be), proportion(ce)) {
+                        Some((newcombe_difference_of(is, was, confidence), "newcombe"))
+                    } else if is_rate(be) && is_rate(ce) {
+                        let d = se_difference(be, ce, confidence);
+                        Some((d, "interval-se-difference"))
+                    } else {
+                        None
+                    }
+                };
+                difference(be).map(|((d, mut lo, hi), method)| {
+                    let errors = share_of_errors(baseline, b, be);
+                    let some = errors.filter(|share| *share > 0.0);
+                    if let Some(((_, worst, _), _)) =
+                        some.and_then(|share| difference(&as_if_right(be, share)))
+                    {
+                        lo = lo.min(worst);
+                    }
+                    (be, ce, (d, lo, hi), method, errors)
+                })
             }
             _ => None,
         };
-        if let Some((be, ce, d, lo, hi, method)) = stat {
+        if let Some((be, ce, (d, lo, hi), method, errors)) = stat {
+            let failed = errors.filter(|share| *share > 0.0).map(|share| {
+                let all = be.n * be.trials.max(1);
+                (share * all as f64, all)
+            });
+            if errors.is_none() {
+                errors_unknown.push(&b.id);
+            }
             let mut k = Check::new(
                 id,
                 format!("Drift of `{}` ({})", b.id, be.metric),
@@ -249,11 +313,20 @@ pub fn monitor(
                 confidence,
                 n: ce.n,
                 trials: ce.trials.max(1),
-                method: method.into(),
+                method: match failed {
+                    Some(_) => format!("{method}{ERRORS_EITHER_WAY}"),
+                    None => method.into(),
+                },
                 // `n` is the current sample's, so is the dataset.
                 dataset_digest: ce.dataset_digest.clone(),
             });
-            let ci = format!("Δ={d:+.4} [{lo:+.4}, {hi:+.4}]");
+            let mut ci = format!("Δ={d:+.4} [{lo:+.4}, {hi:+.4}]");
+            if let Some((failed, all)) = failed {
+                k = k.measure("baseline_errors", failed.round());
+                ci.push_str(&format!(
+                    " (the baseline has no answer for {failed:.0} of {all}: the lower bound takes them as right, the upper bound as wrong)"
+                ));
+            }
             k = if hi < -opts.max_drop {
                 k.verdict(CheckVerdict::Fail)
                     .reason(format!("{ci}: dropped by more than {}", opts.max_drop))
@@ -261,8 +334,12 @@ pub fn monitor(
                 k.verdict(CheckVerdict::Pass)
                     .reason(format!("{ci}: within {}", opts.max_drop))
             } else {
+                let next = match failed {
+                    Some(_) => "make the baseline report again without failed requests",
+                    None => "sample more",
+                };
                 k.verdict(CheckVerdict::Inconclusive).reason(format!(
-                    "{ci}: cannot tell whether it dropped by more than {}; sample more",
+                    "{ci}: cannot tell whether it dropped by more than {}; {next}",
                     opts.max_drop
                 ))
             };
@@ -348,6 +425,12 @@ pub fn monitor(
         "Rates are read as higher-is-better; a metric where lower is better is not monitored correctly".into(),
         "Only checks present in the baseline are monitored".into(),
     ];
+    if !errors_unknown.is_empty() {
+        report.limitations.push(format!(
+            "the baseline does not say how many requests failed (`errors`) for {}: if some did, they count as wrong answers there and can hide a drop",
+            super::gate::few(&errors_unknown)
+        ));
+    }
     let (was, is) = (&baseline.subject, &current.subject);
     if (was.kind, &was.name) != (is.kind, &is.name) {
         report.limitations.push(format!(
