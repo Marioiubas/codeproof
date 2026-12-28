@@ -323,7 +323,10 @@ impl Outside {
                 return Some(Whose::Others);
             }
         }
-        self.in_repository(&parts(path), root)
+        // A drive would make it whole when it is joined to a directory.
+        let of = parts(path);
+        let drive = usize::from(path.as_bytes().get(1) == Some(&b':'));
+        self.in_repository(&of[drive..], root)
     }
 
     fn of_a_start(&self, path: &[&str], root: &Path) -> Option<Whose> {

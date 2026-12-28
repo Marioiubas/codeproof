@@ -53,6 +53,21 @@ struct Read {
     settled: HashMap<String, usize>,
 }
 
+/// What is left of a whole path below `root`. On Windows a runner can write
+/// `c:/x` for `C:\x`.
+fn without_root<'p>(path: &'p str, root: &str) -> Option<&'p str> {
+    let is_sep = |b: u8| b == b'/' || b == b'\\';
+    let same = |a: u8, b: u8| {
+        a == b || cfg!(windows) && (a.eq_ignore_ascii_case(&b) || is_sep(a) && is_sep(b))
+    };
+    let begins =
+        path.len() >= root.len() && path.bytes().zip(root.bytes()).all(|(a, b)| same(a, b));
+    // Bytes that are the same end a character at the same place.
+    begins
+        .then(|| path.get(root.len()..))??
+        .strip_prefix(['/', '\\'])
+}
+
 impl<'a> Files<'a> {
     /// `named` are the file and the class of each result.
     pub fn new<'r>(
@@ -92,13 +107,13 @@ impl<'a> Files<'a> {
         let drive = path.as_bytes().get(1) == Some(&b':');
         let below = |root: &Path| {
             let root = root.to_str().filter(|_| root.is_absolute())?;
-            path.strip_prefix(root)?.strip_prefix(['/', '\\'])
+            without_root(path, root)
         };
         // It can have the path without the links in it: `/private/tmp/x`.
         let below = self
             .root
             .filter(|_| path.starts_with('/') || drive)
-            .and_then(|r| below(r).or_else(|| below(&r.canonicalize().ok()?)));
+            .and_then(|r| below(r).or_else(|| below(&crate::paths::canonicalize(r).ok()?)));
         match below {
             Some(p) => (p, false),
             None => (path, path.starts_with(['/', '\\']) || drive),
@@ -153,8 +168,8 @@ impl<'a> Files<'a> {
                 dirs.iter().map(at).collect::<Vec<_>>()
             });
             for path in named {
-                let inside = !path.is_empty() && !path.split('/').any(|p| p == "..");
-                if inside
+                // One with a drive leads to itself wherever it is joined.
+                if crate::runtime::stays_in_root(&path)
                     && !all.contains(&path)
                     && Language::from_path(Path::new(&path)).is_some()
                     && self.root.is_some_and(|r| r.join(&path).is_file())
