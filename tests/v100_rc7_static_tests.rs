@@ -10,6 +10,9 @@ use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "support/served.rs"]
+mod served;
+
 struct Repo(tempfile::TempDir);
 
 impl Repo {
@@ -24,7 +27,12 @@ impl Repo {
     }
 
     fn scan(&self) -> Value {
-        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        served::scan(self.0.path())
+    }
+
+    /// The same by the command, in a process of its own.
+    fn scan_alone(&self) -> Value {
+        let o = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")))
             .args(["scan", ".", "--format", "json", "--no-cache"])
             .current_dir(self.0.path())
             .output()
@@ -70,7 +78,7 @@ fn cases(subject: &str, at_least: usize) {
             .map(|f| f.as_str().unwrap())
             .collect();
         expected.sort_unstable();
-        let (tests, got) = (report["test_cases_found"].as_u64(), found(&report));
+        let (tests, got) = (report["tests_found"].as_u64(), found(&report));
         if tests != case["tests"].as_u64() || got != expected {
             wrong.push(format!(
                 "{name}: got {got:?} in {tests:?} tests, expected {expected:?} in {}",
@@ -293,9 +301,10 @@ fn a_secret_after_any_line_end_is_seen() {
 
 /// Scans what `make` writes for `n` and for `4n`, and checks that the larger
 /// scan takes less than twelve times as long: a linear one takes about four
-/// times, a quadratic one sixteen. Each counts by its best run of two, or of
-/// up to four while that is over the limit: other work on the machine slows
-/// some runs, and what is quadratic all of them.
+/// times, a quadratic one sixteen. The smaller counts by its best run of two,
+/// the larger by its first, which another could only lower. While that is over
+/// the limit both are run again, up to three times: other work on the machine
+/// slows some runs, and what is quadratic all of them.
 fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
     static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _alone = TIMING.lock().unwrap_or_else(|e| e.into_inner());
@@ -306,14 +315,19 @@ fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
     });
     let mut best = [Duration::MAX; 2];
     let within = |best: &[Duration; 2]| best[1] < best[0].max(Duration::from_millis(100)) * 12;
-    for round in 0..4 {
-        for (best, (repo, size)) in best.iter_mut().zip(&repos) {
-            let t = Instant::now();
-            let report = repo.scan();
-            *best = t.elapsed().min(*best);
-            assert_eq!(report["test_cases_found"], *size, "{what}");
-        }
-        if round > 0 && within(&best) {
+    let time = |which: usize| {
+        let (repo, size) = &repos[which];
+        let t = Instant::now();
+        let report = repo.scan_alone();
+        let took = t.elapsed();
+        assert_eq!(report["test_cases_found"], *size, "{what}");
+        took
+    };
+    best[0] = time(0);
+    for _ in 0..4 {
+        best[0] = best[0].min(time(0));
+        best[1] = best[1].min(time(1));
+        if within(&best) {
             break;
         }
     }
