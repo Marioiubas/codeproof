@@ -247,6 +247,43 @@ fn check(text: &str, least: usize) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+// The other tests of this file judge their cases by a process that judges
+// many. The whole command says the same, of what is proven and of what is not.
+#[test]
+fn a_case_is_judged_the_same_by_the_command() {
+    for text in [
+        include_str!("data/rc7_outputs/go_build.txt"),
+        include_str!("data/rc7_outputs/heirs.txt"),
+        include_str!("data/rc7_outputs/skips.txt"),
+        include_str!("data/rc7_outputs/node.txt"),
+    ] {
+        let all = cases(text);
+        let has = |c: &Case, word: &str| c.tests.iter().any(|(w, _)| *w == word);
+        let both = all.iter().find(|c| has(c, "ran") && has(c, "no"));
+        let case = both.expect("a case with a test that ran and one that did not");
+        let project = project(case, "cat ");
+        let o = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")))
+            .args(["--color", "never", "verify", ".", "--format", "json"])
+            .current_dir(project.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        let said: Value = serde_json::from_slice(&o.stdout)
+            .unwrap_or_else(|e| panic!("{}: {e}: {err}", case.name));
+        let served = report(case);
+        for part in ["requirements", "findings", "verdict"] {
+            assert_eq!(said[part], served[part], "{}: {part}", case.name);
+        }
+        for ((expected, test), r) in case
+            .tests
+            .iter()
+            .zip(said["requirements"].as_array().unwrap())
+        {
+            assert!(says(r, expected), "{}: {test}: {r:#}", case.name);
+        }
+    }
+}
+
 // O4: a file that Go never builds was taken for one that ran, and one that it builds for one that did not.
 // @req(CP-75)
 #[test]

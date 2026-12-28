@@ -20,6 +20,15 @@ impl Repo {
         Self(tempfile::tempdir().unwrap())
     }
 
+    /// The files of a case.
+    fn of(case: &Value) -> Self {
+        let repo = Repo::new();
+        for (path, text) in case["files"].as_object().unwrap() {
+            repo.write(path, text.as_str().unwrap());
+        }
+        repo
+    }
+
     fn write(&self, path: &str, text: &str) {
         let p = self.0.path().join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -66,10 +75,7 @@ fn cases(subject: &str, at_least: usize) {
     assert!(cases.len() >= at_least, "{subject}: {} cases", cases.len());
     let mut wrong = Vec::new();
     for (name, case) in cases {
-        let repo = Repo::new();
-        for (path, text) in case["files"].as_object().unwrap() {
-            repo.write(path, text.as_str().unwrap());
-        }
+        let repo = Repo::of(case);
         let report = repo.scan();
         let mut expected: Vec<&str> = case["findings"]
             .as_array()
@@ -87,6 +93,34 @@ fn cases(subject: &str, at_least: usize) {
         }
     }
     assert!(wrong.is_empty(), "{subject}:\n{}", wrong.join("\n"));
+}
+
+// The cases of this file are judged by a process that judges many. The whole
+// command says the same, of a case with a finding and of one without.
+#[test]
+fn a_case_is_judged_the_same_by_the_command() {
+    let text = include_str!("../fixtures/static/rc7_cases.json");
+    let all: Value = serde_json::from_str(text).unwrap();
+    for subject in [
+        "the_nearest_definition",
+        "lost_in_an_observable",
+        "helpers_that_throw",
+        "jsdom_by_configuration",
+    ] {
+        for has_findings in [true, false] {
+            let (name, case) = all[subject]
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, c)| c["findings"].as_array().unwrap().is_empty() != has_findings)
+                .unwrap();
+            let repo = Repo::of(case);
+            let (said, served) = (repo.scan_alone(), repo.scan());
+            assert_eq!(said["findings"], served["findings"], "{subject}, {name}");
+            assert_eq!(!found(&said).is_empty(), has_findings, "{subject}, {name}");
+            assert_eq!(said["test_cases_found"], case["tests"], "{subject}, {name}");
+        }
+    }
 }
 
 // Helpers of one package were one table by name: an emptied `check` was
