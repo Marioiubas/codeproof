@@ -719,9 +719,8 @@ fn parse(text: &str) -> Option<Parsed> {
                 count("failed"),
                 count("tests"),
             );
-            // In milliseconds. A number of seconds is of 1970, and no time.
-            let start = i64::try_from(count("start")).ok();
-            let start = start.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+            let start = v.pointer("/results/summary/start");
+            let start = start.and_then(|n| since_1970(n.as_f64()?));
             let start = start.filter(is_a_time);
             p.results.iter_mut().for_each(|r| r.ran_at = start);
             return Some(p);
@@ -826,7 +825,23 @@ fn time_of(text: &str) -> Option<jiff::Timestamp> {
         let time = text.parse::<jiff::civil::DateTime>().ok()?;
         Some(time.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp())
     };
-    text.parse().ok().or_else(local).filter(is_a_time)
+    text.parse()
+        .ok()
+        .or_else(local)
+        .or_else(|| jiff::fmt::rfc2822::parse(text).ok().map(|t| t.timestamp()))
+        // As JavaScript writes a `Date`: `Sun Dec 27 2026 10:00:00 GMT+0000 (UTC)`.
+        .or_else(|| {
+            let date = text.split(" (").next()?;
+            jiff::Timestamp::strptime("%a %b %d %Y %H:%M:%S GMT%z", date).ok()
+        })
+        .or_else(|| since_1970(text.parse().ok()?))
+        .filter(is_a_time)
+}
+
+/// A time in milliseconds, or, if that is of 1970, in seconds.
+fn since_1970(n: f64) -> Option<jiff::Timestamp> {
+    let of = |ms: f64| jiff::Timestamp::from_millisecond(ms as i64).ok();
+    of(n).filter(is_a_time).or_else(|| of(n * 1000.0))
 }
 
 /// `1970-01-01T00:00:00` stands where a time was left out.
@@ -1153,6 +1168,7 @@ fn parse_junit(text: &str) -> Parsed {
         flaky: bool,
         /// How many times it is marked as skipped.
         skips: u64,
+        ran_at: Option<jiff::Timestamp>,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
@@ -1279,6 +1295,7 @@ fn parse_junit(text: &str) -> Parsed {
                         failed_again: false,
                         flaky: false,
                         skips: 0,
+                        ran_at: attr(tag, "timestamp").and_then(|t| time_of(&t)),
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -1336,7 +1353,9 @@ fn parse_junit(text: &str) -> Parsed {
                             suite: suites.iter().rev().find_map(|s| s.nth),
                             shown: None,
                             flaky: c.flaky,
-                            ran_at: suites.iter().rev().find_map(|s| s.ran_at),
+                            ran_at: c
+                                .ran_at
+                                .or_else(|| suites.iter().rev().find_map(|s| s.ran_at)),
                         });
                     }
                 }

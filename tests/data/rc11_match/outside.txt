@@ -1402,3 +1402,1194 @@ class OtherTest {
 }
 @@@ report r.xml
 <?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.01"><testcase classname="shop.CalcTest" name="adds" time="0.001" /></testsuite></testsuites>
+=== H1: npm -w chooses this member, control
+in a
+command cd .. && npm test -w a
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm -w chooses the other member
+in a
+command cd .. && npm test -w b
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm --workspace with the name chooses this member, control
+in a
+command cd .. && npm test --workspace=@x/a
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm --workspace with the name chooses the other member
+in a
+command cd .. && npm test --workspace=@x/b
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: pnpm --filter chooses this member, control
+in a
+command cd .. && pnpm --filter a test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: pnpm --filter chooses the other member
+in a
+command cd .. && pnpm --filter b test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: pnpm --filter and a runner chooses this member, control
+in a
+command cd .. && pnpm --filter @x/a exec node --test --test-reporter=tap
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: pnpm --filter and a runner chooses the other member
+in a
+command cd .. && pnpm --filter @x/b exec node --test --test-reporter=tap
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: yarn workspace chooses this member, control
+in a
+command cd .. && yarn workspace @x/a test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: yarn workspace chooses the other member
+in a
+command cd .. && yarn workspace @x/b test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: just from above can start anything, control
+in a
+command cd .. && just test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: a script in Python from above can start anything, control
+in a
+command cd .. && python3 ci.py
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: Turborepo from above can start anything, control
+in a
+command cd .. && npx turbo run test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: all packages from above can start anything, control
+in a
+command cd .. && pnpm -r test
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: a script in Python in the other member
+in a
+command cd ../b && python3 ci.py
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file package.json
+{"name": "top", "private": true, "workspaces": ["a", "b"]}
+@@@ file pnpm-workspace.yaml
+packages:
+  - a
+  - b
+@@@ file a/package.json
+{"name": "@x/a", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ file b/package.json
+{"name": "@x/b", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: a pattern rule of make for this member, control
+in a
+command make -C .. test-a
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file Makefile
+test-%:
+	cd $* && node --test --test-reporter=tap
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: a pattern rule of make for the other member
+in a
+command make -C .. test-b
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file Makefile
+test-%:
+	cd $* && node --test --test-reporter=tap
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: make with an included file, control
+in a
+command make -C .. test-a
+ran @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file Makefile
+include rules.mk
+@@@ file rules.mk
+test-%:
+	cd $* && node --test --test-reporter=tap
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: make with an included file, for the other member
+in a
+command make -C .. test-b
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file Makefile
+include rules.mk
+@@@ file rules.mk
+test-%:
+	cd $* && node --test --test-reporter=tap
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: make with CURDIR
+in a
+command make test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file a/Makefile
+test:
+	cd $(CURDIR)/../b && node --test --test-reporter=tap
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: cd with -P
+in a
+command cd -P ../b && node --test --test-reporter=tap
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: cd behind a question
+in a
+command [ -d ../b ] && cd ../b; node --test --test-reporter=tap
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm runs a script before
+in a
+command npm test
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file a/package.json
+{"scripts": {"pretest": "npm --prefix ../b test", "test": "node build.js"}}
+@@@ file b/package.json
+{"name": "x", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: npm hands on a file of the other member
+in a
+command npm test -- ../b/test/calc.test.js
+no @A-1
+@@@ file a/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(A-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file b/test/calc.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+// @req(B-1)
+test("adds", () => {
+  assert.strictEqual(add(1, 2), 3);
+});
+@@@ file a/package.json
+{"name": "x", "scripts": {"test": "node --test --test-reporter=tap"}}
+@@@ console
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50
+=== H1: go in another module of the same name
+in a
+command cd ../b && go test -v ./...
+no @A-1
+@@@ file a/go.mod
+module example.com/a
+
+go 1.22
+@@@ file a/calc_test.go
+package calc
+
+import "testing"
+
+// @req(A-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file b/go.mod
+module example.com/a
+
+go 1.22
+@@@ file b/calc_test.go
+package calc
+
+import "testing"
+
+// @req(B-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ console
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/a	0.002s
+=== H1: go in both modules of one name, control
+in a
+command go test -v ./... && cd ../b && go test -v ./...
+ran @A-1
+@@@ file a/go.mod
+module example.com/a
+
+go 1.22
+@@@ file a/calc_test.go
+package calc
+
+import "testing"
+
+// @req(A-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ file b/go.mod
+module example.com/a
+
+go 1.22
+@@@ file b/calc_test.go
+package calc
+
+import "testing"
+
+// @req(B-1)
+func TestAdds(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+@@@ console
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/a	0.002s
+=== RUN   TestAdds
+--- PASS: TestAdds (0.00s)
+PASS
+ok  	example.com/a	0.002s
+=== H1: Cargo in another crate of the same name
+in a
+command cd ../b && cargo test
+no @A-1
+@@@ file a/Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+@@@ file a/src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(A-1)
+    #[test]
+    fn adds() {
+        assert_eq!(super::add(1, 2), 3);
+    }
+}
+@@@ file b/Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+@@@ file b/src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(B-1)
+    #[test]
+    fn adds() {
+        assert_eq!(super::add(1, 2), 3);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/x-0123456789abcdef)
+
+running 1 test
+test tests::adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== H1: Cargo in this crate, control
+in a
+command cargo test
+ran @A-1
+@@@ file a/Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+@@@ file a/src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(A-1)
+    #[test]
+    fn adds() {
+        assert_eq!(super::add(1, 2), 3);
+    }
+}
+@@@ file b/Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+@@@ file b/src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(B-1)
+    #[test]
+    fn adds() {
+        assert_eq!(super::add(1, 2), 3);
+    }
+}
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/x-0123456789abcdef)
+
+running 1 test
+test tests::adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

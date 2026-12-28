@@ -44,6 +44,7 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
     let (stdout, stderr) = (&*without_groups(stdout), &*without_groups(stderr));
     for text in [stdout, stderr] {
         read_into(text, &mut out);
+        super::finished::read_into(text, &mut out.finished);
         out.by_bun |= text.lines().any(|l| l.starts_with("bun test v"));
         let [by_node, printed] = crate::results_import::on_console(text);
         let listed = super::node_spec::read(text).or(by_node);

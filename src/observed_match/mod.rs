@@ -24,6 +24,7 @@ mod advice;
 mod classes;
 mod crates;
 mod files;
+mod finished;
 mod flow;
 mod go_build;
 mod identity;
@@ -37,13 +38,15 @@ mod reporters;
 mod rows;
 mod sessions;
 mod skips;
+mod starts;
 mod subtests;
 mod titles;
 mod unread;
 
 pub(crate) use advice::{
-    Runners, is_unlisted, named_as_failed, names_each, not_named, skipped_beside,
+    Runners, is_unlisted, listed_beside, named_as_failed, names_each, not_named, skipped_beside,
 };
+pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
@@ -175,9 +178,11 @@ pub struct Matches {
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
-    /// Results that name no file were left out, as the runner starts outside
-    /// of the project.
-    nameless: bool,
+    /// The tests that would have passed by results that were left out: these
+    /// name no file, and the runner starts outside of the project.
+    nameless: BTreeSet<usize>,
+    /// Those whose results can be of a member with the same test file.
+    beside: BTreeSet<usize>,
     /// Tests that failed, and passed when the runner ran them again.
     flaky: BTreeSet<usize>,
 }
@@ -207,10 +212,24 @@ impl Matches {
                 .is_some_and(|i| self.flaky.contains(i))
     }
 
-    /// Whether passes are left out that name no file, of a run that starts
-    /// outside of the project.
-    pub(crate) fn is_nameless(&self) -> bool {
-        self.nameless
+    /// Whether a pass was left out that has the name of `test` and no file, of
+    /// a run that starts outside of the project.
+    pub(crate) fn is_nameless(&self, test: &TestCase) -> bool {
+        self.has(&self.nameless, test)
+    }
+
+    /// Whether the results of `test` can be those of another member: a file of
+    /// this path is there too, and where the runner starts is not known.
+    pub(crate) fn may_be_beside(&self, test: &TestCase) -> bool {
+        self.has(&self.beside, test)
+    }
+
+    fn has(&self, some: &BTreeSet<usize>, test: &TestCase) -> bool {
+        !some.is_empty()
+            && self
+                .index
+                .get(&(test.file.clone(), test.line, test.name.clone()))
+                .is_some_and(|i| some.contains(i))
     }
 
     /// Whether `test` can be one that was skipped, for all that is known of
@@ -436,6 +455,29 @@ fn match_listed(
     focuses: &[Focus],
     read_for: ReadFor,
 ) -> Matches {
+    let all = (tests, focuses, read_for);
+    let (mut out, left_out) = match_all(root, command, obs, all, true);
+    if left_out {
+        // Whose they would be, had they started here.
+        let (with, _) = match_all(root, command, obs, all, false);
+        let is_new = |i: &usize| {
+            let said = |m: &Matches| m.by_test[*i];
+            said(&out) == Observation::NotObserved && said(&with) != Observation::NotObserved
+        };
+        out.nameless = (0..tests.len()).filter(is_new).collect();
+    }
+    out
+}
+
+/// The matches, and whether passes were left out that name no file, of a run
+/// that starts outside of the project. These are kept unless it is `strict`.
+fn match_all(
+    root: Option<&Path>,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    (tests, focuses, read_for): (&[TestCase], &[Focus], ReadFor),
+    strict: bool,
+) -> (Matches, bool) {
     let for_skips = read_for != ReadFor::Results;
     let langs: Vec<Option<Language>> = tests
         .iter()
@@ -448,16 +490,25 @@ fn match_listed(
     let outside = std::rc::Rc::new(outside::Outside::new(root, command, obs, files));
     let python = langs.contains(&Some(Language::Python));
     let named = langs.iter().any(|l| outside::has_whole_classes(*l));
+    // Cargo and Go name the crate or the package, and another member can have
+    // one of that name.
+    let elsewhere = [("libtest", Language::Rust), ("go-test", Language::Go)]
+        .iter()
+        .any(|(f, lang)| obs.formats.iter().any(|of| of == f) && outside.is_elsewhere(*lang));
     // Those of another member, and passes that can be: see [`outside`].
     let mut nameless = false;
     let mut whose = Vec::new();
     seen.retain(|r| {
-        let of = outside.whose(r.file, (r.within, r.suites), python);
+        let of = match elsewhere && has_place(r, &langs) {
+            true => Some(outside::Whose::Others),
+            false => outside.whose(r.file, (r.within, r.suites), python),
+        };
         let keeps = match of {
             Some(outside::Whose::Others) => false,
             Some(outside::Whose::Nameless) => {
                 let of_class = named && !r.within.is_empty();
-                let drop = r.outcome == Outcome::Passed && !of_class && !has_place(r, &langs);
+                let passed = strict && r.outcome == Outcome::Passed;
+                let drop = passed && !of_class && !has_place(r, &langs);
                 nameless |= drop;
                 !drop
             }
@@ -468,6 +519,7 @@ fn match_listed(
         }
         keeps
     });
+    let places = outside.clone();
     let tree = Tree::new(project, command, (obs, outside), &seen, tests, &langs);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_line: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -867,16 +919,29 @@ fn match_listed(
         };
         subtests::judge(focuses, &results, &own, tests, &langs)
     };
+    // Where a result says that it is of this project, it is.
+    let of_own = |r: &usize| matches!(whose[*r], Some(outside::Whose::Own(_)));
+    let may_be_beside = |i: &usize| {
+        let told = own[*i].sure.iter().chain(&own[*i].heirs).any(of_own);
+        !told
+            && by_test[*i] == Observation::Passed
+            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i].file, l))
+    };
+    let beside = match for_skips {
+        true => BTreeSet::new(),
+        false => (0..tests.len()).filter(may_be_beside).collect(),
+    };
     let index = tests
         .iter()
         .enumerate()
         .map(|(i, t)| ((t.file.clone(), t.line, t.name.clone()), i))
         .collect();
-    Matches {
+    let out = Matches {
         by_test,
         why,
         unsure,
-        nameless,
+        nameless: BTreeSet::new(),
+        beside,
         flaky,
         index,
         about,
@@ -888,7 +953,8 @@ fn match_listed(
                 t.unread(names.iter().map(String::as_str))
             })
         },
-    }
+    };
+    (out, nameless)
 }
 
 /// Whether output of these formats can have a test in `lang`: some are of
