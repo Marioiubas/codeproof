@@ -197,12 +197,15 @@ pub fn paired_difference_exact_interval(
 ///
 /// It is not proved to keep the stated rate, but was checked by adding up
 /// every outcome, at levels from 80% to 99.99%. From 30 items on, with
-/// margins up to 0.2, a drop as large as the margin passes no more often than
-/// stated. On the other side of the interval the rate is up to 8% of itself
-/// higher (0.027 for 0.025; up to 10% below 30 items), where few items differ:
-/// that of a wrong fail, and also that of a wrong pass where an improvement is
-/// demanded (`min` above 0). Below 15 items, any wrong pass can be up to 9%
-/// more frequent than stated. `v100_rc11_log_tests` repeats the worst cases.
+/// margins up to 0.2, a drop as large as the margin passes up to about 1.3% of
+/// the rate more often than stated: in 15 of about 5,600 cases with 30 to 80
+/// items, the worst with 37 items, a margin of 0.15 and 99.99%; by less than
+/// 0.1% at 80%, and never at 90%, 95% and 99%. On the other side of the
+/// interval the rate is up to 8% of itself higher (0.027 for 0.025; up to 10%
+/// below 30 items), where few items differ: that of a wrong fail, and also
+/// that of a wrong pass where an improvement is demanded (`min` above 0).
+/// Below 15 items, any wrong pass can be up to 9% more frequent than stated.
+/// `v100_rc11_log_tests` repeats the worst cases.
 pub fn paired_difference_p(b: usize, c: usize, n: usize, delta: f64) -> f64 {
     if n == 0 || b + c > n || !(-1.0..=1.0).contains(&delta) {
         return f64::NAN;
@@ -282,6 +285,11 @@ fn upper_tail_sum(x: usize, n: usize, p: f64) -> f64 {
 /// half of the error on each side. Returns the difference and its bounds.
 /// `lower ≥ −margin` is the test of non-inferiority, `upper < −margin` that
 /// of a drop beyond the margin.
+///
+/// One more loss never makes a better verdict. One more win can make a worse
+/// one, at levels like 99.9% and with few items: of 47 with a margin of 0.15,
+/// no difference at all passes, one win and no loss is inconclusive, and two
+/// wins pass. None was found at 80%, 95% and 99%.
 pub fn paired_difference_interval(
     b: usize,
     c: usize,
