@@ -139,6 +139,8 @@ struct Chains<'t, 's> {
     /// it is not.
     uncaught: bool,
     waits: usize,
+    /// The file names Playwright.
+    playwright: bool,
 }
 
 /// Where a chain of variables is taken for consumed. A call in more functions
@@ -176,6 +178,7 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         depth: 0,
         followed: Cell::new(0),
         uncaught,
+        playwright: source.contains("playwright"),
         waits: 0,
     };
     let calls = c.index(root);
@@ -195,6 +198,11 @@ pub(super) fn settles(n: Node<'_>, source: &str) -> bool {
     n.kind() == "call_expression"
         && n.child_by_field_name("function")
             .is_some_and(|f| node_text(f, source) == ALL_SETTLED)
+}
+
+/// What a member is of: `test` of `test.step`.
+fn call_on(member: Node<'_>) -> Option<Node<'_>> {
+    member.child_by_field_name("object")
 }
 
 fn is_async(f: Node<'_>) -> bool {
@@ -224,7 +232,7 @@ fn arguments(call: Node<'_>) -> Vec<Node<'_>> {
         .unwrap_or_default()
 }
 
-fn parameters(f: Node<'_>) -> Vec<Node<'_>> {
+pub(super) fn parameters(f: Node<'_>) -> Vec<Node<'_>> {
     match f.child_by_field_name("parameter") {
         Some(p) => vec![p],
         None => f
@@ -235,7 +243,7 @@ fn parameters(f: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// The identifiers a parameter or declared pattern binds.
-fn bound<'s>(pattern: Node<'_>, source: &'s str) -> Vec<&'s str> {
+pub(super) fn bound<'s>(pattern: Node<'_>, source: &'s str) -> Vec<&'s str> {
     let mut out = Vec::new();
     preorder(pattern, |n, _| {
         if n.kind().ends_with("type_annotation") {
@@ -515,6 +523,14 @@ impl<'t, 's> Chains<'t, 's> {
                     .collect();
                 if !checks.is_empty() && self.settled(call, 0) == Value::Dropped {
                     lost.extend(checks);
+                }
+            }
+            // Playwright's `test.step("pays", async () => { … })`: a step of
+            // node's `t.test` that nobody awaits is waited for by its parent.
+            "step" if self.playwright && call_on(f).is_some_and(|o| self.text(o) == "test") => {
+                let own = arguments(call).into_iter().filter_map(function).next();
+                if let Some(own) = own.filter(|_| self.value(call, false) == Value::Dropped) {
+                    lost.extend(self.untold(own));
                 }
             }
             "subscribe" if self.uncaught && call.end_byte() > self.waits => {

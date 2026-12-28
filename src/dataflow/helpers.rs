@@ -258,6 +258,10 @@ pub struct FileHelpers {
     /// a promise nobody waits for. Per file.
     #[serde(default)]
     pub lost: Vec<(usize, usize)>,
+    /// JavaScript: what the functions of this file do with a failure that a
+    /// promise hands them. Per file.
+    #[serde(default)]
+    pub handlers: crate::analyzer::rejected::Handlers,
     /// Kotlin: the same, if the function named returns a flow. Per file.
     #[serde(default)]
     pub unsettled: Vec<(String, (usize, usize))>,
@@ -4580,6 +4584,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 ahead.contains("expect.assertions(")
             }),
         lost: crate::analyzer::chains::lost(root, source),
+        handlers: crate::analyzer::rejected::read(root, source),
         js_names: super::js_names::read(root, source),
         shapes: super::shapes::js(root, source),
         ..FileHelpers::default()
@@ -4657,6 +4662,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         skip_returns: h.skip_returns,
         counts_assertions: h.counts_assertions,
         lost: h.lost.clone(),
+        handlers: h.handlers.clone(),
         js_names: h.js_names.clone(),
         ..FileHelpers::default()
     };

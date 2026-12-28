@@ -20,6 +20,7 @@ pub(crate) mod parked;
 mod pools;
 pub mod python;
 mod reading;
+pub(crate) mod rejected;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
@@ -2037,6 +2038,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
+        unread_handlers: Vec::new(),
         unsure_output: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2109,6 +2111,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
+        unread_handlers: Vec::new(),
         unsure_output: Vec::new(),
         unanalyzed: None,
     };

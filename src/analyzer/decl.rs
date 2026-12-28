@@ -192,6 +192,10 @@ pub fn js_declaration<'a>(
             .skip(1)
             .filter(|n| n.kind() == "object")
             .any(|o| js_option_skips(*o, source));
+    focus |= base
+        && file.vitest
+        && (named.iter().skip(1).filter(|n| n.kind() == "object"))
+            .any(|o| js_option(*o, source, &["only"], |v| v.kind() == "true"));
     let kind = if todo {
         TestKind::Todo
     } else if skip {
@@ -343,16 +347,26 @@ fn is_js_condition(args: &[Node<'_>], source: &str) -> bool {
 
 /// `skip: true`, or `skip: "why"`, among a test's options.
 fn js_option_skips(options: Node<'_>, source: &str) -> bool {
+    // `ignore` is Deno's word for it.
+    js_option(options, source, &["skip", "ignore"], |v| {
+        v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
+    })
+}
+
+/// Whether one of a test's options, called one of `names`, `is` so.
+fn js_option(
+    options: Node<'_>,
+    source: &str,
+    names: &[&str],
+    is: impl Fn(Node<'_>) -> bool,
+) -> bool {
     let mut w = options.walk();
     options.named_children(&mut w).any(|p| {
         p.kind() == "pair"
             && p.child_by_field_name("key")
                 .map(|k| node_text(k, source).trim_matches(['"', '\'']))
-                // Deno's word for it.
-                .is_some_and(|k| matches!(k, "skip" | "ignore"))
-            && p.child_by_field_name("value").is_some_and(|v| {
-                v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
-            })
+                .is_some_and(|k| names.contains(&k))
+            && p.child_by_field_name("value").is_some_and(&is)
     })
 }
 
@@ -470,6 +484,9 @@ pub struct JsFile {
     /// What it calls a whole module of [`RUNNERS`], and whether that is tape
     /// or tap.
     runners: std::collections::BTreeMap<String, bool>,
+    /// It imports Vitest, to which `{ only: true }` is `.only`. To node's
+    /// runner it is nothing without `--test-only`.
+    vitest: bool,
     /// Tables with nothing in them (see [`super::idle::empty_tables`]).
     empty_tables: std::collections::BTreeSet<String>,
     /// Root name → the byte ranges of the scopes binding it locally,
@@ -554,6 +571,7 @@ impl JsFile {
             imported,
             aliases,
             runners,
+            vitest: source.contains("from \"vitest\"") || source.contains("from 'vitest'"),
             empty_tables: super::idle::empty_tables(root, source),
             local,
         }
