@@ -70,6 +70,8 @@ struct Voice {
     handles: Vec<String>,
     /// Mocha's `done`, under whatever name, which given an argument fails.
     done: Option<String>,
+    /// Where the test's own function starts.
+    start: usize,
 }
 
 /// How a statement fails the test where it runs.
@@ -556,6 +558,7 @@ impl Voice {
     fn of(body: Node<'_>, source: &str, family: Family) -> Self {
         let mut voice = Self {
             family: Some(family),
+            start: body.start_byte(),
             ..Self::default()
         };
         if family == Family::Go
@@ -1682,21 +1685,38 @@ impl Guarded<'_> {
             .any(|(_, name)| f.uses.get(name).is_some_and(|at| after(at)))
     }
 
-    /// Whether the test waits for ever once this code failed: `done()` or
-    /// `resolve()`, which it was given, is called there and nowhere else.
+    /// Whether the test waits for ever once this code failed: `done()`, which
+    /// the test was given, or the `resolve()` of a promise that it returns or
+    /// awaits, is called once there and nowhere else.
     fn never_ends(&self, f: &Found<'_>, r: &Reader<'_, '_>, voice: &Voice) -> bool {
         let (start, end) = self.code;
-        let own = voice.done.as_deref();
-        ["done", "resolve"].into_iter().chain(own).any(|name| {
+        let done = voice.done.as_deref();
+        ["done", "resolve"].into_iter().chain(done).any(|name| {
+            // `return new Promise((resolve) => …)`
+            let waited = |from: usize| {
+                let before = r.source.get(..from).unwrap_or("").trim_end();
+                let before = before.strip_suffix('(').unwrap_or("").trim_end();
+                let before = before.strip_suffix("<void>").unwrap_or(before);
+                (before.strip_suffix("new Promise")).is_some_and(|b| {
+                    let b = b.trim_end();
+                    ["return", "await"].iter().any(|w| b.ends_with(w))
+                })
+            };
             let given = f.parameters.get(name).is_some_and(|of| {
-                (of.iter().take(64)).any(|(from, to)| *from <= start && end <= *to)
+                (of.iter().take(64)).any(|(from, to)| {
+                    // `(t, done) => …` of `node:test`
+                    let own = *from == voice.start || Some(name) == done;
+                    *from <= start && end <= *to && (own || name == "resolve" && waited(*from))
+                })
             });
             let called = |p: &usize| r.source[p + name.len()..].starts_with('(');
             given
                 && f.leaves.get(name).is_some_and(|at| {
                     let within = |p: &&usize| **p >= start && **p < end;
+                    let mut calls = at.iter().filter(within);
                     // Its declaration is the one other place.
-                    at.iter().filter(within).any(called)
+                    calls.next().is_some_and(called)
+                        && calls.next().is_none()
                         && at.iter().filter(|p| !within(p)).count() == 1
                 })
         })
