@@ -2388,6 +2388,19 @@ impl<'a> Engine<'a> {
                 sees = scope.bases.iter().any(|b| b == "super");
             }
         }
+        // `use crate::support::check;`, also of a module of the same file.
+        if family == Family::Rust
+            && let Some([imp]) = self.imports[file as usize].get(name).map(Vec::as_slice)
+            && let ImportKind::Name(n) = &imp.kind
+            && let Some((path, _)) = imp.spec.rsplit_once("::")
+        {
+            self.left.set(MOST_MODULES);
+            let modules = self.module_at(from.at, path, MODULES);
+            let found = modules.and_then(|m| self.item_of(&m, n, MODULES));
+            if let Some(found) = found.filter(|f| !f.defs.is_empty()) {
+                return found;
+            }
+        }
         if !sees {
             return Named::default();
         }
@@ -2650,7 +2663,7 @@ impl<'a> Engine<'a> {
         again: &mut usize,
     ) -> Option<(Node, bool)> {
         let def = self.def(d);
-        let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
+        let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support && !def.for_tests;
         let judged = def.judged.as_ref()?;
         if foreign && !judged.checks_if_given(given) {
             return None;

@@ -7,7 +7,7 @@
 //! but a loop mentions may be filled, and a thread is taken for awaited as
 //! soon as the test waits for something.
 
-use super::inert::{Span, callee, is, is_block, is_closure, named, said, short, span, tail};
+use super::inert::{Span, brief, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::{FileHelpers, js_dealias};
@@ -81,6 +81,8 @@ pub(super) struct Idle<'t> {
     targets: HashMap<usize, &'static [&'static str]>,
     /// Go's `go check()`.
     named_goroutines: Vec<usize>,
+    /// Go: the variables that are a `sync.WaitGroup` or an `errgroup.Group`.
+    groups: HashSet<&'t str>,
     /// Whether the file imports a library, asked once.
     imports: HashMap<&'static str, bool>,
     /// Calls of a coroutine that nobody awaits.
@@ -179,6 +181,31 @@ impl<'t> Idle<'t> {
                         .filter(|f| f.kind() == "identifier")
                         .map(|f| f.start_byte()),
                 );
+            }
+            "var_spec" | "short_var_declaration" if family == Family::Go => {
+                let name = n.child_by_field_name("name");
+                let name = name.or_else(|| n.child_by_field_name("left")?.named_child(0));
+                let made = n.child_by_field_name("type");
+                let made = made.or_else(|| n.child_by_field_name("right"));
+                if let Some((name, made)) = name.zip(made)
+                    && ["sync.WaitGroup", "errgroup."]
+                        .iter()
+                        .any(|w| brief(made, source).contains(w))
+                {
+                    self.groups.insert(node_text(name, source));
+                }
+            }
+            // `wg.Go(func() { … })` is `go func() { … }()`.
+            "call_expression"
+                if family == Family::Go
+                    && callee(n)
+                        .and_then(|f| short(f, source)?.strip_suffix(".Go"))
+                        .is_some_and(|of| self.groups.contains(of)) =>
+            {
+                self.goroutines.push(span(n));
+                let given = named_arguments(n);
+                let given = given.iter().filter(|a| a.kind() == "identifier");
+                self.named_goroutines.extend(given.map(|a| a.start_byte()));
             }
             "try_statement"
             | "try_with_resources_statement"
@@ -536,7 +563,21 @@ impl<'t> Idle<'t> {
 
     /// Forgets the threads whose failures the test sees. To be called once
     /// the body is read.
-    pub(super) fn settle(&mut self, body: Node<'_>, source: &str, family: Family) {
+    pub(super) fn settle(
+        &mut self,
+        body: Node<'_>,
+        source: &str,
+        family: Family,
+        helpers: &FileHelpers,
+    ) {
+        let own = || {
+            let text = node_text(body, source);
+            text.contains("Task") || text.contains("async")
+        };
+        if family == Family::CSharp && (!helpers.coroutines.is_empty() || own()) {
+            let dropped = super::cs_tasks::dropped(body, source, &helpers.coroutines);
+            self.dead.extend(dropped.into_iter().map(|d| d.at));
+        }
         if family == Family::Python {
             let (named, lambdas) = super::pools::unread(body, source);
             self.targets
@@ -568,7 +609,7 @@ impl<'t> Idle<'t> {
     fn waits(&self, body: Node<'_>, source: &str) -> bool {
         let text = node_text(body, source);
         // A channel or `WaitGroup` handed to a function, which may wait.
-        let channels: Vec<&str> = ["make(chan", "sync.WaitGroup"]
+        let channels: Vec<&str> = ["make(chan", "sync.WaitGroup", "errgroup."]
             .iter()
             .flat_map(|w| text.match_indices(w))
             .take(16)

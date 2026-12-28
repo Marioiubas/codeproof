@@ -84,11 +84,7 @@ fn walk<'t>(
                 .then(|| super::decl::go_suite_test_receiver(node, source, &h.go_suites))
                 .flatten();
             let is_go_test = in_test_file
-                && fn_name.starts_with("Test")
-                && (suite_receiver.is_some()
-                    || node
-                        .child_by_field_name("parameters")
-                        .is_some_and(|p| node_text(p, source).contains("testing.T")))
+                && (suite_receiver.is_some() || super::decl::is_go_test(node, &fn_name, source))
                 || file.ends_with("_test.go")
                     && node.kind() == "function_declaration"
                     && is_go_test_name(&fn_name, "Fuzz")
@@ -252,13 +248,21 @@ fn walk<'t>(
                 }
 
                 if !skipped && assertions == 0 {
+                    let says = |what: &str| node_text(node, source).contains(what);
                     out.findings.push(make_finding(
                         FindingKind::AssertionlessTest,
                         Severity::High,
                         file,
                         node,
                         &fn_name,
-                        format!("Go test `{fn_name}` has no non-tautological assertions"),
+                        format!(
+                            "Go test `{fn_name}` has no non-tautological assertions{}",
+                            if says(".Go(") && !says(".Wait()") {
+                                "; what fails in a goroutine is seen only where the test waits for it, as with `wg.Wait()`"
+                            } else {
+                                ""
+                            }
+                        ),
                         source,
                     ));
                 }
@@ -802,10 +806,7 @@ fn go_handles_at(node: Node<'_>, source: &str, names: &mut Vec<String>) {
                         .child_by_field_name("type")
                         .map(|t| node_text(t, source).replace(' ', ""))
                         .unwrap_or_default();
-                    if matches!(
-                        ty.as_str(),
-                        "*testing.T" | "*testing.B" | "*testing.F" | "testing.TB"
-                    ) {
+                    if ty == "*testing.B" || super::decl::is_go_handle_type(&ty, source) {
                         let mut pc = p.walk();
                         for n in p.children_by_field_name("name", &mut pc) {
                             names.push(node_text(n, source).to_string());

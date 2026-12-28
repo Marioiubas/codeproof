@@ -88,6 +88,10 @@ pub struct FileHelpers {
     /// `h.check`, `testutil.Equal`). Per file, like `foreign`.
     #[serde(default)]
     pub imported_asserting: BTreeSet<String>,
+    /// Rust: what the file calls the crates its package depends on
+    /// ([`crate::index::FileBindings::crates`]).
+    #[serde(default)]
+    pub crates: BTreeSet<String>,
     /// Bare names this file imports from a definition the symbol index
     /// proved does not assert: the import rebinds the name, so a
     /// same-named helper of the package scope is not what it calls.
@@ -239,7 +243,8 @@ pub struct FileHelpers {
     #[serde(default)]
     pub macros_dropping: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
-    /// Calling one runs nothing until it is awaited. Per file.
+    /// Calling one runs nothing until it is awaited. Per file. C#: the methods
+    /// that give a task ([`crate::analyzer::csharp`]).
     #[serde(default)]
     pub coroutines: BTreeSet<String>,
     /// Python: the functions whose result is used. A file's own are what it
@@ -714,6 +719,7 @@ impl FileHelpers {
         // Empty in scope unions; set only on the view one file gets.
         self.imported_asserting
             .extend(other.imported_asserting.iter().cloned());
+        self.crates.extend(other.crates.iter().cloned());
         self.shadowed.extend(other.shadowed.iter().cloned());
         self.of_tests.extend(other.of_tests.iter().cloned());
         self.go_suites.join(&other.go_suites);
@@ -1102,6 +1108,7 @@ impl FileHelpers {
             && self.collection.extended.is_empty()
             && self.collection.refused.is_empty()
             && self.imported_asserting.is_empty()
+            && self.crates.is_empty()
             && self.shadowed.is_empty()
             && self.of_tests.is_empty()
             && self.go_suites.is_empty()
@@ -1254,7 +1261,7 @@ impl FileHelpers {
         if self.shadowed.contains(callee) {
             return false;
         }
-        if self.imported_asserting.contains(callee) {
+        if self.imported_asserting.contains(callee) || self.is_library_assertion(callee) {
             return true;
         }
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
@@ -1269,6 +1276,24 @@ impl FileHelpers {
             .trim()
             .trim_end_matches('?');
         !self.foreign.contains(binding)
+    }
+
+    /// Rust: whether a path leads to a function named as an assertion of a
+    /// crate that the package declares as a dependency:
+    /// `serde_test::assert_tokens`, `itertools::assert_equal::<_, _>`. What a
+    /// name means that no such path says is not known, and it gets no credit.
+    fn is_library_assertion(&self, callee: &str) -> bool {
+        if self.crates.is_empty() {
+            return false;
+        }
+        let path = callee.split("::<").next().unwrap_or(callee);
+        let path = path.strip_prefix("::").unwrap_or(path);
+        match path.split_once("::") {
+            Some((first, rest)) => {
+                self.crates.contains(first) && base_name(rest).starts_with("assert_")
+            }
+            None => self.imported_asserting.contains(path),
+        }
     }
 
     /// Whether `callee`, written with a receiver (`order.validate`), can be a
@@ -2149,6 +2174,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         {
             let name = node_text(name, source).trim().to_string();
             let mut tests = go_carried(n, source, &carriers);
+            tests.extend(crate::analyzer::decl::go_testing_names(n, source));
             let (given, small, called) = go_given(n, source, &small);
             h.go_harness |= !given.is_empty() || called;
             tests.extend(given);
@@ -2169,177 +2195,177 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.go_tested.insert(ty.to_string());
                 }
             }
-            if !name.starts_with("Test") {
-                if n.child_by_field_name("result").is_none() {
-                    h.no_return.insert(name.clone());
-                } else {
-                    h.returns_value.insert(name.clone());
-                }
-                if let Some(body) = n.child_by_field_name("body") {
-                    // `func holds(s *PaySuite) { s.Equal(6, left()) }`, where
-                    // the type has to be said.
-                    let given_suite = go_given_struct(n, source);
-                    let of_suite = given_suite.map_or("", |(_, ty)| ty);
-                    let suite = go_receiver(n, source).or(given_suite);
-                    // `m.AssertExpectations(t)` checks what the test expects
-                    // of the mock, which may be nothing.
-                    if let Some(ty) = go_makes(n, source) {
-                        let checks = |c: Node<'_>| {
-                            c.child_by_field_name("function")
-                                .and_then(|f| f.child_by_field_name("field"))
-                                .is_some_and(|f| node_text(f, source) == "AssertExpectations")
-                        };
-                        let mut checked = false;
-                        crate::walk::preorder(body, |c, _| {
-                            checked |= c.kind() == "call_expression" && checks(c);
-                            match checked {
-                                true => crate::walk::Visit::Stop,
-                                false => crate::walk::Visit::Descend,
-                            }
-                        });
-                        let mark = if checked {
-                            crate::analyzer::decl::CHECKED
-                        } else {
-                            ""
-                        };
-                        h.go_makes.insert(name.clone(), format!("{mark}{ty}"));
-                    }
-                    let checks_mock = |callee: &str| {
-                        callee.rsplit_once('.').is_some_and(|(_, m)| {
-                            crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m)
-                                && !m.starts_with("AssertExpectations")
-                        })
+            // A `Test…` too: whoever calls it runs what it checks, be it a
+            // helper (`storetest.TestStore(t, NewMem())`) or another test.
+            if n.child_by_field_name("result").is_none() {
+                h.no_return.insert(name.clone());
+            } else {
+                h.returns_value.insert(name.clone());
+            }
+            if let Some(body) = n.child_by_field_name("body") {
+                // `func holds(s *PaySuite) { s.Equal(6, left()) }`, where
+                // the type has to be said.
+                let given_suite = go_given_struct(n, source);
+                let of_suite = given_suite.map_or("", |(_, ty)| ty);
+                let suite = go_receiver(n, source).or(given_suite);
+                // `m.AssertExpectations(t)` checks what the test expects
+                // of the mock, which may be nothing.
+                if let Some(ty) = go_makes(n, source) {
+                    let checks = |c: Node<'_>| {
+                        c.child_by_field_name("function")
+                            .and_then(|f| f.child_by_field_name("field"))
+                            .is_some_and(|f| node_text(f, source) == "AssertExpectations")
                     };
-                    // `assert := assert.New(t)`
-                    let text = node_text(body, source);
-                    let own_assert = ["assert :=", "assert =", "require :=", "require ="]
-                        .iter()
-                        .any(|w| !small.is_empty() && text.contains(w));
-                    let asserts = |by_small: bool| {
-                        let is = |c: Node<'_>| {
-                            c.kind() == "call_expression"
-                                && go_callee(c, source).is_some_and(|f| {
-                                    let callee = node_text(f, source).trim();
-                                    if go_fails_by(c, callee, source, &small, own_assert) {
-                                        return by_small;
-                                    }
-                                    checks_mock(callee)
-                                        || go_call_fails(callee, source, &h.go_checks, &tests)
-                                })
-                                && reach.counts(c)
-                        };
-                        // A function literal in it runs as part of it
-                        // (`t.Run(name, func(t *testing.T) { .. })`).
-                        let family = super::assertion::Family::Go;
-                        asserts_beyond_tautology(body, source, family, &is, &|_| true)
-                    };
-                    if asserts(false) {
-                        judged.insert(body.start_byte(), Judged::plain(true, BTreeSet::new()));
-                        h.asserting.insert(name);
-                    } else {
-                        // `s.Equal(3, n)`: an assertion if this is a suite,
-                        // which the rest of the package says.
-                        let mut by_suite = BTreeSet::new();
-                        let locals = suite.map_or_else(BTreeMap::new, |(s, _)| {
-                            crate::analyzer::decl::go_suite_locals(body, source, s)
-                        });
-                        let hidden = suite.map_or_else(Vec::new, |(s, _)| {
-                            crate::analyzer::decl::go_hidden(body, source, s)
-                        });
-                        let hides = |c: Node<'_>| {
-                            let at = c.start_byte();
-                            hidden.iter().any(|(from, to)| (*from..*to).contains(&at))
-                        };
-                        crate::walk::preorder(body, |c, _| {
-                            let of = c
-                                .child_by_field_name("function")
-                                .filter(|_| c.kind() == "call_expression")
-                                .zip(suite)
-                                .and_then(|(f, (s, _))| {
-                                    let callee = node_text(f, source).trim();
-                                    // `r := s.Require(); r.Equal(3, n)`
-                                    let held = callee.split_once('.').and_then(|(r, method)| {
-                                        Some(format!("{}.{method}", locals.get(r)?))
-                                    });
-                                    let callee = held.as_deref().unwrap_or(callee);
-                                    let (by, method) =
-                                        crate::analyzer::decl::go_suite_asserts(callee, s)?;
-                                    // As if it were `assert.Equal(t, 3, n)`.
-                                    let args = c.child_by_field_name("arguments")?;
-                                    let args = node_text(args, source).strip_prefix('(')?;
-                                    Some((by, format!("assert.{method}(_, {args}")))
-                                });
-                            let of = of.map(|(by, text)| match of_suite {
-                                "" => (by, text),
-                                ty => (format!("{ty} {by}"), text),
-                            });
-                            if let Some((by, text)) = of.filter(|(by, _)| !by_suite.contains(by))
-                                && !super::assertion::is_tautological(
-                                    super::assertion::Family::Go,
-                                    &text,
-                                )
-                                && !hides(c)
-                                && reach.counts(c)
-                            {
-                                by_suite.insert(by);
-                            }
-                            crate::walk::Visit::Descend
-                        });
-                        // What it calls, by function name, so a helper that
-                        // calls an asserting helper asserts too.
-                        let mut callees = BTreeSet::new();
-                        let mut sites = BTreeSet::new();
-                        let mut gives = BTreeSet::new();
-                        let tables = super::go_tables::GoTables::new(body, source);
-                        let handles = crate::analyzer::decl::go_testing_names(n, source);
-                        let runs = |f: Node<'_>| {
-                            let of = node_text(f, source).trim().strip_suffix(".Run");
-                            of.is_some_and(|of| handles.iter().any(|h| h == of))
-                        };
-                        let mut inner = vec![body];
-                        while let Some(c) = inner.pop() {
-                            // `t.Run("a", checkA)` calls it too.
-                            for (f, runs) in tables.values(c, &|n| reach.counts(n)) {
-                                if !reach.counts(c) {
-                                    continue;
-                                }
-                                callees.insert(base_name(node_text(f, source)).to_string());
-                                let f = as_written(node_text(f, source));
-                                match runs {
-                                    Ok(super::go_tables::Runs::Yes) => {
-                                        sites.insert(f);
-                                    }
-                                    Ok(_) => {
-                                        gives.insert((f, String::new(), 0));
-                                    }
-                                    Err((to, i)) => {
-                                        gives.insert((f, as_written(to), i));
-                                    }
-                                }
-                            }
-                            if c.kind() == "call_expression"
-                                && let Some(f) = go_callee(c, source)
-                                && reach.counts(c)
-                                && !runs(f)
-                            {
-                                callees.insert(base_name(node_text(f, source)).to_string());
-                                sites.insert(as_written(node_text(f, source)));
-                            }
-                            let mut w = c.walk();
-                            inner.extend(c.children(&mut w));
+                    let mut checked = false;
+                    crate::walk::preorder(body, |c, _| {
+                        checked |= c.kind() == "call_expression" && checks(c);
+                        match checked {
+                            true => crate::walk::Visit::Stop,
+                            false => crate::walk::Visit::Descend,
                         }
-                        let own = Judged {
-                            suite: by_suite,
-                            gives,
-                            small: small.values().copied().collect(),
-                            by_small: !small.is_empty() && asserts(true),
-                            passes: passed.passes(),
-                            ..Judged::plain(false, sites.clone())
-                        };
-                        judged.insert(body.start_byte(), own);
-                        h.record_call_sites(&name, sites);
-                        h.record_calls(&name, callees);
+                    });
+                    let mark = if checked {
+                        crate::analyzer::decl::CHECKED
+                    } else {
+                        ""
+                    };
+                    h.go_makes.insert(name.clone(), format!("{mark}{ty}"));
+                }
+                let checks_mock = |callee: &str| {
+                    callee.rsplit_once('.').is_some_and(|(_, m)| {
+                        crate::analyzer::decl::GO_MOCK_CHECKS.contains(&m)
+                            && !m.starts_with("AssertExpectations")
+                    })
+                };
+                // `assert := assert.New(t)`
+                let text = node_text(body, source);
+                let own_assert = ["assert :=", "assert =", "require :=", "require ="]
+                    .iter()
+                    .any(|w| !small.is_empty() && text.contains(w));
+                let asserts = |by_small: bool| {
+                    let is = |c: Node<'_>| {
+                        c.kind() == "call_expression"
+                            && go_callee(c, source).is_some_and(|f| {
+                                let callee = node_text(f, source).trim();
+                                if go_fails_by(c, callee, source, &small, own_assert) {
+                                    return by_small;
+                                }
+                                checks_mock(callee)
+                                    || go_call_fails(callee, source, &h.go_checks, &tests)
+                            })
+                            && reach.counts(c)
+                    };
+                    // A function literal in it runs as part of it
+                    // (`t.Run(name, func(t *testing.T) { .. })`).
+                    let family = super::assertion::Family::Go;
+                    asserts_beyond_tautology(body, source, family, &is, &|_| true)
+                };
+                if asserts(false) {
+                    judged.insert(body.start_byte(), Judged::plain(true, BTreeSet::new()));
+                    h.asserting.insert(name);
+                } else {
+                    // `s.Equal(3, n)`: an assertion if this is a suite,
+                    // which the rest of the package says.
+                    let mut by_suite = BTreeSet::new();
+                    let locals = suite.map_or_else(BTreeMap::new, |(s, _)| {
+                        crate::analyzer::decl::go_suite_locals(body, source, s)
+                    });
+                    let hidden = suite.map_or_else(Vec::new, |(s, _)| {
+                        crate::analyzer::decl::go_hidden(body, source, s)
+                    });
+                    let hides = |c: Node<'_>| {
+                        let at = c.start_byte();
+                        hidden.iter().any(|(from, to)| (*from..*to).contains(&at))
+                    };
+                    crate::walk::preorder(body, |c, _| {
+                        let of = c
+                            .child_by_field_name("function")
+                            .filter(|_| c.kind() == "call_expression")
+                            .zip(suite)
+                            .and_then(|(f, (s, _))| {
+                                let callee = node_text(f, source).trim();
+                                // `r := s.Require(); r.Equal(3, n)`
+                                let held = callee.split_once('.').and_then(|(r, method)| {
+                                    Some(format!("{}.{method}", locals.get(r)?))
+                                });
+                                let callee = held.as_deref().unwrap_or(callee);
+                                let (by, method) =
+                                    crate::analyzer::decl::go_suite_asserts(callee, s)?;
+                                // As if it were `assert.Equal(t, 3, n)`.
+                                let args = c.child_by_field_name("arguments")?;
+                                let args = node_text(args, source).strip_prefix('(')?;
+                                Some((by, format!("assert.{method}(_, {args}")))
+                            });
+                        let of = of.map(|(by, text)| match of_suite {
+                            "" => (by, text),
+                            ty => (format!("{ty} {by}"), text),
+                        });
+                        if let Some((by, text)) = of.filter(|(by, _)| !by_suite.contains(by))
+                            && !super::assertion::is_tautological(
+                                super::assertion::Family::Go,
+                                &text,
+                            )
+                            && !hides(c)
+                            && reach.counts(c)
+                        {
+                            by_suite.insert(by);
+                        }
+                        crate::walk::Visit::Descend
+                    });
+                    // What it calls, by function name, so a helper that
+                    // calls an asserting helper asserts too.
+                    let mut callees = BTreeSet::new();
+                    let mut sites = BTreeSet::new();
+                    let mut gives = BTreeSet::new();
+                    let tables = super::go_tables::GoTables::new(body, source);
+                    let handles = crate::analyzer::decl::go_testing_names(n, source);
+                    let runs = |f: Node<'_>| {
+                        let of = node_text(f, source).trim().strip_suffix(".Run");
+                        of.is_some_and(|of| handles.iter().any(|h| h == of))
+                    };
+                    let mut inner = vec![body];
+                    while let Some(c) = inner.pop() {
+                        // `t.Run("a", checkA)` calls it too.
+                        for (f, runs) in tables.values(c, &|n| reach.counts(n)) {
+                            if !reach.counts(c) {
+                                continue;
+                            }
+                            callees.insert(base_name(node_text(f, source)).to_string());
+                            let f = as_written(node_text(f, source));
+                            match runs {
+                                Ok(super::go_tables::Runs::Yes) => {
+                                    sites.insert(f);
+                                }
+                                Ok(_) => {
+                                    gives.insert((f, String::new(), 0));
+                                }
+                                Err((to, i)) => {
+                                    gives.insert((f, as_written(to), i));
+                                }
+                            }
+                        }
+                        if c.kind() == "call_expression"
+                            && let Some(f) = go_callee(c, source)
+                            && reach.counts(c)
+                            && !runs(f)
+                        {
+                            callees.insert(base_name(node_text(f, source)).to_string());
+                            sites.insert(as_written(node_text(f, source)));
+                        }
+                        let mut w = c.walk();
+                        inner.extend(c.children(&mut w));
                     }
+                    let own = Judged {
+                        suite: by_suite,
+                        gives,
+                        small: small.values().copied().collect(),
+                        by_small: !small.is_empty() && asserts(true),
+                        passes: passed.passes(),
+                        ..Judged::plain(false, sites.clone())
+                    };
+                    judged.insert(body.start_byte(), own);
+                    h.record_call_sites(&name, sites);
+                    h.record_calls(&name, callees);
                 }
             }
         }

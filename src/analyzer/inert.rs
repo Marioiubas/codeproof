@@ -2098,7 +2098,7 @@ impl<'s> Inert<'s> {
                 .map(|p| words(p).collect())
                 .unwrap_or_default()
         };
-        idle.settle(body, source, family);
+        idle.settle(body, source, family, helpers);
         let Found {
             mut inert,
             declared,

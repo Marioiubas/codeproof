@@ -47,11 +47,8 @@ pub(super) fn visit_go_tests(
             })
             .flatten();
         let is_go_test = in_test_file
-            && fn_name.starts_with("Test")
             && (suite_receiver.is_some()
-                || node
-                    .child_by_field_name("parameters")
-                    .is_some_and(|p| node_text(p, source).contains("testing.T")));
+                || crate::analyzer::decl::is_go_test(node, fn_name, source));
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
             let names = go_names.of(node, source, suite_receiver, helpers);

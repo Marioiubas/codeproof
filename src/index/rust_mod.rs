@@ -363,6 +363,9 @@ pub(super) struct RustTree {
     crates: BTreeMap<String, Option<String>>,
     /// Module id → the inline modules its files declare.
     inline: BTreeMap<String, BTreeSet<String>>,
+    /// The directory of a `Cargo.toml` → the crates it depends on, by the
+    /// names the code calls them.
+    dependencies: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Which files the `mod` declarations of each Rust file name.
@@ -455,6 +458,25 @@ fn target_paths(manifest: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// The crates a `Cargo.toml` declares as dependencies, of any kind and for
+/// any target.
+fn dependencies(manifest: &str) -> BTreeSet<String> {
+    let Ok(v) = toml::from_str::<toml::Value>(manifest) else {
+        return BTreeSet::new();
+    };
+    let targets = v.get("target").and_then(|t| t.as_table());
+    std::iter::once(&v)
+        .chain(targets.into_iter().flat_map(|t| t.values()))
+        .flat_map(|of| {
+            ["dependencies", "dev-dependencies", "dev_dependencies"]
+                .into_iter()
+                .filter_map(|kind| of.get(kind)?.as_table())
+        })
+        .flat_map(|t| t.keys())
+        .map(|name| name.replace('-', "_"))
+        .collect()
+}
+
 /// The library crate name a `Cargo.toml` declares.
 fn lib_name(manifest: &str) -> Option<String> {
     let v: toml::Value = toml::from_str(manifest).ok()?;
@@ -520,6 +542,7 @@ impl RustTree {
         }
         for d in dirs {
             let Some(m) = manifest(d) else { continue };
+            t.dependencies.insert(d.to_string(), dependencies(&m));
             for (path, is_lib) in target_paths(&m) {
                 let Some(rel) = super::normalize(&in_dir(d, &path)) else {
                     continue;
@@ -637,6 +660,43 @@ impl RustTree {
     /// The module of a Rust file, if a crate root reaches it.
     pub(super) fn module_of(&self, rel_path: &str) -> Option<&String> {
         self.ids.get(rel_path)
+    }
+
+    /// What a file calls the crates that its package depends on and that are
+    /// not the project's own, and the functions it imports from them that are
+    /// named as assertions: `use serde_test::{self as st, assert_tokens};`.
+    pub(super) fn libraries(&self, input: &IndexInput<'_>) -> (BTreeSet<String>, Vec<String>) {
+        let mut dir = parent_dir(input.rel_path);
+        let all = loop {
+            match self.dependencies.get(dir) {
+                Some(all) => break all,
+                None if dir.is_empty() => return Default::default(),
+                None => dir = parent_dir(dir),
+            }
+        };
+        let own = |name: &str| {
+            let symbols = input.symbols;
+            self.crates.contains_key(name)
+                || symbols.rust_mods.iter().any(|m| m.name == name)
+                || symbols.inline_mods.contains(name)
+                || symbols.rebound.contains(name)
+        };
+        let mut crates: BTreeSet<String> = all.iter().filter(|c| !own(c)).cloned().collect();
+        let mut asserting = Vec::new();
+        let mut more = Vec::new();
+        for i in &input.symbols.imports {
+            let mut path = i.spec.split("::").filter(|s| !s.is_empty());
+            let from = path.next().is_some_and(|first| crates.contains(first));
+            if !from || matches!(i.kind, ImportKind::Star) || own(&i.local) {
+                continue;
+            }
+            match path.last() {
+                Some(last) if last.starts_with("assert_") => asserting.push(i.local.clone()),
+                _ => more.push(i.local.clone()),
+            }
+        }
+        crates.extend(more);
+        (crates, asserting)
     }
 
     fn child(&self, id: &str, name: &str) -> Option<&Result<String, &'static str>> {

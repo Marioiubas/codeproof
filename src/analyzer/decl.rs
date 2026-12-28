@@ -1122,7 +1122,69 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     }
 }
 
-/// Names bound to `*testing.T`, `*testing.F` or `testing.TB` anywhere in a Go function,
+/// Whether a type, written without spaces, is that of a test's handle:
+/// `*testing.T`, `testing.TB`, by whatever name the file imports the package.
+/// Not `*testing.B`: what fails in a benchmark, also in one that a test runs
+/// with `testing.Benchmark`, fails no test.
+pub(crate) fn is_go_handle_type(ty: &str, source: &str) -> bool {
+    let (pointer, ty) = match ty.strip_prefix('*') {
+        Some(ty) => (true, ty),
+        None => (false, ty),
+    };
+    // `import . "testing"`
+    let (package, name) = ty.split_once('.').unwrap_or((".", ty));
+    let is = match name {
+        "T" | "F" => pointer,
+        "TB" => !pointer,
+        _ => false,
+    };
+    is && (package == "testing" || go_testing_alias(package, source))
+}
+
+/// Whether a Go file imports `testing` by this name. Nothing but imports and
+/// comments stands before the first declaration, so no more is read.
+fn go_testing_alias(name: &str, source: &str) -> bool {
+    let ends = |l: &str| {
+        ["func ", "type ", "var ", "const "]
+            .iter()
+            .any(|w| l.starts_with(w))
+    };
+    source.lines().take_while(|l| !ends(l)).any(|l| {
+        let l = l.trim_start();
+        let l = l.strip_prefix("import").unwrap_or(l).trim_start();
+        l.strip_prefix(['('])
+            .unwrap_or(l)
+            .trim_start()
+            .strip_prefix(name)
+            .is_some_and(|path| path.trim_start().starts_with("\"testing\""))
+    })
+}
+
+/// Whether `go test` takes a function for a test, by its name and by what it
+/// is given: the handle and nothing else. `TestStore(t, NewMem())` of a suite
+/// that several packages run is a helper of the tests that call it. A method
+/// is run by a library, as a suite's are.
+pub(crate) fn is_go_test(func: Node<'_>, name: &str, source: &str) -> bool {
+    let only = func.child_by_field_name("parameters").and_then(|list| {
+        let mut w = list.walk();
+        let mut all = list
+            .named_children(&mut w)
+            .filter(|p| p.kind() != "comment");
+        let one = all.next().filter(|_| all.next().is_none())?;
+        let mut w = one.walk();
+        let names = one.children_by_field_name("name", &mut w).count();
+        one.child_by_field_name("type").filter(|_| names < 2)
+    });
+    // `Testthing`, which `go test` passes over, is one that was meant to run.
+    name.starts_with("Test")
+        && only.is_some_and(|ty| {
+            let ty = node_text(ty, source);
+            let ty: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+            ty.ends_with('T') && is_go_handle_type(&ty, source)
+        })
+}
+
+/// Names bound to a type of [`is_go_handle_type`] anywhere in a Go function,
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
@@ -1136,7 +1198,7 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            if matches!(ty.as_str(), "*testing.T" | "*testing.F" | "testing.TB") {
+            if is_go_handle_type(&ty, source) {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
                     let name = node_text(name, source).trim().to_string();
@@ -1948,6 +2010,8 @@ fn note_go_suites(
                     let t = go_embedded_name(&t, package);
                     let t = match t.split_once('.') {
                         Some((of, name)) if aliases.contains(of) => name,
+                        Some((of, "T")) if go_testing_alias(of, source) => "testing.T",
+                        Some((of, "TB")) if go_testing_alias(of, source) => "testing.TB",
                         _ => t,
                     };
                     // Whatever the file calls testify's package.

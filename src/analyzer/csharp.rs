@@ -844,6 +844,43 @@ fn body_issues(body: Node<'_>, name: &str, source: &str, file: &str, out: &mut F
     }
 }
 
+/// What a method or a local function is declared to return.
+fn returned<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    n.child_by_field_name("returns")
+        .or_else(|| {
+            n.child_by_field_name("type")
+                .filter(|_| n.kind() == "local_function_statement")
+        })
+        .map_or("", |r| node_text(r, source).trim())
+}
+
+/// The names of which each method of the file gives a task, and, after
+/// [`super::cs_tasks::VOID`], those of which each is `async void`.
+fn tasks_of<'t>(
+    methods: impl Iterator<Item = &'t Node<'t>>,
+    source: &str,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut plain = std::collections::BTreeSet::new();
+    for n in methods {
+        let (name, returns) = (method_name(*n, source), returned(*n, source));
+        let is_async = || {
+            let mut w = n.walk();
+            n.children(&mut w)
+                .any(|c| c.kind() == "modifier" && node_text(c, source) == "async")
+        };
+        if super::cs_tasks::is_task(returns) {
+            out.insert(name);
+        } else if returns == "void" && is_async() {
+            out.insert(format!("{}{name}", super::cs_tasks::VOID));
+        } else {
+            plain.insert(name);
+        }
+    }
+    out.retain(|n| !plain.contains(n.trim_start_matches(super::cs_tasks::VOID)));
+    out
+}
+
 /// Helpers this file defines: non-test methods whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
@@ -864,8 +901,10 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .into_iter()
         .filter(|n| n.kind() == "local_function_statement")
         .collect();
+    h.coroutines = tasks_of(methods.iter().chain(&locals), source);
     let settings = FileHelpers {
         records_failures: h.records_failures,
+        coroutines: h.coroutines.clone(),
         constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
@@ -888,11 +927,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let methods: Vec<Node<'_>> = methods.into_iter().chain(locals).collect();
     for n in methods {
         let name = method_name(n, source);
-        let returns = n
-            .child_by_field_name("returns")
-            .or_else(|| n.child_by_field_name("type").filter(|_| local(&n)))
-            .map(|r| node_text(r, source).trim())
-            .unwrap_or("");
+        let returns = returned(n, source);
         if local(&n) {
         } else if matches!(returns, "void" | "Task" | "ValueTask") {
             h.no_return.insert(name.clone());
