@@ -807,7 +807,8 @@ pub(crate) fn unseen_requirements(
 ) -> UnseenRequirements {
     // By the cause: what is seen, and the way out.
     const NOT_SEEN: &str = "no result names the tests mapped to them";
-    const LEFT_OUT: &str = "a mapped test is skipped or commented out in the source, and no result shows it passing";
+    const LEFT_OUT: &str =
+        "a mapped test is skipped or commented out in the source, and no result shows it passing";
     const LET_RUN: &str =
         "Let that test run or take the requirement off it (the reasons of the check name it)";
     const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v`) or a JUnit file in `[project] results`";

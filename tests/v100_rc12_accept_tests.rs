@@ -31,24 +31,29 @@ fn policy(dir: &Path, rules: &str) -> LoadedPolicy {
 /// A gate that asks for nothing but what the evidence says. All else that a
 /// strict one needs is there.
 fn gate(policy: &LoadedPolicy, report: &AcceptanceReport, strict: bool) -> Decision {
+    gate_all(policy, std::slice::from_ref(report), strict)
+}
+
+fn gate_all(policy: &LoadedPolicy, reports: &[AcceptanceReport], strict: bool) -> Decision {
+    let signed = |i: usize| EvidenceIntegrity {
+        path: format!("report{i}.json"),
+        digest: "sha256:0".into(),
+        integrity: Integrity::Signed,
+        key_id: Some("k".into()),
+        key_verified: Some(true),
+        uncommitted: false,
+        note: None,
+    };
     let opts = GateOptions {
         expected_policy_digest: Some(policy.digest.clone()),
         changed_paths: Some(vec!["src/pay.x".into()]),
         changed_paths_from: Some("diff:main".into()),
-        evidence: vec![EvidenceIntegrity {
-            path: "report.json".into(),
-            digest: "sha256:0".into(),
-            integrity: Integrity::Signed,
-            key_id: Some("k".into()),
-            key_verified: Some(true),
-            uncommitted: false,
-            note: None,
-        }],
-        unbound: vec![None],
+        evidence: (0..reports.len()).map(signed).collect(),
+        unbound: vec![None; reports.len()],
         strict,
         ..Default::default()
     };
-    decide(policy, std::slice::from_ref(report), &opts).unwrap()
+    decide(policy, reports, &opts).unwrap()
 }
 
 fn check<'a>(r: &'a AcceptanceReport, id: &str) -> &'a Check {
@@ -72,6 +77,11 @@ struct Project {
 }
 
 fn verify(p: &Project, budget: usize) -> VerificationReport {
+    verify_with(p, budget, "")
+}
+
+/// `more` goes on with the requirement.
+fn verify_with(p: &Project, budget: usize, more: &str) -> VerificationReport {
     let dir = tempfile::tempdir().unwrap();
     for (path, text) in p.files {
         let comment = format!(
@@ -90,7 +100,7 @@ fn verify(p: &Project, budget: usize) -> VerificationReport {
         false => ("cat printed", ""),
     };
     let config = format!(
-        "[project]\nname = \"p\"\ntest_command = \"{run}\"\n{results}[thresholds]\nmax_skipped_tests = {budget}\n[[requirements]]\nid = \"R1\"\ntitle = \"refunds\"\ntests = [\"R1\"]\n"
+        "[project]\nname = \"p\"\ntest_command = \"{run}\"\n{results}[thresholds]\nmax_skipped_tests = {budget}\n[[requirements]]\nid = \"R1\"\ntitle = \"refunds\"\ntests = [\"R1\"]\n{more}"
     );
     write(dir.path(), "codeproof.toml", &config);
     let mut o = VerifyOptions::for_path(dir.path().to_path_buf());
@@ -490,6 +500,357 @@ fn a_skip_that_already_counts_is_not_judged_twice() {
     assert_eq!(r.status, EvidenceStatus::NotTested, "{r:#?}");
 }
 
+const LIMITS_OK: &str = "TAP version 13\nok 1 - gives the rest\nok 2 - limits\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 104.0\n";
+const LIMITS_SKIP: &str = "TAP version 13\nok 1 - gives the rest\nok 2 - limits # SKIP\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 104.0\n";
+const LIMITS_TODO: &str = "TAP version 13\nok 1 - gives the rest\nok 2 - limits # TODO\n1..2\n# tests 1\n# suites 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 104.0\n";
+const IT_IF: (&str, &str) = (
+    "it-if.js",
+    "const { it } = require('node:test');\nexports.itIf = (c) => (c ? it : it.skip);\n",
+);
+/// The same of a test that is no mapped test: it is not written yet, or the
+/// file declares it in a way of its own.
+const NOT_SEEN: &[Project] = &[
+    Project {
+        name: "describe.todo without a function",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!("// @req(R1)\n// ~\ndescribe.todo('limits');\n"),
+            ),
+        ],
+        output: LIMITS_TODO,
+        budget: 0,
+        skipped: "limits (pay.test.js:8)",
+    },
+    Project {
+        name: "another name for it.skip",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!(
+                    "const later = it.skip;\n// @req(R1)\n// ~\nlater('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+                ),
+            ),
+        ],
+        output: LIMITS_SKIP,
+        budget: 0,
+        skipped: "limits (pay.test.js:9)",
+    },
+    Project {
+        name: "it['skip']",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!(
+                    "// @req(R1)\n// ~\nit['skip']('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+                ),
+            ),
+        ],
+        output: LIMITS_SKIP,
+        budget: 0,
+        skipped: "limits (pay.test.js:8)",
+    },
+    Project {
+        name: "a function of another file",
+        files: &[
+            PAY_JS,
+            IT_IF,
+            (
+                "pay.test.js",
+                js!(
+                    "const { itIf } = require('./it-if');\n// @req(R1)\nitIf(false)('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+                ),
+            ),
+        ],
+        output: LIMITS_SKIP,
+        budget: 0,
+        skipped: "no result shows it passing: pay.test.js:7.",
+    },
+    Project {
+        name: "the same, and the tag in the test",
+        files: &[
+            PAY_JS,
+            IT_IF,
+            (
+                "pay.test.js",
+                js!(
+                    "const { itIf } = require('./it-if');\nitIf(false)('limits', () => {\n  // @req(R1)\n  assert.throws(() => refund(10, 11));\n});\n"
+                ),
+            ),
+        ],
+        output: LIMITS_SKIP,
+        budget: 0,
+        skipped: "no result shows it passing: pay.test.js:8.",
+    },
+    Project {
+        name: "a test that is commented out",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!(
+                    "\n// @req(R1)\n// it('limits', () => {\n//   assert.throws(() => refund(10, 11));\n// });\n"
+                ),
+            ),
+        ],
+        output: REST_TAP,
+        budget: 0,
+        skipped: "no result shows it passing: pay.test.js:7.",
+    },
+    Project {
+        name: "Rust, commented out",
+        files: &[
+            RUST[0],
+            (
+                "src/lib.rs",
+                "pub fn refund(p: i64, a: i64) -> i64 {\n    p - a\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    // @req(R1)\n    #[test]\n    fn rest() {\n        assert_eq!(refund(10, 4), 6);\n    }\n    // @req(R1)\n    // #[test]\n    // fn never_exceeds() {\n    //     assert!(refund(10, 11) >= 0);\n    // }\n}\n",
+            ),
+        ],
+        output: "running 1 test\ntest tests::rest ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+        budget: 0,
+        skipped: "no result shows it passing: src/lib.rs:12.",
+    },
+];
+
+/// What a result shows, what is no test, and what a comment says of a file or
+/// a suite whose tests have the requirement.
+const SEEN: &[Project] = &[
+    Project {
+        name: "a function of another file, and it ran",
+        files: &[
+            PAY_JS,
+            IT_IF,
+            (
+                "pay.test.js",
+                js!(
+                    "const { itIf } = require('./it-if');\n// @req(R1)\nitIf(true)('limits', () => { assert.equal(refund(1, 1), 0); });\n"
+                ),
+            ),
+        ],
+        output: LIMITS_OK,
+        budget: 0,
+        skipped: "",
+    },
+    Project {
+        name: "a condition that held, and another name for it",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!(
+                    "const mk = process.env.PATH ? it : it.skip;\n// @req(R1)\nmk('limits', () => { assert.equal(refund(1, 1), 0); });\n"
+                ),
+            ),
+        ],
+        output: LIMITS_OK,
+        budget: 0,
+        skipped: "",
+    },
+    Project {
+        name: "a header and the comment of a suite",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                "/**\n * Refunds, see @req(R1) and docs/pay.md.\n */\nconst { describe, it } = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('./pay');\n\n// @req(R1): what is given back.\ndescribe('refund', () => {\n  // The helper of @req(R1).\n  const rest = (a) => refund(10, a);\n  // @req(R1)\n  it('gives the rest', () => { assert.equal(rest(4), 6); });\n});\n",
+            ),
+        ],
+        output: REST_TAP,
+        budget: 0,
+        skipped: "",
+    },
+    Project {
+        name: "a stand-in and a hook",
+        files: &[
+            PAY_JS,
+            (
+                "pay.test.js",
+                js!(
+                    "// @req(R1)\njest.mock('./db', () => ({}));\n// @req(R1)\nbeforeAll('fills', () => {});\n"
+                ),
+            ),
+        ],
+        output: REST_TAP,
+        budget: 0,
+        skipped: "",
+    },
+];
+
+// `describe.todo("x")` was no test at all, and a tag that bound to none was
+// silent as soon as another test of the file had its requirement.
+// @req(CP-79)
+#[test]
+fn a_test_that_is_not_seen_is_not_made_up_for_by_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = policy(dir.path(), "{software.verification,requirement.*}");
+    for (p, level) in NOT_SEEN
+        .iter()
+        .map(|p| (p, EvidenceLevel::Traced))
+        .chain(SEEN.iter().map(|p| (p, EvidenceLevel::Tested)))
+    {
+        let r = verify(p, p.budget);
+        let of = &r.requirements[0];
+        let told = of.limitations.join("\n");
+        assert_eq!(of.status, EvidenceStatus::Verified, "{}: {of:#?}", p.name);
+        assert_eq!(of.evidence_level, level, "{}: {told}", p.name);
+        assert!(told.contains(p.skipped), "{}: {told}", p.name);
+        let strict = gate(&policy, &from_verification_report(&r), true);
+        let left_out = level == EvidenceLevel::Traced;
+        assert_eq!(
+            strict.outcome == Outcome::Accept,
+            !left_out,
+            "{}: {:?}",
+            p.name,
+            strict.reasons
+        );
+        assert_eq!(told.contains("`traced` at most"), left_out, "{told}");
+        assert!(!told.contains("bind to no test"), "{}: {told}", p.name);
+    }
+    // A result that says it was skipped is no pass of the requirement.
+    let r = verify(
+        &Project {
+            name: "a condition that did not hold",
+            files: &[
+                PAY_JS,
+                (
+                    "pay.test.js",
+                    js!(
+                        "const itIf = (c) => (c ? it : it.skip);\n// @req(R1)\nitIf(process.env.NOPE)('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+                    ),
+                ),
+            ],
+            output: LIMITS_SKIP,
+            budget: 0,
+            skipped: "",
+        },
+        0,
+    );
+    assert_eq!(r.requirements[0].status, EvidenceStatus::NotTested);
+    // A blank line below the tag, or the end of a test before it: it is told,
+    // and lowers nothing.
+    const APART: &[(&str, usize)] = &[
+        (
+            js!("// @req(R1)\n\nit('limits', () => { assert.equal(refund(1, 1), 0); });\n"),
+            6,
+        ),
+        (
+            js!("it('limits', () => {\n  assert.equal(refund(1, 1), 0);\n}); // @req(R1)\n"),
+            8,
+        ),
+    ];
+    for (text, line) in APART {
+        let files = Vec::leak(vec![PAY_JS, ("pay.test.js", *text)]);
+        let p = Project {
+            name: "apart",
+            files,
+            output: LIMITS_OK,
+            budget: 0,
+            skipped: "",
+        };
+        let r = verify(&p, 0);
+        let of = &r.requirements[0];
+        assert_eq!(of.evidence_level, EvidenceLevel::Tested, "{of:#?}");
+        let told = of.limitations.join("\n");
+        let at = format!("bind to no test: pay.test.js:{line}.");
+        assert!(told.contains(&at), "{told}");
+    }
+}
+
+// The way out that the gate and `verify` gave was a reporter that names each
+// test, also when the results named them all and one was skipped.
+// @req(CP-79)
+#[test]
+fn the_way_out_fits_the_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = policy(dir.path(), "{software.verification,requirement.*}");
+    let nameless = Project {
+        name: "nameless",
+        files: &[PAY_JS, ("pay.test.js", js!(""))],
+        output: "all good\n",
+        budget: 0,
+        skipped: "",
+    };
+    let (reporter, let_run) = ("Use a reporter that names each test", "Let that test run");
+    for (p, says, not) in [
+        (&NOT_SEEN[0], let_run, reporter),
+        (&NOT_SEEN[5], let_run, reporter),
+        (&nameless, reporter, let_run),
+    ] {
+        let r = verify(p, p.budget);
+        let d = gate(&policy, &from_verification_report(&r), true);
+        assert_eq!(d.outcome, Outcome::Escalate, "{}", p.name);
+        let why = d.reasons.join("\n");
+        assert!(
+            why.contains(says) && !why.contains(not),
+            "{}: {why}",
+            p.name
+        );
+        // The same of `min_level` in the configuration.
+        let asked = Project {
+            name: p.name,
+            files: p.files,
+            output: p.output,
+            budget: p.budget,
+            skipped: p.skipped,
+        };
+        let r = verify_with(
+            &asked,
+            p.budget,
+            "[requirements.evidence]\nmin_level = \"tested\"\n",
+        );
+        let of = &r.requirements[0];
+        assert_eq!(of.status, EvidenceStatus::Inconclusive, "{of:#?}");
+        let why = of.reasons.join("\n");
+        assert_eq!(why.contains("let it run"), says == let_run, "{why}");
+        assert_eq!(why.contains("a runner output"), says == reporter, "{why}");
+    }
+}
+
+// `context.todo("buy milk")` of the project's own `context` was reported as
+// a suite that never runs, in production code too.
+// @req(CP-79)
+#[test]
+fn a_todo_of_something_else_is_no_suite() {
+    let kinds = |path: &str, text: &str| -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), path, text);
+        let r = codeproof::verifier::scan_only(dir.path(), None).unwrap();
+        let skips = r.findings.iter();
+        skips.filter(|f| f.kind == FindingKind::SkippedTest).count()
+    };
+    let made = "const context = require('./ctx').makeCtx();\n";
+    let own = "const context = { list: [], todo(s) { this.list.push(s); } };\n";
+    let todo = "context.todo('buy milk');\n";
+    for (path, text, found) in [
+        ("app.js", format!("{made}{todo}"), 0),
+        ("app.js", todo.to_string(), 0),
+        ("pay.test.js", format!("{REST_JS}{made}{todo}"), 0),
+        ("pay.test.js", format!("{REST_JS}{own}{todo}"), 0),
+        (
+            "pay.test.js",
+            format!("{REST_JS}function run(context) {{ {todo} }}\n"),
+            0,
+        ),
+        // The global one, and the one of a framework.
+        ("pay.test.js", format!("{REST_JS}{todo}"), 1),
+        (
+            "pay.test.js",
+            format!("const {{ context, it }} = require('mocha');\n{todo}"),
+            1,
+        ),
+        (
+            "pay.test.ts",
+            "import { describe, it } from 'vitest';\ndescribe.todo('limits');\n".to_string(),
+            1,
+        ),
+    ] {
+        assert_eq!(kinds(path, &text), found, "{path}: {text}");
+    }
+}
+
 // --- A2: what a remediation says of the gate behind it --------------------
 
 fn software(verdict: CheckVerdict) -> AcceptanceReport {
@@ -641,6 +1002,27 @@ fn a_strict_gate_takes_a_remediation_only_from_a_strict_decision() {
             warned.contains("the fresh decision warned: "),
             says == Some("false"),
             "{name}: {warned}"
+        );
+    }
+    // Where no rule asks for a remediation, it is told and decides nothing.
+    let lax = of(&lax_original, &lax_fresh);
+    let both = [software(CheckVerdict::Pass), lax];
+    let asks = |rule: &str, all: bool| {
+        let text = format!(
+            "[policy]\nname = \"p\"\nrequire_all_checks_pass = {all}\n[[rules]]\nid = \"r\"\nchecks = \"{rule}\"\n"
+        );
+        let p = Policy::load(&write(dir.path(), "asks.toml", &text)).unwrap();
+        let d = gate_all(&p, &both, true);
+        let told = |all: &[String]| all.join("\n").contains("codeproof remediation");
+        (d.outcome, told(&d.reasons), told(&d.warnings))
+    };
+    assert_eq!(asks("tests.suite", false), (Outcome::Accept, false, true));
+    assert_eq!(asks("tests.suite", true), (Outcome::Escalate, true, false));
+    for rule in ["remediation.outcome", "{tests,remediation}.*"] {
+        assert_eq!(
+            asks(rule, false),
+            (Outcome::Escalate, true, false),
+            "{rule}"
         );
     }
     // A fix that was gated less strictly than the original fails, as before.
@@ -891,6 +1273,18 @@ fn a_result_in_a_form_that_is_not_known_is_refused() {
             Ok(Inconclusive),
         ),
         (
+            "a sum that is a list",
+            kyv,
+            kyverno(&format!(r#","results":[{passed}],"summary":[3]"#)),
+            Ok(Inconclusive),
+        ),
+        (
+            "no sum",
+            kyv,
+            kyverno(&format!(r#","results":[{passed}],"summary":null"#)),
+            Ok(Pass),
+        ),
+        (
             "a whole report",
             kyv,
             kyverno(&format!(
@@ -1002,6 +1396,89 @@ fn a_summary_that_contradicts_the_findings_is_told() {
     }
 }
 
+// Ctrl-C while a probe ran left the directory with its output behind.
+// @req(CP-79)
+#[test]
+fn an_interrupted_probe_leaves_no_directory() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    for interrupted in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let on = dir.path().join("on");
+        let wait = if interrupted { "sleep 20" } else { "true" };
+        let command = format!("touch {}; {wait}", on.display());
+        let probes = format!(
+            "[target]\nname = \"t\"\n[[probes]]\nid = \"p\"\ncommand = \"{command}\"\ntimeout_secs = 30\n"
+        );
+        write(dir.path(), "probes.toml", &probes);
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_codeproof"));
+        // Where the tests run in the background, the signal is ignored.
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut child = c
+            .args(["infra", "probe", "--probes", "probes.toml"])
+            .args(["--output", "r.json"])
+            .current_dir(dir.path())
+            .env("TMPDIR", &tmp)
+            .env("CODEPROOF_CACHE_DIR", dir.path().join("cache"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        if interrupted {
+            for _ in 0..1000 {
+                if on.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(on.exists() && std::fs::read_dir(&tmp).unwrap().count() == 1);
+            let pid = child.id().to_string();
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args(["-INT", &pid]).status().unwrap().success());
+        }
+        let ended_by = child.wait().unwrap().signal();
+        assert_eq!(ended_by, interrupted.then_some(libc::SIGINT));
+        let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().collect();
+        assert!(left.is_empty(), "{interrupted}: {left:?}");
+    }
+}
+
+// The guide named a rule `CP018`, which there is not.
+// @req(CP-79)
+#[test]
+fn the_rules_that_the_guides_name_exist() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let id = regex::Regex::new(r"\bCP\d{3}\b").unwrap();
+    let mut named = 0;
+    for doc in ["EVIDENCE_INTEGRITY.md", "ARCHITECTURE.md", "OPERATIONS.md"] {
+        let text = std::fs::read_to_string(docs.join(doc)).unwrap();
+        for m in id.find_iter(&text) {
+            let known = codeproof::rules::RULES.iter().any(|r| r.id == m.as_str());
+            assert!(known, "{doc} names {}", m.as_str());
+            named += usize::from(doc == "EVIDENCE_INTEGRITY.md");
+        }
+    }
+    assert!(named > 0);
+    // What the sentence says of it: such a rule is judged.
+    let dir = tempfile::tempdir().unwrap();
+    let text = "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"static.findings\"\nmetric = \"CP002\"\nmax = 0\n";
+    let policy = Policy::load(&write(dir.path(), "policy.toml", text)).unwrap();
+    for (p, outcome) in [
+        (&CONTROLS[1], Outcome::Accept),
+        (&SKIPPED[0], Outcome::Block),
+    ] {
+        let d = gate(&policy, &from_verification_report(&verify(p, 1)), false);
+        assert_eq!(d.outcome, outcome, "{}: {:?}", p.name, d.reasons);
+    }
+}
+
 fn formal(tool: formal::Tool, text: &str) -> AcceptanceReport {
     let dir = tempfile::tempdir().unwrap();
     let out = write(dir.path(), "log.txt", text);
@@ -1040,6 +1517,17 @@ fn a_proof_log_that_covers_less_than_was_begun_says_so() {
     for (name, log, told) in [
         ("cut off", harness.to_string(), true),
         ("whole", format!("{harness}{sum}"), false),
+        // A workspace: each crate has a sum of its own.
+        (
+            "cut off in the second crate",
+            format!("{harness}{sum}{}", harness.replace("::a", "::b")),
+            true,
+        ),
+        (
+            "two whole crates",
+            format!("{harness}{sum}{}{sum}", harness.replace("::a", "::b")),
+            false,
+        ),
     ] {
         let r = formal(formal::Tool::Kani, &log);
         assert_eq!(r.verdict, Pass, "{name}: {r:#?}");
@@ -1208,9 +1696,31 @@ fn an_approval_names_somebody() {
         "boss\u{2066}",
         "boss\n",
         "\u{a0}",
+        "🚀",
+        // A joiner or a form of a letter where there is none, and a flag that
+        // is written with tags.
+        "bo\u{200d}ss",
+        "bo\u{200c}ss",
+        "\u{645}\u{200c}",
+        "\u{200d}\u{645}",
+        "bo\u{fe0f}ss",
+        "bo \u{fe0f}",
+        "神\u{fe00}\u{fe00}",
+        "bo 🚀\u{200d}",
+        "bo 🏴\u{e0067}\u{e007f}",
+        "bo\u{2060}ss",
+        "bo\u{feff}",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "bo\u{fff9}x\u{fffb}",
     ] {
         assert!(unreadable_name(name).is_some(), "{name:?}");
     }
+    let mark = unreadable_name("דוד\u{200f}").unwrap();
+    assert!(
+        mark.contains("U+200F") && mark.contains("character 4") && mark.contains("take it out"),
+        "{mark}"
+    );
     for name in [
         "boss",
         "Zoë O'Neil",
@@ -1220,6 +1730,19 @@ fn an_approval_names_somebody() {
         "नेहा",
         "release-team@corp",
         "7",
+        // Persian, Hindi, Sinhala and Malayalam are written with joiners.
+        "علی\u{200c}رضا کریمی",
+        "शर्\u{200d}मा",
+        "ශ්\u{200d}රී ලාල්",
+        "അവന്\u{200d}",
+        "ᠰᠠᠷᠠ\u{180e}ᠠ",
+        "葛\u{e0100}城",
+        "神\u{fe00}",
+        "Bo ❤\u{fe0f}",
+        "Bo 1\u{fe0f}\u{20e3}",
+        "Bo 👩\u{200d}💻",
+        "Bo 👩🏽\u{200d}💻",
+        "Bo 🏳\u{fe0f}\u{200d}🌈",
     ] {
         assert_eq!(unreadable_name(name), None, "{name:?}");
     }

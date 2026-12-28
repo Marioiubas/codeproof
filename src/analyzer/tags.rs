@@ -54,7 +54,7 @@ pub enum Over {
     /// A call with this title and a function, `itIf(ci)("pays", () => …)`: a
     /// test, but whether it runs is not known.
     Call(String),
-    /// A test comes next, but it is not about that one.
+    /// A test comes next, or ends there, but it is not about that one.
     Apart,
     /// Nothing that looks like a test.
     Nothing,
@@ -672,9 +672,9 @@ impl<'s> Tags<'s> {
                 i > 0 && of[i - 1].1 >= row
             })
         };
-        let test_at = |row: usize| {
-            let i = order.partition_point(|t| t.line - 1 < row);
-            order.get(i).is_some_and(|t| t.line - 1 == row)
+        let test_in = |from: usize, to: usize| {
+            let i = order.partition_point(|t| t.line - 1 < from);
+            order.get(i).is_some_and(|t| t.line - 1 <= to)
         };
         // The next row that is code, and whether a test that is commented out
         // is on this row of a comment or below it.
@@ -691,10 +691,20 @@ impl<'s> Tags<'s> {
                 Row::Code => (row, false),
             };
         }
-        let mut calls = None;
+        let ends: BTreeSet<usize> = tests.iter().map(|t| t.end_line.max(t.line) - 1).collect();
+        let calls = self.calls_with_a_title(root, source);
+        // Those around a tag, the innermost last.
+        let (mut next_call, mut open) = (calls.iter().peekable(), Vec::new());
         let mut out = Vec::new();
         let tags = self.tags.iter().filter(|t| t.void != Some(NOT_HERE));
         for t in tags.filter(|t| meant(t.row)) {
+            while let Some((from, (end, title))) = next_call.next_if(|(from, _)| **from <= t.row) {
+                while open.pop_if(|(_, end, _)| *end < *from).is_some() {}
+                open.push((*from, *end, title));
+            }
+            while open.pop_if(|(_, end, _)| *end < t.row).is_some() {}
+            // Around the tag, and no test in it: `itIf(ci)("pays", () => {`.
+            let around = open.last().filter(|(from, end, _)| !test_in(*from, *end));
             let alone = self.row(t.row) == Row::Comment && !t.trailing;
             let touched = if alone {
                 self.blocks[t.row].next
@@ -703,13 +713,17 @@ impl<'s> Tags<'s> {
             };
             let (code, dead) = below[t.row];
             for id in t.ids.iter().filter(|id| !within(id, t.row)) {
-                let calls = calls.get_or_insert_with(|| self.calls_with_a_title(root, source));
                 let over = match calls.get(&touched) {
                     _ if dead => Over::CommentedOut,
                     Some((end, _)) if begins(id, touched, *end) => continue,
                     Some((_, title)) => Over::Call(title.clone()),
+                    None if around.is_some() => {
+                        around.map_or(Over::Nothing, |(_, _, title)| Over::Call(title.to_string()))
+                    }
                     None if begins(id, code, code) => continue,
-                    None if alone && test_at(code) => Over::Apart,
+                    None if alone && test_in(code, code) => Over::Apart,
+                    // `}); // @req(X)`
+                    None if t.trailing && ends.contains(&t.row) => Over::Apart,
                     None if by_id.contains_key(id.as_str()) => continue,
                     None => Over::Nothing,
                 };
