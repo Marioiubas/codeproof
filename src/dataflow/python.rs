@@ -1286,15 +1286,6 @@ fn eval_py_step<'t>(
                 .or_else(|| node.child_by_field_name("value"))
             {
                 work.push(obj);
-                // `want[name]`, of a name that the code gave.
-                let mut w = node.walk();
-                for key in node.children_by_field_name("subscript", &mut w) {
-                    let mut w = key.walk();
-                    match key.kind() {
-                        "slice" => work.extend(key.named_children(&mut w)),
-                        _ => work.push(key),
-                    }
-                }
                 ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown

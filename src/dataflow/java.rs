@@ -856,8 +856,6 @@ fn eval_java_step<'t>(
                 .or_else(|| node.child_by_field_name("array"))
             {
                 work.push(obj);
-                // `want[i]`, of an `i` that the code gave.
-                work.extend(node.child_by_field_name("index"));
                 ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
