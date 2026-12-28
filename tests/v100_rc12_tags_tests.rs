@@ -805,9 +805,7 @@ fn a_closure_that_a_helper_gives_back_checks_where_it_is_called() {
     let named = format!(
         "func pays(want string) func(*testing.T) {{\n\tf := func(t *testing.T) {{ {checks} }}\n\treturn f\n}}\n"
     );
-    let before = format!(
-        "func pays(want string) func() {{\n\tcheck(want)\n\treturn func() {{ NewMem() }}\n}}\nfunc check(want string) {{ if NewMem().Get(\"a\") != want {{ panic(want) }} }}\n"
-    );
+    let before = "func pays(want string) func() {\n\tcheck(want)\n\treturn func() { NewMem() }\n}\nfunc check(want string) { if NewMem().Get(\"a\") != want { panic(want) } }\n";
     let mut cases = Vec::new();
     for (body, want) in [
         ("t.Run(\"a\", pays(\"\"))", ""),
@@ -817,8 +815,16 @@ fn a_closure_that_a_helper_gives_back_checks_where_it_is_called() {
         ("_ = pays(\"\")", EMPTY),
         ("pays(\"\")", EMPTY),
         ("f := pays(\"\"); _ = f", EMPTY),
+        (
+            "fs := []func(*testing.T){pays(\"\")}; for _, f := range fs { f(t) }",
+            "",
+        ),
+        ("fs := []func(*testing.T){pays(\"\")}; _ = fs", EMPTY),
+        ("t.Run(\"a\", outer())", ""),
+        ("_ = outer()", EMPTY),
     ] {
-        let test = format!("func TestIt(t *testing.T) {{ {body} }}\n");
+        let outer = "func outer() func(*testing.T) { return pays(\"\") }\n";
+        let test = format!("{outer}func TestIt(t *testing.T) {{ {body} }}\n");
         for helper in [&pays, &named] {
             cases.push((
                 format!("{body} {helper}"),
@@ -829,7 +835,7 @@ fn a_closure_that_a_helper_gives_back_checks_where_it_is_called() {
     }
     // It checks before it gives one back.
     let test = "func TestIt(t *testing.T) { _ = pays(\"\") }\n".to_string();
-    cases.push(("before".into(), go(&(test + &before), ""), ""));
+    cases.push(("before".into(), go(&(test + before), ""), ""));
     let is = "assert_eq!(crate::refund(4, 1), Some(w))";
     for (gives, body) in [
         ("impl Fn()", format!("move || {is}")),
@@ -849,6 +855,8 @@ fn a_closure_that_a_helper_gives_back_checks_where_it_is_called() {
             ("mk(3);", EMPTY),
             ("let _f = mk(3);", EMPTY),
             ("drop(mk(3));", EMPTY),
+            ("let _fs = [mk(3)];", EMPTY),
+            ("let _ = Some(mk(3));", EMPTY),
         ] {
             let lib = format!("{REFUND}{helper}{}", rust_test("use crate::s::mk;", runs));
             cases.push((format!("{runs} {body}"), rust(&lib, &[]), want));

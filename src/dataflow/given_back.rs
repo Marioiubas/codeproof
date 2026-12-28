@@ -3,12 +3,15 @@
 //! What such a function checks in the closure it gives back
 //! (`func pays(want int) func(*testing.T)`) is checked where that is called.
 //! A call whose value goes on, into `t.Run`, a variable that is used or the
-//! caller's own result, counts as one that checks. One whose value is dropped
-//! runs only what the function does before it gives the closure back.
+//! caller's own result, counts as one that checks. One whose value is dropped,
+//! alone or in a list that nobody uses, runs only what the function does before
+//! it gives the closure back; so does one of a function that gives back what
+//! another such function gave it.
 
+use super::helpers::as_written;
 use crate::analyzer::node_text;
 use crate::walk::{Visit, preorder};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
 
 type Span = (usize, usize);
@@ -21,10 +24,18 @@ fn only(n: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// What runs only when the value is called that the function with this body
-/// gives back: closures, and in Rust, which gives back the last expression of
-/// a body, the blocks that are `async`.
-pub(crate) fn closures<'t>(body: Node<'t>, source: &str, rust: bool) -> Vec<Span> {
+/// What a function gives back.
+pub(crate) struct Given {
+    /// What runs only when that is called: closures, and in Rust the blocks
+    /// that are `async`.
+    pub closures: Vec<Span>,
+    /// The functions, as written, that give what it gives back.
+    pub calls: BTreeSet<String>,
+}
+
+/// What the function with this body gives back. In Rust that is also the last
+/// expression of the body.
+pub(crate) fn given<'t>(body: Node<'t>, source: &str, rust: bool) -> Given {
     let is_closure = |n: Node<'_>| {
         matches!(
             n.kind(),
@@ -35,12 +46,11 @@ pub(crate) fn closures<'t>(body: Node<'t>, source: &str, rust: bool) -> Vec<Span
     let mut values: Vec<Node<'_>> = Vec::new();
     // `check := func(…) { … }`, given back by its name.
     let mut named: HashMap<&str, Vec<Node<'t>>> = HashMap::new();
-    let mut any = false;
     preorder(body, |n, _| {
         let part = |field: &str| n.child_by_field_name(field);
         let mut keep = |name: Option<Node<'t>>, value: Option<Node<'t>>| {
             if let (Some(name), Some(value)) = (name.and_then(only), value.and_then(only))
-                && is_closure(value)
+                && (is_closure(value) || value.kind() == "call_expression")
             {
                 named.entry(text(name)).or_default().push(value);
             }
@@ -51,24 +61,20 @@ pub(crate) fn closures<'t>(body: Node<'t>, source: &str, rust: bool) -> Vec<Span
             "let_declaration" => keep(part("pattern"), part("value")),
             _ => {}
         }
-        any |= is_closure(n);
         // What a closure returns is not what the function does.
         match is_closure(n) || n.kind() == "function_item" {
             true => Visit::Skip,
             false => Visit::Descend,
         }
     });
-    if !any {
-        return Vec::new();
-    }
     if rust {
         values.push(body);
     }
-    let mut out = Vec::new();
+    let (mut closures, mut calls) = (Vec::new(), BTreeSet::new());
     while let Some(n) = values.pop() {
         let mut w = n.walk();
         match n.kind() {
-            _ if is_closure(n) => out.push((n.start_byte(), n.end_byte())),
+            _ if is_closure(n) => closures.push((n.start_byte(), n.end_byte())),
             "identifier" => values.extend(named.remove(text(n)).into_iter().flatten()),
             "block" => {
                 let last = n.named_children(&mut w).filter(|c| !c.is_extra()).last();
@@ -79,9 +85,12 @@ pub(crate) fn closures<'t>(body: Node<'t>, source: &str, rust: bool) -> Vec<Span
                 let Some(f) = n.child_by_field_name("function") else {
                     continue;
                 };
-                let name = text(f).rsplit("::").next().unwrap_or("");
-                if matches!(name, "new" | "from" | "pin" | "Some" | "Ok" | "Err") {
-                    values.extend(n.child_by_field_name("arguments"));
+                match wraps(text(f)) {
+                    true => values.extend(n.child_by_field_name("arguments")),
+                    false => {
+                        let f = as_written(text(f));
+                        calls.extend(f.split("::<").next().map(str::to_string));
+                    }
                 }
                 let on = f.child_by_field_name("value");
                 values.extend(on.filter(|_| f.kind() == "field_expression"));
@@ -90,7 +99,44 @@ pub(crate) fn closures<'t>(body: Node<'t>, source: &str, rust: bool) -> Vec<Span
             _ => values.extend(n.named_children(&mut w)),
         }
     }
-    out
+    Given { closures, calls }
+}
+
+/// Whether a function of the library keeps what it is given: `Box::new`.
+fn wraps(callee: &str) -> bool {
+    let name = callee.rsplit("::").next().unwrap_or("");
+    matches!(name, "new" | "from" | "pin" | "Some" | "Ok" | "Err")
+}
+
+/// The calls whose values a value is made of: of `[]check{pays(6), pays(7)}`
+/// both, of `Some(mk(2))` that in it as well.
+fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
+    let mut left = vec![value];
+    while let Some(n) = left.pop() {
+        let mut w = n.walk();
+        match n.kind() {
+            "call_expression" => {
+                out.push(n);
+                let f = n.child_by_field_name("function");
+                if f.is_some_and(|f| wraps(node_text(f, source).trim())) {
+                    left.extend(n.child_by_field_name("arguments"));
+                }
+            }
+            "arguments"
+            | "array_expression"
+            | "tuple_expression"
+            | "reference_expression"
+            | "parenthesized_expression"
+            | "composite_literal"
+            | "literal_value"
+            | "literal_element"
+            | "keyed_element"
+            | "unary_expression" => {
+                left.extend(n.named_children(&mut w));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The calls in a file of Go or Rust whose value is dropped: a statement of
@@ -135,16 +181,19 @@ pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
             _ => return Visit::Descend,
         };
         if let (Some(into), Some(value)) = (into, value) {
-            let at = (value.start_byte(), value.end_byte());
-            match (value.kind(), into) {
-                ("call_expression", "_") => _ = out.insert(at),
-                ("call_expression", name) => {
+            let mut calls = Vec::new();
+            parts(value, source, &mut calls);
+            let calls = calls.iter().map(|c| (c.start_byte(), c.end_byte()));
+            match into {
+                "_" => out.extend(calls),
+                name => {
                     let name = name.strip_prefix("mut ").unwrap_or(name).trim();
-                    names.kept.entry(name).or_default().push(at);
+                    names.kept.entry(name).or_default().push(calls.collect());
                 }
-                // `_ = check` is no use of it.
-                ("identifier", "_") => *names.uses.entry(text(value)).or_default() -= 1,
-                _ => {}
+            }
+            // `_ = check` is no use of it.
+            if (value.kind(), into) == ("identifier", "_") {
+                *names.uses.entry(text(value)).or_default() -= 1;
             }
         }
         Visit::Descend
@@ -153,20 +202,20 @@ pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
     out
 }
 
-/// The variables of a function that hold what a call gave, and how often each
-/// name stands in it.
+/// The variables of a function with the calls that gave their values, for each
+/// value, and how often each name stands in it.
 #[derive(Default)]
 struct Names<'s> {
-    kept: HashMap<&'s str, Vec<Span>>,
+    kept: HashMap<&'s str, Vec<Vec<Span>>>,
     uses: HashMap<&'s str, isize>,
 }
 
 impl Names<'_> {
     fn settle(self, out: &mut HashSet<Span>) {
-        for (name, calls) in self.kept {
+        for (name, values) in self.kept {
             let uses = self.uses.get(name).copied().unwrap_or_default();
-            if uses <= calls.len() as isize {
-                out.extend(calls);
+            if uses <= values.len() as isize {
+                out.extend(values.into_iter().flatten());
             }
         }
     }

@@ -2268,7 +2268,8 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     let family = super::assertion::Family::Go;
                     asserts_beyond_tautology(body, source, family, &is, &|_| true)
                 };
-                let later = super::given_back::closures(body, source, false);
+                let given = super::given_back::given(body, source, false);
+                let (later, returns) = (given.closures, given.calls);
                 let first = (!later.is_empty()).then(|| {
                     let mut calls = BTreeSet::new();
                     crate::walk::preorder(body, |c, _| {
@@ -2289,6 +2290,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if asserts(false, &|_| true) {
                     let own = Judged {
                         first,
+                        returns,
                         ..Judged::plain(true, BTreeSet::new())
                     };
                     judged.insert(body.start_byte(), own);
@@ -2392,6 +2394,7 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         small: small.values().copied().collect(),
                         by_small: !small.is_empty() && asserts(true, &|_| true),
                         first: first.filter(|_| by_suite.is_empty()),
+                        returns,
                         passes: passed.passes(),
                         suite: by_suite,
                         ..Judged::plain(false, sites.clone())
@@ -2829,7 +2832,8 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         if let Some(body) = n.child_by_field_name("body") {
                             let runs = |n: Node<'_>| reach.counts(n);
                             let found = rust_body(body, source, &own, &h.rust_libs, &runs);
-                            let later = super::given_back::closures(body, source, true);
+                            let given = super::given_back::given(body, source, true);
+                            let later = given.closures;
                             let first = (!later.is_empty()).then(|| {
                                 let runs = |n: Node<'_>| runs(n) && !is_within(n, &later);
                                 let found = rust_body(body, source, &own, &h.rust_libs, &runs);
@@ -2852,6 +2856,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                         t.contains("Result") || t.contains("Option")
                                     }),
                                     first,
+                                    returns: given.calls,
                                     ..Judged::default()
                                 },
                             );

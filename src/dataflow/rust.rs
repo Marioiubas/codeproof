@@ -161,6 +161,7 @@ pub(super) struct RustTestState<'a> {
     budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_rust_test_body<'a>(
     body: Node<'a>,
     source: &'a str,

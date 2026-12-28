@@ -60,6 +60,8 @@ pub(crate) struct Judged {
     /// ([`super::given_back`]), which is all that a call runs whose value is
     /// dropped.
     pub first: Option<Box<Judged>>,
+    /// Go, Rust: the calls whose value it gives back, as written.
+    pub returns: BTreeSet<String>,
 }
 
 /// Go: the type of testify's assertion objects.

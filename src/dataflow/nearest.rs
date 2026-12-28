@@ -45,6 +45,8 @@ const MANY: usize = 16;
 const GROUP: u32 = u32::MAX;
 /// How many imports a path of Rust's is followed through.
 const MODULES: usize = 6;
+/// Through how many functions a closure is followed that they give back.
+const MOST_GIVEN: usize = 4;
 /// How many modules are looked at for one path.
 const MOST_MODULES: usize = 256;
 /// How many bodies are read again for a class that overrides what they call.
@@ -2691,14 +2693,14 @@ impl<'a> Engine<'a> {
     }
 
     /// What a call runs whose value is dropped, of `nodes`: of a function that
-    /// gives back a closure, what it calls before that. And whether one of
-    /// those asserts before that itself, and whether all are such.
-    fn before(&self, nodes: Vec<Node>, again: &mut usize) -> (Vec<Node>, bool, bool) {
+    /// gives back a closure, its own or that of another such function, what it
+    /// calls before that. And whether one of those asserts before that itself,
+    /// and whether all are such.
+    fn before(&self, nodes: Vec<Node>, depth: usize, again: &mut usize) -> (Vec<Node>, bool, bool) {
         let (mut out, mut asserts, mut all) = (Vec::new(), false, true);
         for n in nodes {
             let def = (n.0.0 != GROUP).then(|| self.def(n.0));
-            let first = def.and_then(|d| Some((d, d.judged.as_ref()?.first.as_deref()?)));
-            let Some((def, first)) = first else {
+            let Some((def, judged)) = def.and_then(|d| Some((d, d.judged.as_ref()?))) else {
                 all = false;
                 out.push(n);
                 continue;
@@ -2707,9 +2709,35 @@ impl<'a> Engine<'a> {
                 at: (n.0.0, def.scope),
                 me: n.1,
             };
-            asserts |= first.asserts;
+            let first = judged.first.as_deref();
+            // `func outer(want int) func(*testing.T) { return pays(want) }`
+            let mut inner = (Vec::new(), false, false);
+            if first.is_none() && depth > 0 {
+                let mut given = Vec::new();
+                for (callee, args) in &judged.calls {
+                    if judged.returns.contains(callee)
+                        && let Some(ran) = self.bodies(from, callee, *args, again)
+                    {
+                        given.extend(ran.nodes);
+                    }
+                }
+                if !given.is_empty() {
+                    inner = self.before(given, depth - 1, again);
+                }
+            }
+            if first.is_none() && !inner.2 {
+                all = false;
+                out.push(n);
+                continue;
+            }
+            let first = first.unwrap_or(judged);
+            out.extend(inner.0);
+            asserts |= first.asserts || inner.1;
             asserts |= (first.named.iter()).any(|c| !first.calls.iter().any(|(k, _)| k == c));
             for (callee, args) in &first.calls {
+                if first.returns.contains(callee) {
+                    continue;
+                }
                 match self.bodies(from, callee, *args, again) {
                     Some(ran) => out.extend(ran.nodes),
                     None => asserts |= first.named.contains(callee),
@@ -2936,7 +2964,7 @@ pub(crate) fn verdicts<'a>(
                 let mut asserts = false;
                 if gives && c.alone {
                     let all;
-                    (ran, asserts, all) = e.before(ran, &mut again);
+                    (ran, asserts, all) = e.before(ran, MOST_GIVEN, &mut again);
                     certain |= all;
                 }
                 let mut given: Vec<usize> = Vec::new();
@@ -3076,7 +3104,7 @@ pub(crate) fn verdicts<'a>(
                     ran.nodes.retain(|n| n.0.0 == GROUP || !e.is_product(n.0));
                 }
                 if drops.get(&(from.at, callee)) == Some(&true) {
-                    let before = e.before(std::mem::take(&mut ran.nodes), &mut again);
+                    let before = e.before(std::mem::take(&mut ran.nodes), MOST_GIVEN, &mut again);
                     ran.nodes = before.0;
                     r.asserts |= before.1;
                     r.fails |= before.1;
