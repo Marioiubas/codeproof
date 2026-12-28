@@ -212,12 +212,18 @@ fn the_new_rules_are_linear_in_the_size_of_a_file() {
         ("a_test.rb", &names, 400),
     ];
     for (file, text, n) in all {
-        let (small, large) = (time(file, text(n)), time(file, text(4 * n)));
-        // Four times the size: 4 when linear, 16 when quadratic.
-        assert!(
-            large < small * 9 + Duration::from_secs(1),
-            "{file}: {small:?}, then {large:?}"
-        );
+        // Four times the size: 4 when linear, 16 when quadratic. The best of
+        // several rounds, since one alone also measures what else runs.
+        let within = |small: Duration, large: Duration| large < small * 9 + Duration::from_secs(1);
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..4 {
+            small = small.min(time(file, text(n)));
+            large = large.min(time(file, text(4 * n)));
+            if within(small, large) {
+                break;
+            }
+        }
+        assert!(within(small, large), "{file}: {small:?}, then {large:?}");
     }
 }
 
