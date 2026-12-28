@@ -678,6 +678,8 @@ pub struct RunSkips {
     pub verbose: bool,
     /// The languages of the runs of unittest and Minitest in it.
     pub ran: std::collections::BTreeSet<crate::language::Language>,
+    /// The runs whose sum says that a test in them passed.
+    pub(crate) finished: crate::observed_match::Finished,
     /// The tests that these list as failed at their end.
     pub failed: std::collections::BTreeSet<(String, String)>,
     /// Bun ran the tests.

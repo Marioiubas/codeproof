@@ -3,11 +3,12 @@
 
 use super::outside::Outside;
 use super::skips::{self, CanSkip, Skipped};
-use super::{can_print, language, match_results_about};
+use super::{Matches, language, match_results_about};
 use crate::analyzer::subtests::Focus;
 use crate::config::RequirementSpec;
 use crate::language::Language;
 use crate::model::{ObservedTests, ResultHints, RunSkips, TestCase};
+use crate::observed::Observation;
 use crate::run_outcome::By;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,8 +20,8 @@ pub(crate) struct Runners {
     of: Vec<By>,
     /// There are no others.
     all: bool,
-    /// One starts outside of the project: see [`super::outside`].
-    outside: bool,
+    /// Where they start.
+    outside: Outside,
 }
 
 impl Runners {
@@ -31,12 +32,18 @@ impl Runners {
             root: root.to_path_buf(),
             of,
             all,
-            outside: outside.is_nameless(),
+            outside,
         }
     }
 
     pub(crate) fn is_outside(&self) -> bool {
-        self.outside
+        self.outside.is_nameless()
+    }
+
+    /// See [`Matches::may_be_beside`]: of a test that `unittest -v` or
+    /// `minitest -v` names.
+    pub(crate) fn may_be_beside(&self, test: &TestCase) -> bool {
+        language(test).is_some_and(|lang| self.outside.may_be_beside(&test.file, lang))
     }
 
     fn has(&self, by: By) -> bool {
@@ -44,63 +51,74 @@ impl Runners {
     }
 }
 
-/// The languages that a runner is for. Of [`By::Named`] and others nothing is
-/// known.
-fn languages(by: By) -> &'static [Language] {
-    use Language::*;
-    match by {
-        By::Pytest | By::Unittest => &[Python],
-        By::Cargo | By::Nextest => &[Rust],
-        By::Go => &[Go],
-        By::Ruby | By::Rspec => &[Ruby],
-        By::Surefire | By::Gradle => &[Java, Kotlin],
-        By::Dotnet => &[CSharp],
-        By::Tap | By::Jest | By::Vitest | By::Mocha => &[JavaScript, TypeScript, Tsx],
-        By::Bun | By::Deno | By::Playwright => &[JavaScript, TypeScript, Tsx],
-        _ => &[],
-    }
-}
-
 /// Whether `test`, which `obs` does not name, can have run all the same in a
-/// runner beside, whose output does not name each test. `skips` and `can` are
-/// what was read of that.
+/// runner beside, whose output does not name each test. `skips` is what was read
+/// of that, and `listed` are the matches of [`listed_beside`].
 ///
-/// Something has to show that a runner of its language ran beside: what it
-/// printed, or the command. Else nothing ran it.
+/// Only what is printed shows that: the sum of a run of its language that
+/// ended, with a test that passed. What the command or a script mentions may
+/// not have run. A sum does not say where its run was, so there is none if one
+/// for this language starts in another member.
 pub(crate) fn is_unlisted(
     obs: &ObservedTests,
-    (skips, can): (&RunSkips, &CanSkip),
+    (skips, listed): (&RunSkips, &[Matches]),
     runners: &Runners,
     test: &TestCase,
+    spec: &RequirementSpec,
 ) -> bool {
     let Some(lang) = language(test) else {
         return false;
     };
+    if runners.outside.is_outside(lang) {
+        return false;
+    }
     let mut in_file = obs.formats.iter();
     let in_file = in_file.any(|f| crate::results_import::is_file_format(f));
     // unittest and Minitest run only what is in a class.
-    let ran = !test.scope.is_empty() && skips.ran.contains(&lang);
+    let of_unittest = lang == Language::Python && skips.finished.by_unittest;
+    let in_class = !test.scope.is_empty();
     if in_file {
         // Unless it is that of another one, the file is of that very run.
-        return ran && runners.has(By::Pytest) && runners.has(By::Unittest);
+        let both = runners.has(By::Pytest) && runners.has(By::Unittest);
+        return of_unittest && in_class && both;
     }
-    if ran {
+    if of_unittest && in_class {
         return true;
     }
-    // Cargo and Go have a sum behind the names, too.
-    let is_covered = can_print(&obs.formats, Some(lang));
-    if is_covered && matches!(lang, Language::Rust | Language::Go | Language::Python) {
-        return false;
-    }
-    // One that lists its tests says which of them ran.
+    // Lines that name each test have a sum behind them, too.
+    let has = |f: &str| obs.formats.iter().any(|of| of == f);
     let is_script = super::is_script(Some(lang));
-    let of_it = |r: &&crate::model::ReportedSkips| r.of.contains(&lang);
-    if is_script && skips.listed.is_some() || skips.reported.iter().filter(of_it).any(|r| r.lists) {
-        return can.is_listed(test);
+    let is_covered = match lang {
+        Language::Python => has("pytest"),
+        Language::Rust => has("libtest"),
+        Language::Go => has("go-test"),
+        _ => is_script && has("tap"),
+    };
+    // One that lists its tests says which of them ran.
+    let names =
+        |o: &ObservedTests| !o.passed.is_empty() || o.located.iter().any(|r| r.outcome == "passed");
+    let lists = |r: &crate::model::ReportedSkips| r.of.contains(&lang) && r.lists;
+    if is_script && skips.listed.as_ref().is_some_and(names) || skips.reported.iter().any(lists) {
+        let passed = |m: &Matches| m.for_requirement(test, spec).0 == Observation::Passed;
+        return listed.iter().any(passed);
     }
-    let printed = skips.reported.iter().any(|r| of_it(&r));
-    let started = !is_covered && runners.of.iter().any(|by| languages(*by).contains(&lang));
-    printed || started
+    !is_covered && skips.finished.of.contains(&lang)
+}
+
+/// The tests that runs beside list as passed in lines that are no evidence of
+/// it, as those of node's `spec` reporter.
+pub(crate) fn listed_beside(
+    root: &Path,
+    command: Option<&str>,
+    skips: &RunSkips,
+    tests: &[TestCase],
+    focuses: &[Focus],
+) -> Vec<Matches> {
+    let reported = skips.reported.iter().filter(|r| r.lists);
+    let all = reported.filter_map(|r| r.results.as_ref());
+    all.chain(&skips.listed)
+        .map(|obs| match_results_about(Some(root), command, obs, tests, focuses))
+        .collect()
 }
 
 /// What the output of such a runner says of the skips of `test`. Its counts
@@ -262,7 +280,9 @@ pub(crate) fn names_each(tests: &[&TestCase], run: Option<&RunSkips>, runners: &
                 ),
                 Some(By::Jest) => Way::File("jest --reporters=default --reporters=jest-junit"),
                 Some(By::Mocha) => Way::File("mocha --reporter mocha-junit-reporter"),
-                Some(By::Playwright) => Way::File("playwright test --reporter=junit"),
+                Some(By::Playwright) => Way::File(
+                    "PLAYWRIGHT_JUNIT_OUTPUT_NAME=junit.xml playwright test --reporter=list,junit",
+                ),
                 Some(By::Deno) => Way::File("deno test --junit-path=junit.xml"),
                 _ => Way::Lines("node --test --test-reporter=tap"),
             }

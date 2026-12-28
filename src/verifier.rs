@@ -415,6 +415,15 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 .unwrap_or_default(),
             can_skip: skips.map(can_skip).unwrap_or_default(),
             runners,
+            listed: also.as_ref().map_or_else(Vec::new, |(s, _)| {
+                crate::observed_match::listed_beside(&root, command, s, &tests, &focuses)
+            }),
+            hides_go: test_run.as_ref().is_some_and(|t| {
+                let mut runs = t.failures.started.runs.iter();
+                runs.any(|r| {
+                    r.by == crate::run_outcome::By::Go && r.fate != crate::exit_path::Fate::Own
+                })
+            }),
             also,
             failed,
             expected,
@@ -518,6 +527,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         ));
     }
 
+    limitations.extend(test_run.as_ref().and_then(partly_refused));
+
     let mut report = VerificationReport {
         schema_version: crate::model::REPORT_SCHEMA_VERSION.to_string(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -616,6 +627,31 @@ pub struct ScanResult {
     pub suppressing: BTreeSet<(String, usize)>,
     /// Files that could not be analysed, with the reason (never silently clean).
     pub unanalyzed: Vec<(String, String)>,
+}
+
+/// The results files of a run that are not used, or not in full, where others
+/// are: without these a gate names them.
+fn partly_refused(run: &crate::model::TestRunSummary) -> Option<String> {
+    const SHOWN: usize = 5;
+    let formats = &run.observed_tests.as_ref()?.formats;
+    let refused = &run.refused_results;
+    let mut files = formats.iter();
+    if refused.is_empty() || !files.any(|f| crate::results_import::is_file_format(f)) {
+        return None;
+    }
+    let shown: Vec<String> = refused
+        .iter()
+        .take(SHOWN)
+        .map(|r| crate::term::sanitize(r))
+        .collect();
+    let more = match refused.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!("; and {n} more"),
+    };
+    Some(format!(
+        "Results that were not read: {}{more}.",
+        shown.join("; ")
+    ))
 }
 
 /// Files the analyzers refused, as `(path, reason)`.
@@ -1170,9 +1206,13 @@ struct Beside<'a> {
     outcome: &'a crate::run_outcome::Outcome,
     /// What the command starts.
     runners: Runners,
+    /// The command can exit 0 although a run of Go in it failed.
+    hides_go: bool,
     /// What the run says in other forms beside the results that name each
     /// test, and those of its lines that credit a test.
     also: Option<(&'a crate::model::RunSkips, crate::observed_match::CanSkip)>,
+    /// What runs beside list as passed: see [`crate::observed_match::listed_beside`].
+    listed: Vec<crate::observed_match::Matches>,
     /// The tests that some run names as failed, though all of it exited 0.
     failed: BTreeSet<(String, usize, String)>,
 }
@@ -1187,8 +1227,9 @@ impl Beside<'_> {
             })
     }
 
-    /// Whether `test`, which no result names, can have run all the same: in a
-    /// runner whose output does not name each test, or outside of the project.
+    /// Whether `test`, which no result of the project names, can have run all
+    /// the same: in a runner whose output does not name each test, or outside
+    /// of the project, where a pass has its name.
     fn is_unlisted(
         &self,
         (obs, matches): (&ObservedTests, &crate::observed_match::Matches),
@@ -1196,16 +1237,16 @@ impl Beside<'_> {
         test: &TestCase,
         spec: &RequirementSpec,
     ) -> bool {
-        let beside = |also| {
-            crate::observed_match::is_unlisted(obs, also, &self.runners, test)
+        let beside = |s| {
+            let listed = &self.listed;
+            crate::observed_match::is_unlisted(obs, (s, listed), &self.runners, test, spec)
                 && !matches!(
                     self.skipped_beside(tests, test, spec),
                     Some(Skipped::Named(_))
                 )
         };
         obs.complete
-            && (matches.is_nameless()
-                || self.also.as_ref().is_some_and(|(s, can)| beside((s, can))))
+            && (matches.is_nameless(test) || self.also.as_ref().is_some_and(|(s, _)| beside(s)))
     }
 
     /// See [`crate::observed_match::skipped_beside`].
@@ -1581,12 +1622,16 @@ fn evaluate_single_requirement(
         }
         // Those that the results cannot name.
         let mut unlisted: Vec<&TestCase> = Vec::new();
-        let beside_others = go_beside_others(
-            &active_tests,
-            observed.map(|(_, m)| m),
-            |t| crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec),
-            spec,
-        );
+        // If one failed, and nobody would know, the others do not speak for it.
+        let beside_others = match beside.hides_go || beside.outcome.failed.is_some() {
+            true => Vec::new(),
+            false => go_beside_others(
+                &active_tests,
+                observed.map(|(_, m)| m),
+                |t| crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec),
+                spec,
+            ),
+        };
         let is_beside = |t: &TestCase| beside_others.iter().any(|(of, _)| std::ptr::eq(*of, t));
         match observed {
             _ if force_not_tested || force_inconclusive => {}
@@ -1724,6 +1769,19 @@ fn evaluate_single_requirement(
             }
         }
         let confirmed = per_test_confirmed && unlisted.is_empty();
+        let is_of_others = |t: &TestCase| match observed {
+            Some((_, m)) if m.of(t) != Observation::NotObserved => m.may_be_beside(t),
+            // Lines of `unittest -v` or `minitest -v` are what credits it.
+            _ => beside.runners.may_be_beside(t),
+        };
+        let others = active_tests.iter().filter(|t| is_of_others(t));
+        let others: Vec<String> = others.map(|t| format!("{} ({})", t.name, t.file)).collect();
+        if confirmed && !others.is_empty() {
+            limitations.push(format!(
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths.",
+                others.join(", ")
+            ));
+        }
         if let Some(failed) = beside.outcome.failed.as_ref().filter(|_| confirmed) {
             limitations.push(format!(
                 "The test command exited 0, but {failed}. The results name each mapped test of this requirement as passed, and that is all that speaks for it."
@@ -1748,7 +1806,7 @@ fn evaluate_single_requirement(
         if !unlisted.is_empty() && !(hard_failed || force_not_tested || force_inconclusive) {
             per_test_confirmed = false;
             let way_out = crate::observed_match::names_each(&unlisted, skips, &beside.runners);
-            let nameless = observed.is_some_and(|(_, m)| m.is_nameless());
+            let nameless = observed.is_some_and(|(_, m)| unlisted.iter().any(|t| m.is_nameless(t)));
             if nameless || beside.skips.is_some() && beside.runners.is_outside() {
                 let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
                 limitations.push(format!(

@@ -644,6 +644,19 @@ fn with_tools(
     more: &str,
     tools: &[(&str, String)],
 ) -> Vec<Value> {
+    let report = report_with_tools(member, files, command, more, tools);
+    report["requirements"].as_array().unwrap().clone()
+}
+
+/// The whole report of the same.
+#[cfg(unix)]
+fn report_with_tools(
+    member: &str,
+    files: &[(&str, &str)],
+    command: &str,
+    more: &str,
+    tools: &[(&str, String)],
+) -> Value {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (top, bin) = (dir.path().join("repo"), dir.path().join("bin"));
@@ -682,9 +695,7 @@ fn with_tools(
         .current_dir(&root)
         .output()
         .unwrap();
-    let report: Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    report["requirements"].as_array().unwrap().clone()
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
 }
 
 /// A script that prints `text`.
@@ -804,6 +815,13 @@ fn a_report_of_an_earlier_day_that_is_copied_is_stale() {
     let today = of_today(" timestamp=\"2026\"");
     for (stamp, level) in [
         (" timestamp=\"2026-01-02T03:04:05.123456+00:00\"", "traced"),
+        (" timestamp=\"Fri, 02 Jan 2026 03:04:05 GMT\"", "traced"),
+        (
+            " timestamp=\"Fri Jan 02 2026 03:04:05 GMT+0000 (UTC)\"",
+            "traced",
+        ),
+        (" timestamp=\"1767323045000\"", "traced"),
+        (" timestamp=\"1767323045\"", "traced"),
         (today.as_str(), "tested"),
         ("", "tested"),
     ] {
@@ -812,6 +830,22 @@ fn a_report_of_an_earlier_day_that_is_copied_is_stale() {
         let more = "results = [\"r.xml\"]";
         let r = with_tools("", &files, "cp kept/r.xml r.xml", more, &[]);
         assert_eq!(r[0]["evidence_level"], level, "{stamp}: {}", r[0]);
+    }
+    // One of two is old: the report names it.
+    let (new, old) = (xml(&today), xml(" timestamp=\"2026-01-02T03:04:05\""));
+    let new = new.replace("test_adds", "test_other");
+    for (old, has) in [(&old, true), (&new, false)] {
+        let files = [
+            ("test_calc.py", UNIT),
+            ("kept/a.xml", new.as_str()),
+            ("kept/b.xml", old.as_str()),
+        ];
+        let more = "results = [\"out/*.xml\"]";
+        let command = "mkdir -p out && cp kept/*.xml out";
+        let report = report_with_tools("", &files, command, more, &[]);
+        let said = report["limitations"].to_string();
+        let names = said.contains("Results that were not read: ") && said.contains("b.xml");
+        assert_eq!(names, has, "{said}");
     }
 }
 
@@ -854,21 +888,181 @@ fn a_run_beside_one_that_names_its_tests_is_heard_too() {
         ),
         (
             "go test -v ./... && python3 -m unittest -v",
-            ["tested", "traced"],
+            ["tested", "none"],
         ),
         (
             "go test -v ./... && python3 -m unittest",
-            ["traced", "traced"],
+            ["traced", "none"],
         ),
         // Nothing else can have run it.
         ("pytest -v checks", ["none", "tested"]),
         ("go test -v ./...", ["none", "none"]),
     ] {
         let r = with_tools("", &files, command, "", &tools);
-        // Beside Go, all that is known of Python is that a runner for it ran.
+        // unittest runs no function outside of a class.
         for (r, level) in r.iter().zip(levels) {
             assert_eq!(r["evidence_level"], level, "{command}: {r}");
         }
+    }
+}
+
+// The last review of 1.0.0-rc.11: a runner that a script only mentions, or
+// that ran in another member, excused a mapped test that never ran.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_runner_that_is_only_mentioned_has_not_run() {
+    let node = "const test = require('node:test');\n// @req(A-1)\ntest('adds', () => { assert.equal(add(1, 2), 3); });\n";
+    let pytest = "============================= test session starts ==============================\ncollected 1 item\n\ntest_other.py::test_other PASSED [100%]\n\n============================== 1 passed in 0.01s ===============================\n";
+    let jest = "PASS ./b.test.js\n\nTests:       1 passed, 1 total\n";
+    let none = "No tests found, exiting with code 0\n";
+    let tap = "TAP version 13\n# Subtest: other\nok 1 - other\n  ---\n  type: 'test'\n  ...\n1..1\n# tests 1\n# pass 1\n# fail 0\n";
+    let tools = [
+        ("pytest", prints(pytest)),
+        (
+            "jest",
+            format!(
+                "case \"$*\" in --version) echo 30.0.0;; none) {}\n;; *) {}\n;; esac",
+                prints(none),
+                prints(jest)
+            ),
+        ),
+        ("node", prints(tap)),
+    ];
+    let files = [
+        ("a/a.test.js", node),
+        (
+            "a/ci.sh",
+            "#!/bin/sh\ncase $1 in\njs) jest;;\npy) pytest -v;;\nesac\n",
+        ),
+        (
+            "a/uncalled.sh",
+            "#!/bin/sh\njs() { jest; }\npytest -v\nexit 0\njest\n",
+        ),
+        ("b/b.test.js", "test('other', () => {});\n"),
+    ];
+    for (command, level) in [
+        ("sh ci.sh py", "none"),
+        ("sh uncalled.sh", "none"),
+        ("jest --version && pytest -v", "none"),
+        ("jest none && pytest -v", "none"),
+        ("(cd ../b && jest) && pytest -v", "none"),
+        (
+            "(cd ../b && node --test --test-reporter=tap) && pytest -v",
+            "none",
+        ),
+        // Its sum says that it ran, and not which tests.
+        ("jest && pytest -v", "traced"),
+        ("sh ci.sh js && pytest -v", "traced"),
+    ] {
+        let r = with_tools("a", &files, command, "", &tools);
+        assert_eq!(r[0]["evidence_level"], level, "{command}: {}", r[0]);
+    }
+}
+
+// The same review: a fuzz target that failed in a run whose exit code nobody
+// sees was left out beside a test that passed.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_fuzz_target_beside_a_test_needs_the_exit_code_of_its_run() {
+    let go = "package p\n\nimport \"testing\"\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal()\n\t}\n}\n\n// @req(A-1)\nfunc FuzzAdd(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, a int) {\n\t\tif Add(a, 0) != a {\n\t\t\tt.Fatal()\n\t\t}\n\t})\n}\n";
+    let ran = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/p\t0.002s\n";
+    let tools = [(
+        "go",
+        format!("case \"$*\" in *-fuzz*) exit 1;; esac\n{}", prints(ran)),
+    )];
+    let files = [("p_test.go", go), ("go.mod", "module example.com/p\n")];
+    let first = "go test -v -run ^Test ./...";
+    let fuzz = "(go test -run ^$ -fuzz FuzzAdd . >/dev/null 2>&1 || true)";
+    for (command, level) in [
+        (first.to_string(), "tested"),
+        (format!("{first} && {fuzz}"), "none"),
+    ] {
+        let r = with_tools("", &files, &command, "", &tools);
+        assert_eq!(r[0]["evidence_level"], level, "{command}: {}", r[0]);
+    }
+}
+
+// The same review: where the start of a run cannot be read, and another member
+// has the same test file, the report says that it can be of that one.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_start_that_is_not_read_has_a_remark_beside_a_namesake() {
+    let node = "const test = require('node:test');\n// @req(A-1)\ntest('adds', () => { assert.equal(add(1, 2), 3); });\n";
+    let tap = "TAP version 13\n# Subtest: adds\nok 1 - adds\n  ---\n  type: 'test'\n  ...\n1..1\n# tests 1\n# pass 1\n# fail 0\n";
+    let tools = [
+        ("node", prints(tap)),
+        ("make", prints(tap)),
+        ("python3", prints(UNIT_RAN)),
+    ];
+    let unit_b = UNIT.replace("A-1", "B-1");
+    let unit = [
+        ("a/test_calc.py", UNIT),
+        ("b/test_calc.py", unit_b.as_str()),
+    ];
+    let own = [("a/a.test.js", node), ("b/other.js", "\n")];
+    let other = node.replace("A-1", "B-1");
+    let both = [own[0], ("b/a.test.js", other.as_str())];
+    let run = "node --test --test-reporter=tap";
+    let make = format!(".ONESHELL:\ntest:\n\tcd ../b\n\t{run}\n");
+    let make = [both[0], both[1], ("a/Makefile", make.as_str())];
+    for (files, command, has) in [
+        (&both[..], format!("D=../b; cd $D && {run}"), true),
+        (&own, format!("D=../b; cd $D && {run}"), false),
+        (&both, run.to_string(), false),
+        // One shell for all lines.
+        (&make, "make test".to_string(), true),
+        (
+            &both,
+            format!("find .. -name b -exec sh -c 'cd $0 && {run}' {{}} \\;"),
+            true,
+        ),
+        // Its lines are evidence of another kind.
+        (
+            &unit,
+            "D=../b; cd $D && python3 -m unittest -v".to_string(),
+            true,
+        ),
+        (&unit, "python3 -m unittest -v".to_string(), false),
+    ] {
+        let r = with_tools("a", files, &command, "", &tools);
+        assert_eq!(r[0]["evidence_level"], "tested", "{command}: {}", r[0]);
+        let said = r[0]["limitations"].to_string();
+        assert_eq!(
+            said.contains("may be those of that one"),
+            has,
+            "{command}: {said}"
+        );
+    }
+}
+
+// The same review: a Makefile whose variables double each other took all the
+// memory there was.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_makefile_that_grows_without_end_is_not_read_to_its_end() {
+    let mut make: String = (0..40)
+        .map(|i| format!("a{i} = $(a{0})$(a{0})\n", i + 1))
+        .collect();
+    make += "a40 = x\ntest:\n\tpytest -v\n\t@: $(if ,$(a0))\n";
+    let mut wide: String = (0..12_000)
+        .map(|i| format!("v{i} = $(v{})x\n", i + 1))
+        .collect();
+    wide += "test:\n";
+    wide.extend((0..3_000).map(|i| format!("\t@: $(v{i})\n")));
+    let pytest = "test_a.py::test_adds PASSED [100%]\n\n============================== 1 passed in 0.01s ===============================\n";
+    let test = "import calc\n\n\n# @req(A-1)\ndef test_adds():\n    assert calc.add(1, 2) == 3\n";
+    // None of these ends.
+    let open = format!("test:\n\tpytest -v {}\n", "$(".repeat(200_000));
+    for text in [make, wide, open] {
+        let start = std::time::Instant::now();
+        let files = [("test_a.py", test), ("Makefile", text.as_str())];
+        let r = with_tools("", &files, "make test", "", &[("make", prints(pytest))]);
+        assert_eq!(r[0]["evidence_level"], "tested", "{}", r[0]);
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 }
 

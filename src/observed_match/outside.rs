@@ -15,29 +15,17 @@
 //!
 //! Where a command starts its runners is read from the command, and from the
 //! Makefiles, scripts and `package.json` that it runs. What cannot be read
-//! says nothing, and then the results are taken as before.
+//! says nothing, and then the results are taken as before: a program that is
+//! not known can go anywhere, wherever it is started.
 
 use super::parts;
+use super::starts::{MAX_BESIDE, Start, starts_of};
 use crate::language::Language;
-use crate::listing::{Call, directory, in_shell, name_of, script_call, setting, unwrapped};
 use crate::model::ObservedTests;
-use crate::run_outcome::{By, tests_of};
-use crate::shell::{Chain, Command, Word, commands};
+use crate::run_outcome::By;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
-
-/// A runner that a command starts, or a program that can start one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Start {
-    /// The directory it starts in, `None` if that cannot be told.
-    dir: Option<PathBuf>,
-    /// It is a runner that is known, and not a program that may start any.
-    known: bool,
-    by: Option<By>,
-    /// The files and directories that it is given, as far as they are there.
-    given: Vec<PathBuf>,
-}
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Whose a result is, where that is certain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,13 +67,6 @@ pub(super) struct Outside {
     is_told: OnceCell<bool>,
 }
 
-/// How deep commands call each other, and how many texts are read.
-const MAX_CALLS: usize = 8;
-const MAX_TEXTS: usize = 60;
-const MAX_FILE: u64 = 512 * 1024;
-/// How many directories beside the project are looked at.
-const MAX_BESIDE: usize = 2000;
-
 impl Outside {
     /// `obs` are the results of `command`, which ran in `root`, and `own` the
     /// files of the project's tests.
@@ -108,6 +89,7 @@ impl Outside {
         out.own = own.map(String::from).collect();
         out.own.sort();
         out.own.dedup();
+        out.look_beside();
         let ids = [&obs.passed, &obs.failed, &obs.ignored];
         let ids = ids
             .into_iter()
@@ -132,17 +114,10 @@ impl Outside {
         let Some(root) = root.and_then(|r| crate::paths::canonicalize(r).ok()) else {
             return Self::default();
         };
-        let mut walk = Walk {
-            texts: 0,
-            starts: Vec::new(),
-        };
-        if let Some(command) = command {
-            walk.text(command, false, Some(root.clone()), 0);
-        }
-        let starts = walk.starts;
+        let starts = command.map_or_else(Vec::new, |c| starts_of(c, &root));
         let git = root.ancestors().find(|d| d.join(".git").exists());
         let above = root.parent().map(Path::to_path_buf);
-        let leaves = starts.iter().any(|s| s.is_outside(&root));
+        let leaves = starts.iter().any(|s| s.leaves(&root));
         let mut tops: Vec<PathBuf> = Vec::new();
         tops.extend(git.filter(|top| **top != *root).map(Path::to_path_buf));
         // The projects beside a repository of its own have nothing to do with
@@ -160,6 +135,22 @@ impl Outside {
         }
     }
 
+    /// A program that is not known, in a directory beside the project that has
+    /// a test file of the same path, runs that one. Above the project it can
+    /// run any.
+    fn look_beside(&mut self) {
+        let Some(root) = &self.root else { return };
+        let mut known: HashMap<PathBuf, bool> = HashMap::new();
+        for s in self.starts.iter_mut().filter(|s| !s.known && !s.sure) {
+            let Some(dir) = &s.dir else { continue };
+            if root.starts_with(dir) || dir.starts_with(root) {
+                continue;
+            }
+            let has_twin = || self.own.iter().any(|f| dir.join(f).is_file());
+            s.sure = *known.entry(dir.clone()).or_insert_with(has_twin);
+        }
+    }
+
     /// Whether a runner starts outside of the project, or can be given tests
     /// there, so that a name alone does not tell whose a result is.
     pub fn is_nameless(&self) -> bool {
@@ -174,6 +165,48 @@ impl Outside {
         let of = self.starts.iter().filter_map(|s| s.by).collect();
         let all = self.starts.iter().all(|s| s.by.is_some());
         (of, all && !self.starts.is_empty())
+    }
+
+    /// Whether what runs tests of `lang` starts outside of the project, or can.
+    pub fn is_outside(&self, lang: Language) -> bool {
+        let Some(root) = &self.root else { return false };
+        let runs = |s: &&Start| s.by.is_none_or(|by| languages(by).contains(&lang));
+        self.starts.iter().filter(runs).any(|s| s.is_outside(root))
+    }
+
+    /// Whether each run of Cargo or Go is of all that is in a directory beside
+    /// the project, whatever the crate or module there is called.
+    pub fn is_elsewhere(&self, lang: Language) -> bool {
+        let Some(root) = &self.root else { return false };
+        let runs = |s: &&Start| s.by.is_none_or(|by| languages(by).contains(&lang));
+        let mut runs = self.starts.iter().filter(runs).peekable();
+        runs.peek().is_some()
+            && runs.all(|s| {
+                let beside = |d: &PathBuf| !root.starts_with(d) && !d.starts_with(root);
+                s.is_whole && s.dir.as_ref().is_some_and(beside)
+            })
+    }
+
+    /// Whether a runner of `lang` starts in a place that cannot be told, or
+    /// may be started by what is not read, and none is known to start here.
+    fn is_unsure(&self, lang: Language) -> bool {
+        let Some(root) = &self.root else { return false };
+        let of = |s: &&Start| s.by.is_some_and(|by| languages(by).contains(&lang));
+        if self.starts.iter().filter(of).any(|s| s.dir.is_none()) {
+            return true;
+        }
+        let here = |s: &Start| s.known && !s.is_outside(root);
+        !self.starts.iter().filter(of).any(here) && self.starts.iter().any(|s| s.by.is_none())
+    }
+
+    /// Whether what is said of a test in `file` can be of one in a directory
+    /// beside the project, for all that the command says.
+    pub fn may_be_beside(&self, file: &str, lang: Language) -> bool {
+        let by_rootdir = lang == Language::Python && self.at_root && self.placed;
+        !by_rootdir
+            && !matches!(lang, Language::Rust | Language::Go)
+            && self.is_unsure(lang)
+            && self.is_beside(file)
     }
 
     /// Whose a result is that names `file`, or is `within` these packages,
@@ -446,525 +479,19 @@ fn lexical(dir: &Path, path: &[&str]) -> Option<PathBuf> {
     Some(out)
 }
 
-impl Start {
-    /// Whether it has tests outside of `root`, going by what it is given.
-    fn is_outside(&self, root: &Path) -> bool {
-        match self.given.is_empty() {
-            true => self.dir.as_ref().is_some_and(|d| !d.starts_with(root)),
-            false => self.given.iter().any(|g| !g.starts_with(root)),
-        }
-    }
-}
-
-struct Walk {
-    texts: usize,
-    starts: Vec<Start>,
-}
-
-type Dir = Option<PathBuf>;
-
-/// Programs that run no test, and get or look at something.
-const NO_TESTS: &[&str] = &[
-    "git", "pip", "pip3", "apt", "apt-get", "apk", "ls", "find", "sed", "awk", "which", "command",
-    "env", "trap", "unset", "local", "readonly", "return", "shift", "source", ".", "[[", "diff",
-    "chmod", "chown", "ln", "tar", "curl", "wget", "wait", "kill", "umask", "ulimit", "pwd",
-    "false", "dirname", "basename", "sort", "wc", "xmllint", "eslint", "ruff", "black", "mypy",
-];
-
-impl Walk {
-    fn unknown(&mut self) {
-        self.starts.push(Start {
-            dir: None,
-            known: false,
-            by: None,
-            given: Vec::new(),
-        });
-    }
-
-    fn text(&mut self, text: &str, is_bash: bool, here: Dir, depth: usize) {
-        self.texts += 1;
-        if depth > MAX_CALLS || self.texts > MAX_TEXTS {
-            return self.unknown();
-        }
-        match commands(text, is_bash) {
-            Ok((list, lost)) => {
-                self.list(&list, here, depth);
-                if lost.is_some() {
-                    self.unknown();
-                }
-            }
-            Err(_) => self.unknown(),
-        }
-    }
-
-    /// The directory after these commands.
-    fn list(&mut self, list: &[Chain], mut here: Dir, depth: usize) -> Dir {
-        for chain in list {
-            let start = here.clone();
-            // `[ -d ../b ] && cd ../b; pytest`: it is there or not.
-            let mut by_chance = chain.way.is_some() || chain.beside;
-            for (i, pipe) in chain.pipes.iter().enumerate() {
-                let before = here.clone();
-                for command in &pipe.commands {
-                    match command {
-                        Command::Simple(words) => self.simple(words, &mut here, depth),
-                        Command::Block(block) => {
-                            let after = self.list(&block.list, here.clone(), depth);
-                            if !block.own_shell {
-                                here = after;
-                            }
-                        }
-                    }
-                }
-                if here != before {
-                    by_chance |= pipe.or || pipe.commands.len() > 1;
-                    by_chance |= chain.pipes[..i].iter().any(|p| !is_sure(p));
-                }
-            }
-            if by_chance && here != start {
-                here = None;
-            }
-        }
-        here
-    }
-
-    fn simple(&mut self, all: &[Word], here: &mut Dir, depth: usize) {
-        let words: Vec<Word> = all.iter().filter(|w| !w.redirects).cloned().collect();
-        let sets = words.iter().take_while(|w| setting(w).is_some()).count();
-        let own = &words[sets..];
-        match own.first().map(|w| w.text.as_str()) {
-            None => return,
-            Some("cd" | "pushd") => {
-                let to = own.iter().skip(1).find(|w| w.text != "--");
-                *here = to.and_then(|to| go(here.as_ref()?, to));
-                return;
-            }
-            Some("popd") => {
-                *here = None;
-                return;
-            }
-            _ => {}
-        }
-        let bare = unwrapped(&words);
-        let Some(first) = bare.first() else { return };
-        let mut at = here.clone();
-        if let Some(dir) = directory(&words[..words.len() - bare.len()]) {
-            at = at.and_then(|h| go(&h, &Word::new(dir)));
-        }
-        let name = name_of(&first.text);
-        if first.expands {
-            return self.unknown();
-        }
-        if let Some((script, _)) = in_shell(bare) {
-            return match script {
-                Some(script) => self.text(&script, name == "bash", at, depth + 1),
-                None => {
-                    let file = bare[1..].iter().find(|w| !w.text.starts_with(['-', '+']));
-                    match file {
-                        Some(file) => self.script(file, at, depth),
-                        None => self.other(at),
-                    }
-                }
-            };
-        }
-        if matches!(name, "make" | "gmake") {
-            return self.make(&bare[1..], at, depth);
-        }
-        if let Some(Call::One { name, dir, .. }) = script_call(bare) {
-            if let Some(dir) = dir {
-                at = at.and_then(|h| go(&h, &Word::new(&dir)));
-            }
-            if self.package(&name, &at, depth) {
-                return;
-            }
-            if tests_of(bare).is_none() {
-                return self.other(at);
-            }
-        }
-        if let Some(by) = tests_of(bare) {
-            let (dir, given) = self.given(by, bare, at);
-            return self.starts.push(Start {
-                known: dir.is_some(),
-                by: Some(by),
-                dir,
-                given,
-            });
-        }
-        if crate::listing::QUIET.contains(&name) || NO_TESTS.contains(&name) {
-            return;
-        }
-        // It can install something, and run nothing.
-        let next = bare.get(1).map_or("", |w| w.text.as_str());
-        if matches!(next, "install" | "ci" | "i" | "add" | "sync" | "build") {
-            return;
-        }
-        if first.text.contains('/') && !is_plain_program(&first.text) {
-            return self.script(first, at, depth);
-        }
-        self.other(at);
-    }
-
-    /// Something that may start a runner where it is.
-    fn other(&mut self, dir: Dir) {
-        self.starts.push(Start {
-            dir,
-            known: false,
-            by: None,
-            given: Vec::new(),
-        });
-    }
-
-    /// A script that a shell runs.
-    fn script(&mut self, file: &Word, here: Dir, depth: usize) {
-        let path = here.as_ref().map(|h| h.join(&file.text));
-        let text = path.as_ref().and_then(|p| read(p));
-        let is_shell = |t: &String| {
-            let first = t.lines().next().unwrap_or_default();
-            !first.starts_with("#!") && file.text.ends_with("sh") || {
-                let program = first.rsplit(['/', ' ']).next().unwrap_or_default();
-                first.starts_with("#!") && matches!(program, "sh" | "bash" | "dash" | "zsh")
-            }
-        };
-        let Some(text) = text.filter(is_shell) else {
-            return self.other(here);
-        };
-        // `cd "$(dirname "$0")/.."` goes to a place that is known.
-        let own = path.as_ref().and_then(|p| p.parent());
-        let own = own.map_or(String::new(), |d| d.to_string_lossy().into_owned());
-        let mut text = text;
-        for itself in [
-            "$(dirname \"$0\")",
-            "$(dirname $0)",
-            "$(dirname -- \"$0\")",
-            "$(dirname \"${BASH_SOURCE[0]}\")",
-            "$(dirname -- \"${BASH_SOURCE[0]}\")",
-            "${0%/*}",
-        ] {
-            text = text.replace(itself, &own);
-        }
-        self.text(&text, true, here, depth + 1);
-    }
-
-    /// Whether the package of `here` has the script `name`, which is followed.
-    fn package(&mut self, name: &str, here: &Dir, depth: usize) -> bool {
-        let Some(here) = here else { return false };
-        let is_there = |d: &&Path| d.join("package.json").is_file();
-        let Some(dir) = here.ancestors().find(is_there) else {
-            return false;
-        };
-        let text = read(&dir.join("package.json"));
-        let package: Option<serde_json::Value> = text.and_then(|t| serde_json::from_str(&t).ok());
-        let script = package
-            .as_ref()
-            .and_then(|p| p.get("scripts")?.get(name)?.as_str());
-        let Some(script) = script else { return false };
-        self.text(script, false, Some(dir.to_path_buf()), depth + 1);
-        true
-    }
-
-    /// The recipes of what `make` is to make.
-    fn make(&mut self, words: &[Word], here: Dir, depth: usize) {
-        let (mut here, mut file, mut goals) = (here, None, Vec::new());
-        let mut vars = BTreeMap::new();
-        let mut words = words.iter();
-        while let Some(w) = words.next() {
-            let value = |short: &str, long: &str| {
-                let attached = w.text.strip_prefix(short).filter(|v| !v.is_empty());
-                let long = w.text.strip_prefix(long).and_then(|v| v.strip_prefix('='));
-                long.or(attached.filter(|_| !w.text.starts_with("--")))
-                    .map(Word::new)
-            };
-            if matches!(w.text.as_str(), "-C" | "--directory") {
-                here = words.next().and_then(|to| go(here.as_ref()?, to));
-            } else if let Some(to) = value("-C", "--directory") {
-                here = here.and_then(|h| go(&h, &to));
-            } else if matches!(w.text.as_str(), "-f" | "--file" | "--makefile") {
-                file = words.next().map(|w| w.text.clone());
-            } else if let Some(of) = value("-f", "--file") {
-                file = Some(of.text);
-            } else if matches!(w.text.as_str(), "-n" | "--dry-run" | "--just-print") {
-                return;
-            } else if let Some((name, value)) = setting(w) {
-                vars.insert(name.to_string(), value.to_string());
-            } else if !w.text.starts_with('-') {
-                goals.push(w.text.clone());
-            }
-        }
-        let Some(dir) = here else {
-            return self.unknown();
-        };
-        let names = ["GNUmakefile", "makefile", "Makefile"];
-        let text = match file {
-            Some(file) => read(&dir.join(file)),
-            None => names.iter().find_map(|n| read(&dir.join(n))),
-        };
-        let recipes = text.and_then(|t| Makefile::read(&t, vars).recipes(&goals));
-        let Some(recipes) = recipes else {
-            return self.other(Some(dir));
-        };
-        for line in recipes {
-            self.text(&line, false, Some(dir.clone()), depth + 1);
-        }
-    }
-
-    /// The directory that a runner starts in, and which of its words are files
-    /// or directories. `None` where a word could be any.
-    fn given(&self, by: By, words: &[Word], here: Dir) -> (Dir, Vec<PathBuf>) {
-        /// What stands behind these is no test.
-        const VALUES: &[&str] = &[
-            "-c",
-            "-k",
-            "-m",
-            "-o",
-            "-p",
-            "-t",
-            "-n",
-            "-r",
-            "-I",
-            "-e",
-            "-W",
-            "-X",
-            "-u",
-            "-g",
-            "--config",
-            "--import",
-            "--require",
-            "--loader",
-            "--junitxml",
-            "--ignore",
-            "--deselect",
-            "--basetemp",
-            "--reporter",
-            "--test-reporter",
-            "--test-reporter-destination",
-            "--outputFile",
-            "--out",
-            "--format",
-            "--package",
-            "--testNamePattern",
-            "--test-name-pattern",
-            "--grep",
-            "--top-level-directory",
-            "--pattern",
-            "--timeout",
-            "--workers",
-            "--maxWorkers",
-            "--project",
-            "--manifest-path",
-        ];
-        const MOVES: &[&str] = &["--root", "--rootDir", "--dir", "--cwd"];
-        let Some(mut dir) = here else {
-            return (None, Vec::new());
-        };
-        // Their words are names of packages and tasks.
-        if matches!(
-            by,
-            By::Cargo | By::Nextest | By::Go | By::Surefire | By::Gradle
-        ) {
-            return (Some(dir), Vec::new());
-        }
-        let mut given = Vec::new();
-        let mut i = usize::from(!words[0].text.ends_with(".py") && !words[0].text.ends_with(".rb"));
-        while i < words.len() {
-            let w = &words[i];
-            i += 1;
-            let (flag, value) = match w.text.split_once('=') {
-                Some((flag, value)) => (flag, Some(Word::new(value))),
-                None => (w.text.as_str(), None),
-            };
-            if MOVES.contains(&flag) {
-                let to = value.or_else(|| words.get(i).cloned());
-                let Some(to) = to.and_then(|to| go(&dir, &to)) else {
-                    return (None, Vec::new());
-                };
-                dir = to;
-                i += 1;
-            } else if VALUES.contains(&flag) {
-                i += usize::from(value.is_none());
-            } else if w.expands && !w.text.starts_with('-') {
-                return (None, Vec::new());
-            } else if !w.text.starts_with('-') {
-                given.extend(file_or_dir(&dir, &w.text, by));
-            }
-        }
-        (Some(dir), given)
-    }
-}
-
-/// `cd` and what always goes on: what stands before a `cd` says nothing of
-/// whether it is reached.
-fn is_sure(pipe: &crate::shell::Pipe) -> bool {
-    pipe.commands.iter().all(|c| match c {
-        Command::Simple(words) => {
-            let first = words.first().map_or("", |w| w.text.as_str());
-            first == "cd" || !matches!(first, "[" | "[[" | "test" | "grep" | "command" | "which")
-        }
-        Command::Block(_) => false,
-    })
-}
-
-/// A program that is installed: `/usr/bin/tool`, `.venv/bin/tool`.
-fn is_plain_program(word: &str) -> bool {
-    word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("/bin/")
-}
-
-fn read(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return None;
-    }
-    let raw = std::fs::read(path).ok()?;
-    Some(String::from_utf8_lossy(&raw).into_owned())
-}
-
-/// The directory that `cd to` leads to.
-fn go(here: &Path, to: &Word) -> Dir {
-    if to.expands || to.text.is_empty() || to.text.starts_with('-') {
-        return None;
-    }
-    if to.text.contains(['$', '~', '*', '?', '`']) {
-        return None;
-    }
-    let dir = crate::paths::canonicalize(here.join(&to.text)).ok()?;
-    dir.is_dir().then_some(dir)
-}
-
-/// What a word names below `dir`: a file, a directory, the one that a pattern
-/// begins with, or a Python module.
-fn file_or_dir(dir: &Path, word: &str, by: By) -> Option<PathBuf> {
-    let word = word.split("::").next().unwrap_or(word);
-    let is_pattern = |c: Component<'_>| {
-        let part = c.as_os_str().to_string_lossy();
-        part.contains(['*', '?', '[', '{'])
-    };
-    let whole = Path::new(word);
-    let plain: PathBuf = whole.components().take_while(|c| !is_pattern(*c)).collect();
-    if plain.as_os_str().is_empty() {
-        return None;
-    }
-    let real = |p: PathBuf| crate::paths::canonicalize(p).ok();
-    if let Some(found) = real(dir.join(&plain)) {
-        // `tests:12` of RSpec has a line behind it.
-        return Some(found);
-    }
-    if by == By::Unittest && !word.contains('/') && word.contains('.') {
-        let of: Vec<&str> = word.split('.').collect();
-        return (1..=of.len()).rev().find_map(|n| {
-            let path = of[..n].join("/");
-            real(dir.join(format!("{path}.py"))).or_else(|| real(dir.join(path)))
-        });
-    }
-    let (file, line) = word.rsplit_once(':')?;
-    line.parse::<usize>().ok()?;
-    real(dir.join(file))
-}
-
-/// The rules of a Makefile, as far as they are plain.
-struct Makefile {
-    vars: BTreeMap<String, String>,
-    /// What each is made of, and its recipe.
-    rules: BTreeMap<String, (Vec<String>, Vec<String>)>,
-    first: Option<String>,
-}
-
-impl Makefile {
-    /// `set` are the variables that the command sets.
-    fn read(text: &str, set: BTreeMap<String, String>) -> Self {
-        let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
-        let mut out = Self {
-            vars: set.clone(),
-            rules: BTreeMap::new(),
-            first: None,
-        };
-        let mut open: Vec<String> = Vec::new();
-        for line in text.lines() {
-            if let Some(recipe) = line.strip_prefix('\t') {
-                for t in &open {
-                    let of = out.rules.entry(t.clone()).or_default();
-                    of.1.push(recipe.trim().to_string());
-                }
-                continue;
-            }
-            let line = line.split(" #").next().unwrap_or(line).trim_end();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            open.clear();
-            let plain = |s: &str| {
-                let s = s.trim().trim_end_matches([':', '?', '+', '!']).trim();
-                (!s.is_empty() && !s.contains([' ', ':', '\t'])).then(|| s.to_string())
-            };
-            if let Some((name, value)) = line.split_once('=')
-                && let Some(name) = plain(name.trim_start_matches("export "))
-            {
-                if !set.contains_key(&name) {
-                    out.vars.insert(name, value.trim().to_string());
-                }
-                continue;
-            }
-            let Some((targets, rest)) = line.split_once(':') else {
-                continue;
-            };
-            let rest = rest.trim_start_matches(':');
-            let (needs, recipe) = rest.split_once(';').unwrap_or((rest, ""));
-            for t in out.put_in(targets, "").split_whitespace() {
-                if out.first.is_none() && !t.starts_with('.') {
-                    out.first = Some(t.to_string());
-                }
-                let needs = out.put_in(needs, t);
-                let needs = needs.split_whitespace().filter(|n| *n != "|");
-                let needs: Vec<String> = needs.map(String::from).collect();
-                let of = out.rules.entry(t.to_string()).or_default();
-                of.0.extend(needs);
-                of.1.extend((!recipe.trim().is_empty()).then(|| recipe.trim().to_string()));
-                open.push(t.to_string());
-            }
-        }
-        out
-    }
-
-    /// With the variables that it sets in their places. `$$` is a `$` of the
-    /// shell.
-    fn put_in(&self, text: &str, target: &str) -> String {
-        let mut text = text.replace("$(MAKE)", "make").replace("${MAKE}", "make");
-        text = text.replace("$@", target);
-        for _ in 0..5 {
-            for (name, value) in &self.vars {
-                if text.contains('$') {
-                    text = text.replace(&format!("$({name})"), value);
-                    text = text.replace(&format!("${{{name}}}"), value);
-                }
-            }
-        }
-        text.replace("$$", "$")
-    }
-
-    /// The lines that are run for these goals, `None` if one is not there.
-    fn recipes(&self, goals: &[String]) -> Option<Vec<String>> {
-        let mut out = Vec::new();
-        let mut done = BTreeSet::new();
-        let first = self.first.clone().into_iter().collect::<Vec<_>>();
-        let goals = if goals.is_empty() { &first } else { goals };
-        for goal in goals {
-            self.rules.get(goal)?;
-            self.add(goal, &mut done, &mut out);
-        }
-        (!goals.is_empty()).then_some(out)
-    }
-
-    fn add(&self, goal: &str, done: &mut BTreeSet<String>, out: &mut Vec<String>) {
-        let Some((needs, recipe)) = self.rules.get(goal) else {
-            return;
-        };
-        if done.len() > 200 || !done.insert(goal.to_string()) {
-            return;
-        }
-        for n in needs {
-            self.add(n, done, out);
-        }
-        for line in recipe {
-            let line = line.trim_start_matches(['@', '-', '+', ' ']);
-            out.push(self.put_in(line, goal));
-        }
+/// The languages that a runner is for. Of [`By::Named`] and others nothing is
+/// known.
+pub(super) fn languages(by: By) -> &'static [Language] {
+    use Language::*;
+    match by {
+        By::Pytest | By::Unittest => &[Python],
+        By::Cargo | By::Nextest => &[Rust],
+        By::Go => &[Go],
+        By::Ruby | By::Rspec => &[Ruby],
+        By::Surefire | By::Gradle => &[Java, Kotlin],
+        By::Dotnet => &[CSharp],
+        By::Tap | By::Jest | By::Vitest | By::Mocha => &[JavaScript, TypeScript, Tsx],
+        By::Bun | By::Deno | By::Playwright => &[JavaScript, TypeScript, Tsx],
+        _ => &[],
     }
 }
