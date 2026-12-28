@@ -146,7 +146,8 @@ pub fn chat_url(base: &str) -> Result<String> {
         .split_once("://")
         .context("endpoint must be an http(s) URL")?;
     let authority = rest.split('/').next().unwrap_or_default();
-    if authority.contains('@') {
+    // Also where a `/` in the password ends the authority before the `@`.
+    if authority.contains('@') || crate::accept::shown_url(base) != base {
         bail!("credentials in the endpoint URL are refused; use --api-key-env");
     }
     let host = if let Some(v6) = authority.strip_prefix('[') {

@@ -56,6 +56,26 @@ fn host_of(url: &str) -> &str {
     }
 }
 
+/// `url` for a message: whoever is named in it, with a password or a token,
+/// is not shown. A `/` in a password ends the authority too early; what then
+/// looks like a port is none.
+fn shown_url(url: &str) -> std::borrow::Cow<'_, str> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.into();
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let after_host = authority.rsplit(']').next().unwrap_or_default();
+    let port = after_host.split_once(':').map_or("", |(_, port)| port);
+    let at = match authority.rfind('@') {
+        None if port.contains(|c: char| !c.is_ascii_digit()) => rest.rfind('@'),
+        at => at,
+    };
+    match at {
+        Some(at) => format!("{scheme}://***{}", &rest[at..]).into(),
+        None => url.into(),
+    }
+}
+
 /// Whether `host` is this machine, by its address or by the name for that.
 fn is_loopback(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();

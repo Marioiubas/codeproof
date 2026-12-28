@@ -432,7 +432,9 @@ fn is_url(s: &str) -> bool {
 
 /// Reads a local file or an `https://` URL (through `curl`, https only,
 /// size-capped). Plain `http://` and other schemes are refused.
+/// No message shows a password in it.
 pub fn fetch(location: &str) -> Result<Vec<u8>> {
+    let shown = super::shown_url(location);
     if is_url(location) {
         let out = super::curl(location)
             .args([
@@ -451,19 +453,21 @@ pub fn fetch(location: &str) -> Result<Vec<u8>> {
             .context("could not run curl to fetch an https location")?;
         if !out.status.success() {
             bail!(
-                "fetching {location} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "fetching {shown} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+                    .trim()
+                    .replace(location, &shown)
             );
         }
         return Ok(out.stdout);
     }
     if location.contains("://") {
-        bail!("only local paths and https:// URLs are supported, not {location}");
+        bail!("only local paths and https:// URLs are supported, not {shown}");
     }
     let p = Path::new(location);
-    let meta = std::fs::metadata(p).with_context(|| format!("{location} not found"))?;
+    let meta = std::fs::metadata(p).with_context(|| format!("{shown} not found"))?;
     if meta.len() > MAX_BYTES {
-        bail!("{location} is larger than {MAX_BYTES} bytes");
+        bail!("{shown} is larger than {MAX_BYTES} bytes");
     }
     Ok(std::fs::read(p)?)
 }
@@ -474,7 +478,7 @@ fn resolve(index_location: &str, rel: &str) -> Result<String> {
         return Ok(rel.to_string());
     }
     if rel.contains("://") {
-        bail!("unsupported location {rel}");
+        bail!("unsupported location {}", super::shown_url(rel));
     }
     if !safe_rel(rel) {
         bail!("index entry location {rel:?} must be a plain relative path or an https:// URL");
@@ -494,10 +498,11 @@ fn resolve(index_location: &str, rel: &str) -> Result<String> {
 
 pub fn load_index(location: &str) -> Result<Index> {
     let bytes = fetch(location)?;
-    let idx: Index = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{location} is not a pack index"))?;
+    let shown = super::shown_url(location);
+    let idx: Index =
+        serde_json::from_slice(&bytes).with_context(|| format!("{shown} is not a pack index"))?;
     if idx.schema != INDEX_SCHEMA {
-        bail!("{location}: unsupported index schema {:?}", idx.schema);
+        bail!("{shown}: unsupported index schema {:?}", idx.schema);
     }
     Ok(idx)
 }
