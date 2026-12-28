@@ -486,6 +486,19 @@ pub fn unsigned_part(artifact: &str, text: &str) -> anyhow::Result<Option<String
     Ok(unknown_field(artifact, &serde_json::from_str(text)?).map(|f| uncovered(&f)))
 }
 
+/// Reads the JSON that another tool wrote. An object that has a name twice is
+/// refused: only the last would be read, and `"failures": []` behind the
+/// failures made a pass of them (1.0.0-rc.12). No tool writes such a file.
+pub(crate) fn foreign_json(bytes: &[u8]) -> anyhow::Result<Value> {
+    let value = serde_json::from_slice(bytes)?;
+    if let Some(key) = std::str::from_utf8(bytes).ok().and_then(repeated_key) {
+        anyhow::bail!(
+            "an object in it has the field {key:?} twice, and which of them counts is not known: have the tool write the file again"
+        );
+    }
+    Ok(value)
+}
+
 /// The first name that an object in the JSON `text` has twice.
 pub(crate) fn repeated_key(text: &str) -> Option<String> {
     use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};

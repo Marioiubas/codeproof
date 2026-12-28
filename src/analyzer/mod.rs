@@ -38,7 +38,7 @@ mod tags;
 mod unwaited;
 pub(crate) mod unwritten;
 
-pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
+pub use tags::{LooseTag, Over, UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
@@ -2038,6 +2038,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unsure_output: Vec::new(),
+        loose_tags: Vec::new(),
         unanalyzed: Some(why),
     }
 }
@@ -2110,6 +2111,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unsure_output: Vec::new(),
+        loose_tags: Vec::new(),
         unanalyzed: None,
     };
     let tree = match parse_guarded(language, source) {
@@ -3120,6 +3122,15 @@ fn analyze_whole(
     {
         scope::attach(language, root, source, &tags, &mut analysis.tests);
     }
+    let around = std::cell::OnceCell::new();
+    analysis.loose_tags = tags.loose(root, source, &analysis.tests, |row| {
+        is_test_file || {
+            let tests: Vec<_> = analysis.tests.iter().collect();
+            let around =
+                around.get_or_init(|| scope::rows_around_tests(language, root, source, &tests));
+            around.iter().any(|(from, to)| (*from..=*to).contains(&row))
+        }
+    });
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
     }

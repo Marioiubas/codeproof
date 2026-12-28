@@ -142,7 +142,20 @@ pub fn serve_lines(input: impl BufRead, mut out: impl Write, cfg: &McpConfig) ->
             continue;
         };
 
-        let resp = handle_request_with_config(id, &req.method, &req.params, cfg);
+        // Of two, only the last would be read (as in `api`).
+        let text = std::str::from_utf8(trimmed).ok();
+        let resp = match text.and_then(crate::schemas::repeated_key) {
+            Some(key) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32600,
+                    message: format!("Invalid request: it has the field {key:?} twice"),
+                }),
+            },
+            None => handle_request_with_config(id, &req.method, &req.params, cfg),
+        };
         write_json_line(&mut out, &resp)?;
     }
 

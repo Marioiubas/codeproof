@@ -68,13 +68,22 @@ impl From<Envelope> for ApiRequest {
 
 /// Parses a request, or says what is wrong with it.
 pub(crate) fn parse_request(text: &[u8]) -> std::result::Result<ApiRequest, String> {
-    serde_json::from_slice(text).map_err(|e| {
+    let request = serde_json::from_slice(text).map_err(|e| {
         if e.is_data() {
             format!("invalid request: {e} (what a method takes goes into `params`)")
         } else {
             format!("request is not valid JSON: {e}")
         }
-    })
+    })?;
+    // In `params` the last of two is taken: `"strict": true, "strict": false`
+    // decided with less than was asked for (1.0.0-rc.12).
+    match std::str::from_utf8(text)
+        .ok()
+        .and_then(crate::schemas::repeated_key)
+    {
+        Some(key) => Err(format!("invalid request: it has the field {key:?} twice")),
+        None => Ok(request),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

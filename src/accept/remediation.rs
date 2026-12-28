@@ -22,6 +22,10 @@
 //! A decision made before v0.13 does not record the approver's key id; if
 //! such a decision used an approval, independence cannot be shown and the
 //! check is inconclusive.
+//!
+//! A pair of decisions neither of which was strict passes here: the default
+//! gate makes them so. The report says whether the fresh one was strict and
+//! what it warned of, and a strict gate takes only a report that says yes.
 
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, Integrity, SourceRef, Subject, SubjectKind,
@@ -36,6 +40,27 @@ use std::path::Path;
 /// The attribute of the check `remediation.outcome` with the commit that the
 /// fresh decision judged (1.0.0-rc.10).
 pub(super) const JUDGED_COMMIT: &str = "judged_commit";
+
+/// The attribute of the same check that says whether the fresh decision was
+/// strict (1.0.0-rc.12).
+const FRESH_STRICT: &str = "fresh_strict";
+
+/// How many warnings of the fresh decision are repeated.
+const MAX_WARNINGS: usize = 10;
+
+/// Why a strict gate does not take `report` for a remediation: whatever the
+/// fresh gate only warned of (unsigned evidence, a policy that is not pinned)
+/// was not shown, and a strict gate never sees that evidence itself.
+pub(super) fn not_strict(report: &AcceptanceReport) -> Option<String> {
+    let mut checks = report.checks.iter();
+    checks.find(|c| c.id.starts_with("remediation."))?;
+    let outcome = report.checks.iter().find(|c| c.id == "remediation.outcome");
+    match outcome.and_then(|c| c.attributes.get(FRESH_STRICT)).map(String::as_str) {
+        Some("true") => None,
+        Some(_) => Some("the fresh decision of a remediation was not strict: gate the fix with `gate --strict`, and run `codeproof remediation` again with that decision".into()),
+        None => Some("a remediation report does not say whether its fresh decision was strict: run `codeproof remediation` again".into()),
+    }
+}
 
 pub struct RemediationInput<'a> {
     pub original: &'a Decision,
@@ -681,6 +706,14 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
 
     let mut c =
         check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
+    c = c.attr(FRESH_STRICT, f.protection.strict.to_string());
+    // Whoever gates this report does not see what that gate warned of.
+    let shown = f.warnings.iter().take(MAX_WARNINGS).cloned();
+    let more = f.warnings.len().saturating_sub(MAX_WARNINGS);
+    for w in shown.chain((more > 0).then(|| format!("{more} more warning(s)"))) {
+        let mark = crate::limitations::MARK;
+        c = c.reason(format!("{mark}the fresh decision warned: {w}"));
+    }
     // An export of this report is about that commit.
     if let Some(head) = &f.protection.changed_paths_head {
         c = c.attr(JUDGED_COMMIT, head.clone());

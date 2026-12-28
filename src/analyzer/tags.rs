@@ -36,6 +36,30 @@ pub struct UnboundTag {
     pub why: &'static str,
 }
 
+/// A tag that binds to no test, though another test of its file can have the
+/// same requirement.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LooseTag {
+    pub line: usize,
+    pub id: String,
+    pub over: Over,
+}
+
+/// What a [`LooseTag`] stands over.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// A test that is commented out.
+    CommentedOut,
+    /// A call with this title and a function, `itIf(ci)("pays", () => …)`: a
+    /// test, but whether it runs is not known.
+    Call(String),
+    /// A test comes next, or ends there, but it is not about that one.
+    Apart,
+    /// Nothing that looks like a test.
+    Nothing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Blank,
@@ -608,6 +632,173 @@ impl<'s> Tags<'s> {
             }
         }
         (first..=end, tags)
+    }
+
+    /// The tags that bind to no test, each judged on its own: a test that is
+    /// left out is not made up for by another one of its requirement. A tag
+    /// in a comment that describes the file or a suite, where a test of the
+    /// file has the requirement, is none of them.
+    pub(super) fn loose(
+        &self,
+        root: Node<'_>,
+        source: &str,
+        tests: &[TestCase],
+        meant: impl Fn(usize) -> bool,
+    ) -> Vec<LooseTag> {
+        if self.tags.is_empty() {
+            return Vec::new();
+        }
+        let mut order: Vec<&TestCase> = tests.iter().collect();
+        order.sort_by_key(|t| t.line);
+        // Where the tests of a requirement begin, and the last row of all up
+        // to that one.
+        let mut by_id: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+        for t in &order {
+            for id in &t.requirement_ids {
+                let of = by_id.entry(id).or_default();
+                let end = of.last().map_or(0, |l| l.1).max(t.end_line.max(t.line) - 1);
+                of.push((t.line - 1, end));
+            }
+        }
+        let begins = |id: &str, from: usize, to: usize| {
+            by_id.get(id).is_some_and(|of| {
+                let i = of.partition_point(|(start, _)| *start < from);
+                of.get(i).is_some_and(|(start, _)| *start <= to)
+            })
+        };
+        let within = |id: &str, row: usize| {
+            by_id.get(id).is_some_and(|of| {
+                let i = of.partition_point(|(start, _)| *start <= row);
+                i > 0 && of[i - 1].1 >= row
+            })
+        };
+        let test_in = |from: usize, to: usize| {
+            let i = order.partition_point(|t| t.line - 1 < from);
+            order.get(i).is_some_and(|t| t.line - 1 <= to)
+        };
+        // The next row that is code, and whether a test that is commented out
+        // is on this row of a comment or below it.
+        let mut below = vec![(usize::MAX, false); self.rows.len() + 1];
+        for row in (0..self.rows.len()).rev() {
+            let (code, dead) = below[row + 1];
+            below[row] = match self.rows[row] {
+                Row::Blank => (code, false),
+                Row::Comment => {
+                    let b = &self.blocks[row];
+                    (code, dead || b.dead || b.test.is_some())
+                }
+                Row::Attribute(_) => (code, false),
+                Row::Code => (row, false),
+            };
+        }
+        let ends: BTreeSet<usize> = tests.iter().map(|t| t.end_line.max(t.line) - 1).collect();
+        let calls = self.calls_with_a_title(root, source);
+        // Those around a tag, the innermost last.
+        let (mut next_call, mut open) = (calls.iter().peekable(), Vec::new());
+        let mut out = Vec::new();
+        let tags = self.tags.iter().filter(|t| t.void != Some(NOT_HERE));
+        for t in tags.filter(|t| meant(t.row)) {
+            while let Some((from, (end, title))) = next_call.next_if(|(from, _)| **from <= t.row) {
+                while open.pop_if(|(_, end, _)| *end < *from).is_some() {}
+                open.push((*from, *end, title));
+            }
+            while open.pop_if(|(_, end, _)| *end < t.row).is_some() {}
+            // Around the tag, and no test in it: `itIf(ci)("pays", () => {`.
+            let around = open.last().filter(|(from, end, _)| !test_in(*from, *end));
+            let alone = self.row(t.row) == Row::Comment && !t.trailing;
+            let touched = if alone {
+                self.blocks[t.row].next
+            } else {
+                t.row
+            };
+            let (code, dead) = below[t.row];
+            for id in t.ids.iter().filter(|id| !within(id, t.row)) {
+                let over = match calls.get(&touched) {
+                    _ if dead => Over::CommentedOut,
+                    Some((end, _)) if begins(id, touched, *end) => continue,
+                    Some((_, title)) => Over::Call(title.clone()),
+                    None if around.is_some() => {
+                        around.map_or(Over::Nothing, |(_, _, title)| Over::Call(title.to_string()))
+                    }
+                    None if begins(id, code, code) => continue,
+                    None if alone && test_in(code, code) => Over::Apart,
+                    // `}); // @req(X)`
+                    None if t.trailing && ends.contains(&t.row) => Over::Apart,
+                    None if by_id.contains_key(id.as_str()) => continue,
+                    None => Over::Nothing,
+                };
+                out.push(LooseTag {
+                    line: t.row + 1,
+                    id: id.clone(),
+                    over,
+                });
+            }
+        }
+        out.dedup();
+        out
+    }
+
+    /// The calls that begin a row and look like a test, by that row: its last row
+    /// and the title. `itIf(ci)("pays", () => …)`, `it_slow "pays" do`. What
+    /// prepares a test, and a function of something else (`jest.mock("./db", () =>
+    /// …)`), is none.
+    fn calls_with_a_title(&self, root: Node<'_>, source: &str) -> BTreeMap<usize, (usize, String)> {
+        let mut out = BTreeMap::new();
+        let text = |n: Node<'_>| node_text(n, source);
+        preorder(root, |n, _| {
+            let (at, end) = (n.start_position(), n.end_position().row);
+            let first = || {
+                self.lines
+                    .get(at.row)
+                    .is_some_and(|l| indent(l) == at.column)
+            };
+            if !matches!(n.kind(), "call_expression" | "call")
+                || out.contains_key(&at.row)
+                || !first()
+            {
+                return Visit::Descend;
+            }
+            let of = n
+                .child_by_field_name("function")
+                .or(n.child_by_field_name("method"));
+            let Some(called) = of.or_else(|| n.named_child(0)) else {
+                return Visit::Descend;
+            };
+            let mut parts: Vec<Node<'_>> = Vec::new();
+            let mut open = vec![n];
+            while let Some(p) = open.pop() {
+                let mut w = p.walk();
+                for c in p.named_children(&mut w).filter(|c| *c != called) {
+                    let kind = c.kind();
+                    match kind.contains("argument") || kind == "call_suffix" {
+                        true => open.push(c),
+                        false => parts.push(c),
+                    }
+                }
+            }
+            parts.sort_by_key(|p| p.start_byte());
+            let title = parts.first().filter(|p| p.kind().contains("string"));
+            let runs = |p: &Node<'_>| {
+                let kind = p.kind();
+                ["function", "lambda", "block"]
+                    .iter()
+                    .any(|k| kind.contains(k))
+            };
+            let plain = called.kind().contains("identifier");
+            let name = text(called).trim();
+            let name = name.split(['(', '[']).next().unwrap_or(name);
+            let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
+            let prepares = ["before", "after", "setup", "teardown", "mock"];
+            let known = plain || !name.contains('.') || is_test_call(name);
+            if let Some(title) = title.filter(|_| known && parts.iter().any(runs))
+                && !prepares.iter().any(|p| last.starts_with(p))
+            {
+                let title = text(*title).trim_matches(['"', '\'', '`']).to_string();
+                out.insert(at.row, (end, title));
+            }
+            Visit::Descend
+        });
+        out
     }
 
     /// Whether the comment on `row` names more than any test must be given.

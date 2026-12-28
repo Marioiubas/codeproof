@@ -601,11 +601,21 @@ mod win_job {
         SetInformationJobObject, TerminateJobObject,
     };
 
-    /// A job object that kills every process in it when killed or closed.
+    /// A job object that kills every process in it when killed, or (but for
+    /// [`Job::loose`]) closed.
     pub struct Job(HANDLE);
 
     impl Job {
         pub fn new() -> Option<Self> {
+            Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        }
+
+        /// One whose processes go on when it is closed.
+        pub fn loose() -> Option<Self> {
+            Self::with_limits(0)
+        }
+
+        fn with_limits(limits: u32) -> Option<Self> {
             // SAFETY: plain Win32 calls on a handle this struct owns; the
             // limit struct is zero-initialised (valid for this C struct) and
             // passed with its exact size.
@@ -615,7 +625,7 @@ mod win_job {
                     return None;
                 }
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags = limits;
                 let ok = SetInformationJobObject(
                     h,
                     JobObjectExtendedLimitInformation,
@@ -653,6 +663,44 @@ mod win_job {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+/// A command and all that it starts, to be stopped together. Unlike a test
+/// run, dropping it stops nothing.
+pub(crate) struct Group {
+    #[cfg(unix)]
+    _registration: crate::interrupt::Registration,
+    #[cfg(windows)]
+    job: Option<win_job::Job>,
+}
+
+impl Group {
+    pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<(std::process::Child, Self)> {
+        #[cfg(unix)]
+        {
+            std::os::unix::process::CommandExt::process_group(cmd, 0);
+            let (child, _registration) = crate::interrupt::spawn_group(cmd)?;
+            Ok((child, Self { _registration }))
+        }
+        #[cfg(windows)]
+        {
+            let child = cmd.spawn()?;
+            let job = win_job::Job::loose().filter(|j| j.assign(&child));
+            Ok((child, Self { job }))
+        }
+    }
+
+    /// Stops all of it, and waits for `child`, its first process.
+    pub(crate) fn kill(&self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        kill_process_group(child.id() as libc::pid_t);
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 

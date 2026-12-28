@@ -781,7 +781,7 @@ pub(crate) struct UnseenRequirements {
     /// sets no `min_level`. One that does has said what it accepts.
     pub relied_on: Vec<String>,
     /// What to say where nothing in the policy asks for them.
-    pub not_asked: Option<String>,
+    pub not_asked: Vec<String>,
 }
 
 fn level_of(check: &Check) -> EvidenceLevel {
@@ -805,7 +805,12 @@ pub(crate) fn unseen_requirements(
     policy: &Policy,
     reports: &[AcceptanceReport],
 ) -> UnseenRequirements {
+    // By the cause: what is seen, and the way out.
     const NOT_SEEN: &str = "no result names the tests mapped to them";
+    const LEFT_OUT: &str =
+        "a mapped test is skipped or commented out in the source, and no result shows it passing";
+    const LET_RUN: &str =
+        "Let that test run or take the requirement off it (the reasons of the check name it)";
     const WAY_OUT: &str = "Use a reporter that names each test (`pytest -v`, `python -m unittest -v -b`, `go test -v`, `cargo test`, `node --test --test-reporter=tap`, `ruby test_x.rb -v`) or a JUnit file in `[project] results`";
     const ACCEPT: &str = "accept it: leave the rules as they are, and add one about `requirement.*` that states `min_level = \"traced\"`";
     // What such a rule asks of other checks must not go with the level.
@@ -817,8 +822,8 @@ pub(crate) fn unseen_requirements(
         .filter_map(|r| Some((r, Glob::new(&r.checks).ok()?.compile_matcher())))
         .collect();
     // By the rule that relies on them, in the order they are found.
-    let mut relied: Vec<(String, Vec<&str>)> = Vec::new();
-    let mut not_asked = Vec::new();
+    let mut relied: Vec<((&str, String), Vec<&str>)> = Vec::new();
+    let mut not_asked: Vec<((&str, &str), Vec<&str>)> = Vec::new();
     let software = |r: &&AcceptanceReport| r.subject.kind == SubjectKind::Software;
     for rep in reports.iter().filter(software) {
         let about = |id: &str| -> Vec<&Rule> {
@@ -848,10 +853,14 @@ pub(crate) fn unseen_requirements(
             {
                 continue;
             }
+            let (cause, way) = match crate::limitations::left_out_in_source(&c.reasons) {
+                true => (LEFT_OUT, LET_RUN),
+                false => (NOT_SEEN, WAY_OUT),
+            };
             let own = about(&c.id);
             let who = match own.iter().find(|r| r.min_level.is_none()) {
                 Some(r) => format!(
-                    "rule `{}` sets no `min_level`. {WAY_OUT}, or {}",
+                    "rule `{}` sets no `min_level`. {way}, or {}",
                     r.id,
                     match r.checks.starts_with("requirement.") {
                         true => "accept it with `min_level = \"traced\"` in that rule",
@@ -861,42 +870,60 @@ pub(crate) fn unseen_requirements(
                 None if !own.is_empty() => continue,
                 None if policy.policy.require_all_checks_pass => {
                     format!(
-                        "`require_all_checks_pass` asks for them, and no rule about them sets `min_level`. {WAY_OUT}, or {ACCEPT}"
+                        "`require_all_checks_pass` asks for them, and no rule about them sets `min_level`. {way}, or {ACCEPT}"
                     )
                 }
                 None => match whole.first() {
                     Some(r) => format!(
-                        "rule `{}` takes the verdict that rests on them, and no rule about them sets `min_level`. {WAY_OUT}, or {ACCEPT}",
+                        "rule `{}` takes the verdict that rests on them, and no rule about them sets `min_level`. {way}, or {ACCEPT}",
                         r.id
                     ),
                     None => {
-                        not_asked.push(c.id.as_str());
+                        match not_asked.iter_mut().find(|(w, _)| *w == (cause, way)) {
+                            Some((_, ids)) => ids.push(&c.id),
+                            None => not_asked.push(((cause, way), vec![&c.id])),
+                        }
                         continue;
                     }
                 },
             };
+            let who = (cause, who);
             match relied.iter_mut().find(|(w, _)| *w == who) {
                 Some((_, ids)) => ids.push(&c.id),
                 None => relied.push((who, vec![&c.id])),
             }
         }
     }
-    let relied = relied.iter().map(|(who, ids)| {
+    let relied = relied.iter().map(|((cause, who), ids)| {
         format!(
-            "{}: {NOT_SEEN} (their evidence level is below `{}`), and {who}",
+            "{}: {cause} (their evidence level is below `{}`), and {who}",
             super::gate::few(ids),
             SEEN_TO_RUN.label()
         )
     });
+    let not_asked = not_asked.iter().map(|((cause, way), ids)| {
+        format!(
+            "{}: {cause}, and no rule asks for these requirements: the decision says nothing of them. {way}, and have a rule ask for `requirement.*`",
+            super::gate::few(ids)
+        )
+    });
     UnseenRequirements {
         relied_on: relied.collect(),
-        not_asked: (!not_asked.is_empty()).then(|| {
-            format!(
-                "{}: {NOT_SEEN}, and no rule asks for these requirements: the decision says nothing of them. {WAY_OUT}, and have a rule ask for `requirement.*`",
-                super::gate::few(&not_asked)
-            )
-        }),
+        not_asked: not_asked.collect(),
     }
+}
+
+/// Whether the policy looks at a check of `report` whose id begins with
+/// `prefix`.
+pub(crate) fn asks_for(policy: &Policy, report: &AcceptanceReport, prefix: &str) -> bool {
+    let of = |r: &&Rule| r.subject.is_none_or(|k| k == report.subject.kind);
+    policy.policy.require_all_checks_pass
+        || policy.rules.iter().filter(of).any(|r| {
+            let glob = Glob::new(&r.checks).ok().map(|g| g.compile_matcher());
+            let asked = |id: &str| r.checks == id || glob.as_ref().is_some_and(|g| g.is_match(id));
+            let mut checks = report.checks.iter().filter(|c| c.id.starts_with(prefix));
+            checks.any(|c| asked(&c.id))
+        })
 }
 
 /// The requirement that `check` shows by a contract that held. The title is
