@@ -80,7 +80,8 @@ pub fn resolve_worker_jobs(requested: usize) -> usize {
 /// Honest scoring:
 /// - `conclusive_score_pct`: `Some(killed / (killed + survived) * 100.0)` when `killed + survived > 0`, else `None`.
 /// - `conclusive_rate_pct`: `Some((killed + survived) / tested * 100.0)` when `tested > 0`, else `None`.
-/// - Timeouts, compile errors, and infrastructure errors never count as killed mutants.
+/// - Timeouts, compile errors, and infrastructure errors never count as killed mutants. A run
+///   that failed and names no failed test or error is one of the latter (1.0.0-rc.12).
 pub fn run_mutation_testing(
     root: &Path,
     config: &CodeProofConfig,
@@ -582,20 +583,34 @@ fn run_worker_bucket(
             .min(policy.timeout.as_millis() as u64),
     );
 
+    // A runner that counts its tests when they pass names what failed, too. If
+    // it does not, something else ended the run (`os._exit(1)` in a
+    // `conftest.py` that knows the hash of the source), and no test saw the
+    // mutant. A quiet runner never says: its exit code is all there is.
+    let tells = crate::run_outcome::has_sum(&baseline.failures);
+    let is_told = |e: &crate::runner::CommandExecution| {
+        let [out, err] = e.output();
+        !tells || e.by_signal || crate::run_outcome::names_a_failure(out, err)
+    };
+
     // The outcome of one command for the mutant that is in place now. A kill
     // over a port in use is one only if, alone, the code as it is passes and
     // the mutant still fails: then the port was free, and the tests are about
     // ports themselves.
     let judge = |tree: &mut Tree, command: &str, file: &Path, mutated: &[u8]| {
         let status = |e: &crate::runner::CommandExecution| {
-            classify_execution(
+            let status = classify_execution(
                 e.timed_out,
                 e.passed && says_failed(command, e).is_none(),
                 e.zero_tests_detected,
                 e.exit_code,
                 e.output()[0],
                 e.output()[1],
-            )
+            );
+            match status {
+                MutantStatus::Killed if !is_told(e) => MutantStatus::InfraError,
+                status => status,
+            }
         };
         let first = turns.shared(|| run(command, mutant_timeout))?;
         let found = (status(&first), first.duration_ms);

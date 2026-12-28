@@ -1065,6 +1065,45 @@ pub(crate) fn some_of(names: &[impl AsRef<str>]) -> String {
     text
 }
 
+/// Whether the runner itself printed a sum of this run.
+pub(crate) fn has_sum(said: &Failures) -> bool {
+    let whole = |s: &Sum| s.kind == Kind::Whole;
+    said.sums.iter().any(|s| s.list.iter().any(whole))
+}
+
+/// Whether a run that failed says why: it names or counts a test that failed,
+/// or an error that ends a run before its tests do.
+pub(crate) fn names_a_failure(stdout: &str, stderr: &str) -> bool {
+    static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:E +)?(?:Uncaught )?[\w.$:]*(?:Error|Exception)(?:[: ]|$)",
+            r"|^(?:Traceback \(most recent|panic: |(?:PHP )?(?:Fatal|Parse) error: |error: |Exception in thread )",
+            r"|^(?i:unhandled exception)|\([A-Z]\w*(?:Error|Exception)\)|\bpanicked at\b",
+            r"|^(?:sh: |bash: )?(?:.*: )? *(?:\d+ +)?(?:Segmentation fault|Aborted|Bus error|Illegal instruction)\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b",
+        ))
+        .expect("a pattern")
+    });
+    let is_error = |line: &str| {
+        let line = line.trim();
+        // What Bun says of any script that did not end with 0, and pytest of a
+        // `conftest.py` that calls `pytest.exit()`. It names an error below.
+        const ANY: [&str; 2] = ["error: script ", "ImportError while loading conftest"];
+        ERROR.is_match(line) && !ANY.iter().any(|any| line.starts_with(any))
+    };
+    let mut lines = stdout.lines().chain(stderr.lines());
+    if lines.any(is_error) {
+        return true;
+    }
+    let said = lines::said(None, stdout, stderr).into_failures("", None);
+    let red = |s: &Sum| s.failed > 0 && s.failed != LOST;
+    said.sums.iter().any(|s| {
+        let more = s.before.iter().chain(&s.last);
+        let more = more.chain(s.go.held.as_ref().map(|(_, sum)| sum));
+        s.list.iter().chain(more).any(red) || s.lines.names_a_failure()
+    }) || crate::observed::parse_plain(None, stdout, stderr, true)
+        .is_some_and(|o| !o.failed.is_empty())
+}
+
 /// Judges a run elsewhere, of which only the output is here.
 pub(crate) fn judge_text(
     command: &str,
