@@ -588,9 +588,12 @@ fn run_worker_bucket(
     // `conftest.py` that knows the hash of the source), and no test saw the
     // mutant. A quiet runner never says: its exit code is all there is.
     let tells = crate::run_outcome::has_sum(&baseline.failures);
+    let [out, err] = baseline.output();
+    let known = crate::run_outcome::errors_in(out, err).chain(refusals_in(out, err));
+    let known: BTreeSet<String> = known.map(str::to_string).collect();
     let is_told = |e: &crate::runner::CommandExecution| {
         let [out, err] = e.output();
-        !tells || e.by_signal || crate::run_outcome::names_a_failure(out, err)
+        !tells || e.by_signal || crate::run_outcome::names_a_failure(out, err, &known)
     };
 
     // The outcome of one command for the mutant that is in place now. A kill
@@ -608,7 +611,13 @@ fn run_worker_bucket(
                 e.output()[1],
             );
             match status {
-                MutantStatus::Killed if !is_told(e) => MutantStatus::InfraError,
+                MutantStatus::Killed if !is_told(e) => {
+                    let [out, err] = e.output();
+                    match refusals_in(out, err).any(|line| !known.contains(line)) {
+                        true => MutantStatus::CompileError,
+                        false => MutantStatus::InfraError,
+                    }
+                }
                 status => status,
             }
         };
@@ -734,6 +743,25 @@ fn looks_like_compile_error(stdout: &str, stderr: &str) -> bool {
         // `go vet`, `go build` or `go test -c` before the tests: the
         // compiler's lines, with no test that failed.
         || (!combined.contains("--- FAIL:") && combined.lines().any(is_go_compiler_line))
+}
+
+/// The lines in which a checker of types or of style says that it refuses the
+/// code. It stands beside the tests (`mypy . && pytest`), and what it refuses
+/// is as good as what does not compile, if no test failed.
+fn refusals_in<'a>(stdout: &'a str, stderr: &'a str) -> impl Iterator<Item = &'a str> {
+    static FORM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            // mypy; pyright: `/x/a.py:2:12 - error: Operator "-" …`
+            r"^\S+\.\w+:\d+(?::\d+)?(?:: | - )error: \S",
+            // ruff and flake8, and ruff, Biome and mypy at the end.
+            r"|^\S+\.\w+:\d+:\d+: [A-Z]{1,4}\d{2,5}:? \S|^Found [1-9]\d* errors?\b",
+            // ESLint: `✖ 1 problem (1 error, 0 warnings)`
+            r"|^✖ \d+ problems? \([1-9]\d* errors?, ",
+        ))
+        .expect("a constant pattern")
+    });
+    let lines = stdout.lines().chain(stderr.lines()).map(str::trim);
+    lines.filter(|line| FORM.is_match(line))
 }
 
 /// `./name.go:4:9: invalid operation: …`, also after `vet: `. What a test

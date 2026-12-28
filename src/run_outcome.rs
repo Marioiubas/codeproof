@@ -1071,27 +1071,33 @@ pub(crate) fn has_sum(said: &Failures) -> bool {
     said.sums.iter().any(|s| s.list.iter().any(whole))
 }
 
-/// Whether a run that failed says why: it names or counts a test that failed,
-/// or an error that ends a run before its tests do.
-pub(crate) fn names_a_failure(stdout: &str, stderr: &str) -> bool {
+/// The lines that name an error of a kind that ends a run before its tests do.
+pub(crate) fn errors_in<'a>(stdout: &'a str, stderr: &'a str) -> impl Iterator<Item = &'a str> {
     static ERROR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"^(?:E +)?(?:Uncaught )?[\w.$:]*(?:Error|Exception)(?:[: ]|$)",
             r"|^(?:Traceback \(most recent|panic: |(?:PHP )?(?:Fatal|Parse) error: |error: |Exception in thread )",
             r"|^(?i:unhandled exception)|\([A-Z]\w*(?:Error|Exception)\)|\bpanicked at\b",
-            r"|^(?:sh: |bash: )?(?:.*: )? *(?:\d+ +)?(?:Segmentation fault|Aborted|Bus error|Illegal instruction)\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b",
+            r"|^(?:.*(?:: |\] ))? *(?:\d+ +)?(?:Segmentation fault|Aborted|Bus error|Illegal instruction)\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b",
+            // `make: *** [Makefile:2: test] Error 139`
+            r"|^\S+: \*\*\* \[.*\] Error 13[2-689]\b",
         ))
         .expect("a pattern")
     });
-    let is_error = |line: &str| {
-        let line = line.trim();
+    let is_error = |line: &&str| {
         // What Bun says of any script that did not end with 0, and pytest of a
         // `conftest.py` that calls `pytest.exit()`. It names an error below.
         const ANY: [&str; 2] = ["error: script ", "ImportError while loading conftest"];
         ERROR.is_match(line) && !ANY.iter().any(|any| line.starts_with(any))
     };
-    let mut lines = stdout.lines().chain(stderr.lines());
-    if lines.any(is_error) {
+    let lines = stdout.lines().chain(stderr.lines());
+    lines.map(str::trim).filter(is_error)
+}
+
+/// Whether a run that failed says why: it names or counts a test that failed,
+/// or an error of which nothing was `known` when it passed.
+pub(crate) fn names_a_failure(stdout: &str, stderr: &str, known: &BTreeSet<String>) -> bool {
+    if errors_in(stdout, stderr).any(|line| !known.contains(line)) {
         return true;
     }
     let said = lines::said(None, stdout, stderr).into_failures("", None);
