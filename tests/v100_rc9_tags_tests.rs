@@ -55,6 +55,7 @@ fn strings(v: &Value) -> Vec<&str> {
 fn each(cases: Vec<(&String, &Value)>, check: impl Fn(&str, &Value) -> Option<String> + Sync) {
     let next = AtomicUsize::new(0);
     let wrong = Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
@@ -252,6 +253,7 @@ fn handed(language: &str, refused: usize) {
     let all: Vec<_> = single.chain([(vec![0, 1], ways.clone())]).collect();
     let next = AtomicUsize::new(0);
     let sum = Mutex::new((Vec::new(), 0));
+    served::hold();
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {

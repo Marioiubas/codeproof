@@ -116,8 +116,16 @@ impl Drop for User {
     }
 }
 
-fn ask(method: &str, dir: &Path) -> Value {
+/// Makes this thread, that of a test, one of those that ask. A test whose
+/// threads ask says it before it starts them: nobody waits until such a thread
+/// has cleaned up, so the tests could be over first and leave directories.
+#[allow(dead_code, reason = "not every user of this file has it")]
+pub fn hold() {
     USER.with(|_| ());
+}
+
+fn ask(method: &str, dir: &Path) -> Value {
+    hold();
     let idle = IDLE.lock().unwrap().pop();
     let mut server = idle.unwrap_or_else(Server::start);
     let request = json!({"id": 1, "method": method, "params": {"path": dir}});

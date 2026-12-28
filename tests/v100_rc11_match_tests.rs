@@ -269,6 +269,7 @@ fn check(text: &str, least: usize) {
     let cases = cases(text);
     assert!(cases.len() >= least, "{} cases", cases.len());
     let wrong = std::sync::Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for part in cases.chunks(cases.len().div_ceil(4)) {
             let wrong = &wrong;
@@ -387,6 +388,7 @@ fn each_recorded_output_is_judged_the_same_in_colour() {
         let requirements = r["requirements"].as_array().unwrap().iter().map(of);
         (r["verdict"].clone(), requirements.collect::<Vec<_>>())
     };
+    served::hold();
     std::thread::scope(|s| {
         for part in some.chunks(some.len().div_ceil(4)) {
             s.spawn(move || {
