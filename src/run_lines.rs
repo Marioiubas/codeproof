@@ -15,7 +15,7 @@
 
 use crate::exit_path::{Fate, Run};
 use crate::listing::{name_of, unwrapped};
-use crate::run_outcome::By;
+use crate::run_outcome::{By, taken};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -88,7 +88,7 @@ type Open = BTreeMap<(By, How), Line>;
 /// Whether a sum of the first ends a run of the second.
 pub(crate) fn ends(sum: By, by: By) -> bool {
     match sum {
-        By::Build => by.ignores_failures(),
+        By::Build => by == By::Build || by.ignores_failures(),
         // Vitest writes the JSON of Jest.
         By::Jest => matches!(by, By::Jest | By::Vitest),
         _ => by == sum,
@@ -190,6 +190,62 @@ impl Lines {
     }
 }
 
+/// `go test -c`: what it makes is a program that names no package.
+pub(crate) fn makes_a_program(run: &Run) -> bool {
+    run.by == By::Go && run.text.split_whitespace().any(|w| w == "-c")
+}
+
+/// Whether it only lists its tests, builds them or tells its version.
+fn runs_no_test(run: &Run) -> bool {
+    const NONE: &[&str] = &[
+        "-h",
+        "--help",
+        "--version",
+        "--list",
+        "--listTests",
+        "--list-tests",
+        "--list-suites",
+        "--list-groups",
+        "--atleast-version",
+        "--check-version",
+        "--showConfig",
+        "--clearCache",
+        "--collect-only",
+        "--co",
+        "--no-run",
+    ];
+    let words: Vec<&str> = run.text.split_whitespace().collect();
+    let given = unwrapped(&words).get(1..).unwrap_or_default();
+    let is_list = match run.by {
+        By::Vitest => given.first() == Some(&"list"),
+        By::Nextest => matches!(given.get(1), Some(&("list" | "archive" | "show-config"))),
+        _ => false,
+    };
+    // What is behind it is for the tests.
+    let mut own = given.iter().take_while(|w| **w != "-args");
+    is_list
+        || own.any(|w| {
+            let of = w.split_once('=').map_or(*w, |(name, _)| name);
+            NONE.contains(&of)
+                || match run.by {
+                    By::Go => matches!(of, "-c" | "-list"),
+                    By::Dotnet => of == "-t",
+                    By::Jest | By::Vitest => of == "-v",
+                    _ => false,
+                }
+        })
+}
+
+/// The runs, but for a call of a runner that runs no test beside one that does:
+/// `phpunit --version && phpunit`. Alone, it stays for what it is.
+pub(crate) fn with_tests(runs: &[Run]) -> Vec<Run> {
+    let runs_some = |by: By| runs.iter().any(|r| r.by == by && !runs_no_test(r));
+    let all = runs.iter();
+    all.filter(|r| !runs_no_test(r) || !runs_some(r.by))
+        .cloned()
+        .collect()
+}
+
 /// Whether it always has a sum on the console, as the command starts it.
 fn has_sum(run: &Run) -> bool {
     let words: Vec<&str> = run.text.split_whitespace().collect();
@@ -201,9 +257,17 @@ fn has_sum(run: &Run) -> bool {
         By::Unittest => matches!(name_of(name), "unittest" | "nose2" | "nosetests" | "trial"),
         By::Ruby => matches!(name_of(name), "rails"),
         By::Tap => given.contains(&"--test"),
-        By::Surefire | By::Gradle => !given.iter().any(|w| matches!(*w, "-q" | "--quiet")),
         _ => true,
     };
+    is_runner && !is_told_none(run)
+}
+
+/// Whether it is told to print no sum, or does something else than to test.
+fn is_told_none(run: &Run) -> bool {
+    let words: Vec<&str> = run.text.split_whitespace().collect();
+    let given = unwrapped(&words).get(1..).unwrap_or_default();
+    let is_quiet =
+        run.by.ignores_failures() && given.iter().any(|w| matches!(*w, "-q" | "--quiet"));
     const OTHER: &[&str] = &[
         "--list",
         "--version",
@@ -219,7 +283,10 @@ fn has_sum(run: &Run) -> bool {
     let other = |w: &str| {
         OTHER.iter().any(|o| w.starts_with(o)) || matches!(w, "-h" | "-V" | "-o" | "bench")
     };
-    is_runner && !given.iter().any(|w| other(w)) && reporters(run.by, given) != Some(false)
+    is_quiet
+        || runs_no_test(run)
+        || given.iter().any(|w| other(w))
+        || reporters(run.by, given) == Some(false)
 }
 
 /// Whether one of the reporters that are asked for has a sum, if any is.
@@ -265,19 +332,40 @@ fn reporters(by: By, given: &[&str]) -> Option<bool> {
             asked.push(value);
         }
     }
-    let of = |w: &&str| WITH_SUM.contains(&w.trim_matches(['\'', '"']));
+    // That of Node prints points only.
+    let of = |w: &&str| {
+        let w = w.trim_matches(['\'', '"']);
+        WITH_SUM.contains(&w) && !(by == By::Tap && w == "dot")
+    };
     (!asked.is_empty()).then(|| asked.iter().any(of))
 }
 
 /// A line of a run that has no sum. `ended` tells how many sums there are in
 /// a stream that end a run of a runner.
+///
+/// Once there are as many as the command starts runs of it, each run ended, and
+/// what comes behind them is of another program (`rspec && rubocop`), of a test
+/// whose output comes late, or it is shown again (`grep PASS log`).
 pub(crate) fn without_sum(
     runs: &[Run],
     streams: [&Lines; 2],
     ended: impl Fn(usize, By) -> usize,
 ) -> Option<(By, Line)> {
+    // A run that said it had no test ended, too.
+    let empty: usize = streams.iter().map(|s| s.empty).sum();
+    let sums = |by: By| ended(0, by) + ended(1, by) + empty;
+    let is_done = |by: By| {
+        let of = || runs.iter().filter(|r| r.by == by);
+        let started = taken(of().filter(|r| !r.again && !is_told_none(r)));
+        // Of each module Maven has one, and one of the build.
+        let end = if by.ignores_failures() { By::Build } else { by };
+        started > 0 && !of().any(Run::is_several) && sums(end) >= started
+    };
     let of = |hows: &[How], by: By| -> Vec<(By, Line)> {
         let mut found = Vec::new();
+        if is_done(by) {
+            return found;
+        }
         for (s, lines) in streams.iter().enumerate() {
             // The sum can be in the other stream. Nextest lists some once more
             // behind it.
@@ -293,9 +381,11 @@ pub(crate) fn without_sum(
     let mut found = Vec::new();
     // Else it may be what a test of another runner started.
     let may_be_any = |r: &Run| matches!(r.by, By::Unittest | By::Ruby | By::Tap | By::Named);
-    if runs.iter().all(may_be_any) {
-        found.extend(of(&[How::Sure], By::Unittest));
-        found.extend(of(&[How::Sure], By::Ruby));
+    for by in [By::Unittest, By::Ruby] {
+        let is_its = |r: &Run| r.by == by || r.by == By::Named;
+        if runs.iter().all(may_be_any) && (runs.is_empty() || runs.iter().any(is_its)) {
+            found.extend(of(&[How::Sure], by));
+        }
     }
     let mut counted = BTreeSet::new();
     let named = |r: &&Run| !r.is_several() && !r.gone && has_sum(r);
@@ -305,12 +395,11 @@ pub(crate) fn without_sum(
         if !run.away {
             found.extend(of(&[How::Points], by));
         }
-        let sums = ended(0, by) + ended(1, by);
         // Its titles are any text. That it was asked for them says enough.
         let words: Vec<&str> = run.text.split_whitespace().collect();
         let tells = by == By::Rspec && !run.away && reporters(by, &words) == Some(true);
         let first = streams.iter().find_map(|s| s.first.clone());
-        if let Some(text) = first.filter(|_| tells && sums == 0) {
+        if let Some(text) = first.filter(|_| tells && sums(by) == 0) {
             found.push((
                 by,
                 Line {
@@ -319,8 +408,7 @@ pub(crate) fn without_sum(
                 },
             ));
         }
-        // Each that surely ran has a sum, or it said that it had no test.
-        let empty: usize = streams.iter().map(|s| s.empty).sum();
+        // Each that surely ran has a sum.
         let is_due = |r: &Run| {
             r.fate == Fate::Own && r.asked.is_none() && r.way.is_none() && !r.again && !r.away
         };
@@ -329,7 +417,7 @@ pub(crate) fn without_sum(
             && !by.has_many_sums()
             && all.clone().all(|r| is_due(r) && has_sum(r))
             && !streams.iter().any(|s| s.is_part)
-            && all.count() > sums + empty
+            && all.count() > sums(by)
         {
             let mut seen = streams.iter().flat_map(|s| &s.seen);
             let seen = seen.find(|((b, how), _)| *b == by && *how != How::Points);
