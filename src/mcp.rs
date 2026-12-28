@@ -220,12 +220,14 @@ fn negotiate_protocol_version(params: &Value) -> &'static str {
         .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
 }
 
-/// Tools that can execute repository-supplied commands when the server runs with `--allow-exec`.
+/// Tools that can execute repository-supplied commands when the server runs with `--allow-exec`:
+/// each that hands `run_tests`, `run_contracts` or a mutation run on.
 const EXECUTING_TOOLS: &[&str] = &[
     "verify_project",
     "run_mutations",
     "check_requirements",
     "run_contracts",
+    "suggest_fixes",
 ];
 const KNOWN_TOOLS: &[&str] = &[
     "verify_project",
@@ -342,7 +344,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "suggest_fixes",
-            "description": "Verify a repository and return prioritized, machine-actionable remediation instructions for failing checks and surviving mutants.",
+            "description": "Verify a repository and return prioritized, machine-actionable remediation instructions for failing checks and surviving mutants. With --allow-exec it runs the test suite, unless skip_tests is set.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
