@@ -1320,10 +1320,11 @@ fn each_run_that_began_has_its_own_end() {
         (format!("{much}{unit}{much}"), true),
         (format!("{line}{much}{much}"), false),
         (format!("{much}{line}{much}"), false),
-        (format!("{unit}{much}{line}{much}"), false),
-        (format!("{much}{unit}{line}{much}"), false),
-        (format!("{much}{unit}{much}{line}"), false),
         (format!("{much}{line}{much}{unit}"), true),
+        // It has the sum of its run: this comes from a test, or is shown again.
+        (format!("{unit}{much}{line}{much}"), true),
+        (format!("{much}{unit}{line}{much}"), true),
+        (format!("{much}{unit}{much}{line}"), true),
     ] {
         let d = with_programs(&["python3"], "python3 -m unittest -v");
         d.write("bin/python3.out", &out);
@@ -1332,6 +1333,307 @@ fn each_run_that_began_has_its_own_end() {
         let of: String = out.replace(&much, "[much]");
         assert_eq!(r["verdict"], expected, "{of:?}: {}", gates(&r));
     }
+    // Of two runs, it is the second that did not end.
+    for out in [
+        format!("{unit}{much}{line}{much}"),
+        format!("{much}{unit}{line}{much}"),
+        format!("{much}{unit}{much}{line}"),
+    ] {
+        let twice = "python3 -m unittest -v a && python3 -m unittest -v";
+        let d = with_programs(&["python3"], twice);
+        d.write("bin/all.out", &out);
+        d.write(
+            "bin/python3",
+            "#!/bin/sh\n[ \"$4\" = a ] || cat \"${0%/*}/all.out\"\n",
+        );
+        let r = d.report(&[]);
+        let of: String = out.replace(&much, "[much]");
+        assert_eq!(r["verdict"], "inconclusive", "{of:?}: {}", gates(&r));
+    }
+}
+
+// Behind the sum of `rspec`, the `...` of RuboCop was a run of RSpec that did
+// not end; and `phpunit --version` was a run of tests. As many sums as runs are
+// enough, and fewer are not.
+// @req(CP-78)
+#[test]
+fn what_comes_behind_the_last_sum_is_no_run_without_an_end() {
+    let points = "..\n\nFinished in 0.002 seconds\n2 examples, 0 failures\n";
+    let titles = "\nPay\n  adds\n\nFinished in 0.002 seconds\n2 examples, 0 failures\n";
+    let cops = "Inspecting 3 files\n...\n\n3 files inspected, no offenses detected\n";
+    let mocha = "\n\n  pay\n    ✔ adds\n\n\n  2 passing (5ms)\n\n";
+    let size = "\n  ✔ dist/index.js\n    1) see this\n  Size: 3 kB\n";
+    let node = "✔ adds (0.5ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0\n";
+    let bundle = "✔ bundle checked (12ms)\n";
+    let dots = "..\n---\nRan 2 tests in 0.001s\n\nOK\n";
+    let line = "test_a (t.A.test_a) ... ok\n";
+    let unit = "test_a (t.A.test_a) ... ok\n---\nRan 1 test in 0.001s\n\nOK\n";
+    let jest = "PASS a.test.js\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\n";
+    let pass = "PASS a.test.js\n";
+    let vitest = " RUN  v3.0.1 /x\n\n ✓ pay.test.ts (2 tests) 4ms\n   ✓ adds 3ms\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n";
+    let banner = "PHPUnit 11.5.2 by Sebastian Bergmann and contributors.\n\n";
+    let php = "PHPUnit 11.5.2 by Sebastian Bergmann and contributors.\n\n..\n\nOK (2 tests, 2 assertions)\n";
+    let rails = "Run options: --seed 7\n\n# Running:\n\n..\n\n2 runs, 2 assertions, 0 failures, 0 errors, 0 skips\n";
+    let mvn = "[INFO] Running shop.PayTest\n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n";
+    let running = "[INFO] Running shop.PayTest\n";
+    let bun = "(pass) adds [0.1ms]\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [9.00ms]\n";
+    let deno = "running 1 test from ./a.ts\nadds ... ok (1ms)\n\nok | 1 passed | 0 failed (5ms)\n";
+    let nextest =
+        "        PASS [   0.005s] x a\n     Summary [   0.005s] 1 test run: 1 passed, 0 skipped\n";
+    let list = "a.test.js\n";
+    let tail = |s: &str| format!("{dots}{s}");
+    let (late, late_red) = (tail("...\n"), tail("..F\n"));
+    // What `one` prints for `a` and for `b`, or another program for `b`.
+    let cases: &[(&str, &str, &str, bool)] = &[
+        ("rspec a && rubocop b", points, cops, true),
+        ("rspec -fd a && rubocop b", titles, cops, true),
+        (
+            "rspec a && ruby b",
+            points,
+            "Run options: --seed 7\n\n..\n\n2 runs, 2 assertions, 0 failures, 0 errors, 0 skips\n",
+            true,
+        ),
+        ("rspec a && rspec b", points, points, true),
+        ("rspec a && rspec b", points, "..", false),
+        ("rspec a && rubocop b", "..", cops, false),
+        ("rspec a && rspec b && rubocop b", points, cops, false),
+        ("mocha a && size-limit b", mocha, size, true),
+        ("mocha a && vitest run b", mocha, vitest, true),
+        (
+            "mocha a && mocha b",
+            mocha,
+            "\n\n  pay\n    ✔ adds\n",
+            false,
+        ),
+        (
+            "mocha a && size-limit b",
+            "\n\n  pay\n    ✔ adds\n",
+            size,
+            false,
+        ),
+        (
+            "mocha a && mocha -R xunit c && size-limit b",
+            mocha,
+            size,
+            true,
+        ),
+        ("npm test", mocha, size, true),
+        ("npm test", "\n\n  pay\n    ✔ adds\n", size, false),
+        ("node --test a && node b", node, bundle, true),
+        ("node --test a && node b", "✔ adds (0.5ms)\n", bundle, false),
+        (
+            "node --test a && node --test --test-reporter=dot b",
+            node,
+            "..\n",
+            true,
+        ),
+        ("node --test a && node --test b", node, bundle, false),
+        ("python3 -m unittest a 2>&1", &late, "", true),
+        ("python3 -m unittest a 2>&1", &late_red, "", true),
+        ("python3 -m unittest a 2>&1", "...\n..", "", false),
+        ("python3 -m unittest a && cat b", unit, line, true),
+        (
+            "python3 -m unittest a && python3 -m unittest b",
+            unit,
+            line,
+            false,
+        ),
+        ("jest a && cat b", jest, pass, true),
+        ("jest a && jest b", jest, pass, false),
+        (
+            "if [ -e no ]; then jest c; else jest a; fi && cat b",
+            jest,
+            pass,
+            true,
+        ),
+        ("rails test a && rubocop b", rails, cops, true),
+        (
+            "rails test a && rails test b",
+            rails,
+            "Run options: --seed 7\n\n# Running:\n\n..",
+            false,
+        ),
+        ("mvn test a && cat b", mvn, running, true),
+        ("mvn test a && mvn test b", mvn, running, false),
+        (
+            "mvn test a",
+            "[INFO] Running a.ATest\n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[INFO] Running b.BTest\n",
+            "",
+            false,
+        ),
+        ("bun test a && cat b", bun, "(pass) adds [0.1ms]\n", true),
+        (
+            "bun test a && bun test b",
+            bun,
+            "(pass) adds [0.1ms]\n",
+            false,
+        ),
+        (
+            "deno test a && cat b",
+            deno,
+            "running 1 test from ./a.ts\n",
+            true,
+        ),
+        (
+            "deno test a && deno test b",
+            deno,
+            "running 1 test from ./a.ts\n",
+            false,
+        ),
+        (
+            "cargo nextest run a && cat b",
+            nextest,
+            "PASS [   0.005s] x a\n",
+            true,
+        ),
+        // Of a runner that the command does not start.
+        (
+            "python3 -m unittest a && cat b",
+            unit,
+            "Run options: --seed 7\n",
+            true,
+        ),
+        (
+            "cat b && python3 -m unittest a",
+            unit,
+            "Run options: --seed 7\n",
+            true,
+        ),
+        // A call that runs no test.
+        (
+            "phpunit --atleast-version 9 b && phpunit a",
+            php,
+            banner,
+            true,
+        ),
+        ("phpunit a && phpunit --version b", php, banner, true),
+        ("phpunit a && phpunit b", php, banner, false),
+        (
+            "phpunit --atleast-version 9 b && phpunit a && phpunit b",
+            php,
+            banner,
+            false,
+        ),
+        ("jest --listTests b && jest a", jest, list, true),
+        ("jest --listTests b; jest a | cat", jest, list, true),
+        ("jest --listTests b; jest c | cat", jest, list, false),
+        ("vitest list b && vitest run a", vitest, list, true),
+        (
+            "pytest --collect-only b > log; pytest a | cat",
+            "2 passed in 0.01s\n",
+            "",
+            true,
+        ),
+        (
+            "pytest --collect-only b > log; pytest c | cat",
+            "",
+            "",
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (command, a, b, passes) in cases {
+        let programs = [
+            "rspec",
+            "rubocop",
+            "ruby",
+            "mocha",
+            "size-limit",
+            "vitest",
+            "node",
+            "python3",
+            "jest",
+            "rails",
+            "mvn",
+            "bun",
+            "deno",
+            "cargo",
+            "phpunit",
+            "pytest",
+            "npm",
+        ];
+        let d = with_programs(&[], &command.replace("cat b", "cat bin/b.out"));
+        for program in programs {
+            d.write(
+                &format!("bin/{program}"),
+                "#!/bin/sh\ncd \"${0%/*}\"\nfor w; do case $w in a | b) cat $w.out ;; esac; done\nexit 0\n",
+            );
+        }
+        d.write("bin/a.out", a);
+        d.write("bin/b.out", b);
+        d.write("bin/npm", "#!/bin/sh\ncd \"${0%/*}\"\ncat a.out b.out\n");
+        d.write(
+            "package.json",
+            "{\"scripts\": {\"test\": \"mocha\", \"posttest\": \"size-limit\"}}\n",
+        );
+        let r = d.report(&[]);
+        let expected = if *passes { "pass" } else { "inconclusive" };
+        if r["verdict"] != expected {
+            wrong.push(format!(
+                "{command} {a:?} {b:?}: {} {}",
+                r["verdict"],
+                gates(&r)
+            ));
+        }
+    }
+    // What `go test -c` made says `PASS` at its end, and names no package.
+    let begun = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n";
+    for (command, out, ended) in [
+        (
+            "go test -c -o t && tool -test.v",
+            format!("{begun}PASS\n"),
+            true,
+        ),
+        ("go test -c -o t && tool -test.v", begun.to_string(), false),
+        (
+            "go test -c -o t && tool -test.v",
+            format!("PASS\n{begun}"),
+            false,
+        ),
+        (
+            "go test -c -o t && tool -test.v",
+            "=== RUN   TestAdd\nPASS\n".into(),
+            false,
+        ),
+        (
+            "go test -c -o t && tool -test.v",
+            format!("{begun}--- FAIL: TestB (0.00s)\nFAIL\n"),
+            false,
+        ),
+        ("tool", "PASS\n".into(), true),
+        (
+            "go test -c -o t; tool -test.v; echo PASS",
+            format!("{begun}--- FAIL: TestB (0.00s)\nFAIL\n"),
+            false,
+        ),
+        // The line of the package is cut off, and with it whether it passed.
+        (
+            "tool | cat; go test -v . | cat",
+            format!("{begun}PASS\n"),
+            false,
+        ),
+        (
+            "go test -v .",
+            format!("{begun}PASS\nok  \tx/y\t0.002s\n"),
+            true,
+        ),
+        // Any program prints `PASS`.
+        ("python3 test_a.py; tool", "PASS\n".into(), false),
+    ] {
+        let d = with_programs(&["go", "python3", "tool"], command);
+        let by = if command.contains("go test -v") {
+            "go"
+        } else {
+            "tool"
+        };
+        d.write(&format!("bin/{by}.out"), &out);
+        let r = d.report(&[]);
+        let is_told = gates(&r).contains("The test command exited 0, but");
+        if is_told == ended {
+            wrong.push(format!("{command} {out:?}: {}", gates(&r)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // L4 to L6: the report said that Gradle wrote no results where it had read

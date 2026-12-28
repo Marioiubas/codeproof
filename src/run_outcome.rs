@@ -234,6 +234,9 @@ enum Act {
     /// Maven begins a class of tests.
     Class,
     GoTest,
+    /// All that a program says at its end which `go test -c` made. `go test`
+    /// names the package then.
+    GoPass,
     GoEnd,
     GoPackage,
 }
@@ -298,6 +301,7 @@ static ROWS: LazyLock<Vec<(By, Act, Regex)>> = LazyLock::new(|| {
         (Go, GoEnd, r"^--- (?:PASS|(?P<red>FAIL)|SKIP): (?P<name>\S+)"),
         (Go, GoPackage, r"^(?P<red>FAIL)\t\S+(?:\t| \[)"),
         (Go, GoPackage, shared(&lines::GO_PACKAGE)),
+        (Go, GoPass, r"^PASS$"),
         // With `-json`: of a test it names that, too.
         (Go, GoPackage, r#"^\{(?:"Time":"[^"]*",)?"Action":"(?:pass|(?P<red>fail))","Package":"[^"]*"(?:,"Elapsed":[\d.]+)?\}$"#),
         // gotestsum. With `--rerun-fails` it counts the runs, too, and also
@@ -599,7 +603,19 @@ impl Sums {
                     self.weak(sum);
                 }
             }
-            Act::GoPackage if self.go.open.is_empty() => self.push(sum),
+            // Any program may print it, also behind a failure.
+            Act::GoPass if self.go.begun > 0 && self.go.open.is_empty() => {
+                self.lines.end(by);
+                let last = self.list.last();
+                if !last.is_some_and(|s| s.by == by && s.kind == Kind::Weak) {
+                    self.push(sum);
+                }
+            }
+            Act::GoPass => {}
+            Act::GoPackage if self.go.open.is_empty() => {
+                self.list.pop_if(|s| s.by == by && s.line == "PASS");
+                self.push(sum);
+            }
             Act::GoPackage if sum.failed > 0 && self.go.held.is_none() => {
                 self.go.held = Some((self.go.begun, sum));
             }
@@ -849,7 +865,7 @@ fn is_test_file(path: &str, end: &str) -> bool {
 }
 
 /// How many of these runs take place: of the ways of an `if`, one is taken.
-fn taken<'a>(runs: impl Iterator<Item = &'a Run>) -> usize {
+pub(crate) fn taken<'a>(runs: impl Iterator<Item = &'a Run>) -> usize {
     let (mut all, mut ways) = (0, BTreeMap::<usize, BTreeMap<usize, usize>>::new());
     for run in runs {
         match run.way {
@@ -1127,6 +1143,12 @@ pub(crate) fn judge(
 ) -> Outcome {
     let (own, repeats) = started_by(command, &said.started);
     let mut told = said.sums.clone().map(|s| s.told(own));
+    // `go test` itself names each package behind it, and that may be cut off.
+    if !said.started.runs.iter().any(run_lines::makes_a_program) {
+        for t in &mut told {
+            t.retain(|s| s.by != By::Go || s.line != "PASS");
+        }
+    }
     let ignores_failures = own.is_some_and(By::ignores_failures);
     let red = |s: &&Sum| s.failed > 0;
     let green_build = |s: &Sum| s.by == By::Build && s.failed == 0;
@@ -1169,7 +1191,8 @@ pub(crate) fn judge(
         let sums = told[s].iter().filter(whole);
         sums.filter(|s| run_lines::ends(s.by, by)).count()
     };
-    let open = run_lines::without_sum(&said.started.runs, streams, ended);
+    let runs = run_lines::with_tests(&said.started.runs);
+    let open = run_lines::without_sum(&runs, streams, ended);
     let open = open.map(|(by, line)| Sum {
         by,
         failed: if line.is_red { 1 } else { LOST },
@@ -1177,7 +1200,7 @@ pub(crate) fn judge(
         kind: Kind::Crash,
         line: line.text,
     });
-    let (mut silent, of_pass) = silent(&said.started.runs, &told, plans, has_file);
+    let (mut silent, of_pass) = silent(&runs, &told, plans, has_file);
     // Which of several programs wrote the file is not told by it.
     silent = silent.filter(|_| !has_file || said.started.programs > 1);
     let mut twice = false;
