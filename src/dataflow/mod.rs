@@ -28,6 +28,7 @@ pub(crate) mod nearest;
 mod outcome;
 pub mod owners;
 mod plain;
+pub(crate) mod py_base_tests;
 mod py_filled;
 pub mod py_names;
 mod py_stand_ins;

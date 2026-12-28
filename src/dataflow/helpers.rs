@@ -358,9 +358,21 @@ pub struct PyClass {
     /// What it sets `__test__` to.
     #[serde(default)]
     pub collected: Option<bool>,
-    /// Its module deletes its name: `del Base`.
+    /// Whoever collects tests may not find it by its name: it is not at the
+    /// top of its module, or that deletes the name or gives it to something
+    /// else (`del Base`, `Base = None`).
     #[serde(default)]
-    pub deleted: bool,
+    pub hidden: bool,
+    /// What extends it may run no tests, or others than are written: it has a
+    /// decorator or a metaclass, a method that decides about its tests
+    /// (`run`), a mark (`pytestmark`), or its module sets something in it
+    /// (`Base.__test__ = False`).
+    #[serde(default)]
+    pub changed: bool,
+    /// Bases it takes from another module, and what that is called:
+    /// `("ShopCase", "base")` for `from tests.base import ShopCase`.
+    #[serde(default)]
+    pub from: Vec<(String, String)>,
 }
 
 /// The standard library's `TestCase`, in [`PyClass::bases`].
@@ -3573,10 +3585,16 @@ pub fn python_test_mixins(classes: &[PyClass], cases: &BTreeSet<String>) -> BTre
 
 /// The classes that unittest and pytest collect for what they extend, however
 /// far up: `class Refunds(ShopCase)` where `class ShopCase(TestCase)`. A base
-/// that no file defines is a `TestCase` if it is called one. Left out are a
-/// class that says `__test__ = False` or inherits it, one that its module
-/// deletes, and a name that several classes have, unless all of them are one.
-pub fn python_test_cases(classes: &[PyClass]) -> BTreeSet<String> {
+/// that no file defines is a `TestCase` if it is called one. `modules` are the
+/// names of the project's own modules, where they are known. A class is one
+/// only for sure: left out are one that says `__test__ = False` or inherits
+/// it, one that is [`PyClass::hidden`], one with a base that is
+/// [`PyClass::changed`] or comes from a module that is not the project's, and
+/// a name that several classes have, unless all of them are one.
+pub fn python_test_cases(
+    classes: &[PyClass],
+    modules: Option<&BTreeSet<&str>>,
+) -> BTreeSet<String> {
     let mut by_name: BTreeMap<&str, Vec<&PyClass>> = BTreeMap::new();
     let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for c in classes {
@@ -3599,17 +3617,33 @@ pub fn python_test_cases(classes: &[PyClass]) -> BTreeSet<String> {
         }
         out
     };
+    // One of several of a name is enough.
+    let mut changed: BTreeSet<&str> = BTreeSet::new();
+    let mut asked: Vec<&str> = (classes.iter().filter(|c| c.changed))
+        .map(|c| c.name.as_str())
+        .collect();
+    while let Some(name) = asked.pop() {
+        if changed.insert(name) {
+            asked.extend(extends.get(name).into_iter().flatten());
+        }
+    }
+    let ours = |c: &PyClass, base: &str| {
+        let mut from = c.from.iter().filter(|(b, _)| b == base);
+        modules.is_none_or(|all| from.all(|(_, m)| all.contains(m.as_str())))
+    };
     let cases = grown(&|c, known| {
-        c.bases.iter().any(|b| {
-            let named = b.ends_with("TestCase") && !by_name.contains_key(b.as_str());
-            named || known.contains(b.as_str())
-        })
+        !c.bases.iter().any(|b| changed.contains(b.as_str()))
+            && c.bases.iter().any(|b| {
+                let named = b.ends_with("TestCase") && !by_name.contains_key(b.as_str());
+                named || known.contains(b.as_str()) && ours(c, b)
+            })
     });
     let off = grown(&|c, known| match c.collected {
         Some(on) => !on,
         None => c.bases.iter().any(|b| known.contains(b.as_str())),
     });
-    let kept = |n: &&str| !off.contains(n) && !by_name[n].iter().any(|c| c.deleted);
+    // `del Base` takes no more than that class away.
+    let kept = |n: &&str| !off.contains(n) && !by_name[n].iter().any(|c| c.hidden);
     cases.into_iter().filter(kept).map(str::to_string).collect()
 }
 
@@ -3620,10 +3654,16 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
     let text = |n: Node<'_>| node_text(n, source).trim();
     // `from base import PriceTests as Base`
     let mut aliases: BTreeMap<&str, &str> = BTreeMap::new();
+    // `base` for what `from tests.base import PriceTests` gives.
+    let mut modules: BTreeMap<&str, &str> = BTreeMap::new();
     crate::walk::preorder(root, |n, _| {
         if n.kind() == "import_from_statement" {
+            let module = n.child_by_field_name("module_name").map_or("", text);
+            let module = module.rsplit('.').next().unwrap_or(module);
             let mut w = n.walk();
             for i in n.children_by_field_name("name", &mut w) {
+                let local = i.child_by_field_name("alias").unwrap_or(i);
+                modules.insert(text(local), module);
                 if let (Some(what), Some(local)) = (
                     i.child_by_field_name("name"),
                     i.child_by_field_name("alias"),
@@ -3631,6 +3671,15 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                     aliases.insert(text(local), text(what));
                 }
             }
+        } else if n.kind() == "aliased_import"
+            && let (Some(what), Some(local)) = (
+                n.child_by_field_name("name"),
+                n.child_by_field_name("alias"),
+            )
+        {
+            // `import tests.base as b`
+            let what = text(what);
+            aliases.insert(text(local), what.rsplit('.').next().unwrap_or(what));
         }
         crate::walk::Visit::Descend
     });
@@ -3653,16 +3702,20 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
             out.push(also(local, vec![(*what).to_string()]));
         }
     }
-    let mut deleted: BTreeSet<&str> = BTreeSet::new();
-    let mut w = root.walk();
-    for d in root
-        .named_children(&mut w)
-        .filter(|d| d.kind() == "delete_statement")
-    {
-        deleted.extend(text(d).trim_start_matches("del").split(',').map(str::trim));
-    }
-    let mut stack = vec![(root, false)];
-    while let Some((n, decorated)) = stack.pop() {
+    // The module a base comes from: `b.ShopCase`, `ShopCase`.
+    let module_of = |written: &str| {
+        let module = match written.rsplit_once('.') {
+            Some((m, _)) => {
+                let m = m.rsplit('.').next().unwrap_or(m);
+                aliases.get(m).copied().unwrap_or(m)
+            }
+            None => modules.get(written).copied()?,
+        };
+        (!module.is_empty()).then(|| module.to_string())
+    };
+    let gone = python_taken(root, source);
+    let mut stack = vec![(root, false, true)];
+    while let Some((n, decorated, top)) = stack.pop() {
         if n.kind() == "assignment"
             && let (Some(l), Some(r)) = (
                 n.child_by_field_name("left"),
@@ -3693,11 +3746,14 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
             let mut bases = Vec::new();
             let mut opaque = decorated;
             let mut mentions = Vec::new();
+            let mut from = Vec::new();
             if let Some(sup) = n.child_by_field_name("superclasses") {
                 let mut w = sup.walk();
                 for b in sup.named_children(&mut w) {
                     if matches!(b.kind(), "identifier" | "attribute") {
-                        bases.push(named(text(b)));
+                        let base = named(text(b));
+                        from.extend(module_of(text(b)).map(|m| (base.clone(), m)));
+                        bases.push(base);
                     } else if b.kind() != "comment" {
                         opaque = true;
                         mentions.extend(
@@ -3711,6 +3767,10 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
             let mut methods = Vec::new();
             let mut conditional = Vec::new();
             let mut collected = None;
+            let class = text(name);
+            // A test, or what decides about all of them, is given a value.
+            let mut set = gone.inside.contains(class);
+            let mut decides = decorated || opaque;
             if decorated && makes_constructor(n, source) {
                 // What a data class adds is known.
                 opaque = !mentions.is_empty();
@@ -3725,13 +3785,19 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                             a.child_by_field_name("left"),
                             a.child_by_field_name("right"),
                         )
-                        && text(l) == "__test__"
                     {
-                        collected = match r.kind() {
-                            "true" => Some(true),
-                            "false" => Some(false),
-                            _ => None,
-                        };
+                        match text(l) {
+                            "__test__" => {
+                                collected = match r.kind() {
+                                    "true" => Some(true),
+                                    "false" => Some(false),
+                                    _ => None,
+                                };
+                                set |= collected.is_none();
+                            }
+                            "pytestmark" | "__unittest_skip__" => decides = true,
+                            l => set |= l.starts_with("test"),
+                        }
                     }
                     let def = if item.kind() == "decorated_definition" {
                         item.child_by_field_name("definition")
@@ -3757,21 +3823,97 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                     }
                 }
             }
+            let has = |names: &[&str]| {
+                let mut all = methods.iter().chain(&conditional);
+                all.any(|m| names.contains(&m.as_str()))
+            };
+            set |= has(&["run", "__call__"]);
+            decides |= set || has(&["__init_subclass__", "__new__", "__getattribute__"]);
             out.push(PyClass {
-                name: node_text(name, source).trim().to_string(),
+                name: class.to_string(),
                 bases,
                 methods,
                 conditional,
                 opaque,
                 mentions,
                 collected,
-                deleted: deleted.contains(text(name)),
+                hidden: !top || set || gone.all || gone.names.contains(class),
+                changed: decides,
+                from,
             });
         }
         let decorated = n.kind() == "decorated_definition";
+        let top = top && (decorated || n.kind() == "module");
         let mut w = n.walk();
-        stack.extend(n.children(&mut w).map(|c| (c, decorated)));
+        stack.extend(n.children(&mut w).map(|c| (c, decorated, top)));
     }
+    out
+}
+
+/// What a Python module takes away again of what it defines.
+#[derive(Default)]
+struct PyTaken<'s> {
+    /// The names it deletes, or gives to something else.
+    names: BTreeSet<&'s str>,
+    /// The names of what it sets something in: `Base.test_x = None`.
+    inside: BTreeSet<&'s str>,
+    /// It has its names from `globals()`: any may be another.
+    all: bool,
+}
+
+fn python_taken<'s>(root: Node<'_>, source: &'s str) -> PyTaken<'s> {
+    let mut out = PyTaken::default();
+    if !source.contains("class ") {
+        return out;
+    }
+    // `Base`, or what is before the dot in `Base.test_x`.
+    let mut note = |n: Node<'_>, inside: bool| {
+        crate::walk::preorder(n, |c, _| match c.kind() {
+            "identifier" => {
+                let to = if inside {
+                    &mut out.inside
+                } else {
+                    &mut out.names
+                };
+                to.insert(node_text(c, source));
+                crate::walk::Visit::Skip
+            }
+            "attribute" => {
+                let object = c.child_by_field_name("object");
+                if let Some(o) = object.filter(|o| o.kind() == "identifier") {
+                    out.inside.insert(node_text(o, source));
+                }
+                crate::walk::Visit::Skip
+            }
+            "subscript" | "call" => crate::walk::Visit::Skip,
+            _ => crate::walk::Visit::Descend,
+        });
+    };
+    let mut all = false;
+    crate::walk::preorder(root, |n, _| {
+        match n.kind() {
+            "delete_statement" => note(n, false),
+            "assignment" => {
+                if let Some(l) = n.child_by_field_name("left") {
+                    note(l, false);
+                }
+            }
+            "call" => {
+                let f = n.child_by_field_name("function");
+                let of = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0));
+                match (f.map_or("", |f| node_text(f, source)), of) {
+                    ("setattr" | "delattr", Some(of)) => note(of, true),
+                    ("globals", _) => all = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    out.all = all;
     out
 }
 
@@ -3968,7 +4110,10 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let body = n.child_by_field_name("body");
         if python_is_test_function(n, &fam, source, "", &none, &none) {
-            tests.extend(body);
+            // No one can call another through `super()`.
+            if python_enclosing_class(n, &fam, source).is_some() {
+                tests.extend(body);
+            }
             return crate::walk::Visit::Descend;
         }
         bodies.extend(body);
@@ -3980,6 +4125,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &own);
     let mut called_plainly = BTreeSet::new();
     let mut judged = BTreeMap::new();
+    let replaced = super::py_base_tests::replaced(root, source);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "function_definition"
@@ -4005,9 +4151,18 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             // A test method is judged as well: `super().test_total()` earns what
             // the test above does. One that is skipped checks nothing.
             let test = python_is_test_function(n, &fam, source, "", &none, &none);
-            let skipped = test && python_unconditional_skip(n, &fam, source).is_some();
-            if skipped {
-                judged.insert(body.start_byte(), Judged::default());
+            let hollow = test
+                && (python_unconditional_skip(n, &fam, source).is_some()
+                    || replaced.contains(name.as_str())
+                    || !super::py_base_tests::dependable(n, &fam, source, &h.foreign));
+            if hollow {
+                judged.insert(
+                    body.start_byte(),
+                    Judged {
+                        test,
+                        ..Judged::default()
+                    },
+                );
             } else if !test || python_enclosing_class(n, &fam, source).is_some() {
                 let reach = if test { &of_tests } else { &reach };
                 let mut asserts = false;
@@ -4093,6 +4248,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         counts,
                         spreads,
                         gives,
+                        test,
                         ..Judged::plain(by_itself, sites.clone())
                     },
                 );

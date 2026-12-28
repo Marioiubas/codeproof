@@ -3,8 +3,10 @@ use super::{
 };
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
+use crate::dataflow::py_base_tests;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
+use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
@@ -23,7 +25,7 @@ pub(crate) fn analyze(
     let classes = hp::python_classes(root, source);
     h.overridden.extend(hp::python_overridden(&classes));
     h.plain_cases.extend(hp::python_plain_cases(&classes));
-    h.test_cases.extend(hp::python_test_cases(&classes));
+    h.test_cases.extend(hp::python_test_cases(&classes, None));
     h.test_mixins
         .extend(hp::python_test_mixins(&classes, &h.test_cases));
     analyze_with(root, source, file, is_test_file, &h, out);
@@ -46,7 +48,8 @@ pub(crate) fn analyze_with<'t>(
     let findings = out.findings.len();
     let body_of = |f: Node<'t>| f.child_by_field_name("body");
     for (_, body) in super::reading::others(root, source, body_of) {
-        count_python_assertions(body, source, file, "", h, out);
+        let plain = BTreeSet::new();
+        count_python_assertions(body, source, file, "", h, &plain, out);
     }
     out.findings.truncate(findings);
 }
@@ -120,7 +123,13 @@ fn walk<'t>(
                 let assertions = if unawaited {
                     0
                 } else if let Some(body) = node.child_by_field_name("body") {
-                    let count = count_python_assertions(body, source, file, &fn_name, h, out);
+                    let plain = if py_base_tests::plainly_decorated(node, fam, source) {
+                        py_base_tests::plain_calls(body, source)
+                    } else {
+                        BTreeSet::new()
+                    };
+                    let count =
+                        count_python_assertions(body, source, file, &fn_name, h, &plain, out);
                     let decorator_mocks = decorators.iter().filter(|d| d.contains("patch")).count();
                     let body_mocks = count_python_mocks(body, source);
                     let total_mocks = decorator_mocks + body_mocks;
@@ -356,12 +365,17 @@ fn count_python_assertions(
     file: &str,
     fn_name: &str,
     h: &FileHelpers,
+    plain: &BTreeSet<usize>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
     let inert = super::inert::Inert::of(body, source, Family::Python, h);
     preorder(body, |node, _| {
-        let (here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        let (mut here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        // `super().test_total()`: see `py_base_tests`.
+        if here > 0 && !plain.contains(&node.id()) && h.verdict(node).is_some_and(|v| v.test) {
+            here = 0;
+        }
         count += inert.credit(node, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });

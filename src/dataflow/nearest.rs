@@ -3067,6 +3067,10 @@ pub(crate) fn verdicts<'a>(
         let v = Verdict {
             asserts: found.iter().filter(runs).any(|n| asserts[*n]),
             fails: found.iter().filter(runs).any(|n| fails[*n]),
+            test: found.iter().any(|n| {
+                let d = nodes[*n].0.0;
+                d.0 != GROUP && e.def(d).judged.as_ref().is_some_and(|j| j.test)
+            }),
         };
         // Against a test only what is certain: its name decides.
         let known = certain
@@ -3084,6 +3088,7 @@ pub(crate) fn verdicts<'a>(
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
+                test: false,
             };
             out[file].insert(span, v);
         }

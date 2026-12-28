@@ -2542,7 +2542,6 @@ impl PackageIndex {
         }
         index_timing.micros += started.elapsed().as_micros() as u64;
         let py_overridden = helpers::python_overridden(&py_classes);
-        let py_test_cases = helpers::python_test_cases(&py_classes);
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         parked.settle();
@@ -2551,6 +2550,12 @@ impl PackageIndex {
             .filter(|f| f.language == Language::Python)
             .map(|f| f.rel_path.as_str())
             .collect();
+        // `base` and `tests` for `tests/base.py`.
+        let py_modules: std::collections::BTreeSet<&str> = py_files
+            .iter()
+            .flat_map(|f| f.strip_suffix(".py").unwrap_or(f).split('/'))
+            .collect();
+        let py_test_cases = helpers::python_test_cases(&py_classes, Some(&py_modules));
         let py_used = unwritten::across(&py_files, &py_uses);
         Self {
             scopes,
