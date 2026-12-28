@@ -7,7 +7,9 @@
 //! `.GetAwaiter().GetResult()`) or handed to anything that may do so. It checks
 //! nothing where the value is dropped: as a statement, in `_ = …`, in a
 //! variable that nobody reads, in a `Task.WhenAll` that is dropped itself.
-//! `async void` gives nobody anything to wait for. A local function or an
+//! `async void` gives nobody anything to wait for. A method that is not `async`
+//! and asserts outside of its lambdas fails where it is called, and is no such
+//! method. A local function or an
 //! `async` lambda in a variable is read in the same way: what it checks counts
 //! where a call of it does.
 
@@ -31,6 +33,8 @@ enum To<'t> {
     Kept(&'t str),
     /// To something that waits for it, or may.
     Read,
+    /// To an `await` whose own value is dropped.
+    Awaited,
 }
 
 /// Where the value of a node goes, and those of its children for which that is
@@ -69,6 +73,21 @@ pub(super) struct Dropped<'t> {
     void: bool,
 }
 
+/// Whether a function takes something and does nothing with it: `t => { }`.
+fn ignores(function: Node<'_>, source: &str) -> bool {
+    let parts = (
+        function.child_by_field_name("parameters"),
+        function.child_by_field_name("body"),
+    );
+    let (Some(given), Some(body)) = parts else {
+        return false;
+    };
+    let name = node_text(given, source).trim_matches(['(', ')', ' ']);
+    let name = name.rsplit(' ').next().unwrap_or(name);
+    let mut words = node_text(body, source).split(|c: char| !c.is_alphanumeric() && c != '_');
+    function.kind() == "lambda_expression" && !words.any(|w| w == name)
+}
+
 /// What of a body gives a task, of `tasks` or of its own, that is dropped.
 pub(super) fn dropped<'t>(
     body: Node<'t>,
@@ -83,6 +102,14 @@ pub(super) fn dropped<'t>(
     };
     // `Check` of `helper.Check<int>`
     let last_name = |f: Node<'t>| {
+        // `h?.Check`
+        let f = match f.kind() {
+            "conditional_access_expression" => {
+                let last = f.named_child_count().checked_sub(1);
+                last.and_then(|i| f.named_child(i)).unwrap_or(f)
+            }
+            _ => f,
+        };
         let name = part(f, "name").unwrap_or(f);
         let name = short(name, source).unwrap_or("");
         name.split('<').next().unwrap_or(name).trim()
@@ -109,6 +136,10 @@ pub(super) fn dropped<'t>(
         let ty = function.and_then(|f| part(f, "returns").or_else(|| part(f, "type")));
         ty.is_some_and(|t| node_text(t, source).trim() == "void")
     };
+    // `public void Refuses() => Assert.ThrowsAsync<…>(…);`
+    let arrow = (body.kind() == "arrow_expression_clause")
+        .then(|| body.named_child(0).map(|e| e.id()))
+        .flatten();
     let result = |nothing| if nothing { To::Nowhere } else { To::Read };
     let top = match body.kind() {
         "arrow_expression_clause" => result(gives_nothing(body.parent())),
@@ -122,7 +153,7 @@ pub(super) fn dropped<'t>(
             "expression_statement" => (To::Nowhere, Vec::new()),
             "identifier" => {
                 match (to, short(n, source)) {
-                    (To::Read, Some(name)) => _ = read.insert(name),
+                    (To::Read | To::Awaited, Some(name)) => _ = read.insert(name),
                     (To::Kept(by), Some(name)) => holds.entry(by).or_default().push(name),
                     _ => {}
                 }
@@ -156,6 +187,10 @@ pub(super) fn dropped<'t>(
                 let right = right.map(|r| (r.id(), name.map_or(To::Read, To::Kept)));
                 (To::Read, left.into_iter().chain(right).collect())
             }
+            "await_expression" => match to {
+                To::Nowhere => (To::Awaited, Vec::new()),
+                _ => (To::Read, Vec::new()),
+            },
             // The value goes on through these.
             "parenthesized_expression"
             | "cast_expression"
@@ -215,23 +250,47 @@ pub(super) fn dropped<'t>(
                 let object = f.filter(|f| f.kind() == "member_access_expression");
                 let object = object.and_then(|f| part(f, "expression"));
                 // `mock.Verify(x => …)` of Moq, in a project with a `Verify` of
-                // its own that gives a task.
+                // its own that gives a task. Any other name is the project's.
+                let first = || part(n, "arguments")?.named_child(0)?.named_child(0);
                 let library = object.is_some_and(|o| node_text(o, source) != "this")
+                    && name == "Verify"
+                    && first().is_none_or(|a| a.kind() == "lambda_expression")
                     && matches!(assertion_in(n, source, &memo), Assertion::Yes);
                 let whole = f.map_or("", |f| node_text(f, source));
+                // `await h?.Check()` is read as `(await h)?.Check()`.
+                let waits = f.is_some_and(|f| {
+                    f.kind() == "conditional_access_expression"
+                        && f.named_child(0)
+                            .is_some_and(|c| c.kind() == "await_expression")
+                });
+                let to = if waits { To::Read } else { to };
                 if !library && tasks.contains(name) {
                     calls.push((of(n, whole, false), to));
                 } else if !library && tasks.contains(&format!("{VOID}{name}")) {
                     calls.push((of(n, whole, true), To::Nowhere));
+                } else if let To::Nowhere = to
+                    && arrow == Some(n.id())
+                    && name.ends_with("Async")
+                    && matches!(assertion_in(n, source, &memo), Assertion::Yes)
+                {
+                    calls.push((of(n, whole, false), to));
                 }
                 let list = object.and_then(named);
                 let (on, given) = match (name, object.is_some()) {
+                    // `Check(6).ContinueWith(t => { })`: nobody asks how it went.
+                    ("ContinueWith", true) if first().is_some_and(|f| ignores(f, source)) => {
+                        (To::Nowhere, To::Read)
+                    }
                     (
                         "ConfigureAwait" | "GetAwaiter" | "AsTask" | "WaitAsync" | "Preserve"
                         | "Unwrap" | "ContinueWith" | "ToArray" | "ToList" | "ToImmutableArray",
                         true,
                     ) => (to, To::Read),
                     ("WhenAll", _) => (To::Read, to),
+                    // It gives the first that is over, however that ended.
+                    ("WhenAny", _) if matches!(to, To::Awaited | To::Nowhere) => {
+                        (To::Read, To::Nowhere)
+                    }
                     ("Select", true) => (to, to),
                     // It drops what each call gives.
                     ("ForEach", true) => (To::Read, To::Nowhere),
@@ -265,7 +324,7 @@ pub(super) fn dropped<'t>(
         .filter(|(_, to)| match to {
             To::Nowhere => true,
             To::Kept(name) => locals.contains(name) && !read.contains(name),
-            To::Read => false,
+            To::Read | To::Awaited => false,
         })
         .map(|(call, _)| call)
         .collect()

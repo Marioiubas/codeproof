@@ -854,11 +854,40 @@ fn returned<'s>(n: Node<'_>, source: &'s str) -> &'s str {
         .map_or("", |r| node_text(r, source).trim())
 }
 
+/// Whether a method that is not `async` asserts while it is called, not in the
+/// task it gives: `Assert.Equal(6, n); return Task.CompletedTask;`.
+fn asserts_at_once(method: Node<'_>, source: &str, memo: &ChainMemo) -> bool {
+    let Some(body) = method_body(method) else {
+        return false;
+    };
+    let mut found = false;
+    crate::walk::preorder(body, |n, _| {
+        let later = matches!(
+            n.kind(),
+            "lambda_expression" | "anonymous_method_expression" | "local_function_statement"
+        );
+        // `return Assert.ThrowsAsync<…>(…);` gives its own task.
+        let name = written_callee(n, source).unwrap_or_default();
+        let name = name.split(['<', '(']).next().unwrap_or("").trim_end();
+        found |= !later
+            && matches!(assertion_in(n, source, memo), Assertion::Yes)
+            && !name.ends_with("Async")
+            && crate::dataflow::helpers::checks_something(n, source, Family::CSharp);
+        match (found, later) {
+            (true, _) => crate::walk::Visit::Stop,
+            (_, true) => crate::walk::Visit::Skip,
+            _ => crate::walk::Visit::Descend,
+        }
+    });
+    found
+}
+
 /// The names of which each method of the file gives a task, and, after
 /// [`super::cs_tasks::VOID`], those of which each is `async void`.
 fn tasks_of<'t>(
     methods: impl Iterator<Item = &'t Node<'t>>,
     source: &str,
+    memo: &ChainMemo,
 ) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     let mut plain = std::collections::BTreeSet::new();
@@ -869,7 +898,7 @@ fn tasks_of<'t>(
             n.children(&mut w)
                 .any(|c| c.kind() == "modifier" && node_text(c, source) == "async")
         };
-        if super::cs_tasks::is_task(returns) {
+        if super::cs_tasks::is_task(returns) && (is_async() || !asserts_at_once(*n, source, memo)) {
             out.insert(name);
         } else if returns == "void" && is_async() {
             out.insert(format!("{}{name}", super::cs_tasks::VOID));
@@ -901,7 +930,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .into_iter()
         .filter(|n| n.kind() == "local_function_statement")
         .collect();
-    h.coroutines = tasks_of(methods.iter().chain(&locals), source);
+    h.coroutines = tasks_of(methods.iter().chain(&locals), source, &memo);
     let settings = FileHelpers {
         records_failures: h.records_failures,
         coroutines: h.coroutines.clone(),
