@@ -300,20 +300,56 @@ pub fn paired_difference_interval(
         return (f64::NAN, f64::NAN, f64::NAN);
     }
     let alpha = (1.0 - confidence) / 2.0;
-    let lower = |b: usize, c: usize| {
-        let (mut out, mut within) = (-1.0, (c as f64 - b as f64) / n as f64);
-        while within - out > 1e-9 {
-            let mid = 0.5 * (out + within);
-            if paired_difference_p(b, c, n, mid) <= alpha {
-                out = mid;
-            } else {
-                within = mid;
+    let delta = (c as f64 - b as f64) / n as f64;
+    let lower = |b, c| paired_difference_lower(b, c, n, alpha);
+    (delta, lower(b, c), -lower(c, b))
+}
+
+fn paired_difference_lower(b: usize, c: usize, n: usize, alpha: f64) -> f64 {
+    let (mut out, mut within) = (-1.0, (c as f64 - b as f64) / n as f64);
+    while within - out > 1e-9 {
+        let mid = 0.5 * (out + within);
+        if paired_difference_p(b, c, n, mid) <= alpha {
+            out = mid;
+        } else {
+            within = mid;
+        }
+    }
+    out
+}
+
+/// The least lower and the greatest upper bound of
+/// [`paired_difference_interval`] where up to `or_b` more items can be losses
+/// and up to `or_c` more can be wins.
+///
+/// One more loss never raises the lower bound, but one more win can lower it.
+/// So every number of wins is tried, with one value of
+/// [`paired_difference_p`] each, up to where it is a hundredth of what would
+/// change the bound: over all more wins it was never seen to rise again by
+/// more than a factor of 8 (20 to 500 items, differences from −0.4 to 0.05).
+pub fn paired_difference_bounds(
+    (b, or_b): (usize, usize),
+    (c, or_c): (usize, usize),
+    n: usize,
+    confidence: f64,
+) -> (f64, f64) {
+    if n == 0 || b + or_b + c + or_c > n || !(confidence > 0.0 && confidence < 1.0) {
+        return (f64::NAN, f64::NAN);
+    }
+    let alpha = (1.0 - confidence) / 2.0;
+    let least = |b: usize, c: usize, or_c: usize| {
+        let mut least = paired_difference_lower(b, c, n, alpha);
+        for c in c + 1..=c + or_c {
+            let p = paired_difference_p(b, c, n, least);
+            if p > alpha {
+                least = paired_difference_lower(b, c, n, alpha).min(least);
+            } else if p <= alpha / 100.0 {
+                break;
             }
         }
-        out
+        least
     };
-    let delta = (c as f64 - b as f64) / n as f64;
-    (delta, lower(b, c), -lower(c, b))
+    (least(b + or_b, c, or_c), -least(c + or_c, b, or_b))
 }
 
 /// The two-sided confidence level for the `look`-th (1-based) of an
